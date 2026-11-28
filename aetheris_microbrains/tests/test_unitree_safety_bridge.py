@@ -340,7 +340,11 @@ def test_watchdog_boundary_cached_lowstate_after_dds_stops():
 
 
 def test_watchdog_boundary_stopped_python_loop_external_timeout():
-    """Boundary 3: stopping the Python control loop completely requires an external out-of-loop timeout."""
+    """Boundary 3: stalled Python control loop with the in-process watchdog thread still alive.
+
+    Whole-process death (SIGKILL/crash) is a distinct fault-injection case that
+    requires a separate OS-level supervisor process or robot-side firmware timeout.
+    """
     bridge = SafeUnitreeLowLevelBridge("g1_29dof", dt=0.002, ramp_duration_s=0.004, watchdog_ttl_ms=35.0)
     chan_pub = _CapturingChannelPublisher()
     shim = UnitreeDDSWireShim(chan_pub, "g1_29dof")

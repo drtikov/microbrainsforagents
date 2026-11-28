@@ -1323,7 +1323,16 @@ class UnitreeLowStateBuffer:
 
 
 class UnitreeExternalWatchdog:
-    """Out-of-loop supervisor thread enforcing damping if the Python control loop stalls."""
+    """Out-of-loop supervisor thread enforcing damping if the Python control loop stalls.
+
+    Fault-isolation boundary:
+    Because this runs as a daemon thread inside the same Python process, it covers
+    a stalled/blocked control loop (or uncaught exception in the control thread)
+    while the Python process and watchdog thread remain alive. It does NOT cover
+    whole-process death (SIGKILL, segfault, OOM kill, or interpreter shutdown);
+    keep whole-process death as a separate fault-injection case backed by an
+    out-of-process OS supervisor or an independently verified robot-side timeout.
+    """
 
     def __init__(
         self,
