@@ -74,6 +74,7 @@ It sits directly in front of tool execution and shell invocation. By analyzing d
 - [Next-Gen Runtime: Rust/WASM Core, Transactions, Subagent IAM & Fleet Attestation](#next-gen-runtime-rustwasm-core-transactions-subagent-iam--fleet-attestation)
 - [🏗️ 4-Layer Decision Architecture](#-4-layer-decision-architecture)
 - [🤖 Embodied AI & Robotics Safety Kernel (VLA, ROS 2, Humanoids & Unitree)](#-embodied-ai--robotics-safety-kernel-vla-ros-2-humanoids--unitree)
+  - [🧠 Robotics Intelligence Layer (RIL)](#-robotics-intelligence-layer-ril-independent-plan-review-between-vla-and-controller)
 - [🔬 Experimental & Research Extensions (Optional Modules)](#-experimental--research-extensions-optional-modules)
 - [🎯 Scope, Where It Fits & Alternatives](#-scope-where-it-fits--alternatives)
 - [🧪 Testing & Reproducible Benchmarks](#-testing--reproducible-benchmarks)
@@ -1113,6 +1114,7 @@ Beyond LLM coding agents, Aetheris Microbrains provides a deterministic, sub-mil
 | **Unitree Hardware Ecosystem** | Canonical specs (`Go2`, `B2`, `Z1`, `H1`, `H1-2`, `G1 23/29-DoF`, `Dex3-1`), official IEEE-754 C-struct & float32 `unitree_crc32` calculation, asymmetric URDF joint limits (Go2 calf `[-2.72, -0.84]`, H1/G1 knee limits), PD-to-torque `MotorPDCBFAdapter`, wire counter & payload fingerprinting (`_update_packet_freshness_locked`), `UnitreeLowStateBuffer` DDS subscriber companion, in-process supervisor `UnitreeExternalWatchdog`, and 4-state `SafeUnitreeLowLevelBridge` (`HOMING_RAMP`, `mode_machine`/`mode_pr`, thermal derating, tilt/watchdog damping in `core/unitree_safety_bridge.py`); `aetheris unitree-doctor`. |
 | **Contact Passivity, Dynamic STL & Edge Silicon** | Port-Hamiltonian `EnergyTankPassivityFilter` & `ContactManifoldLearner` (`core/hybrid_contact_passivity.py`); moving-obstacle $\partial h/\partial t$ HOCBFs, Kalman tracker & STL `AND`/`OR`/`UNTIL` trees (`core/semantic_cbf_compiler.py`); `RightInvariantSE3Filter` + `OcclusionShadowBarrier` (`core/se3_belief_occlusion_cbf.py`); non-blocking `AsyncMultiRateSensorimotorLoop` + contraction-bounded plasticity (`core/sensorimotor_loop.py`); 2-bit ternary LUT & `MatMulInteger` ONNX (`core/ternary_edge_runtime.py`, `ternary_simd.rs`); certified `nir` export & `DVSEventSpikeEncoder` (`core/nir_export.py`). |
 | **Stdlib Embodied Security, SHM & Flight Replay** | Pure-stdlib `EmbodiedActionFirewall` for **`ros2`**, **`moveit2`**, **`lerobot`**, **`mavlink`**, and **`unitree`** (`hosts/ros2_adapter.py`, `--embodied-ros2` in `mcp_proxy.py`); `StateFreshnessContract` AoI packet & OCC validation (`core/state_freshness.py`); `CrossModalSensorVerifier` (freeze/skew/teleport spoof detection), HMAC `SignedMissionEnvelope` & `VisualPromptInjectionGuard` (`core/embodied_threat_guard.py`); kinematic/Unitree AST verifier (`core/embodied_ast.py`); kinetic `CapabilityCaveat`s (`core/capability_tokens.py`); Seqlock `SharedMemorySensorimotorBus` (`core/shm_sensorimotor_bus.py`); SHA-256 `FlightDataRecorder` + `CounterfactualPhysicsGate` (`core/flight_recorder.py`); auto-synthesizer `aetheris robo-replay --synthesize-safety-patch` (`core/robotics_policy_synthesizer.py`); FastAPI `/v1/robotics/*` (`core/microbrain_server.py`). |
+| **Robotics Intelligence Layer (Plan Review)** | Pure-stdlib `RoboticsIntelligenceLayer` between VLA and controller: state freshness, fail-closed per-step constraint slack, confidence abstention, compute-tier selection, flight-recorded verdicts and expected-vs-observed `reconcile()` (`core/robotics_intelligence_layer.py`, A/B harness `examples/13_robotics_intelligence_layer_ab.py`). |
 
 > **Physical Safety & Fault-Isolation Boundary (Hardware Validation Open):**
 > - **What is deterministic:** the filter *will not pass a setpoint that violates its configured constraints, evaluated strictly against the state available to it* (`LowState` snapshot). It does *not* provide a physical stopping guarantee if the sensor state is delayed in transport or if the robot has high unmodeled momentum.
@@ -1123,6 +1125,51 @@ Beyond LLM coding agents, Aetheris Microbrains provides a deterministic, sub-mil
 >   2. $T_1$ (**Firmware/Drive**): actual actuator register state switch to damping / zero torque.
 >   3. $T_2$ (**Mechanics**): physical cessation of link motion ($\dot{q} \approx 0$).
 >   Live physical testbed validation remains open.
+
+### 🧠 Robotics Intelligence Layer (RIL): Independent Plan Review Between VLA and Controller
+
+`core/robotics_intelligence_layer.py` (pure stdlib) is a thin orchestration layer that sits **between a VLA/LLM planner and an existing robot controller**, without replacing either:
+
+```text
+VLA / LLM --plan--> RIL.review() --admit--> robot controller --> actuators
+                         | reject / escalate -> replan or human
+controller --observations--> RIL.reconcile() -> divergence report
+```
+
+| Stage | What it checks | Outcome |
+| :--- | :--- | :--- |
+| **Freshness** | Age of the robot state the plan was built on (`StateFreshnessContract`, AoI deadline) | stale → `escalate` |
+| **Constraints** | Pluggable slack checks per plan step (`workspace_box`, `keep_out_sphere`, `speed_limit`, or any CBF `h(x)`); a crashing check counts as a violation (fail-closed) | `reject` with offending step + constraint names |
+| **Uncertainty** | Planner confidence below `min_confidence` | `escalate` |
+| **Compute tier** | `select_compute_tier(novelty, confidence)` → `local` / `specialist` / `ensemble` / `vla` / `escalate`, so routine cases do not call the big model | tier + relative cost in `summary()` |
+| **Audit** | Every verdict is recorded in the hash-chained `FlightDataRecorder` | replayable log |
+| **Reconcile** | After execution: expected vs observed trajectory, first divergent step, broken preconditions | `continue` / `replan` / `safe_stop` |
+
+```python
+from aetheris_microbrains.core.robotics_intelligence_layer import (
+    RoboticsIntelligenceLayer, workspace_box, keep_out_sphere, speed_limit)
+
+ril = RoboticsIntelligenceLayer({"workspace": workspace_box([0,0,0], [1,1,1]),
+                                 "human_zone": keep_out_sphere([0.5,0.5,0.3], 0.1),
+                                 "speed": speed_limit(1.0)}, max_state_age_ms=50)
+v = ril.review(plan, state_observed_at_s=lowstate_ts, confidence=0.82, novelty=0.3)
+if v.admitted:
+    controller.execute(plan)
+report = ril.reconcile(expected_states, observed_states, preconditions={"box_grasped": True})
+```
+
+**A/B harness:** `python examples/13_robotics_intelligence_layer_ab.py` runs the same task stream with and without RIL (2000 tasks, seed 0):
+
+| Metric | Without RIL | With RIL |
+| :--- | ---: | ---: |
+| Unsafe executions | 312 | 4 |
+| Successful tasks | 1688 | 1531 |
+| Compute cost per success (1.0 = VLA on every call) | 1.185 | 0.137 |
+| False abstentions (good plans blocked) | — | 157 |
+| Review latency p50 / p99 | — | 0.05 / 0.15 ms |
+
+> [!WARNING]
+> These numbers are **synthetic**: the harness generates its own fault distribution, so they only show that the pipeline and metrics work. They are not a hardware result. RIL trades fewer unsafe executions for some false abstentions. It does **not** replace motor limits, the external watchdog, firmware timeouts or the hardware E-stop, which must run in parallel. An admitted plan is *consistent with the modelled state*, not *proven safe*. Next step: run the same harness on a real Unitree with live VLA plans and `LowState`.
 
 ---
 
