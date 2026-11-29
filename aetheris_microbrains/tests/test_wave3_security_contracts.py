@@ -194,7 +194,28 @@ def test_wave3_p1_router_ood_fallback_and_mcp_namespaces():
         top_k=1,
     )
     assert ood["mode"] == "escalate_full_catalog", ood
+    assert ood["fallback_triggered"] is True, ood
+    assert ood["full_catalog_preserved"] is True, ood
+    assert ood["abstain_reason"] in {"out_of_distribution", "low_confidence", "ungrounded_catalog"}, ood
     assert set(ood["candidate_tools"]) == {"inventory_alpha", "billing_alpha", "play_music"}
+
+    from aetheris_microbrains.core.tool_routing_moe import calculate_router_safety_metrics
+
+    narrowed_ok = narrow_tool_surface(
+        "manage inventory alpha items",
+        [s["name"] for s in schemas],
+        tool_schemas=schemas,
+        tool_descriptions={s["name"]: s["description"] for s in schemas},
+        top_k=1,
+    )
+    metrics = calculate_router_safety_metrics([
+        {"needed_tool": "inventory_alpha", "routing_result": narrowed_ok, "full_tokens": 300, "routed_tokens": 100},
+        {"needed_tool": "play_music", "routing_result": ood, "full_tokens": 300, "routed_tokens": 300},
+    ])
+    assert metrics["total_turns"] == 2
+    assert metrics["abstention_count"] == 1
+    assert metrics["tool_starvation_count"] == 0
+    assert metrics["tool_recall_rate"] == 1.0
 
     mcp_catalog = [
         "mcp__github__create_issue",

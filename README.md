@@ -958,13 +958,14 @@ Catching broken syntax, missing variables, or leaked keys locally in 1.3 ms stop
 ### 2. 🛡️ Protects Your Machine & Secrets
 Shields sensitive files (`.env`, `.ssh/`, `credentials.json`), prevents destructive commands (`rm -rf`, `DROP DATABASE`), and catches hidden code execution tricks (`eval`, `base64` decode into `exec`).
 
-### 3. ⏱️ Blazing Fast (<2 ms Latency)
-Runs strictly on the Python standard library across its **69 core security modules** (plus optional zero-dependency Rust shim `aetheris-gate`), with pure NumPy reserved for optional Layer-2 routing and lab research modules. You won't notice a sub-millisecond check when your LLM takes 5 to 20 seconds to reply.
+### 3. ⏱️ Sub-2 ms Overhead Ceiling (Latency Is Only Useful With Clean Abstention)
+Runs strictly on the Python standard library across its **69 core security modules** (plus optional zero-dependency Rust shim `aetheris-gate`), with pure NumPy reserved for optional Layer-2 routing and lab research modules. Sub-2 ms evaluation ensures the gate adds negligible overhead, **but speed alone is worthless if a router guesses wrong and starves the model of a needed tool**. That is why Layer 2 pairs fast routing with explicit conformal abstention (`abstain_reason`, `fallback_triggered`) and full-catalog fallback.
 
 ### 4. 🧭 Reliable Escalations, Safe Fallbacks & Audit Trail
 - **Safe Timeout Contracts & Fail-Closed Boundaries:** When an action needs human review (`ask`), an explicit timeout is set (default: 300s). If nobody answers, it **fails closed** (`default_on_timeout: "deny"`)—silence never grants permission. Missing context (e.g. unsupplied `file_content` for ambiguous diffs) likewise degrades safely to `"ask"` rather than auto-allowing.
-- **Fail-Closed Fallback on Tool Ambiguity:**
-  - In tool routing, if the confidence score falls below the required threshold, the engine safely abstains from pruning and falls back to escalating the full catalog to avoid starving the agent of required tools.
+- **Fail-Closed Fallback & Abstention Telemetry on Tool Ambiguity:**
+  - In tool routing (`narrow_tool_surface`), if the confidence score falls below the calibrated conformal quantile or the query is out-of-distribution, the router explicitly abstains (`mode: "escalate_full_catalog"`, `fallback_triggered: True`, `abstain_reason: "out_of_distribution" | "low_confidence" | "ungrounded_catalog"`) and passes the full catalog unchanged rather than guessing wrong and starving the agent.
+  - Use `calculate_router_safety_metrics(...)` to track **Tool Starvation Rate** (`1 - Recall@K`), **Abstention Rate**, and **Net Schema Token Reduction** after accounting for full-catalog fallbacks.
   - When calibration data is insufficient or out-of-domain linguistic shifts occur, confidence is reported honestly as unknown rather than outputting ungrounded heuristic probabilities.
 - **Flag-Aware Shell Unwrapping & Structural AST Inspection:**
   - Does not rely on naive command-name string matching: unwraps nested wrappers (`xargs`, `find -exec`, `env`, `sudo`, `timeout`, `nohup`, inline `VAR=val`, and `LD_PRELOAD` overrides), tokenizes arguments via `shlex`, and validates path-bearing flags (e.g. `git log --output=...`, `-o <path>`) against protected targets (`is_protected_path`).
@@ -1210,7 +1211,12 @@ python examples/06_real_llm_ab_benchmark.py
 | 6 | 97.4% | 2.6% (1/38) | 19/38 | 1/2 | 40.5% | 36.6% | 1.141 ms |
 | 8 | 97.4% | 2.6% (1/38) | 19/38 | 1/2 | 37.5% | 33.6% | 1.246 ms |
 
-> *Benchmark Note:* Handcrafted query sets provide controlled smoke validation for tool ranking and token reduction. Formal comparisons against standard tool benchmarks (such as Berkeley Function Calling Leaderboard) are maintained in `examples/09_bfcl_mcp_benchmark.py`.
+> *Benchmark Note:* Handcrafted query sets provide controlled smoke validation for tool ranking and token reduction. Formal comparisons against standard tool benchmarks (such as Berkeley Function Calling Leaderboard) are maintained in `examples/09_bfcl_mcp_benchmark.py`. To measure **end-to-end closed-loop pass@1, actual API tokens, and abstention/starvation rates with a real model in the loop** (rather than comparing a micro-benchmark against an assumed LLM latency), run `examples/12_live_agent_loop_benchmark.py`:
+> ```bash
+> python examples/12_live_agent_loop_benchmark.py                                      # Offline loop-mechanics smoke run
+> python examples/12_live_agent_loop_benchmark.py --live --model gpt-4o-mini          # Live OpenAI closed-loop A/B
+> python examples/12_live_agent_loop_benchmark.py --live --base-url http://localhost:11434/v1 --model qwen2.5:7b  # Local Ollama
+> ```
 
 ### 2. External SWE-bench Lite (300 Real GitHub Issues) Zero-LLM Gate Benchmark (`examples/07_swebench_lite_gate_benchmark.py`)
 Evaluates `decide()` and `narrow_tool_surface(top_k=4)` against all **300 real issues and gold patches** in `princeton-nlp/SWE-bench_Lite`:

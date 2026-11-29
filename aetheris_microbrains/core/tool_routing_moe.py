@@ -48,6 +48,7 @@ class MoERoutingDecision:
     per_expert_conformal: Dict[str, float]
     routing_rationale: str
     conformal_basis: str = "synthetic_lexical_probes"
+    abstain_reason: Optional[str] = None
 
     def to_dict(self) -> Dict[str, Any]:
         return {
@@ -59,6 +60,7 @@ class MoERoutingDecision:
             "per_expert_conformal": {k: round(v, 4) for k, v in self.per_expert_conformal.items()},
             "routing_rationale": self.routing_rationale,
             "conformal_basis": self.conformal_basis,
+            "abstain_reason": self.abstain_reason,
         }
 
 
@@ -842,6 +844,7 @@ class ToolRoutingMoE:
                 },
                 routing_rationale="No registered tools in live agent catalog; escalating.",
                 conformal_basis=self.calibration_basis,
+                abstain_reason="empty_catalog",
             )
 
         # Compute analytical ridge-fitted gating + trigram prototype logits
@@ -895,6 +898,15 @@ class ToolRoutingMoE:
         registry_grounded = (available_set is None) or (tool_1 in available_set and expert_has_registered and tool_1_score > 0.0)
         conformal_passed = bool(signal_hits > 0 and nonconformity_top1 <= (q1 + 1e-6) and registry_grounded)
 
+        if conformal_passed:
+            abstain_reason: Optional[str] = None
+        elif signal_hits == 0:
+            abstain_reason = "out_of_distribution"
+        elif not registry_grounded:
+            abstain_reason = "ungrounded_catalog"
+        else:
+            abstain_reason = "low_confidence"
+
         conf = float(probs[top1_idx])
         rationale = f"MoE Top-2: {expert_1} ({weight_1:.1%}) & {expert_2} ({weight_2:.1%}), signals={signal_hits}"
 
@@ -907,6 +919,7 @@ class ToolRoutingMoE:
             per_expert_conformal={expert_1: q1, expert_2: q2},
             routing_rationale=rationale,
             conformal_basis=self.calibration_basis,
+            abstain_reason=abstain_reason,
         )
 
     route_LockFree = route
@@ -1024,6 +1037,9 @@ class ToolRoutingMoE:
                         "confidence": round(max(combined_nonconformal.values()), 4),
                         "reduction_ratio": max(0.0, reduction),
                         "semantic_hybrid": True,
+                        "abstain_reason": None,
+                        "fallback_triggered": False,
+                        "full_catalog_preserved": len(narrowed_sem) >= len(all_catalog),
                     }
             return {
                 "mode": "escalate_full_catalog",
@@ -1032,6 +1048,9 @@ class ToolRoutingMoE:
                 "conformal_passed": False,
                 "confidence": round(decision.confidence, 4),
                 "reduction_ratio": 0.0,
+                "abstain_reason": decision.abstain_reason or "low_confidence",
+                "fallback_triggered": True,
+                "full_catalog_preserved": True,
             }
 
         tokens = [t for t in re.findall(r"(?u)\b\w+\b", str(task_description or "").lower()) if len(t) > 1]
@@ -1084,6 +1103,9 @@ class ToolRoutingMoE:
             "confidence": round(decision.confidence, 4),
             "reduction_ratio": max(0.0, reduction),
             "semantic_hybrid": bool(tool_descriptions or embed_fn is not None or tool_schemas),
+            "abstain_reason": None,
+            "fallback_triggered": False,
+            "full_catalog_preserved": len(narrowed) >= len(all_catalog),
         }
 
     def rank_tools(
@@ -1457,3 +1479,80 @@ def narrow_tool_surface(
         embed_fn=embed_fn,
         tool_schemas=tool_schemas,
     )
+
+
+def calculate_router_safety_metrics(records: Sequence[Dict[str, Any]]) -> Dict[str, Any]:
+    """Compute abstention rate, tool starvation (recall drop), and net token reduction.
+
+    Each item in ``records`` may be a dict containing ``routing_result`` (from
+    ``narrow_tool_surface``) or flat routing keys, plus optional ``needed_tool``
+    (or ``gold_tool``), ``full_tokens``, and ``routed_tokens``.
+    """
+    total = len(records)
+    if total == 0:
+        return {
+            "total_turns": 0,
+            "narrowed_turns": 0,
+            "abstention_count": 0,
+            "abstention_rate": 0.0,
+            "abstain_reason_counts": {},
+            "evaluable_recall_turns": 0,
+            "tool_starvation_count": 0,
+            "tool_starvation_rate": 0.0,
+            "tool_recall_rate": 1.0,
+            "net_schema_token_reduction": 0.0,
+        }
+
+    abstention_count = 0
+    narrowed_turns = 0
+    reason_counts: Dict[str, int] = {}
+    evaluable_recall = 0
+    starvation_count = 0
+    full_tok_sum = 0.0
+    routed_tok_sum = 0.0
+    has_token_counts = False
+    reduction_sum = 0.0
+
+    for rec in records:
+        res = rec.get("routing_result", rec) if isinstance(rec, dict) else {}
+        mode = str(res.get("mode", ""))
+        fallback = bool(res.get("fallback_triggered", mode == "escalate_full_catalog"))
+        if fallback:
+            abstention_count += 1
+            reason = str(res.get("abstain_reason") or "low_confidence")
+            reason_counts[reason] = reason_counts.get(reason, 0) + 1
+        else:
+            narrowed_turns += 1
+
+        needed = rec.get("needed_tool") or rec.get("gold_tool") if isinstance(rec, dict) else None
+        if needed:
+            evaluable_recall += 1
+            candidates = res.get("candidate_tools") or []
+            if needed not in candidates:
+                starvation_count += 1
+
+        if isinstance(rec, dict) and "full_tokens" in rec and "routed_tokens" in rec:
+            has_token_counts = True
+            full_tok_sum += float(rec["full_tokens"])
+            routed_tok_sum += float(rec["routed_tokens"])
+        else:
+            reduction_sum += float(res.get("reduction_ratio", 0.0))
+
+    starvation_rate = (starvation_count / evaluable_recall) if evaluable_recall > 0 else 0.0
+    net_reduction = (
+        max(0.0, 1.0 - (routed_tok_sum / full_tok_sum))
+        if (has_token_counts and full_tok_sum > 0.0)
+        else (reduction_sum / total)
+    )
+    return {
+        "total_turns": total,
+        "narrowed_turns": narrowed_turns,
+        "abstention_count": abstention_count,
+        "abstention_rate": round(abstention_count / total, 4),
+        "abstain_reason_counts": reason_counts,
+        "evaluable_recall_turns": evaluable_recall,
+        "tool_starvation_count": starvation_count,
+        "tool_starvation_rate": round(starvation_rate, 4),
+        "tool_recall_rate": round(1.0 - starvation_rate, 4),
+        "net_schema_token_reduction": round(net_reduction, 4),
+    }
