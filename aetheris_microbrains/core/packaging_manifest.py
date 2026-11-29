@@ -74,6 +74,7 @@ CORE_SECURITY_MODULES: Tuple[str, ...] = (
     "core/secrets",
     "core/session_rollup",
     "core/shell_inspector",
+    "core/state_freshness",
     "core/tier_ladder",
     "core/trace_replay",
     "core/trajectory_engine",
@@ -163,6 +164,33 @@ LAB_RESEARCH_MODULES: Tuple[str, ...] = (
     "core/zero_shot_tool_chainer",
 )
 
+# Minimal auditable Trusted Computing Base (pre-flight critical path only).
+MINIMAL_TCB_MODULES: Tuple[str, ...] = (
+    "hook",
+    "core/l0_policy",
+    "core/layered_decision_engine",
+    "core/shell_inspector",
+    "core/ast_inspector",
+    "core/deferred_exec_guard",
+    "core/secrets",
+    "core/state_freshness",
+    "core/embodied_ast",
+    "core/flight_recorder",
+    "core/rust_shim",
+    "core/unitree_safety_bridge",
+)
+
+# Explicit consolidation targets for overlapping modules so the repo prunes
+# duplicate functionality rather than accruing unbounded experimental sprawl.
+CONSOLIDATION_OVERLAP_MAP: Dict[str, str] = {
+    "core/counterfactual_reasoner": "core/causal_world_model",
+    "core/counterfactual_simulation_pipeline": "core/causal_world_model",
+    "core/state_cbf_filter": "core/whole_body_barriers",
+    "core/cbf_spectral_barrier": "core/whole_body_barriers",
+    "core/brain_moe_orchestrator": "core/tool_routing_moe",
+    "core/hierarchical_moe_cortex": "core/tool_routing_moe",
+}
+
 
 def verify_core_isolation(pkg_root: Path | None = None) -> Dict[str, Any]:
     """Verify every `CORE_SECURITY_MODULES` file exists and has zero NumPy imports."""
@@ -191,11 +219,15 @@ def verify_core_isolation(pkg_root: Path | None = None) -> Dict[str, Any]:
                     numpy_violations.append(mod)
                     break
 
+    total_modules = len(CORE_SECURITY_MODULES) + len(LAB_RESEARCH_MODULES)
     return {
         "ok": (len(missing) == 0 and len(numpy_violations) == 0),
         "package_root": str(root),
         "core_count": len(CORE_SECURITY_MODULES),
         "lab_count": len(LAB_RESEARCH_MODULES),
+        "minimal_tcb_count": len(MINIMAL_TCB_MODULES),
+        "tcb_ratio": round(len(MINIMAL_TCB_MODULES) / max(1, total_modules), 4),
+        "consolidation_candidates": dict(CONSOLIDATION_OVERLAP_MAP),
         "missing_modules": sorted(set(missing)),
         "numpy_violations": sorted(set(numpy_violations)),
     }

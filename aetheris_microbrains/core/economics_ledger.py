@@ -107,6 +107,45 @@ def record_accepted_change(
         return {"written": False, "path": str(target_path), "entry": entry, "error": f"{type(exc).__name__}:{exc}"}
 
 
+def record_router_outcome(
+    model_id: str,
+    host: str = "default",
+    *,
+    tool_cluster: str = "general",
+    narrowed: bool = True,
+    abstained: bool = False,
+    abstain_reason: Optional[str] = None,
+    starved: bool = False,
+    retried: bool = False,
+    tokens_saved: int = 0,
+    latency_ms: float = 0.0,
+    session_id: str = "",
+    ledger_path: Optional[Path | str] = None,
+) -> Dict[str, Any]:
+    """Record one empirical routing outcome for per-(model, host) capability twins."""
+    entry: Dict[str, Any] = {
+        "timestamp": round(time.time(), 6),
+        "event_kind": "router_outcome",
+        "model_id": str(model_id or "unknown"),
+        "host": str(host or "default"),
+        "tool_cluster": str(tool_cluster or "general"),
+        "narrowed": bool(narrowed),
+        "abstained": bool(abstained),
+        "abstain_reason": str(abstain_reason) if abstain_reason else None,
+        "starved": bool(starved),
+        "retried": bool(retried),
+        "tokens_saved": int(tokens_saved),
+        "latency_ms": round(max(0.0, float(latency_ms)), 4),
+        "session_id": str(session_id or ""),
+    }
+    target_path = _resolve_ledger_path(ledger_path)
+    try:
+        append_jsonl_bounded(target_path, json.dumps(entry, ensure_ascii=False))
+        return {"written": True, "path": str(target_path), "entry": entry, "error": None}
+    except Exception as exc:
+        return {"written": False, "path": str(target_path), "entry": entry, "error": f"{type(exc).__name__}:{exc}"}
+
+
 def read_savings_events(
     ledger_path: Optional[Path | str] = None,
     session_id: Optional[str] = None,
@@ -153,6 +192,8 @@ def summarize_savings(
     by_tool: Dict[str, Dict[str, int]] = {}
 
     for ev in events:
+        if ev.get("event_kind") == "router_outcome":
+            continue
         if ev.get("event_kind") == "accepted_change":
             accepted_changes += 1
             total_tokens_spent += max(0, int(ev.get("tokens_spent") or 0))
@@ -192,6 +233,76 @@ def summarize_savings(
         "total_tokens_spent": total_tokens_spent,
         "cost_per_accepted_change_tokens": cpac_tok,
         "cost_per_accepted_change_usd": cpac_usd,
+    }
+
+
+def summarize_capability_twins(
+    ledger_path: Optional[Path | str] = None,
+    session_id: Optional[str] = None,
+    *,
+    min_samples: int = 5,
+    max_starvation_rate: float = 0.05,
+) -> Dict[str, Any]:
+    """Aggregate empirical routing profiles (capability twins) per (model_id, host)."""
+    events = read_savings_events(ledger_path=ledger_path, session_id=session_id)
+    buckets: Dict[str, Dict[str, Any]] = {}
+
+    for ev in events:
+        if ev.get("event_kind") != "router_outcome":
+            continue
+        model_id = str(ev.get("model_id") or "unknown")
+        host = str(ev.get("host") or "default")
+        key = f"{model_id}@{host}"
+        b = buckets.setdefault(
+            key,
+            {
+                "model_id": model_id,
+                "host": host,
+                "turns": 0,
+                "narrowed_turns": 0,
+                "abstention_count": 0,
+                "starvation_count": 0,
+                "retry_count": 0,
+                "tokens_saved": 0,
+                "_lat_sum": 0.0,
+                "abstain_reasons": {},
+            },
+        )
+        b["turns"] += 1
+        if ev.get("narrowed"):
+            b["narrowed_turns"] += 1
+        if ev.get("abstained"):
+            b["abstention_count"] += 1
+            reason = str(ev.get("abstain_reason") or "unknown")
+            b["abstain_reasons"][reason] = b["abstain_reasons"].get(reason, 0) + 1
+        if ev.get("starved"):
+            b["starvation_count"] += 1
+        if ev.get("retried"):
+            b["retry_count"] += 1
+        b["tokens_saved"] += int(ev.get("tokens_saved") or 0)
+        b["_lat_sum"] += float(ev.get("latency_ms") or 0.0)
+
+    twins: Dict[str, Dict[str, Any]] = {}
+    for key, b in sorted(buckets.items()):
+        turns = b["turns"]
+        starv_rate = round(b["starvation_count"] / turns, 4) if turns > 0 else 0.0
+        abst_rate = round(b["abstention_count"] / turns, 4) if turns > 0 else 0.0
+        avg_lat = round(b.pop("_lat_sum") / turns, 4) if turns > 0 else 0.0
+        if turns < min_samples:
+            policy = "insufficient_samples"
+        elif starv_rate > float(max_starvation_rate):
+            policy = "escalate_full_catalog"
+        else:
+            policy = "top_k_narrowing"
+        b["abstention_rate"] = abst_rate
+        b["starvation_rate"] = starv_rate
+        b["avg_latency_ms"] = avg_lat
+        b["recommended_policy"] = policy
+        twins[key] = b
+
+    return {
+        "twin_count": len(twins),
+        "twins": twins,
     }
 
 
@@ -251,6 +362,22 @@ class TokenSavingsLedger:
 
     def summarize(self, session_id: Optional[str] = None) -> Dict[str, Any]:
         return summarize_savings(ledger_path=self.path, session_id=session_id)
+
+    def record_router_outcome(
+        self,
+        model_id: str,
+        host: str = "default",
+        **kwargs: Any,
+    ) -> Dict[str, Any]:
+        return record_router_outcome(
+            model_id=model_id,
+            host=host,
+            ledger_path=self.path,
+            **kwargs,
+        )
+
+    def capability_twins(self, session_id: Optional[str] = None, **kwargs: Any) -> Dict[str, Any]:
+        return summarize_capability_twins(ledger_path=self.path, session_id=session_id, **kwargs)
 
     def statusline(self, session_id: Optional[str] = None, as_json: bool = False) -> str:
         return format_statusline(self.summarize(session_id=session_id), as_json=as_json)

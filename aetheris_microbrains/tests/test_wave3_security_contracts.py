@@ -217,6 +217,65 @@ def test_wave3_p1_router_ood_fallback_and_mcp_namespaces():
     assert metrics["tool_starvation_count"] == 0
     assert metrics["tool_recall_rate"] == 1.0
 
+
+def test_state_freshness_contract_capability_twins_and_tcb_audit(tmp_path: Path):
+    """Verify unified AoI/OCC StateFreshnessContract, empirical capability twins, and TCB audit."""
+    from aetheris_microbrains.core.state_freshness import (
+        StateFreshnessContract,
+        sha256_text,
+        verify_file_precondition,
+        verify_sensor_freshness,
+    )
+    from aetheris_microbrains.core.economics_ledger import (
+        record_router_outcome,
+        summarize_capability_twins,
+    )
+    from aetheris_microbrains.core.packaging_manifest import verify_core_isolation
+    from aetheris_microbrains.core.layered_decision_engine import decide
+
+    # 1. Digital OCC file precondition check (matches vs modified hash vs stale TTL)
+    target = tmp_path / "app.py"
+    target.write_bytes(b"TIMEOUT = 5\n")
+    good_hash = sha256_text("TIMEOUT = 5\n")
+    ok_v = verify_file_precondition(target, expected_sha256=good_hash, observed_at_s=100.0, max_age_ms=5000.0, now_s=101.0)
+    assert ok_v.fresh is True and ok_v.action == "allow"
+
+    target.write_bytes(b"TIMEOUT = 99\n")
+    mismatch_v = verify_file_precondition(target, expected_sha256=good_hash, observed_at_s=100.0, max_age_ms=5000.0, now_s=101.0)
+    assert mismatch_v.fresh is False and mismatch_v.reason == "state_hash_mismatch"
+
+    # Integration with layered_decision_engine.decide()
+    res = decide(
+        {"tool": "edit_file", "path": str(target), "diff": "TIMEOUT = 10\n", "file_content": "TIMEOUT = 5\n", "expected_file_sha256": good_hash}
+    )
+    assert res["decision"] == "escalate"
+    assert res["reason_code"] == "layer0_state_hash_mismatch"
+
+    # 2. Embodied AoI sensor freshness contract
+    stale_s = verify_sensor_freshness("unitree/g1/rt/lowstate", observed_at_s=10.0, max_age_ms=50.0, now_s=10.12)
+    assert stale_s.fresh is False and stale_s.reason == "stale_ttl_exceeded"
+    assumed_s = StateFreshnessContract("unitree/g1/rt/lowstate", observed_at_s=10.0, max_age_ms=50.0, source_mode="assumed").verify(now_s=10.01)
+    assert assumed_s.fresh is False and assumed_s.reason == "unobserved_or_assumed_state"
+
+    # 3. Empirical per-(model, host) capability twins
+    ledger = tmp_path / "econ.jsonl"
+    for _ in range(5):
+        record_router_outcome("claude-sonnet", host="claude_code", narrowed=True, starved=False, tokens_saved=1200, latency_ms=0.4, ledger_path=ledger)
+    for _ in range(5):
+        record_router_outcome("qwen2.5:7b", host="ollama", narrowed=True, abstained=True, abstain_reason="low_confidence", starved=True, retried=True, ledger_path=ledger)
+
+    twins = summarize_capability_twins(ledger_path=ledger)
+    assert twins["twin_count"] == 2
+    assert twins["twins"]["claude-sonnet@claude_code"]["recommended_policy"] == "top_k_narrowing"
+    assert twins["twins"]["qwen2.5:7b@ollama"]["recommended_policy"] == "escalate_full_catalog"
+
+    # 4. Minimal TCB + consolidation audit in verify_core_isolation
+    iso = verify_core_isolation()
+    assert iso["ok"] is True
+    assert iso["minimal_tcb_count"] >= 10
+    assert 0.0 < iso["tcb_ratio"] < 0.25
+    assert "core/counterfactual_reasoner" in iso["consolidation_candidates"]
+
     mcp_catalog = [
         "mcp__github__create_issue",
         "mcp__github__list_prs",

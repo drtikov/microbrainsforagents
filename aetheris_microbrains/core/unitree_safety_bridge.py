@@ -834,6 +834,22 @@ class SafeUnitreeLowLevelBridge:
         age_ms = 0.0 if self.last_lowstate_s is None else max(0.0, (t_now - self.last_lowstate_s) * 1000.0)
         return None, is_fresh, age_ms
 
+    def freshness_contract(self):
+        """Return a StateFreshnessContract representing the current LowState observation window."""
+        from .state_freshness import StateFreshnessContract
+
+        with self._lock:
+            token = self._last_packet_token
+            obs_s = self.last_lowstate_s
+            mode = "observed" if (obs_s is not None and self.fresh_packet_count > 0) else "assumed"
+            return StateFreshnessContract(
+                subject_id=f"unitree/{self.spec.name}/rt/lowstate",
+                observed_at_s=obs_s,
+                max_age_ms=self.watchdog_ttl_ms,
+                expected_version=repr(token) if token is not None else None,
+                source_mode=mode,
+            )
+
     def step(
         self,
         low_state: Optional[Any],

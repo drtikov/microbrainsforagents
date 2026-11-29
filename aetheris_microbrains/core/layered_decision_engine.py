@@ -5465,6 +5465,22 @@ def decide(
             ):
                 return _finish("deny", "blocked_policy", ["deny"], l0["reason_code"], 0)
 
+        # Optional OCC / AoI state-freshness precondition check for mutating file operations
+        _exp_sha = (input_data.get("expected_file_sha256") if isinstance(input_data, dict) else None) or ctx.get("expected_file_sha256")
+        _obs_at = (input_data.get("observed_at_s") if isinstance(input_data, dict) else None) or ctx.get("observed_at_s")
+        _max_age = (input_data.get("state_max_age_ms") if isinstance(input_data, dict) else None) or ctx.get("state_max_age_ms")
+        if target_path and diff_text is not None and (_exp_sha is not None or _max_age is not None):
+            from .state_freshness import verify_file_precondition
+
+            _fv = verify_file_precondition(
+                target_path,
+                expected_sha256=str(_exp_sha) if _exp_sha is not None else None,
+                observed_at_s=float(_obs_at) if _obs_at is not None else None,
+                max_age_ms=float(_max_age) if _max_age is not None else None,
+            )
+            if not _fv.fresh:
+                return _finish("escalate", clean_tool, ["allow", "escalate"], f"layer0_{_fv.reason}", 0)
+
         custom_deny = _evaluate_custom_rules(
             cfg,
             clean_tool,

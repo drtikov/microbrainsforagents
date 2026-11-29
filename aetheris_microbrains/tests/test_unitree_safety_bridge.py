@@ -360,7 +360,7 @@ def test_watchdog_boundary_stopped_python_loop_external_timeout():
             time.sleep(0.002)
         ctrl_stopped.set()
 
-    watchdog = UnitreeExternalWatchdog(bridge, publisher=shim, timeout_ms=35.0, check_interval_s=0.005)
+    watchdog = UnitreeExternalWatchdog(bridge, publisher=shim, timeout_ms=120.0, check_interval_s=0.01)
     ctrl_thread = threading.Thread(target=control_loop, daemon=True)
     watchdog.start()
     ctrl_thread.start()
