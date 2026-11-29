@@ -1328,10 +1328,16 @@ class UnitreeExternalWatchdog:
     Fault-isolation boundary:
     Because this runs as a daemon thread inside the same Python process, it covers
     a stalled/blocked control loop (or uncaught exception in the control thread)
-    while the Python process and watchdog thread remain alive. It does NOT cover
-    whole-process death (SIGKILL, segfault, OOM kill, or interpreter shutdown);
-    keep whole-process death as a separate fault-injection case backed by an
-    out-of-process OS supervisor or an independently verified robot-side timeout.
+    while the Python process and watchdog thread remain alive.
+    Limitations:
+    1. GIL blocking: If the control thread or native extension blocks while holding
+       the Python GIL, this watchdog thread cannot preempt it; hard preemption
+       requires an out-of-process OS supervisor or hardware watchdog.
+    2. Whole-process death: Does NOT cover SIGKILL, segfault, OOM kill, or interpreter
+       shutdown; whole-process death relies on an independently verified robot-side
+       firmware timeout or external supervisor.
+    3. State freshness: The bridge evaluates constraints against the available
+       LowState; delayed sensor packets shift the evaluated state relative to physical reality.
     """
 
     def __init__(

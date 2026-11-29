@@ -1104,10 +1104,14 @@ Beyond LLM coding agents, Aetheris Microbrains provides a deterministic, sub-mil
 | **Stdlib Embodied Security, SHM & Flight Replay** | Pure-stdlib `EmbodiedActionFirewall` for **`ros2`**, **`moveit2`**, **`lerobot`**, **`mavlink`**, and **`unitree`** (`hosts/ros2_adapter.py`, `--embodied-ros2` in `mcp_proxy.py`); `CrossModalSensorVerifier` (freeze/skew/teleport spoof detection), HMAC `SignedMissionEnvelope` & `VisualPromptInjectionGuard` (`core/embodied_threat_guard.py`); kinematic/Unitree AST verifier (`core/embodied_ast.py`); kinetic `CapabilityCaveat`s (`core/capability_tokens.py`); Seqlock `SharedMemorySensorimotorBus` (`core/shm_sensorimotor_bus.py`); SHA-256 `FlightDataRecorder` + `CounterfactualPhysicsGate` (`core/flight_recorder.py`); auto-synthesizer `aetheris robo-replay --synthesize-safety-patch` (`core/robotics_policy_synthesizer.py`); FastAPI `/v1/robotics/*` (`core/microbrain_server.py`). |
 
 > **Physical Safety & Fault-Isolation Boundary (Hardware Validation Open):**
-> - **What is deterministic:** the pre-actuation command filter (`step()` / CBF / PD clamp) given `(LowState, LowCmd)`—not physical robot dynamics or whole-process survival.
-> - **Stalled control thread (process alive):** `UnitreeExternalWatchdog` (an in-process daemon thread) emits `DAMPING_STOP` (`mode=0, kp=0, kd=damping, tau=0`) once `watchdog_ttl_ms` expires without a `step()` call.
-> - **Whole-process death (`SIGKILL`, OOM, host hang):** in-process software cannot execute; safe transition relies on a separate OS-level supervisor and/or an independently verified robot-side firmware timeout (plus physical E-stop).
-> - **Validation status:** verified in simulation and unit fault-injection tests (`pytest`, `aetheris robo-bench`); live physical-hardware fault-injection (e.g., killing the control process mid-motion and measuring stopping distance) remains open.
+> - **What is deterministic:** the filter *will not pass a setpoint that violates its configured constraints, evaluated strictly against the state available to it* (`LowState` snapshot). It does *not* provide a physical stopping guarantee if the sensor state is delayed in transport or if the robot has high unmodeled momentum.
+> - **Stalled control thread vs. GIL locks:** `UnitreeExternalWatchdog` (an in-process daemon thread) issues `DAMPING_STOP` (`mode=0, kp=0, kd=damping, tau=0`) when the control thread stalls. However, *it is not a hard real-time upper bound*: if a native FFI/C-extension call blocks while holding the Python GIL, the in-process watchdog thread cannot preempt it. Hard real-time preemption requires an external OS supervisor process or native watchdog.
+> - **Whole-process death & robot-side timeouts:** on `SIGKILL`, crash, or whole-process freeze, host software ceases execution. Failsafe transition falls entirely to the robot firmware's on-board loss-of-communication timeout (typically ~50–100 ms in Unitree docs, requiring empirical bench verification per firmware version) and physical hardware E-Stop.
+> - **Bench test protocol (in validation):** empirical verification requires a 3-timestamp protocol:
+>   1. $T_0$ (**Transport/Host**): timestamp of last valid packet sent.
+>   2. $T_1$ (**Firmware/Drive**): actual actuator register state switch to damping / zero torque.
+>   3. $T_2$ (**Mechanics**): physical cessation of link motion ($\dot{q} \approx 0$).
+>   Live physical testbed validation remains open.
 
 ---
 
