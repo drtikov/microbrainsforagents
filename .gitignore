@@ -83,3 +83,27 @@ _rollback/
 .claude/settings.local.json
 target/
 rust/aetheris-gate/target/
+
+# ── Locally-managed neuro-brain artefacts ───────────────────────────────────
+# These files are created and mutated by the live Microbrains runtime (online
+# learning, VSA associative memory, conformal calibration).  They must NEVER
+# be committed with `git commit -am` because:
+#   • meta files may have conformal_guarantee_valid=False or n_cal < threshold
+#   • weight files are large binary blobs that bloat history
+#   • the schema evolves (brain_id vs name) and can break existing test asserts
+#
+# To deliberately version a checkpoint, use an explicit:
+#   git add aetheris_microbrains/memory/store/neuro_brains/<specific files>
+#
+# Patterns covered:
+#   *_meta.json        – per-brain metadata / calibration manifests
+#   *_weights.npz      – NumPy weight snapshots
+#   *.manifest.json    – versioned-checkpoint manifests written by the runtime
+#   _versions/         – versioned checkpoint subdirectory
+aetheris_microbrains/memory/store/neuro_brains/*_meta.json
+aetheris_microbrains/memory/store/neuro_brains/*_weights.npz
+aetheris_microbrains/memory/store/neuro_brains/*.manifest.json
+aetheris_microbrains/memory/store/neuro_brains/_versions/
+
+# scratch/ directory used by Antigravity for one-off scripts and data
+scratch/
