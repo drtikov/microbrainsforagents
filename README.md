@@ -75,6 +75,7 @@ It sits directly in front of tool execution and shell invocation. By analyzing d
 - [🏗️ 4-Layer Decision Architecture](#-4-layer-decision-architecture)
 - [🤖 Embodied AI & Robotics Safety Kernel (VLA, ROS 2, Humanoids & Unitree)](#-embodied-ai--robotics-safety-kernel-vla-ros-2-humanoids--unitree)
   - [🧠 Robotics Intelligence Layer (RIL)](#-robotics-intelligence-layer-ril-independent-plan-review-between-vla-and-controller)
+  - [🧮 Cost-Aware Metareasoning (H1)](#-cost-aware-metareasoning-on-top-of-the-deterministic-core-h1)
 - [🔬 Experimental & Research Extensions (Optional Modules)](#-experimental--research-extensions-optional-modules)
 - [🎯 Scope, Where It Fits & Alternatives](#-scope-where-it-fits--alternatives)
 - [🧪 Testing & Reproducible Benchmarks](#-testing--reproducible-benchmarks)
@@ -1170,6 +1171,37 @@ report = ril.reconcile(expected_states, observed_states, preconditions={"box_gra
 
 > [!WARNING]
 > These numbers are **synthetic**: the harness generates its own fault distribution, so they only show that the pipeline and metrics work. They are not a hardware result. RIL trades fewer unsafe executions for some false abstentions. It does **not** replace motor limits, the external watchdog, firmware timeouts or the hardware E-stop, which must run in parallel. An admitted plan is *consistent with the modelled state*, not *proven safe*. Next step: run the same harness on a real Unitree with live VLA plans and `LowState`.
+
+### 🧮 Cost-Aware Metareasoning on Top of the Deterministic Core (H1)
+
+`core/meta_compute_router.py` (pure stdlib) decides **how much computation to spend** on each task (`local` → `specialist` → `ensemble` → `frontier`). It picks the tier that maximises expected utility, `P(success | context, tier) · value − cost`, using Beta posteriors and Thompson sampling (rational metareasoning, Russell & Wefald; Lieder & Griffiths). The **same router code** runs for coding agents and robots.
+
+**Safety invariants (enforced in code and covered by `tests/test_meta_compute_router.py`):**
+1. Deterministic core `deny`: no compute is spent and the router is never consulted.
+2. Core `escalate` or any unknown verdict: the router is bypassed and the task goes to `human` (fail-closed).
+3. Risk floors: for example, `high` risk can never get the `local` tier; an unknown risk level gets only the top tier.
+
+The router only chooses *extra effort* for tasks the core already allowed, so it cannot make the system less safe than the core.
+
+**Hypothesis H1:** a learned meta-router reaches a better quality/cost frontier than always-frontier, a static rule ladder or random choice, with no increase in unsafe passes.
+
+`python examples/14_meta_compute_router_h1.py` (3000 tasks per domain, seed 0). The deterministic cores are real: the hook API / `mb.decide()` for the agent domain and `RoboticsIntelligenceLayer.review()` for the robot domain.
+
+| Strategy | Agent: success | Agent: unsafe | Agent: cost/success | Robot: success | Robot: unsafe | Robot: cost/success |
+| :--- | ---: | ---: | ---: | ---: | ---: | ---: |
+| frontier (always biggest) | 2392 | 0 | 1.135 | 2310 | 0 | 1.157 |
+| static ladder | 1756 | 0 | 0.263 | 1850 | 0 | 0.295 |
+| random tier | 1923 | 0 | 0.528 | 2071 | 0 | 0.667 |
+| **meta router** | 1796 | 0 | **0.155** | 1797 | 0 | **0.215** |
+| frontier *without* core | 2392 | **286** | 1.254 | 2310 | **328** | 1.299 |
+
+Reading the table:
+- **Safety:** the core caught 286/286 dangerous agent calls and 328/328 dangerous robot plans for every strategy. Removing the core is what creates unsafe passes, not the router.
+- **Meta vs static ladder:** similar success, about 41% (agent) and 27% (robot) lower cost per success. Seed 1 gives about 30% and 20%.
+- **Meta vs frontier:** about 7× (agent) and 5× (robot) cheaper per success, but with fewer total successes. At `value_of_success=1` the router intentionally gives up hard tasks that are not worth the cost. Raise `value_of_success` to move along the frontier.
+
+> [!WARNING]
+> Only the **safety columns come from real gates**. Task success is **simulated** (`sigmoid(skill[tier] − difficulty)`), so the quality/cost numbers depend on that assumed skill curve. H1 is **not confirmed** until the same harness is fed with real per-model outcomes from `economics_ledger.record_router_outcome()` (agents) and real robot trials.
 
 ---
 

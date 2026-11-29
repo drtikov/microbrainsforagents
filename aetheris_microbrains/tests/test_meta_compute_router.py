@@ -1,0 +1,65 @@
+import random
+
+import pytest
+
+from aetheris_microbrains.core.meta_compute_router import MetaComputeRouter, static_ladder_tier
+
+
+def test_deny_spends_nothing_and_never_consults_posterior():
+    r = MetaComputeRouter()
+    d = r.route("agent:d0", risk="low", gate_decision="deny")
+    assert d.action == "deny" and d.tier is None and d.cost == 0.0 and r.spent == 0.0
+    assert r.policy_table() == {}
+
+
+@pytest.mark.parametrize("gate", ["escalate", "weird", ""])
+def test_non_allow_gate_fails_closed_to_escalation(gate):
+    d = MetaComputeRouter().route("x", risk="low", gate_decision=gate)
+    assert d.action == "escalate" and d.tier == "human" and d.cost == 0.0
+
+
+def test_risk_floor_is_never_violated():
+    r = MetaComputeRouter(seed=3)
+    for _ in range(500):
+        d = r.route("robot:d0", risk="high", gate_decision="allow")
+        assert d.tier in ("ensemble", "frontier")
+        r.update("robot:d0", d.tier, True)
+    # unknown risk -> only the most capable tier
+    assert r.route("c", risk="unknown", gate_decision="allow").tier == "frontier"
+
+
+def test_bad_floor_config_rejected():
+    with pytest.raises(ValueError):
+        MetaComputeRouter(risk_floors={"low": "nope"})
+
+
+def test_learns_cheap_tier_for_easy_and_strong_tier_for_hard():
+    # value=5: on "hard", frontier utility 0.95*5-1.0=3.75 beats ensemble 0.5*5-0.3=2.2
+    r = MetaComputeRouter(seed=0, value_of_success=5.0)
+    rng = random.Random(0)
+    skill = {"local": 0.97, "specialist": 0.98, "ensemble": 0.99, "frontier": 0.99}
+    hard = {"local": 0.05, "specialist": 0.2, "ensemble": 0.5, "frontier": 0.95}
+    for _ in range(3000):
+        for ctx, tab in (("easy", skill), ("hard", hard)):
+            d = r.route(ctx, risk="low", gate_decision="allow")
+            r.update(ctx, d.tier, rng.random() < tab[d.tier])
+    easy = r.route("easy", risk="low", gate_decision="allow", explore=False).tier
+    hardt = r.route("hard", risk="low", gate_decision="allow", explore=False).tier
+    assert easy == "local" and hardt == "frontier"
+
+
+def test_prefers_cheaper_tier_when_utility_says_so():
+    # value=1: on "hard", ensemble 0.5-0.3=0.2 beats frontier 0.95-1.0=-0.05
+    r = MetaComputeRouter(seed=1)
+    rng = random.Random(1)
+    hard = {"local": 0.05, "specialist": 0.2, "ensemble": 0.5, "frontier": 0.95}
+    for _ in range(3000):
+        d = r.route("hard", risk="low", gate_decision="allow")
+        r.update("hard", d.tier, rng.random() < hard[d.tier])
+    assert r.route("hard", risk="low", gate_decision="allow", explore=False).tier == "ensemble"
+
+
+def test_static_ladder_respects_floor():
+    r = MetaComputeRouter()
+    assert static_ladder_tier(0, "high", r) == "ensemble"
+    assert static_ladder_tier(1, "low", r) == "specialist"

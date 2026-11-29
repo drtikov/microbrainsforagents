@@ -1,0 +1,139 @@
+"""Cost-aware metareasoning router on top of a deterministic safety core.
+
+Research hypothesis (H1)
+------------------------
+A learned meta-router that picks *how much computation* (which reasoning tier)
+to spend per task, based on task context and observed outcomes, reaches a
+better quality/cost frontier than (a) always using the most expensive tier,
+(b) a static rule ladder, and (c) random choice - **without increasing unsafe
+passes**, because the deterministic safety gate runs first and cannot be
+overridden by the router.
+
+Design
+------
+* Rational metareasoning (Russell & Wefald 1991; Lieder & Griffiths 2017):
+  choose the tier maximising  E[utility] = P(success | ctx, tier) * value - cost.
+* P(success | ctx, tier) is a Beta posterior per (context, tier) cell, sampled
+  with Thompson sampling (seeded, reproducible).
+* Safety invariants (enforced in code, tested):
+    1. gate ``deny``     -> no compute is spent, the router is never consulted.
+    2. gate ``escalate`` -> the router is bypassed; the task goes to the
+       configured escalation tier (default: ``human``).
+    3. risk floors       -> for a given risk level the router may only choose
+       tiers at or above the floor (e.g. high risk never gets ``local``).
+  The router only decides *extra* reasoning effort for tasks the deterministic
+  core already allowed. It cannot make anything less safe than the core.
+
+Pure stdlib, so it can sit next to the stdlib core.
+"""
+
+from __future__ import annotations
+
+import random
+from dataclasses import asdict, dataclass
+from typing import Dict, Mapping, Optional, Sequence, Tuple
+
+DEFAULT_TIERS: Dict[str, float] = {  # tier -> relative cost (1.0 = biggest model)
+    "local": 0.01,
+    "specialist": 0.08,
+    "ensemble": 0.30,
+    "frontier": 1.00,
+}
+DEFAULT_RISK_FLOORS: Dict[str, str] = {"low": "local", "medium": "specialist", "high": "ensemble"}
+
+
+@dataclass
+class MetaDecision:
+    action: str          # "deny" | "escalate" | "compute"
+    tier: Optional[str]  # chosen tier when action == "compute"
+    cost: float
+    reason: str
+    expected_success: Optional[float] = None
+
+    def to_dict(self) -> Dict[str, object]:
+        return asdict(self)
+
+
+class MetaComputeRouter:
+    def __init__(
+        self,
+        tiers: Optional[Mapping[str, float]] = None,
+        *,
+        value_of_success: float = 1.0,
+        risk_floors: Optional[Mapping[str, str]] = None,
+        escalation_tier: str = "human",
+        prior: Tuple[float, float] = (1.0, 1.0),
+        seed: int = 0,
+    ) -> None:
+        self.tiers: Dict[str, float] = dict(tiers or DEFAULT_TIERS)
+        self.order: Sequence[str] = sorted(self.tiers, key=self.tiers.__getitem__)
+        self.value = float(value_of_success)
+        self.risk_floors = dict(risk_floors or DEFAULT_RISK_FLOORS)
+        for floor in self.risk_floors.values():
+            if floor not in self.tiers:
+                raise ValueError(f"risk floor {floor!r} is not a known tier")
+        self.escalation_tier = escalation_tier
+        self.prior = prior
+        self._post: Dict[Tuple[str, str], list] = {}
+        self._rng = random.Random(seed)
+        self.counts: Dict[str, int] = {"deny": 0, "escalate": 0, **{t: 0 for t in self.tiers}}
+        self.spent = 0.0
+
+    # ------------------------------------------------------------ internals
+    def _cell(self, ctx: str, tier: str) -> list:
+        return self._post.setdefault((ctx, tier), [self.prior[0], self.prior[1]])
+
+    def allowed_tiers(self, risk: str) -> Sequence[str]:
+        floor = self.risk_floors.get(risk, self.order[-1])  # unknown risk -> most capable only
+        return self.order[self.order.index(floor):]
+
+    def expected_success(self, ctx: str, tier: str) -> float:
+        a, b = self._cell(ctx, tier)
+        return a / (a + b)
+
+    # ---------------------------------------------------------------- API
+    def route(self, context: str, *, risk: str, gate_decision: str, explore: bool = True) -> MetaDecision:
+        """``gate_decision`` is the deterministic core verdict: allow / deny / escalate."""
+        if gate_decision == "deny":
+            self.counts["deny"] += 1
+            return MetaDecision("deny", None, 0.0, "deterministic_core_deny")
+        if gate_decision != "allow":  # escalate or anything unknown -> fail closed
+            self.counts["escalate"] += 1
+            return MetaDecision("escalate", self.escalation_tier, 0.0, f"deterministic_core_{gate_decision}")
+
+        best, best_u, best_p = None, float("-inf"), 0.0
+        for tier in self.allowed_tiers(risk):
+            a, b = self._cell(context, tier)
+            p = self._rng.betavariate(a, b) if explore else a / (a + b)
+            u = p * self.value - self.tiers[tier]
+            if u > best_u:
+                best, best_u, best_p = tier, u, p
+        assert best is not None
+        cost = self.tiers[best]
+        self.counts[best] += 1
+        self.spent += cost
+        return MetaDecision("compute", best, cost, "max_expected_utility", best_p)
+
+    def update(self, context: str, tier: str, success: bool) -> None:
+        if tier not in self.tiers:
+            return  # escalation / deny outcomes do not train the router
+        cell = self._cell(context, tier)
+        cell[0 if success else 1] += 1.0
+
+    def policy_table(self) -> Dict[str, Dict[str, float]]:
+        out: Dict[str, Dict[str, float]] = {}
+        for (ctx, tier), (a, b) in sorted(self._post.items()):
+            out.setdefault(ctx, {})[tier] = round(a / (a + b), 3)
+        return out
+
+    def summary(self) -> Dict[str, object]:
+        n = sum(self.counts.values()) or 1
+        return {"decisions": n, "counts": dict(self.counts), "spent": round(self.spent, 3),
+                "mean_cost": round(self.spent / n, 4)}
+
+
+def static_ladder_tier(difficulty: int, risk: str, router: MetaComputeRouter) -> str:
+    """Baseline: hand-written rule ladder (difficulty 0..3 -> tier), respecting risk floors."""
+    allowed = list(router.allowed_tiers(risk))
+    want = router.order[min(difficulty, len(router.order) - 1)]
+    return want if want in allowed else allowed[0]
