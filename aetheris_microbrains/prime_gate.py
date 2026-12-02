@@ -67,6 +67,7 @@ class PrimeMicrobrainsGate:
         session_state_path: Optional[str] = None,
         journal_path: Optional[str] = None,
         tool_aliases: Optional[Mapping[str, str]] = None,
+        domain_mode: Optional[str] = None,
     ) -> None:
         self.profile = profile
         self.policy_path = policy_path
@@ -91,6 +92,7 @@ class PrimeMicrobrainsGate:
         )
         self.last_verdict: Optional[Dict[str, Any]] = None
         self.last_post_verdict: Optional[Dict[str, Any]] = None
+        self.domain_mode = domain_mode
 
     def _resolve_tool_name(self, name: str) -> str:
         raw = str(name or "").strip()
@@ -106,6 +108,8 @@ class PrimeMicrobrainsGate:
             "tool_name": self._resolve_tool_name(name),
             "tool_input": dict(args or {}),
         }
+        if self.domain_mode:
+            payload["domain_mode"] = self.domain_mode
         if self.cwd:
             payload["cwd"] = self.cwd
 
@@ -119,6 +123,7 @@ class PrimeMicrobrainsGate:
             session_state_path=self.session_state_path,
             profile=self.profile,
             policy_path=self.policy_path,
+            hypervisor=bool(self.domain_mode and self.domain_mode != "none"),
         )
         self.last_verdict = verdict
         return verdict

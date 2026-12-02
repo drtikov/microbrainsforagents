@@ -80,7 +80,7 @@ def test_r1_rt_supervisor_supports_unitree_go_idl_family_flag(tmp_path):
     pkt, _ = sock.recvfrom(4096)
     sock.close()
     assert pkt[:3] == b"\xfe\xef\xff"
-    assert len(pkt) == 8 + 12 * 28 + 16 + 4
+    assert len(pkt) == 812
 
 
 def test_r2_braking_tube_self_collision_and_rust_floor_clearance():

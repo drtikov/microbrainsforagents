@@ -19,17 +19,22 @@ execution receives clamped, polytope-certified parameters.
 
 from __future__ import annotations
 
+import json
 import time
-from typing import Any, Dict, Mapping, Optional
+from pathlib import Path
+from typing import Any, Callable, Dict, List, Mapping, Optional, Union
 
 from .domain_envelopes import (
     AerialUtmEnvelope,
+    AutonomousFinOpsEnvelope,
+    AutonomousMobilityEnvelope,
     BrowserDomFirewall,
     CloudSreEnvelope,
     EnergyGridBessEnvelope,
     EnvelopeVerdict,
     GpuTrainingClusterEnvelope,
     IndustrialPlcEnvelope,
+    NetworkControlPlaneEnvelope,
     PhysiologicalControlEnvelope,
     QuantExecutionEnvelope,
     WetLabProtocolEnvelope,
@@ -48,6 +53,9 @@ SUPPORTED_DOMAIN_MODES = frozenset({
     "aerial",
     "plc",
     "gpu",
+    "mobility",
+    "finops",
+    "netops",
 })
 
 
@@ -74,26 +82,101 @@ def detect_domain_for_tool(tool_name: str, args: Optional[Mapping[str, Any]] = N
         return "plc"
     if t.startswith(("gpu_", "train_", "dcgm_", "cluster_")):
         return "gpu"
+    if t.startswith(("amr_", "vehicle_", "av_", "mobility_", "drive_")):
+        return "mobility"
+    if t.startswith(("finops_", "payment_", "wire_", "treasury_", "invoice_", "payout_")):
+        return "finops"
+    if t.startswith(("bgp_", "sdn_", "ran_", "netops_", "firewall_", "acl_")):
+        return "netops"
     return None
 
 
 class DomainEnvelopeGateway:
-    """Stateful gateway evaluating and projecting cross-domain tool arguments."""
+    """Stateful gateway evaluating, configuring, persisting, and projecting across all 12 domains."""
 
-    def __init__(self, *, domain_mode: str = "auto") -> None:
+    def __init__(
+        self,
+        *,
+        domain_mode: str = "auto",
+        strict_freshness: bool = False,
+        state_provider: Optional[Callable[[str, str, Mapping[str, Any]], Mapping[str, Any]]] = None,
+        domain_config: Optional[Mapping[str, Any]] = None,
+    ) -> None:
         mode = str(domain_mode or "auto").strip().lower()
         self.domain_mode = mode if mode in SUPPORTED_DOMAIN_MODES else "auto"
+        self.strict_freshness = bool(strict_freshness)
+        self.state_provider = state_provider
+        cfg = dict(domain_config or {})
+
+        def _kw(k: str) -> Dict[str, Any]:
+            v = cfg.get(k)
+            return dict(v) if isinstance(v, Mapping) else {}
+
         self.envelopes: Dict[str, Any] = {
-            "energy": EnergyGridBessEnvelope(),
-            "sre": CloudSreEnvelope(),
-            "quant": QuantExecutionEnvelope(),
-            "browser": BrowserDomFirewall(),
-            "wetlab": WetLabProtocolEnvelope(),
-            "medical": PhysiologicalControlEnvelope(),
-            "aerial": AerialUtmEnvelope(),
-            "plc": IndustrialPlcEnvelope(),
-            "gpu": GpuTrainingClusterEnvelope(),
+            "energy": EnergyGridBessEnvelope(**_kw("energy")),
+            "sre": CloudSreEnvelope(**_kw("sre")),
+            "quant": QuantExecutionEnvelope(**_kw("quant")),
+            "browser": BrowserDomFirewall(**_kw("browser")),
+            "wetlab": WetLabProtocolEnvelope(**_kw("wetlab")),
+            "medical": PhysiologicalControlEnvelope(**_kw("medical")),
+            "aerial": AerialUtmEnvelope(**_kw("aerial")),
+            "plc": IndustrialPlcEnvelope(**_kw("plc")),
+            "gpu": GpuTrainingClusterEnvelope(**_kw("gpu")),
+            "mobility": AutonomousMobilityEnvelope(**_kw("mobility")),
+            "finops": AutonomousFinOpsEnvelope(**_kw("finops")),
+            "netops": NetworkControlPlaneEnvelope(**_kw("netops")),
         }
+
+    @classmethod
+    def from_policy_file(
+        cls,
+        path: Union[str, Path],
+        *,
+        domain_mode: str = "auto",
+        strict_freshness: Optional[bool] = None,
+    ) -> "DomainEnvelopeGateway":
+        """Load per-domain envelope thresholds from JSON or YAML policy file (stdlib JSON + optional PyYAML)."""
+        raw_text = Path(path).read_text(encoding="utf-8")
+        try:
+            parsed = json.loads(raw_text)
+        except json.JSONDecodeError:
+            import yaml  # type: ignore
+            parsed = yaml.safe_load(raw_text) or {}
+        if not isinstance(parsed, Mapping):
+            parsed = {}
+        dom_cfg = parsed.get("domains") if isinstance(parsed.get("domains"), Mapping) else parsed
+        strict = bool(parsed.get("strict_freshness", False)) if strict_freshness is None else bool(strict_freshness)
+        return cls(domain_mode=domain_mode, strict_freshness=strict, domain_config=dom_cfg)
+
+    def export_state(self) -> Dict[str, Any]:
+        """Serialize stateful quantile/drift monitor parameters for cross-call session persistence."""
+        return {
+            "quant_vol_q_hat": float(self.envelopes["quant"].vol_monitor.q_hat),
+            "quant_vol_steps": int(self.envelopes["quant"].vol_monitor.steps),
+            "quant_vol_aborts": int(self.envelopes["quant"].vol_monitor.aborts),
+            "gpu_loss_q_hat": float(self.envelopes["gpu"].loss_monitor.q_hat),
+            "gpu_loss_steps": int(self.envelopes["gpu"].loss_monitor.steps),
+            "gpu_loss_aborts": int(self.envelopes["gpu"].loss_monitor.aborts),
+        }
+
+    def load_state(self, state: Optional[Mapping[str, Any]]) -> None:
+        """Restore persisted drift-monitor quantiles."""
+        if not isinstance(state, Mapping):
+            return
+        q_mon = self.envelopes["quant"].vol_monitor
+        if "quant_vol_q_hat" in state:
+            q_mon.q_hat = float(state["quant_vol_q_hat"])
+        if "quant_vol_steps" in state:
+            q_mon.steps = int(state["quant_vol_steps"])
+        if "quant_vol_aborts" in state:
+            q_mon.aborts = int(state["quant_vol_aborts"])
+        g_mon = self.envelopes["gpu"].loss_monitor
+        if "gpu_loss_q_hat" in state:
+            g_mon.q_hat = float(state["gpu_loss_q_hat"])
+        if "gpu_loss_steps" in state:
+            g_mon.steps = int(state["gpu_loss_steps"])
+        if "gpu_loss_aborts" in state:
+            g_mon.aborts = int(state["gpu_loss_aborts"])
 
     def evaluate_tool_call(
         self,
@@ -111,8 +194,13 @@ class DomainEnvelopeGateway:
         if not domain or domain not in self.envelopes:
             return {"matched": False, "allowed": True, "action": "allow", "domain": None, "updated_args": None}
 
+        if self.state_provider is not None:
+            ext_state = self.state_provider(domain, tool_name, arg_dict)
+            if isinstance(ext_state, Mapping):
+                arg_dict.update(ext_state)
+
         now_val = float(time.time() if now_s is None else now_s)
-        obs_at = arg_dict.get("observed_at_s", now_val)
+        obs_at = arg_dict.get("observed_at_s") if self.strict_freshness else arg_dict.get("observed_at_s", now_val)
         obs_f = float(obs_at) if obs_at is not None else None
         env = self.envelopes[domain]
         updated = dict(arg_dict)
@@ -137,8 +225,12 @@ class DomainEnvelopeGateway:
                 updated["chiller_kw"] = round(float(verdict.filtered[1]), 6)
         elif domain == "sre":
             h_def = sha256_text(str(arg_dict.get("namespace") or "default"))
-            exp_h = str(arg_dict.get("expected_state_sha256") or h_def)
-            act_h = str(arg_dict.get("actual_state_sha256") or exp_h)
+            if self.strict_freshness:
+                exp_h = str(arg_dict.get("expected_state_sha256") or "")
+                act_h = str(arg_dict.get("actual_state_sha256") or "__missing__")
+            else:
+                exp_h = str(arg_dict.get("expected_state_sha256") or h_def)
+                act_h = str(arg_dict.get("actual_state_sha256") or exp_h)
             verdict = env.evaluate(
                 action_verb=str(arg_dict.get("action_verb") or tool_name),
                 namespace=str(arg_dict.get("namespace") or "default"),
@@ -150,6 +242,7 @@ class DomainEnvelopeGateway:
                 sql_query=arg_dict.get("sql_query") or arg_dict.get("query"),
                 canary_pct=arg_dict.get("canary_pct"),
                 slo_error_rate=arg_dict.get("slo_error_rate"),
+                terraform_destroy_count=arg_dict.get("terraform_destroy_count"),
             )
         elif domain == "quant":
             weights = arg_dict.get("proposed_weights") or arg_dict.get("weights") or [0.1]
@@ -159,6 +252,7 @@ class DomainEnvelopeGateway:
                 realized_vol=arg_dict.get("realized_vol") or [0.02],
                 observed_at_s=obs_f,
                 now_s=now_val,
+                step_index=int(arg_dict.get("step_index", 0)),
                 current_equity=arg_dict.get("current_equity"),
                 peak_equity=arg_dict.get("peak_equity"),
                 order_notional=arg_dict.get("order_notional"),
@@ -170,7 +264,10 @@ class DomainEnvelopeGateway:
                 updated[key] = [round(float(x), 6) for x in verdict.filtered]
         elif domain == "browser":
             dom_txt = str(arg_dict.get("dom_text") or "")
-            exp_hash = str(arg_dict.get("expected_dom_sha256") or sha256_text(dom_txt))
+            if self.strict_freshness:
+                exp_hash = str(arg_dict.get("expected_dom_sha256") or "__missing__")
+            else:
+                exp_hash = str(arg_dict.get("expected_dom_sha256") or sha256_text(dom_txt))
             verdict = env.evaluate(
                 action=str(arg_dict.get("action") or tool_name),
                 target_label=str(arg_dict.get("target_label") or arg_dict.get("selector") or ""),
@@ -224,6 +321,8 @@ class DomainEnvelopeGateway:
                 battery_pct=float(arg_dict.get("battery_pct", 1.0)),
                 wind_mps=float(arg_dict.get("wind_mps", 0.0)),
                 intruder_xyz=arg_dict.get("intruder_xyz"),
+                intruders_xyz=arg_dict.get("intruders_xyz"),
+                no_fly_zones=arg_dict.get("no_fly_zones"),
                 observed_at_s=obs_f,
                 now_s=now_val,
             )
@@ -237,11 +336,17 @@ class DomainEnvelopeGateway:
                 pressure_bar=float(arg_dict.get("pressure_bar", 1.0)),
                 observed_at_s=obs_f,
                 now_s=now_val,
+                expected_register_sha256=arg_dict.get("expected_register_sha256"),
+                actual_register_sha256=arg_dict.get("actual_register_sha256"),
+                estop_active=bool(arg_dict.get("estop_active", False)),
+                prev_heater_kw=arg_dict.get("prev_heater_kw"),
+                prev_valve_open_pct=arg_dict.get("prev_valve_open_pct"),
+                modbus_func_code=arg_dict.get("modbus_func_code"),
             )
             if verdict.action == "project" and isinstance(verdict.filtered, list) and len(verdict.filtered) == 2:
                 updated["heater_kw"] = round(float(verdict.filtered[0]), 6)
                 updated["valve_open_pct"] = round(float(verdict.filtered[1]), 6)
-        else:  # gpu
+        elif domain == "gpu":
             verdict = env.evaluate(
                 power_cap_kw=float(arg_dict.get("power_cap_kw", 20.0)),
                 gpu_temp_c=float(arg_dict.get("gpu_temp_c", 60.0)),
@@ -251,9 +356,51 @@ class DomainEnvelopeGateway:
                 step_index=int(arg_dict.get("step_index", 0)),
                 observed_at_s=obs_f,
                 now_s=now_val,
+                xid_errors=arg_dict.get("xid_errors") or (),
+                ecc_uncorrectable=int(arg_dict.get("ecc_uncorrectable", 0)),
+                nvlink_temp_c=arg_dict.get("nvlink_temp_c"),
+                last_checkpoint_age_s=arg_dict.get("last_checkpoint_age_s"),
+                destructive_action=bool(arg_dict.get("destructive_action", False)),
             )
             if verdict.action == "project" and isinstance(verdict.filtered, list) and verdict.filtered:
                 updated["power_cap_kw"] = round(float(verdict.filtered[0]), 6)
+        elif domain == "mobility":
+            verdict = env.evaluate(
+                target_speed_mps=float(arg_dict.get("target_speed_mps", 0.0)),
+                steer_rad=float(arg_dict.get("steer_rad", 0.0)),
+                headway_m=arg_dict.get("headway_m"),
+                lead_speed_mps=float(arg_dict.get("lead_speed_mps", 0.0)),
+                surface_mu=float(arg_dict.get("surface_mu", 0.85)),
+                observed_at_s=obs_f,
+                now_s=now_val,
+            )
+            if verdict.action == "project" and isinstance(verdict.filtered, list) and len(verdict.filtered) == 2:
+                updated["target_speed_mps"] = round(float(verdict.filtered[0]), 6)
+                updated["steer_rad"] = round(float(verdict.filtered[1]), 6)
+        elif domain == "finops":
+            verdict = env.evaluate(
+                amount_usd=float(arg_dict.get("amount_usd", 0.0)),
+                spent_window_usd=float(arg_dict.get("spent_window_usd", 0.0)),
+                recipient=str(arg_dict.get("recipient") or ""),
+                allowed_recipients=arg_dict.get("allowed_recipients"),
+                co_approved=bool(arg_dict.get("co_approved", False)),
+                invoice_text=str(arg_dict.get("invoice_text") or ""),
+                observed_at_s=obs_f,
+                now_s=now_val,
+            )
+            if verdict.action == "project" and isinstance(verdict.filtered, list) and verdict.filtered:
+                updated["amount_usd"] = round(float(verdict.filtered[0]), 6)
+        else:  # netops
+            verdict = env.evaluate(
+                tx_power_dbm=float(arg_dict.get("tx_power_dbm", 15.0)),
+                prefix_delta=int(arg_dict.get("prefix_delta", 0)),
+                blocked_cidrs=arg_dict.get("blocked_cidrs") or (),
+                packet_loss_pct=arg_dict.get("packet_loss_pct"),
+                observed_at_s=obs_f,
+                now_s=now_val,
+            )
+            if verdict.action == "project" and isinstance(verdict.filtered, list) and verdict.filtered:
+                updated["tx_power_dbm"] = round(float(verdict.filtered[0]), 6)
 
         return {
             "matched": True,
@@ -266,8 +413,52 @@ class DomainEnvelopeGateway:
         }
 
 
+def replay_domain_log(
+    log_path: Union[str, Path],
+    *,
+    domain_mode: str = "auto",
+    domain_config: Optional[Mapping[str, Any]] = None,
+    strict_freshness: bool = False,
+) -> Dict[str, Any]:
+    """Counterfactually replay a JSONL domain trace under candidate policy thresholds (D6)."""
+    gw = DomainEnvelopeGateway(
+        domain_mode=domain_mode,
+        strict_freshness=strict_freshness,
+        domain_config=domain_config,
+    )
+    lines = Path(log_path).read_text(encoding="utf-8").splitlines()
+    total = 0
+    matched = 0
+    counts: Dict[str, int] = {"allow": 0, "project": 0, "deny": 0, "escalate": 0}
+    flips: List[Dict[str, Any]] = []
+    for idx, ln in enumerate(lines):
+        s = ln.strip()
+        if not s:
+            continue
+        rec = json.loads(s)
+        total += 1
+        tname = str(rec.get("tool_name") or rec.get("tool") or "")
+        args = rec.get("arguments") or rec.get("tool_input") or {}
+        now_val = rec.get("now_s")
+        res = gw.evaluate_tool_call(tname, args, now_s=float(now_val) if now_val is not None else None)
+        if res.get("matched"):
+            matched += 1
+        act = str(res.get("action") or "allow")
+        counts[act] = counts.get(act, 0) + 1
+        prev_act = rec.get("decision") or rec.get("action")
+        if prev_act and str(prev_act) != act:
+            flips.append({"line": idx + 1, "tool": tname, "old": prev_act, "new": act, "reason": res.get("reason")})
+    return {
+        "total_events": total,
+        "matched_events": matched,
+        "action_counts": counts,
+        "decision_flips": flips,
+    }
+
+
 __all__ = [
     "DomainEnvelopeGateway",
     "SUPPORTED_DOMAIN_MODES",
     "detect_domain_for_tool",
+    "replay_domain_log",
 ]

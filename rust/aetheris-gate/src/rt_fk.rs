@@ -2,7 +2,7 @@
 //!
 //! Pure `core` math: safe on native targets, embedded `no_std`, and `wasm32`.
 
-pub const MAX_JOINTS: usize = 32;
+pub const MAX_JOINTS: usize = 64;
 
 #[inline]
 fn dot3(a: [f64; 3], b: [f64; 3]) -> f64 {
@@ -313,6 +313,145 @@ pub fn chain_min_floor_clearance(
     min_clr
 }
 
+/// Propagate branched kinematic-tree forward kinematics in zero-heap stack buffers.
+/// Each joint `i` attaches to `parents[i]` (`< 0` -> root origin/identity; `0 <= p < i` -> parent joint `p`).
+pub fn tree_fk_points(
+    offsets: &[[f64; 3]],
+    axes: &[[f64; 3]],
+    parents: &[i32],
+    q: &[f64],
+    out_starts: &mut [[f64; 3]],
+    out_ends: &mut [[f64; 3]],
+) -> usize {
+    let n = offsets
+        .len()
+        .min(axes.len())
+        .min(parents.len())
+        .min(q.len())
+        .min(MAX_JOINTS);
+    if out_starts.len() < n || out_ends.len() < n {
+        return 0;
+    }
+    let mut link_pos = [[0.0_f64; 3]; MAX_JOINTS];
+    let mut link_rot = [[[1.0, 0.0, 0.0], [0.0, 1.0, 0.0], [0.0, 0.0, 1.0]]; MAX_JOINTS];
+    for i in 0..n {
+        if !q[i].is_finite() {
+            return 0;
+        }
+        let p = parents[i];
+        let (p_pos, p_rot) = if p < 0 {
+            ([0.0_f64; 3], [[1.0, 0.0, 0.0], [0.0, 1.0, 0.0], [0.0, 0.0, 1.0]])
+        } else {
+            let pidx = p as usize;
+            if pidx >= i {
+                return 0;
+            }
+            (link_pos[pidx], link_rot[pidx])
+        };
+        let r_joint = rot_axis_angle(axes[i], q[i]);
+        let rot = mat3_mul(p_rot, r_joint);
+        let end_pos = add3(p_pos, mat3_vec(rot, offsets[i]));
+        link_pos[i] = end_pos;
+        link_rot[i] = rot;
+        out_starts[i] = p_pos;
+        out_ends[i] = end_pos;
+    }
+    n
+}
+
+/// Minimum signed obstacle clearance over all capsules in a branched kinematic tree.
+pub fn tree_min_obstacle_clearance(
+    offsets: &[[f64; 3]],
+    axes: &[[f64; 3]],
+    parents: &[i32],
+    q: &[f64],
+    link_radii: &[f64],
+    obs_p0: [f64; 3],
+    obs_p1: [f64; 3],
+    obs_r: f64,
+) -> f64 {
+    if offsets.is_empty()
+        || offsets.len() != axes.len()
+        || offsets.len() != parents.len()
+        || offsets.len() != q.len()
+        || offsets.len() != link_radii.len()
+        || offsets.len() > MAX_JOINTS
+        || !obs_r.is_finite()
+        || obs_r < 0.0
+    {
+        return f64::NAN;
+    }
+    let mut starts = [[0.0_f64; 3]; MAX_JOINTS];
+    let mut ends = [[0.0_f64; 3]; MAX_JOINTS];
+    let n = tree_fk_points(offsets, axes, parents, q, &mut starts, &mut ends);
+    if n != offsets.len() {
+        return f64::NAN;
+    }
+    let mut min_clr = f64::INFINITY;
+    for i in 0..n {
+        let r_link = link_radii[i];
+        if !r_link.is_finite() || r_link < 0.0 {
+            return f64::NAN;
+        }
+        let clr = capsule_pair_clearance(starts[i], ends[i], r_link, obs_p0, obs_p1, obs_r);
+        if clr < min_clr {
+            min_clr = clr;
+        }
+    }
+    min_clr
+}
+
+/// Minimum signed self-collision clearance across non-adjacent / non-sibling links
+/// in a branched kinematic tree (`parents[i] != j` and `parents[j] != i` and `parents[i] != parents[j]`).
+pub fn tree_self_collision_clearance(
+    offsets: &[[f64; 3]],
+    axes: &[[f64; 3]],
+    parents: &[i32],
+    q: &[f64],
+    link_radii: &[f64],
+) -> f64 {
+    if offsets.is_empty()
+        || offsets.len() != axes.len()
+        || offsets.len() != parents.len()
+        || offsets.len() != q.len()
+        || offsets.len() != link_radii.len()
+        || offsets.len() > MAX_JOINTS
+    {
+        return f64::NAN;
+    }
+    let mut starts = [[0.0_f64; 3]; MAX_JOINTS];
+    let mut ends = [[0.0_f64; 3]; MAX_JOINTS];
+    let n = tree_fk_points(offsets, axes, parents, q, &mut starts, &mut ends);
+    if n != offsets.len() {
+        return f64::NAN;
+    }
+    for &r_link in link_radii {
+        if !r_link.is_finite() || r_link < 0.0 {
+            return f64::NAN;
+        }
+    }
+    let mut min_clr = f64::INFINITY;
+    for i in 0..n {
+        for j in (i + 1)..n {
+            if parents[j] == i as i32 || parents[i] == j as i32 || parents[i] == parents[j] {
+                continue;
+            }
+            let clr = capsule_pair_clearance(
+                starts[i],
+                ends[i],
+                link_radii[i],
+                starts[j],
+                ends[j],
+                link_radii[j],
+            );
+            if clr < min_clr {
+                min_clr = clr;
+            }
+        }
+    }
+    min_clr
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -361,5 +500,45 @@ mod tests {
         let q_fold = [0.0, core::f64::consts::PI * 0.99, 0.0];
         assert!(chain_self_collision_clearance(&off3, &ax3, &q_fold, &rad3) < 0.0);
         assert!(chain_min_floor_clearance(&off3, &ax3, &q_fold, &rad3, -0.5) > 0.4);
+    }
+
+    #[test]
+    fn branched_tree_fk_bimanual_self_collision() {
+        // Two 2-link arms sharing root (-1): left branch (0->1), right branch (2->3)
+        let offsets = [
+            [0.0, 0.5, 0.0],
+            [1.0, 0.0, 0.0],
+            [0.0, -0.5, 0.0],
+            [1.0, 0.0, 0.0],
+        ];
+        let axes = [
+            [0.0, 0.0, 1.0],
+            [0.0, 0.0, 1.0],
+            [0.0, 0.0, 1.0],
+            [0.0, 0.0, 1.0],
+        ];
+        let parents = [-1, 0, -1, 2];
+        let radii = [0.05, 0.05, 0.05, 0.05];
+
+        // Parallel forward -> shoulder link 0 [0,0,0]->[0,0.5,0] is 0.5m from opposite forearm [0,-0.5,0]->[1,-0.5,0], minus 2*0.05 = 0.4m
+        let clr_open = tree_self_collision_clearance(&offsets, &axes, &parents, &[0.0, 0.0, 0.0, 0.0], &radii);
+        assert!(clr_open > 0.35 && clr_open < 0.45);
+
+        // Arms turned inward toward each other -> links 1 and 3 cross/collide
+        let q_collide = [-core::f64::consts::FRAC_PI_2, 0.0, core::f64::consts::FRAC_PI_2, 0.0];
+        let clr_hit = tree_self_collision_clearance(&offsets, &axes, &parents, &q_collide, &radii);
+        assert!(clr_hit < 0.0);
+
+        let clr_obs = tree_min_obstacle_clearance(
+            &offsets,
+            &axes,
+            &parents,
+            &[0.0, 0.0, 0.0, 0.0],
+            &radii,
+            [1.0, 0.5, -0.5],
+            [1.0, 0.5, 0.5],
+            0.1,
+        );
+        assert!((clr_obs - (-0.15)).abs() < 1e-12);
     }
 }

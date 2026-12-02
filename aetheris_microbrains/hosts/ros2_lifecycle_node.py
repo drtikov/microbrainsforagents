@@ -198,13 +198,74 @@ class AetherisSafetyLifecycleNode:
         )
 
 
-def attach_rclpy_node(rclpy_node: Any, filter_node: AetherisSafetyLifecycleNode) -> bool:
-    """Optional bridge helper binding ``AetherisSafetyLifecycleNode`` into an rclpy Node."""
-    try:
-        import rclpy  # noqa: F401
-    except Exception:
-        return False
+def attach_rclpy_node(
+    rclpy_node: Any,
+    filter_node: AetherisSafetyLifecycleNode,
+    *,
+    cmd_vel_in: str = "/cmd_vel_raw",
+    cmd_vel_out: str = "/cmd_vel",
+    traj_in: str = "/joint_trajectory_raw",
+    traj_out: str = "/joint_trajectory",
+    odom_topic: str = "/odom",
+    require_rclpy_import: bool = True,
+    now_fn: Optional[Any] = None,
+) -> bool:
+    """Bind ``AetherisSafetyLifecycleNode`` into an rclpy (or compatible duck-typed) Node."""
+    import time
+
+    if require_rclpy_import:
+        try:
+            import rclpy  # noqa: F401
+        except Exception:
+            return False
+
+    clock_fn = now_fn or time.monotonic
+    state_rx: Dict[str, Optional[float]] = {"last_odom_s": None}
+
     rclpy_node._aetheris_safety_filter = filter_node
+    if hasattr(rclpy_node, "create_publisher") and hasattr(rclpy_node, "create_subscription"):
+        pub_cmd = rclpy_node.create_publisher(Any, cmd_vel_out, 10)
+        pub_traj = rclpy_node.create_publisher(Any, traj_out, 10)
+
+        def _on_odom(_msg: Any) -> None:
+            state_rx["last_odom_s"] = float(clock_fn())
+
+        def _on_cmd_vel(msg: Any) -> FilteredCommand:
+            now_val = float(clock_fn())
+            obs_s = state_rx["last_odom_s"] if state_rx["last_odom_s"] is not None else now_val
+            lin = getattr(msg, "linear", None)
+            ang = getattr(msg, "angular", None)
+            lin_xyz = (
+                (float(getattr(lin, "x", 0.0)), float(getattr(lin, "y", 0.0)), float(getattr(lin, "z", 0.0)))
+                if lin is not None
+                else tuple(msg.get("linear", (0.0, 0.0, 0.0))) if isinstance(msg, Mapping) else (0.0, 0.0, 0.0)
+            )
+            ang_xyz = (
+                (float(getattr(ang, "x", 0.0)), float(getattr(ang, "y", 0.0)), float(getattr(ang, "z", 0.0)))
+                if ang is not None
+                else tuple(msg.get("angular", (0.0, 0.0, 0.0))) if isinstance(msg, Mapping) else (0.0, 0.0, 0.0)
+            )
+            fc = filter_node.filter_cmd_vel(lin_xyz, ang_xyz, state_observed_at_s=obs_s, now_s=now_val)
+            pub_cmd.publish({"linear": fc.linear, "angular": fc.angular, "allowed": fc.allowed, "reason": fc.reason})
+            return fc
+
+        def _on_traj(msg: Any) -> FilteredCommand:
+            now_val = float(clock_fn())
+            obs_s = state_rx["last_odom_s"] if state_rx["last_odom_s"] is not None else now_val
+            pts = getattr(msg, "points", None) if not isinstance(msg, Mapping) else msg.get("points", [])
+            norm_pts = [dict(p) if isinstance(p, Mapping) else {"q": list(getattr(p, "positions", []))} for p in (pts or [])]
+            fc = filter_node.filter_joint_trajectory(norm_pts, state_observed_at_s=obs_s, now_s=now_val)
+            pub_traj.publish({"points": fc.trajectory or [], "allowed": fc.allowed, "reason": fc.reason})
+            return fc
+
+        rclpy_node.create_subscription(Any, odom_topic, _on_odom, 10)
+        rclpy_node.create_subscription(Any, cmd_vel_in, _on_cmd_vel, 10)
+        rclpy_node.create_subscription(Any, traj_in, _on_traj, 10)
+        rclpy_node._aetheris_callbacks = {
+            "on_odom": _on_odom,
+            "on_cmd_vel": _on_cmd_vel,
+            "on_traj": _on_traj,
+        }
     return True
 
 

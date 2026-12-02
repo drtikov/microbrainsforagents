@@ -44,6 +44,25 @@ export interface TeleopCbfResult {
   iterations: number;
 }
 
+export interface DomainEvalRequest extends TeleopCbfRequest {
+  domain?: string;
+  observed_at_ms?: number;
+  now_ms?: number;
+  max_age_ms?: number;
+  expected_hash?: string;
+  actual_hash?: string;
+}
+
+export interface DomainEvalResult {
+  domain: string;
+  allowed: boolean;
+  action: "allow" | "project" | "deny" | "escalate";
+  reason: string;
+  u_filtered: number[];
+  min_slack: number;
+  projected: boolean;
+}
+
 export interface AetherisWasmGate {
   /**
    * Evaluate a PreToolUse payload in-process via the Rust WASM Layer 0/1 engine.
@@ -69,6 +88,11 @@ export interface AetherisWasmGate {
    * Compute the deterministic dead-man watchdog authority scale in `[0.0, 1.0]`.
    */
   watchdogScale(ageMs: number, ttlMs: number, rampMs: number): number;
+
+  /**
+   * Evaluate cross-domain AoI freshness, OCC state hashes, and polytope projection natively in WASM.
+   */
+  evalDomainEnvelope(request: string | DomainEvalRequest): DomainEvalResult;
 }
 
 /**

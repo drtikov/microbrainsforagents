@@ -196,6 +196,18 @@ def build_mcp_server(
 
     if include_local_tools:
         @server.tool()
+        def microbrain_domain_check(
+            tool_name: str,
+            arguments: Optional[Dict[str, Any]] = None,
+            domain_mode: str = "auto",
+            strict_freshness: bool = False,
+        ) -> str:
+            """Evaluate and project tool arguments against 12 high-consequence domain safety envelopes."""
+            from .core.domain_gateway import DomainEnvelopeGateway
+
+            gw = DomainEnvelopeGateway(domain_mode=domain_mode, strict_freshness=bool(strict_freshness))
+            return _json_dumps(gw.evaluate_tool_call(tool_name, arguments or {}))
+        @server.tool()
         def microbrain_audit_explain(limit: int = 5, sha_prefix: str = "") -> str:
             """Inspect recent decision journal events and explain why an action was blocked or escalated."""
             from .audit import explain_entry, get_journal_entries

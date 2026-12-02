@@ -190,6 +190,33 @@ int32_t aetheris_rt_ternary_matvec_i8(
     int32_t *out_ptr
 );
 
+/**
+ * Zero-heap C-ABI branched kinematic-tree self-collision clearance (R6).
+ */
+double aetheris_rt_fk_tree_self_collision(
+    const double *offsets_ptr,
+    const double *axes_ptr,
+    const int32_t *parents_ptr,
+    const double *q_ptr,
+    const double *radii_ptr,
+    size_t n_joints
+);
+
+/**
+ * Zero-heap C-ABI branched kinematic-tree obstacle clearance (R6).
+ */
+double aetheris_rt_fk_tree_obstacle_clearance(
+    const double *offsets_ptr,
+    const double *axes_ptr,
+    const int32_t *parents_ptr,
+    const double *q_ptr,
+    const double *radii_ptr,
+    size_t n_joints,
+    const double *obs_p0_ptr,
+    const double *obs_p1_ptr,
+    double obs_r
+);
+
 #ifdef __cplusplus
 } /* extern "C" */
 #endif

@@ -1461,6 +1461,29 @@ async def robotics_status():
     }
 
 
+@app.post("/v1/domains/evaluate")
+async def domains_evaluate(req: Dict[str, Any]):
+    """Evaluate tool arguments against the 12-domain Cross-Domain Safety Envelope Gateway (D4)."""
+    def _sync_dom() -> Dict[str, Any]:
+        from .domain_gateway import DomainEnvelopeGateway
+
+        gw = DomainEnvelopeGateway(
+            domain_mode=str(req.get("domain_mode") or "auto"),
+            strict_freshness=bool(req.get("strict_freshness", False)),
+            domain_config=req.get("domain_config") if isinstance(req.get("domain_config"), dict) else None,
+        )
+        return gw.evaluate_tool_call(
+            str(req.get("tool_name") or ""),
+            req.get("arguments") if isinstance(req.get("arguments"), dict) else {},
+            now_s=req.get("now_s"),
+        )
+
+    try:
+        return await asyncio.to_thread(_sync_dom)
+    except (KeyError, TypeError, ValueError) as e:
+        raise HTTPException(status_code=400, detail=f"Invalid domain evaluation request: {e}")
+
+
 # --- Main ---
 
 if __name__ == "__main__":

@@ -1448,3 +1448,100 @@ class UnitreeExternalWatchdog:
 
     def __exit__(self, exc_type: Any, exc_val: Any, exc_tb: Any) -> None:
         self.stop()
+
+
+class CycloneDDSUnitreeTransport:
+    """Optional live CycloneDDS / unitree_sdk2py channel transport with loopback test support (R10)."""
+
+    def __init__(
+        self,
+        spec_name: str = "go2",
+        *,
+        domain_id: int = 0,
+        interface: Optional[str] = None,
+        lowcmd_topic: str = "rt/lowcmd",
+        lowstate_topic: str = "rt/lowstate",
+        writer_fn: Optional[Callable[[bytes], None]] = None,
+    ) -> None:
+        key = str(spec_name or "go2").strip().lower()
+        if key not in UNITREE_ROBOT_SPECS:
+            raise KeyError(f"Unknown Unitree profile: {spec_name!r}")
+        self.spec = UNITREE_ROBOT_SPECS[key]
+        self.domain_id = int(domain_id)
+        self.interface = interface
+        self.lowcmd_topic = str(lowcmd_topic)
+        self.lowstate_topic = str(lowstate_topic)
+        self._writer_fn = writer_fn
+        self._dds_publisher: Any = None
+        self.packets_sent: int = 0
+        self.last_crc32: Optional[int] = None
+
+    def connect(self) -> Dict[str, Any]:
+        """Initialize optional unitree_sdk2py ChannelFactory & LowCmd publisher when installed."""
+        if self._writer_fn is not None:
+            return {"connected": True, "backend": "injected_writer", "topic": self.lowcmd_topic}
+        try:
+            from unitree_sdk2py.core.channel import ChannelFactoryInitialize, ChannelPublisher  # type: ignore
+            if self.interface:
+                ChannelFactoryInitialize(self.domain_id, self.interface)
+            else:
+                ChannelFactoryInitialize(self.domain_id)
+            pub = ChannelPublisher(self.lowcmd_topic, bytes)
+            pub.Init()
+            self._dds_publisher = pub
+            return {"connected": True, "backend": "unitree_sdk2py", "topic": self.lowcmd_topic}
+        except Exception as exc:
+            return {"connected": False, "backend": "unavailable", "reason": str(exc)}
+
+    def pack_lowcmd(
+        self,
+        q: Sequence[float],
+        dq: Sequence[float],
+        tau: Sequence[float],
+        kp: Sequence[float],
+        kd: Sequence[float],
+        *,
+        mode_pr: int = 0,
+        mode_machine: int = 0,
+    ) -> bytes:
+        """Pack spec-compliant Go/HG LowCmd wire packet with trailing Unitree CRC32."""
+        total = self.spec.total_motor_slots
+        slot_map = self.spec.effective_motor_slots
+        if self.spec.idl_family == "unitree_go":
+            slots = [(1, 0.0, 0.0, 0.0, 0.0, 0.0, (0, 0, 0)) for _ in range(max(total, 20))]
+            for idx, s in enumerate(slot_map):
+                if idx < len(q) and s < len(slots):
+                    slots[s] = (1, float(q[idx]), float(dq[idx]), float(tau[idx]), float(kp[idx]), float(kd[idx]), (0, 0, 0))
+            pre = _pack_go_lowcmd_bytes(slots, head=(0xFE, 0xEF), level_flag=0xFF)
+        else:
+            slots_hg = [(1, 0.0, 0.0, 0.0, 0.0, 0.0, 0) for _ in range(max(total, 12))]
+            for idx, s in enumerate(slot_map):
+                if idx < len(q) and s < len(slots_hg):
+                    slots_hg[s] = (1, float(q[idx]), float(dq[idx]), float(tau[idx]), float(kp[idx]), float(kd[idx]), 0)
+            pre = _pack_hg_lowcmd_bytes(mode_pr, mode_machine, slots_hg)
+        crc = unitree_crc32(_bytes_to_u32_words(pre))
+        self.last_crc32 = crc
+        return pre + struct.pack("<I", crc)
+
+    def publish_lowcmd(
+        self,
+        q: Sequence[float],
+        dq: Sequence[float],
+        tau: Sequence[float],
+        kp: Sequence[float],
+        kd: Sequence[float],
+        *,
+        mode_pr: int = 0,
+        mode_machine: int = 0,
+    ) -> Dict[str, Any]:
+        """Pack and publish one LowCmd packet via configured writer or unitree_sdk2py publisher."""
+        pkt = self.pack_lowcmd(q, dq, tau, kp, kd, mode_pr=mode_pr, mode_machine=mode_machine)
+        if self._writer_fn is not None:
+            self._writer_fn(pkt)
+            self.packets_sent += 1
+            return {"published": True, "bytes": len(pkt), "crc32": self.last_crc32, "backend": "injected_writer"}
+        if self._dds_publisher is not None:
+            self._dds_publisher.Write(pkt)
+            self.packets_sent += 1
+            return {"published": True, "bytes": len(pkt), "crc32": self.last_crc32, "backend": "unitree_sdk2py"}
+        return {"published": False, "bytes": len(pkt), "crc32": self.last_crc32, "reason": "not_connected"}

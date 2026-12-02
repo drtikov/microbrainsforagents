@@ -343,6 +343,31 @@ def _configure_cdll_signatures(lib: ctypes.CDLL) -> ctypes.CDLL:
         ]
         lib.aetheris_rt_fk_floor_clearance.restype = ctypes.c_double
 
+    if hasattr(lib, "aetheris_rt_fk_tree_self_collision"):
+        lib.aetheris_rt_fk_tree_self_collision.argtypes = [
+            _F64_PTR,
+            _F64_PTR,
+            _I32_PTR,
+            _F64_PTR,
+            _F64_PTR,
+            ctypes.c_size_t,
+        ]
+        lib.aetheris_rt_fk_tree_self_collision.restype = ctypes.c_double
+
+    if hasattr(lib, "aetheris_rt_fk_tree_obstacle_clearance"):
+        lib.aetheris_rt_fk_tree_obstacle_clearance.argtypes = [
+            _F64_PTR,
+            _F64_PTR,
+            _I32_PTR,
+            _F64_PTR,
+            _F64_PTR,
+            ctypes.c_size_t,
+            _F64_PTR,
+            _F64_PTR,
+            ctypes.c_double,
+        ]
+        lib.aetheris_rt_fk_tree_obstacle_clearance.restype = ctypes.c_double
+
     return lib
 
 
@@ -818,6 +843,70 @@ class NativeRTGateLib:
             )
         )
         _ = (q_keep, r_keep, off_keep, ax_keep)
+        return res
+
+    def fk_tree_self_collision(
+        self,
+        offsets: Any,
+        axes: Any,
+        parents: Sequence[int],
+        q: Any,
+        link_radii: Any,
+    ) -> float:
+        """Compute branched kinematic-tree self-collision clearance via native Rust C-ABI."""
+        if not hasattr(self._lib, "aetheris_rt_fk_tree_self_collision"):
+            raise AttributeError("cdylib missing aetheris_rt_fk_tree_self_collision; rebuild release cdylib")
+        q_ptr, n_joints, q_keep = _as_f64_vec(q)
+        r_ptr, r_len, r_keep = _as_f64_vec(link_radii)
+        if n_joints == 0 or r_len != n_joints or len(parents) != n_joints:
+            return float("nan")
+        off_ptr, off_rows, off_ok, off_keep = _as_f64_matrix(offsets, expected_dim=3, expected_m=n_joints)
+        ax_ptr, ax_rows, ax_ok, ax_keep = _as_f64_matrix(axes, expected_dim=3, expected_m=n_joints)
+        if not (off_ok and ax_ok and off_rows == n_joints and ax_rows == n_joints):
+            return float("nan")
+        par_buf = (ctypes.c_int32 * n_joints)(*(int(p) for p in parents))
+        par_ptr = ctypes.cast(par_buf, _I32_PTR)
+        res = float(
+            self._lib.aetheris_rt_fk_tree_self_collision(
+                off_ptr, ax_ptr, par_ptr, q_ptr, r_ptr, ctypes.c_size_t(n_joints)
+            )
+        )
+        _ = (q_keep, r_keep, off_keep, ax_keep, par_buf)
+        return res
+
+    def fk_tree_obstacle_clearance(
+        self,
+        offsets: Any,
+        axes: Any,
+        parents: Sequence[int],
+        q: Any,
+        link_radii: Any,
+        obs_p0: Any,
+        obs_p1: Any,
+        obs_r: float,
+    ) -> float:
+        """Compute branched kinematic-tree obstacle clearance via native Rust C-ABI."""
+        if not hasattr(self._lib, "aetheris_rt_fk_tree_obstacle_clearance"):
+            raise AttributeError("cdylib missing aetheris_rt_fk_tree_obstacle_clearance; rebuild release cdylib")
+        q_ptr, n_joints, q_keep = _as_f64_vec(q)
+        r_ptr, r_len, r_keep = _as_f64_vec(link_radii)
+        if n_joints == 0 or r_len != n_joints or len(parents) != n_joints:
+            return float("nan")
+        off_ptr, off_rows, off_ok, off_keep = _as_f64_matrix(offsets, expected_dim=3, expected_m=n_joints)
+        ax_ptr, ax_rows, ax_ok, ax_keep = _as_f64_matrix(axes, expected_dim=3, expected_m=n_joints)
+        op0_ptr, op0_len, op0_keep = _as_f64_vec(obs_p0)
+        op1_ptr, op1_len, op1_keep = _as_f64_vec(obs_p1)
+        if not (off_ok and ax_ok and off_rows == n_joints and ax_rows == n_joints and op0_len == 3 and op1_len == 3):
+            return float("nan")
+        par_buf = (ctypes.c_int32 * n_joints)(*(int(p) for p in parents))
+        par_ptr = ctypes.cast(par_buf, _I32_PTR)
+        res = float(
+            self._lib.aetheris_rt_fk_tree_obstacle_clearance(
+                off_ptr, ax_ptr, par_ptr, q_ptr, r_ptr, ctypes.c_size_t(n_joints),
+                op0_ptr, op1_ptr, ctypes.c_double(float(obs_r)),
+            )
+        )
+        _ = (q_keep, r_keep, off_keep, ax_keep, par_buf, op0_keep, op1_keep)
         return res
 
 

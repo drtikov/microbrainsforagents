@@ -734,6 +734,43 @@ class LeRobotPolicyWrapper:
         self.ril = ril
         self.drift_monitor = drift_monitor or ChunkDriftMonitor()
 
+    @staticmethod
+    def blend_with_previous_chunk(
+        prev_chunk: Sequence[Mapping[str, Any]],
+        new_chunk: Sequence[Mapping[str, Any]],
+        *,
+        freeze_prefix: int = 1,
+        decay: float = 0.5,
+    ) -> List[Dict[str, Any]]:
+        """RTC-style asynchronous chunk cross-fading: keep frozen prefix, exponentially blend overlap."""
+        old_list = [dict(s) for s in prev_chunk]
+        new_list = [dict(s) for s in new_chunk]
+        if not old_list or not new_list:
+            return new_list
+        n_freeze = max(0, min(int(freeze_prefix), len(old_list), len(new_list)))
+        w_new_base = max(0.05, min(0.95, float(decay)))
+        out: List[Dict[str, Any]] = []
+        for idx, n_step in enumerate(new_list):
+            if idx < n_freeze:
+                out.append(dict(old_list[idx]))
+                continue
+            if idx < len(old_list):
+                merged = dict(n_step)
+                p_step = old_list[idx]
+                w_new = min(1.0, w_new_base + (1.0 - w_new_base) * ((idx - n_freeze) / max(1, len(old_list) - n_freeze)))
+                w_old = 1.0 - w_new
+                for vec_key in ("q", "pos", "vel"):
+                    pv = p_step.get(vec_key)
+                    nv = n_step.get(vec_key)
+                    if isinstance(pv, Sequence) and isinstance(nv, Sequence) and len(pv) == len(nv):
+                        merged[vec_key] = [
+                            w_old * float(a) + w_new * float(b) for a, b in zip(pv, nv)
+                        ]
+                out.append(merged)
+            else:
+                out.append(n_step)
+        return out
+
     def propose_and_review(
         self,
         observation: Mapping[str, Any],
@@ -746,6 +783,9 @@ class LeRobotPolicyWrapper:
         control_dt_s: float = 0.02,
         prev_action: Optional[Mapping[str, Any]] = None,
         max_step_delta: Optional[float] = None,
+        prev_chunk: Optional[Sequence[Mapping[str, Any]]] = None,
+        freeze_prefix: int = 0,
+        ensemble_decay: float = 0.5,
     ) -> Dict[str, Any]:
         chunk = self.policy.select_action(observation)
         plan = [dict(step) if isinstance(step, Mapping) else step for step in (chunk if isinstance(chunk, (list, tuple)) else [chunk])]
@@ -755,7 +795,12 @@ class LeRobotPolicyWrapper:
             if drop_n > 0:
                 plan = plan[drop_n:]
 
-        blended = False
+        if prev_chunk and plan and all(isinstance(s, dict) for s in plan):
+            plan = self.blend_with_previous_chunk(
+                prev_chunk, plan, freeze_prefix=freeze_prefix, decay=ensemble_decay
+            )
+
+        blended = bool(prev_chunk)
         if prev_action is not None and max_step_delta is not None and plan and isinstance(plan[0], dict):
             delta_lim = max(1e-6, float(max_step_delta))
             for vec_key in ("q", "pos"):

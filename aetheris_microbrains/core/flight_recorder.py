@@ -183,6 +183,7 @@ class FlightDataRecorder:
         *,
         topic: str = "/aetheris/flight_telemetry",
         profile: str = "aetheris-flight-json",
+        include_summary: bool = True,
     ) -> Dict[str, Any]:
         """Export buffered hash-chained frames in valid binary MCAP v0 container format (stdlib-only)."""
         target = Path(path)
@@ -213,9 +214,15 @@ class FlightDataRecorder:
 
         chunks: List[bytes] = [_MAGIC, header_rec, schema_rec, chan_rec]
         snapshot = list(self._frames)
+        min_ts = 0
+        max_ts = 0
         for idx, frame in enumerate(snapshot):
             msg_bytes = json.dumps(frame, sort_keys=True, separators=(",", ":"), ensure_ascii=True).encode("utf-8")
             ts_ns = int(frame.get("timestamp_ns") or 0)
+            if idx == 0 or ts_ns < min_ts:
+                min_ts = ts_ns
+            if idx == 0 or ts_ns > max_ts:
+                max_ts = ts_ns
             # Message record (0x05): channel_id(u16) + sequence(u32) + log_time(u64) + publish_time(u64) + data
             msg_payload = struct.pack("<HIQQ", 1, idx + 1, ts_ns, ts_ns) + msg_bytes
             chunks.append(_record(0x05, msg_payload))
@@ -223,8 +230,45 @@ class FlightDataRecorder:
         data_end_crc = zlib.crc32(b"".join(chunks)) & 0xFFFFFFFF
         data_end_rec = _record(0x0F, struct.pack("<I", data_end_crc))
         chunks.append(data_end_rec)
-        # Footer (0x02): summary_start(u64=0), summary_offset_start(u64=0), summary_crc(u32=0)
-        footer_rec = _record(0x02, struct.pack("<QQI", 0, 0, 0))
+
+        summary_start = 0
+        summary_offset_start = 0
+        summary_bytes = b""
+        if include_summary:
+            summary_start = sum(len(c) for c in chunks)
+            sum_schema_pos = summary_start
+            sum_chan_pos = sum_schema_pos + len(schema_rec)
+            # Statistics record (0x0B)
+            chan_counts = struct.pack("<HQ", 1, len(snapshot))
+            stats_payload = (
+                struct.pack(
+                    "<QHIIIIQQI",
+                    len(snapshot),
+                    1,
+                    1,
+                    0,
+                    0,
+                    0,
+                    min_ts,
+                    max_ts,
+                    len(chan_counts),
+                )
+                + chan_counts
+            )
+            stats_rec = _record(0x0B, stats_payload)
+            sum_stats_pos = sum_chan_pos + len(chan_rec)
+            summary_offset_start = sum_stats_pos + len(stats_rec)
+            sum_offsets = b"".join([
+                _record(0x0E, struct.pack("<BQQ", 0x03, sum_schema_pos, len(schema_rec))),
+                _record(0x0E, struct.pack("<BQQ", 0x04, sum_chan_pos, len(chan_rec))),
+                _record(0x0E, struct.pack("<BQQ", 0x0B, sum_stats_pos, len(stats_rec))),
+            ])
+            summary_bytes = schema_rec + chan_rec + stats_rec + sum_offsets
+            chunks.append(summary_bytes)
+
+        footer_pre_crc = struct.pack("<BQ", 0x02, 20) + struct.pack("<QQ", summary_start, summary_offset_start)
+        summary_crc = (zlib.crc32(summary_bytes + footer_pre_crc) & 0xFFFFFFFF) if include_summary else 0
+        footer_rec = footer_pre_crc + struct.pack("<I", summary_crc)
         chunks.append(footer_rec)
         chunks.append(_MAGIC)
 
@@ -240,6 +284,8 @@ class FlightDataRecorder:
             "frame_count": len(snapshot),
             "bytes_written": len(raw),
             "topic": str(topic),
+            "include_summary": bool(include_summary),
+            "summary_start": summary_start,
         }
 
 

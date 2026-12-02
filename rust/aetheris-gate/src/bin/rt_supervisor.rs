@@ -211,28 +211,32 @@ pub fn pack_hg_damping_lowcmd(n_slots: usize, kd: f32) -> Vec<u8> {
     pack_hg_damping_lowcmd_with_mode(n_slots, kd, 0, 0)
 }
 
-/// Pack a `unitree_go::msg::dds_::LowCmd_` (Go2/B2) damping-stop packet (`head=0xFE,0xEF`,
-/// `level_flag=0xFF`, `n_slots` motor commands with `mode=0x01, kp=0, kd=kd`, trailing CRC32).
+/// Pack a `unitree_go::msg::dds_::LowCmd_` (Go2/B2) canonical 812-byte damping-stop packet:
+/// 24B header (`0xFE, 0xEF, 0xFF, ...`) + `slots` x 36B `MotorCmd_` (`mode=0x01, kp=0, kd=kd`,
+/// `reserve=[0; 3]`) + 64B BMS/wireless/LED/GPIO trailer + 4B trailing `unitree_crc32`.
+/// Matches `aetheris_microbrains.core.unitree_safety_bridge._pack_go_lowcmd_bytes` bit-for-bit.
 pub fn pack_go_damping_lowcmd(n_slots: usize, kd: f32) -> Vec<u8> {
-    let slots = n_slots.max(12);
-    let total_pre_crc = 8 + slots * 28 + 16;
+    let slots = n_slots.max(20);
+    let total_pre_crc = 24 + slots * 36 + 64;
     let mut buf = Vec::with_capacity(total_pre_crc + 4);
-    buf.extend_from_slice(&[0xFE, 0xEF, 0xFF, 0u8, 0u8, 0u8, 0u8, 0u8]);
+    // Header (<4B4IH2x): head=(0xFE, 0xEF), level_flag=0xFF, frame_reserve=0, sn=[0;2], version=[0;2], bw=0, pad=2B
+    buf.extend_from_slice(&[0xFE, 0xEF, 0xFF, 0u8]);
+    buf.extend_from_slice(&[0u8; 20]);
     let kd_safe = if kd.is_finite() && kd >= 0.0 { kd } else { 3.0 };
     let kd_bytes = kd_safe.to_le_bytes();
     let zero_f = 0.0_f32.to_le_bytes();
     for _ in 0..slots {
+        // MotorCmd_ (<B3x5f3I): mode=0x01, pad=3B, q/dq/tau/kp=0, kd=kd_safe, reserve=u32[3]
         buf.extend_from_slice(&[0x01u8, 0u8, 0u8, 0u8]);
         buf.extend_from_slice(&zero_f);
         buf.extend_from_slice(&zero_f);
         buf.extend_from_slice(&zero_f);
         buf.extend_from_slice(&zero_f);
         buf.extend_from_slice(&kd_bytes);
-        buf.extend_from_slice(&0u32.to_le_bytes());
+        buf.extend_from_slice(&[0u8; 12]);
     }
-    for _ in 0..4 {
-        buf.extend_from_slice(&0u32.to_le_bytes());
-    }
+    // Trailer (<4B55BxI): bms(4B) + wireless_remote(40B) + led(12B) + fan(2B) + gpio(1B) + pad(1B) + reserve(4B)
+    buf.extend_from_slice(&[0u8; 64]);
     let words: Vec<u32> = buf
         .chunks_exact(4)
         .map(|c| u32::from_le_bytes([c[0], c[1], c[2], c[3]]))
@@ -311,12 +315,14 @@ fn send_udp_damping_burst(
     require_ack: bool,
     ack_timeout_ms: u64,
     idl_family: &str,
+    mode_pr: u8,
+    mode_machine: u8,
 ) -> Option<UdpDeliveryReport> {
     let addr = target?;
     let pkt = if idl_family == "go" {
         pack_go_damping_lowcmd(n_slots, kd)
     } else {
-        pack_hg_damping_lowcmd(n_slots, kd)
+        pack_hg_damping_lowcmd_with_mode(n_slots, kd, mode_pr, mode_machine)
     };
     let Ok(sock) = UdpSocket::bind("0.0.0.0:0") else {
         return Some(UdpDeliveryReport {
@@ -364,6 +370,9 @@ fn main() {
     let mut require_udp_ack: bool = false;
     let mut ack_timeout_ms: u64 = 100;
     let mut idl_family: String = "hg".to_string();
+    let mut mode_pr: u8 = 0;
+    let mut mode_machine: u8 = 0;
+    let mut asmb_path: Option<PathBuf> = None;
 
     let mut i = 1;
     while i < args.len() {
@@ -424,6 +433,18 @@ fn main() {
                 idl_family = args[i + 1].trim().to_ascii_lowercase();
                 i += 2;
             }
+            "--mode-pr" if i + 1 < args.len() => {
+                mode_pr = args[i + 1].parse().unwrap_or(0);
+                i += 2;
+            }
+            "--mode-machine" if i + 1 < args.len() => {
+                mode_machine = args[i + 1].parse().unwrap_or(0);
+                i += 2;
+            }
+            "--asmb-file" if i + 1 < args.len() => {
+                asmb_path = Some(PathBuf::from(&args[i + 1]));
+                i += 2;
+            }
             _ => i += 1,
         }
     }
@@ -439,6 +460,31 @@ fn main() {
     let mut active_timeout_ms: f64 = default_timeout_ms;
     loop {
         ticks += 1;
+        if let Some(ref apath) = asmb_path {
+            if let Ok(buf) = std::fs::read(apath) {
+                if let Some(af) = decode_asmb_latest_frame(&buf) {
+                    if af.min_barrier_slack < 0.0 || af.tank_energy <= 0.0 || af.watchdog_scale <= 0.0 {
+                        let udp_rep = send_udp_damping_burst(
+                            udp_target.as_deref(),
+                            udp_slots,
+                            udp_kd,
+                            udp_burst,
+                            require_udp_ack,
+                            ack_timeout_ms,
+                            &idl_family,
+                            mode_pr,
+                            mode_machine,
+                        );
+                        write_stop_marker(&stop_path, 0.0, "asmb_safety_trip", udp_rep);
+                        let rc = match udp_rep {
+                            Some(r) if !r.delivery_ok => 3,
+                            _ => 0,
+                        };
+                        std::process::exit(rc);
+                    }
+                }
+            }
+        }
         if let Some(frame) = read_heartbeat_file_consistent(&hb, 4) {
             if frame.timeout_ms.is_finite() && frame.timeout_ms > 0.0 {
                 active_timeout_ms = frame.timeout_ms;
@@ -455,7 +501,7 @@ fn main() {
             let v = evaluate_monotonic_elapsed(elapsed_ms, active_timeout_ms);
             if v.damping_stop {
                 let udp_rep = send_udp_damping_burst(
-                    udp_target.as_deref(), udp_slots, udp_kd, udp_burst, require_udp_ack, ack_timeout_ms, &idl_family,
+                    udp_target.as_deref(), udp_slots, udp_kd, udp_burst, require_udp_ack, ack_timeout_ms, &idl_family, mode_pr, mode_machine,
                 );
                 write_stop_marker(&stop_path, v.age_ms, "heartbeat_timeout", udp_rep);
                 let rc = match udp_rep {
@@ -469,7 +515,7 @@ fn main() {
             let v = evaluate_monotonic_elapsed(elapsed_ms, active_timeout_ms);
             if v.damping_stop {
                 let udp_rep = send_udp_damping_burst(
-                    udp_target.as_deref(), udp_slots, udp_kd, udp_burst, require_udp_ack, ack_timeout_ms, &idl_family,
+                    udp_target.as_deref(), udp_slots, udp_kd, udp_burst, require_udp_ack, ack_timeout_ms, &idl_family, mode_pr, mode_machine,
                 );
                 write_stop_marker(&stop_path, v.age_ms, "unreadable_or_torn_frame_timeout", udp_rep);
                 let rc = match udp_rep {
@@ -601,9 +647,21 @@ mod tests {
 
     #[test]
     fn unitree_go_damping_and_asmb_shm_decoder_work() {
-        let go_pkt = pack_go_damping_lowcmd(12, 2.5);
-        assert_eq!(go_pkt.len(), 8 + 12 * 28 + 16 + 4);
+        let go_pkt = pack_go_damping_lowcmd(20, 2.5);
+        assert_eq!(go_pkt.len(), 24 + 20 * 36 + 64 + 4);
+        assert_eq!(go_pkt.len(), 812);
         assert_eq!(&go_pkt[0..3], &[0xFE, 0xEF, 0xFF]);
+        let pre_words: Vec<u32> = go_pkt[..go_pkt.len() - 4]
+            .chunks_exact(4)
+            .map(|c| u32::from_le_bytes([c[0], c[1], c[2], c[3]]))
+            .collect();
+        let expected_crc = unitree_crc32(&pre_words);
+        let got_crc = u32::from_le_bytes(go_pkt[go_pkt.len() - 4..].try_into().unwrap());
+        assert_eq!(got_crc, expected_crc);
+
+        let hg_mode = pack_hg_damping_lowcmd_with_mode(12, 3.0, 1, 5);
+        assert_eq!(hg_mode[0], 1);
+        assert_eq!(hg_mode[1], 5);
 
         // Minimal ASMB layout matching shm_sensorimotor_bus.py (state_dim=1, control_dim=1, cap=2)
         let payload_bytes = 40 + (1 + 2) * 8;

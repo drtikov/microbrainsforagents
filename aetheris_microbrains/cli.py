@@ -1025,6 +1025,14 @@ def main(argv: Optional[List[str]] = None) -> int:
     p_rr.add_argument("--key-env", default="AETHERIS_FLEET_SIGNING_KEY", help="Optional HMAC signing key env var")
     p_rr.add_argument("--json", action="store_true", help="Output flight replay report as JSON")
 
+    p_rs = sub.add_parser("robo-synthesize", help="Synthesize tightened safety policy bundle from a robot JSONL flight log")
+    p_rs.add_argument("--log", required=True, help="Path to JSONL flight recorder dump")
+    p_rs.add_argument("--output", default="", help="Optional output file path for synthesized FleetPolicyBundle JSON")
+    p_rs.add_argument("--org-id", default="local-org", help="Organization ID for bundle metadata")
+    p_rs.add_argument("--key-env", default="AETHERIS_FLEET_SIGNING_KEY", help="Optional HMAC signing key env var")
+    p_rs.add_argument("--conformal-margin", type=float, default=0.05, help="Additional conformal safety margin (m)")
+    p_rs.add_argument("--json", action="store_true", help="Output synthesis report as JSON")
+
     p_rb = sub.add_parser("robo-bench", help="Run 6-scenario closed-loop embodied robotics safety benchmark suite")
     p_rb.add_argument("--native-rust", action="store_true", help="Dispatch CBF QP projections to NativeRTGateLib ctypes backend when built")
     p_rb.add_argument("--json", action="store_true", help="Output full robotics benchmark report as JSON")
@@ -1188,6 +1196,33 @@ def main(argv: Optional[List[str]] = None) -> int:
                 f"frames={rep.get('total_frames')} | "
                 f"would_intervene={rep.get('would_intervene')} | "
                 f"violations={len(rep.get('violations') or [])}"
+            )
+        return 0 if rep.get("verified_integrity") else 2
+
+    if known.command == "robo-synthesize":
+        from .core.robotics_policy_synthesizer import synthesize_safety_patch_from_flight_log
+
+        key_raw = str(os.environ.get(known.key_env) or "").strip()
+        rep = synthesize_safety_patch_from_flight_log(
+            known.log,
+            org_id=str(known.org_id),
+            signing_key=key_raw.encode("utf-8") if key_raw else None,
+            extra_safety_margin=float(known.conformal_margin),
+        )
+        if known.output and rep.get("signed_bundle"):
+            out_path = Path(known.output)
+            out_path.parent.mkdir(parents=True, exist_ok=True)
+            out_path.write_text(json.dumps(rep["signed_bundle"], indent=2, ensure_ascii=False) + "\n", encoding="utf-8")
+        if known.json:
+            print(json.dumps(rep, indent=2, ensure_ascii=False))
+        else:
+            cf = rep.get("counterfactual_verification") or {}
+            print(
+                f"verified_integrity={rep.get('verified_integrity')} | "
+                f"incidents={rep.get('incident_frame_count')}/{rep.get('total_frame_count')} | "
+                f"rules={len(rep.get('synthesized_rules') or [])} | "
+                f"before_intervene={cf.get('before_would_intervene')} | "
+                f"after_intervene={cf.get('after_would_intervene')}"
             )
         return 0 if rep.get("verified_integrity") else 2
 

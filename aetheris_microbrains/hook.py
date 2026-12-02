@@ -823,6 +823,7 @@ def evaluate_hook_payload(
     use_hypervisor = bool(hypervisor or os.getenv("AETHERIS_HYPERVISOR") == "1")
     hv_pre: Optional[Dict[str, Any]] = None
     hv_updated_cmd: Optional[str] = None
+    hv_updated_domain_args: Optional[Dict[str, Any]] = None
     has_cap_token = bool(
         (isinstance(payload, dict) and payload.get("capability_token"))
         or str(os.getenv("AETHERIS_CAPABILITY_TOKEN") or "").strip()
@@ -843,8 +844,10 @@ def evaluate_hook_payload(
             auto_sandbox=bool(os.getenv("AETHERIS_AUTO_SANDBOX") == "1" or sandbox_wrap == "auto"),
             available_tools=payload.get("available_tools") if isinstance(payload, dict) else None,
             root_goal=str(payload.get("root_goal") or "") if isinstance(payload, dict) else None,
+            domain_mode=str(payload.get("domain_mode") or "") if isinstance(payload, dict) and payload.get("domain_mode") else None,
         )
         ov_dec = hv_pre.get("override_decision")
+        dv = hv_pre.get("domain_verdict")
         if ov_dec in {"deny", "escalate"} and (dec == "allow" or ov_dec == "deny"):
             dec = str(ov_dec)
             verdict["decision"] = dec
@@ -852,7 +855,21 @@ def evaluate_hook_payload(
             verdict["label"] = str(hv_pre.get("label") or verdict["label"])
             if "layer" in hv_pre:
                 verdict["layer"] = hv_pre["layer"]
+        elif (
+            dec == "escalate"
+            and verdict.get("reason_code") == "layer1_uninspected_tool"
+            and isinstance(dv, dict)
+            and dv.get("matched")
+            and dv.get("allowed")
+        ):
+            dec = "allow"
+            verdict["decision"] = "allow"
+            verdict["reason_code"] = f"domain_{dv['domain']}_{dv['action']}"
+            verdict["label"] = f"Cross-domain {dv['domain']} envelope verified ({dv['action']})."
+            verdict["layer"] = 1
         hv_updated_cmd = hv_pre.get("updated_cmd")
+        if isinstance(hv_pre.get("updated_domain_args"), dict):
+            hv_updated_domain_args = dict(hv_pre["updated_domain_args"])
     elif has_cap_token and not shadow_mode:
         from .core.capability_enforcer import enforce_capability_for_hook
 
@@ -1120,7 +1137,7 @@ def evaluate_hook_payload(
     elif resolved_host == "grok":
         from .hosts.grok import format_pre_response as _grok_format_pre_response
 
-        updated_cmd: Optional[Dict[str, Any]] = None
+        updated_cmd: Optional[Dict[str, Any]] = dict(hv_updated_domain_args) if (dec == "allow" and hv_updated_domain_args) else None
         if dec == "allow" and norm.get("tool") == "execute_shell" and norm.get("cmd"):
             wrapped_cmd = hv_updated_cmd or _build_sandbox_wrapped_command(
                 str(norm["cmd"]),
@@ -1128,7 +1145,7 @@ def evaluate_hook_payload(
                 project_dir=ctx.get("project_dir"),
             )
             if wrapped_cmd:
-                updated_cmd = {"command": wrapped_cmd}
+                updated_cmd = {**(updated_cmd or {}), "command": wrapped_cmd}
         hook_specific, exit_code = _grok_format_pre_response(
             event=grok_event,
             decision=dec,
@@ -1141,15 +1158,15 @@ def evaluate_hook_payload(
     elif resolved_host == "devin":
         from .hosts.devin import format_pre_response as _devin_format_pre_response
 
-        updated_cmd: Optional[Dict[str, Any]] = None
+        updated_cmd: Optional[Dict[str, Any]] = dict(hv_updated_domain_args) if (dec == "allow" and hv_updated_domain_args) else None
         if dec == "allow" and norm.get("tool") == "execute_shell" and norm.get("cmd"):
-            wrapped_cmd = _build_sandbox_wrapped_command(
+            wrapped_cmd = hv_updated_cmd or _build_sandbox_wrapped_command(
                 str(norm["cmd"]),
                 sandbox_mode=sandbox_wrap,
                 project_dir=ctx.get("project_dir"),
             )
             if wrapped_cmd:
-                updated_cmd = {"command": wrapped_cmd}
+                updated_cmd = {**(updated_cmd or {}), "command": wrapped_cmd}
         hook_specific, exit_code = _devin_format_pre_response(
             decision=dec,
             reason=reason,
@@ -1198,7 +1215,9 @@ def evaluate_hook_payload(
                 project_dir=ctx.get("project_dir"),
             )
             if wrapped_cmd:
-                hook_specific["updatedInput"] = {"command": wrapped_cmd}
+                hook_specific["updatedInput"] = {**(hv_updated_domain_args or {}), "command": wrapped_cmd}
+        elif dec == "allow" and hv_updated_domain_args:
+            hook_specific["updatedInput"] = dict(hv_updated_domain_args)
 
     out: Dict[str, Any] = {
         "hookSpecificOutput": hook_specific,

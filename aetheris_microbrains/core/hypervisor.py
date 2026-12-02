@@ -153,6 +153,7 @@ class AgentHypervisor:
         self.checkpoint_path = self.state_dir / f"{self.slug}_checkpoints.json"
         self.meta_path = self.state_dir / f"{self.slug}_meta.json"
         self.trajectory_path = self.state_dir / f"{self.slug}_trajectory.json"
+        self.domain_state_path = self.state_dir / f"{self.slug}_domain_state.json"
         self.root_secret = root_secret if root_secret else _default_root_secret()
         self.ledger_path = ledger_path
         self.max_trajectory_actions = int(max_trajectory_actions)
@@ -337,6 +338,9 @@ class AgentHypervisor:
         root_goal: Optional[str] = None,
         env: Optional[Mapping[str, Any]] = None,
         domain_mode: Optional[str] = None,
+        strict_domain_freshness: bool = False,
+        domain_state_provider: Optional[Any] = None,
+        domain_config: Optional[Mapping[str, Any]] = None,
     ) -> Dict[str, Any]:
         """Run unified hypervisor pre-execution checks, attenuation, sandbox, and checkpoints."""
         tool_low = str(tool_raw or norm.get("tool") or "").strip().lower()
@@ -365,16 +369,25 @@ class AgentHypervisor:
                 "capability_result": cap_res,
             }
 
-        # 1b) Optional Cross-Domain Safety Envelope evaluation & projection
+        # 1b) Optional Cross-Domain Safety Envelope evaluation & stateful projection
         eff_domain = str(domain_mode or os.getenv("AETHERIS_DOMAIN_MODE") or "none").strip().lower()
         dom_updated_args: Optional[Dict[str, Any]] = None
+        dom_res: Optional[Dict[str, Any]] = None
         if eff_domain != "none":
             from .domain_gateway import DomainEnvelopeGateway
 
-            dom_res = DomainEnvelopeGateway(domain_mode=eff_domain).evaluate_tool_call(
+            dom_gw = DomainEnvelopeGateway(
+                domain_mode=eff_domain,
+                strict_freshness=bool(strict_domain_freshness or os.getenv("AETHERIS_DOMAIN_STRICT") == "1"),
+                state_provider=domain_state_provider,
+                domain_config=domain_config,
+            )
+            dom_gw.load_state(_read_json_dict(self.domain_state_path))
+            dom_res = dom_gw.evaluate_tool_call(
                 tool_raw or str(norm.get("tool") or ""),
                 tool_input,
             )
+            _write_json_dict(self.domain_state_path, dom_gw.export_state())
             if dom_res.get("matched"):
                 d_act = str(dom_res.get("action") or "allow")
                 if (not dom_res.get("allowed", False)) or d_act in {"deny", "escalate"}:
@@ -417,6 +430,7 @@ class AgentHypervisor:
             "additional_context_notes": [],
             "updated_cmd": None,
             "updated_domain_args": dom_updated_args,
+            "domain_verdict": dom_res,
             "checkpoint": None,
             "subagent_capability_token": None,
         }

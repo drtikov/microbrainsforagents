@@ -174,6 +174,10 @@ class VLActionGate:
         enable_epistemic_probe: bool = False,
         epistemic_probes: Optional[Dict[str, Dict[str, Any]]] = None,
         epistemic_entropy_threshold: float = 0.05,
+        esdf_grid: Optional[Any] = None,
+        homotopy_guide: Optional[Any] = None,
+        occlusion_barrier: Optional[Any] = None,
+        cvar_cbf: Optional[Any] = None,
     ):
         self.skills = skill_library or SkillLibrary()
         self.safety = safety_filter
@@ -183,6 +187,10 @@ class VLActionGate:
         self.enable_epistemic_probe = bool(enable_epistemic_probe)
         self.epistemic_probes = dict(epistemic_probes) if epistemic_probes is not None else None
         self.epistemic_entropy_threshold = float(epistemic_entropy_threshold)
+        self.esdf_grid = esdf_grid
+        self.homotopy_guide = homotopy_guide
+        self.occlusion_barrier = occlusion_barrier
+        self.cvar_cbf = cvar_cbf
         self.decision_counts = {
             "local_reflex": 0,
             "call_vla": 0,
@@ -331,9 +339,28 @@ class VLActionGate:
         state: Sequence[float],
         nominal_action: Sequence[float],
         risk_score: float = 1.0,
+        *,
+        pedestrian_hypotheses: Optional[Sequence[Any]] = None,
+        robot_pos_3d: Optional[Sequence[float]] = None,
+        goal_pos_3d: Optional[Sequence[float]] = None,
+        occluder_reacquired_pos: Optional[Sequence[float]] = None,
+        now_s: Optional[float] = None,
     ) -> Dict[str, Any]:
         t0 = time.perf_counter()
         receipt: Dict[str, Any] = {"decision_tiers": []}
+
+        # 0. Active perception & occlusion shadow collapse (R8)
+        occlusion_triggered = False
+        if self.occlusion_barrier is not None:
+            if occluder_reacquired_pos is not None and hasattr(self.occlusion_barrier, "mark_observed"):
+                self.occlusion_barrier.mark_observed(occluder_reacquired_pos, now_s=now_s)
+            try:
+                h_occ = float(self.occlusion_barrier.h(np.asarray(state, dtype=np.float64)))
+            except Exception:
+                h_occ = 1.0
+            receipt["occlusion_shadow"] = {"h_occ": round(h_occ, 6), "encroaching": h_occ < 0.0}
+            if h_occ < 0.0:
+                occlusion_triggered = True
 
         # 1. Safety filter (fail closed on infeasible)
         if self.safety is not None:
@@ -350,9 +377,51 @@ class VLActionGate:
             receipt["safety"] = {"status": "no_filter_installed"}
             u_out = list(nominal_action)
 
-        if receipt.get("reason") != "cbf_infeasible":
+        # 1b. Multimodal CVaR crowd CBF projection (R8)
+        if self.cvar_cbf is not None and pedestrian_hypotheses:
+            cvar_res = self.cvar_cbf.filter(state, u_out, pedestrian_hypotheses)
+            receipt["cvar_cbf"] = {
+                "verified_safe": bool(cvar_res.get("verified_safe")),
+                "cvar_value": float(cvar_res.get("cvar_value", 0.0)),
+                "status": str(cvar_res.get("status", "")),
+            }
+            if not cvar_res.get("verified_safe", False):
+                receipt["reason"] = "cvar_cbf_infeasible"
+                decision = "escalate_human"
+            else:
+                u_out = cvar_res["u_filtered"]
+
+        # 1c. Voxel ESDF clearance + Betti-1 Homotopy guide query on collision/deadlock (R8)
+        if self.esdf_grid is not None and robot_pos_3d is not None:
+            pos3 = np.asarray(robot_pos_3d, dtype=np.float64).flatten()[:3]
+            esdf_d = float(self.esdf_grid.query_distance(pos3))
+            receipt["esdf_clearance"] = round(esdf_d, 6)
+            if (esdf_d < 0.0 or receipt.get("reason") == "cbf_infeasible") and self.homotopy_guide is not None and goal_pos_3d is not None:
+                try:
+                    paths = self.homotopy_guide.find_homotopy_routes(pos3, np.asarray(goal_pos_3d, dtype=np.float64).flatten()[:3])
+                    receipt["homotopy_waypoints"] = [p.tolist() if hasattr(p, "tolist") else list(p) for p in (paths[0] if paths else [])]
+                except Exception:
+                    receipt["homotopy_waypoints"] = []
+
+        if receipt.get("reason") not in ("cbf_infeasible", "cvar_cbf_infeasible"):
+            if occlusion_triggered:
+                if self.enable_epistemic_probe and self.deliberator is not None:
+                    probe = self._select_epistemic_probe(state, u_out)
+                    if probe is not None:
+                        decision = "epistemic_probe"
+                        receipt["reason"] = "occlusion_shadow_epistemic_probe"
+                        receipt["probe_action"] = probe["probe_action"]
+                        receipt["probe_label"] = probe["probe_label"]
+                        receipt["efe_deliberation"] = probe["efe_deliberation"]
+                        u_out = probe["probe_action"]
+                    else:
+                        decision = "escalate_human"
+                        receipt["reason"] = "occlusion_shadow_encroaching"
+                else:
+                    decision = "escalate_human"
+                    receipt["reason"] = "occlusion_shadow_encroaching"
             # 2. Conformal risk gate (uncalibrated never allows)
-            if self.action_gate is not None:
+            elif self.action_gate is not None:
                 check = self.action_gate.check(risk_score)
                 receipt["conformal"] = check
                 if not check["allowed"]:

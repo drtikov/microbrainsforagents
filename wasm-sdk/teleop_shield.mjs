@@ -29,11 +29,15 @@ export function createWebXRTeleopShield(wasmGate, options = {}) {
     const scale = wasmGate.watchdogScale(ageMs, ttlMs, rampMs);
     if (scale <= 0.0) {
       dampedCount += 1;
+      const zeroed = uNominal.map(() => 0.0);
       return {
         status: "watchdog_damping_stop",
         verified_safe: false,
         authority_scale: 0.0,
-        u_filtered: uNominal.map(() => 0.0),
+        u_filtered: zeroed,
+        haptic_force: zeroed,
+        haptic_intensity: 1.0,
+        barrier_proximity: 1.0,
       };
     }
 
@@ -50,9 +54,18 @@ export function createWebXRTeleopShield(wasmGate, options = {}) {
       req.q_dot = qDot;
     }
     const res = wasmGate.filterTeleopCbf(req);
+    const uFilt = Array.isArray(res.u_filtered) ? res.u_filtered : scaledNominal;
+    const hapticForce = uFilt.map((v, idx) => Number(v) - Number(scaledNominal[idx] ?? 0));
+    const pushMag = Math.hypot(...hapticForce);
+    const slack = Number.isFinite(res.min_barrier_slack) ? res.min_barrier_slack : 0.0;
+    const barrierProximity = slack <= 0.0 ? 1.0 : Math.exp(-slack / Math.max(1e-3, maxSpeed));
+    const hapticIntensity = Math.min(1.0, Math.max(barrierProximity, pushMag / Math.max(1e-6, maxSpeed)));
     return {
       ...res,
       authority_scale: scale,
+      haptic_force: hapticForce,
+      haptic_intensity: hapticIntensity,
+      barrier_proximity: barrierProximity,
     };
   }
 

@@ -995,6 +995,233 @@ pub extern "C" fn aetheris_rt_fk_floor_clearance(
     rt_fk::chain_min_floor_clearance(&offsets[..n_joints], &axes[..n_joints], q_slice, r_slice, floor_z)
 }
 
+/// WASM/C-ABI one-call cross-domain AoI + OCC + Dykstra polytope evaluator (`D8`).
+pub fn eval_domain_envelope_json(input_json: &str) -> String {
+    let payload = match parse_json(input_json.trim()) {
+        Ok(v) if v.as_object().is_some() => v,
+        _ => return cbf_json_response("malformed_json", false, &[], -1.0, 0),
+    };
+
+    let domain = payload
+        .get("domain")
+        .and_then(|v| v.as_str())
+        .unwrap_or("generic")
+        .to_string();
+
+    if let (Some(exp_h), Some(act_h)) = (
+        payload.get("expected_hash").and_then(|v| v.as_str()),
+        payload.get("actual_hash").and_then(|v| v.as_str()),
+    ) {
+        if exp_h != act_h {
+            return to_json_string(&obj(vec![
+                ("domain", JsonValue::Str(domain)),
+                ("allowed", JsonValue::Bool(false)),
+                ("action", JsonValue::Str("escalate".to_string())),
+                ("reason", JsonValue::Str("toctou_state_mismatch".to_string())),
+                ("min_slack", JsonValue::Number(-1.0)),
+                ("projected", JsonValue::Bool(false)),
+            ]));
+        }
+    }
+
+    if let Some(JsonValue::Number(max_age)) = payload.get("max_age_ms") {
+        let obs = match payload.get("observed_at_ms") {
+            Some(JsonValue::Number(n)) => Some(*n),
+            _ => None,
+        };
+        let now = match payload.get("now_ms") {
+            Some(JsonValue::Number(n)) => Some(*n),
+            _ => None,
+        };
+        let fresh = match (obs, now) {
+            (Some(o), Some(n)) if o.is_finite() && n.is_finite() && max_age.is_finite() => {
+                let age = n - o;
+                age >= 0.0 && age <= *max_age
+            }
+            _ => false,
+        };
+        if !fresh {
+            return to_json_string(&obj(vec![
+                ("domain", JsonValue::Str(domain)),
+                ("allowed", JsonValue::Bool(false)),
+                ("action", JsonValue::Str("escalate".to_string())),
+                ("reason", JsonValue::Str("stale_telemetry".to_string())),
+                ("min_slack", JsonValue::Number(-1.0)),
+                ("projected", JsonValue::Bool(false)),
+            ]));
+        }
+    }
+
+    let cbf_raw = filter_rt_cbf_json(input_json);
+    let parsed = match parse_json(&cbf_raw) {
+        Ok(v) => v,
+        Err(_) => return cbf_raw,
+    };
+    let status = parsed.get("status").and_then(|v| v.as_str()).unwrap_or("invalid_input");
+    let verified_safe = parsed.get("verified_safe").and_then(|v| v.as_bool()).unwrap_or(false);
+    let min_slack = match parsed.get("min_barrier_slack") {
+        Some(JsonValue::Number(n)) => *n,
+        _ => -1.0,
+    };
+    let u_filtered = match parsed.get("u_filtered") {
+        Some(JsonValue::Array(arr)) => arr.clone(),
+        _ => Vec::new(),
+    };
+
+    let mut projected = false;
+    if let Some(JsonValue::Array(u_nom_arr)) = payload.get("u_nominal") {
+        if u_nom_arr.len() == u_filtered.len() {
+            for (a, b) in u_nom_arr.iter().zip(u_filtered.iter()) {
+                if let (JsonValue::Number(fa), JsonValue::Number(fb)) = (a, b) {
+                    if (fa - fb).abs() > 1e-6 {
+                        projected = true;
+                        break;
+                    }
+                }
+            }
+        }
+    }
+
+    let action = if !verified_safe {
+        "deny"
+    } else if projected {
+        "project"
+    } else {
+        "allow"
+    };
+    to_json_string(&obj(vec![
+        ("domain", JsonValue::Str(domain)),
+        ("allowed", JsonValue::Bool(verified_safe)),
+        ("action", JsonValue::Str(action.to_string())),
+        (
+            "reason",
+            JsonValue::Str(if verified_safe { "ok" } else { status }.to_string()),
+        ),
+        ("u_filtered", JsonValue::Array(u_filtered)),
+        ("min_slack", JsonValue::Number(min_slack)),
+        ("projected", JsonValue::Bool(projected)),
+    ]))
+}
+
+/// WASM/C-ABI one-call cross-domain envelope evaluator (`D8`).
+#[no_mangle]
+pub extern "C" fn aetheris_wasm_domain_eval(
+    input_ptr: *const u8,
+    input_len: usize,
+    out_len: *mut usize,
+) -> *mut u8 {
+    let input = unsafe { read_utf8_cow(input_ptr, input_len) };
+    let res = eval_domain_envelope_json(&input);
+    write_output_buf(&res, out_len)
+}
+
+/// Zero-heap C-ABI branched kinematic-tree self-collision clearance (`R6`).
+#[no_mangle]
+pub extern "C" fn aetheris_rt_fk_tree_self_collision(
+    offsets_ptr: *const f64,
+    axes_ptr: *const f64,
+    parents_ptr: *const i32,
+    q_ptr: *const f64,
+    radii_ptr: *const f64,
+    n_joints: usize,
+) -> f64 {
+    if offsets_ptr.is_null()
+        || axes_ptr.is_null()
+        || parents_ptr.is_null()
+        || q_ptr.is_null()
+        || radii_ptr.is_null()
+        || n_joints == 0
+        || n_joints > rt_fk::MAX_JOINTS
+    {
+        return f64::NAN;
+    }
+    let off_flat = unsafe { core::slice::from_raw_parts(offsets_ptr, n_joints * 3) };
+    let ax_flat = unsafe { core::slice::from_raw_parts(axes_ptr, n_joints * 3) };
+    let parents = unsafe { core::slice::from_raw_parts(parents_ptr, n_joints) };
+    let q_slice = unsafe { core::slice::from_raw_parts(q_ptr, n_joints) };
+    let r_slice = unsafe { core::slice::from_raw_parts(radii_ptr, n_joints) };
+    let mut offsets = [[0.0_f64; 3]; rt_fk::MAX_JOINTS];
+    let mut axes = [[0.0_f64; 3]; rt_fk::MAX_JOINTS];
+    for i in 0..n_joints {
+        let base = i * 3;
+        if !off_flat[base].is_finite()
+            || !off_flat[base + 1].is_finite()
+            || !off_flat[base + 2].is_finite()
+            || !ax_flat[base].is_finite()
+            || !ax_flat[base + 1].is_finite()
+            || !ax_flat[base + 2].is_finite()
+        {
+            return f64::NAN;
+        }
+        offsets[i] = [off_flat[base], off_flat[base + 1], off_flat[base + 2]];
+        axes[i] = [ax_flat[base], ax_flat[base + 1], ax_flat[base + 2]];
+    }
+    rt_fk::tree_self_collision_clearance(&offsets[..n_joints], &axes[..n_joints], parents, q_slice, r_slice)
+}
+
+/// Zero-heap C-ABI branched kinematic-tree obstacle clearance (`R6`).
+#[no_mangle]
+pub extern "C" fn aetheris_rt_fk_tree_obstacle_clearance(
+    offsets_ptr: *const f64,
+    axes_ptr: *const f64,
+    parents_ptr: *const i32,
+    q_ptr: *const f64,
+    radii_ptr: *const f64,
+    n_joints: usize,
+    obs_p0_ptr: *const f64,
+    obs_p1_ptr: *const f64,
+    obs_r: f64,
+) -> f64 {
+    if offsets_ptr.is_null()
+        || axes_ptr.is_null()
+        || parents_ptr.is_null()
+        || q_ptr.is_null()
+        || radii_ptr.is_null()
+        || obs_p0_ptr.is_null()
+        || obs_p1_ptr.is_null()
+        || n_joints == 0
+        || n_joints > rt_fk::MAX_JOINTS
+    {
+        return f64::NAN;
+    }
+    let off_flat = unsafe { core::slice::from_raw_parts(offsets_ptr, n_joints * 3) };
+    let ax_flat = unsafe { core::slice::from_raw_parts(axes_ptr, n_joints * 3) };
+    let parents = unsafe { core::slice::from_raw_parts(parents_ptr, n_joints) };
+    let q_slice = unsafe { core::slice::from_raw_parts(q_ptr, n_joints) };
+    let r_slice = unsafe { core::slice::from_raw_parts(radii_ptr, n_joints) };
+    let op0 = unsafe { core::slice::from_raw_parts(obs_p0_ptr, 3) };
+    let op1 = unsafe { core::slice::from_raw_parts(obs_p1_ptr, 3) };
+    let mut offsets = [[0.0_f64; 3]; rt_fk::MAX_JOINTS];
+    let mut axes = [[0.0_f64; 3]; rt_fk::MAX_JOINTS];
+    for i in 0..n_joints {
+        let base = i * 3;
+        if !off_flat[base].is_finite()
+            || !off_flat[base + 1].is_finite()
+            || !off_flat[base + 2].is_finite()
+            || !ax_flat[base].is_finite()
+            || !ax_flat[base + 1].is_finite()
+            || !ax_flat[base + 2].is_finite()
+        {
+            return f64::NAN;
+        }
+        offsets[i] = [off_flat[base], off_flat[base + 1], off_flat[base + 2]];
+        axes[i] = [ax_flat[base], ax_flat[base + 1], ax_flat[base + 2]];
+    }
+    if !op0.iter().chain(op1.iter()).all(|v| v.is_finite()) {
+        return f64::NAN;
+    }
+    rt_fk::tree_min_obstacle_clearance(
+        &offsets[..n_joints],
+        &axes[..n_joints],
+        parents,
+        q_slice,
+        r_slice,
+        [op0[0], op0[1], op0[2]],
+        [op1[0], op1[1], op1[2]],
+        obs_r,
+    )
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
