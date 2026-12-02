@@ -265,6 +265,7 @@ def test_all_six_cross_domain_envelopes():
 
 
 def test_microbrain_server_rejects_deep_json_nan_and_unbounded_dynamic_brain_load():
+    pytest.importorskip("fastapi")
     from fastapi.testclient import TestClient
     from aetheris_microbrains.core import microbrain_server
 

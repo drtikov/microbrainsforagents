@@ -500,7 +500,33 @@ class _SecurityAndSizeASGIMiddleware:
                 def _reject_non_finite(_token: str) -> Any:
                     raise _NonFiniteJsonError(_token)
 
+                def _exceeds_json_depth(raw: bytes, max_depth: int = 256) -> bool:
+                    depth = 0
+                    in_str = False
+                    escaped = False
+                    for b in raw:
+                        if in_str:
+                            if escaped:
+                                escaped = False
+                            elif b == 92:  # '\\'
+                                escaped = True
+                            elif b == 34:  # '"'
+                                in_str = False
+                            continue
+                        if b == 34:  # '"'
+                            in_str = True
+                        elif b in (91, 123):  # '[' or '{'
+                            depth += 1
+                            if depth > max_depth:
+                                return True
+                        elif b in (93, 125):  # ']' or '}'
+                            if depth > 0:
+                                depth -= 1
+                    return False
+
                 try:
+                    if _exceeds_json_depth(full_body):
+                        raise RecursionError("JSON nesting depth exceeds 256")
                     json.loads(full_body.decode("utf-8"), parse_constant=_reject_non_finite)
                 except (RecursionError, _NonFiniteJsonError):
                     resp = JSONResponse(
