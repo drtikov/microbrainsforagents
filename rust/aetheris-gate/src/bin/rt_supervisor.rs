@@ -84,6 +84,22 @@ pub fn evaluate_heartbeat(frame: &HeartbeatFrame, now_ns: u64) -> SupervisorVerd
     }
 }
 
+pub fn evaluate_unreadable(last_valid_ns: u64, now_ns: u64, timeout_ms: f64) -> SupervisorVerdict {
+    let age_ns = now_ns.saturating_sub(last_valid_ns);
+    let age_ms = (age_ns as f64) / 1_000_000.0;
+    let ttl = if timeout_ms.is_finite() && timeout_ms > 0.0 {
+        timeout_ms
+    } else {
+        50.0
+    };
+    let scale = watchdog_authority_scale(age_ms, ttl * 0.5, ttl * 0.5);
+    SupervisorVerdict {
+        damping_stop: age_ms >= ttl || scale <= 0.0,
+        age_ms,
+        scale,
+    }
+}
+
 fn read_heartbeat_file(path: &PathBuf) -> Option<HeartbeatFrame> {
     let mut file = File::open(path).ok()?;
     let mut buf = [0u8; FRAME_BYTES];
@@ -92,10 +108,10 @@ fn read_heartbeat_file(path: &PathBuf) -> Option<HeartbeatFrame> {
     decode_frame(&buf)
 }
 
-fn write_stop_marker(stop_file: &Option<PathBuf>, age_ms: f64) {
+fn write_stop_marker(stop_file: &Option<PathBuf>, age_ms: f64, reason: &str) {
     let payload = format!(
-        "{{\"action\":\"DAMPING_STOP\",\"mode\":0,\"kp\":0,\"tau\":0,\"age_ms\":{:.3}}}\n",
-        age_ms
+        "{{\"action\":\"DAMPING_STOP\",\"mode\":0,\"kp\":0,\"tau\":0,\"age_ms\":{:.3},\"reason\":\"{}\"}}\n",
+        age_ms, reason
     );
     print!("{}", payload);
     if let Some(p) = stop_file {
@@ -112,6 +128,7 @@ fn main() {
     let mut stop_path: Option<PathBuf> = None;
     let mut interval_ms: u64 = 5;
     let mut max_ticks: u64 = 0;
+    let mut default_timeout_ms: f64 = 50.0;
 
     let mut i = 1;
     while i < args.len() {
@@ -132,22 +149,43 @@ fn main() {
                 max_ticks = args[i + 1].parse().unwrap_or(0);
                 i += 2;
             }
+            "--timeout-ms" if i + 1 < args.len() => {
+                if let Ok(v) = args[i + 1].parse::<f64>() {
+                    if v.is_finite() && v > 0.0 {
+                        default_timeout_ms = v;
+                    }
+                }
+                i += 2;
+            }
             _ => i += 1,
         }
     }
 
     let Some(hb) = hb_path else {
-        eprintln!("usage: aetheris-rt-supervisor --heartbeat-file <path> [--stop-file <path>] [--interval-ms 5] [--max-ticks 0]");
+        eprintln!("usage: aetheris-rt-supervisor --heartbeat-file <path> [--stop-file <path>] [--interval-ms 5] [--max-ticks 0] [--timeout-ms 50]");
         std::process::exit(2);
     };
 
     let mut ticks: u64 = 0;
+    let mut last_valid_ns: u64 = now_unix_ns();
+    let mut active_timeout_ms: f64 = default_timeout_ms;
     loop {
         ticks += 1;
+        let now_ns = now_unix_ns();
         if let Some(frame) = read_heartbeat_file(&hb) {
-            let v = evaluate_heartbeat(&frame, now_unix_ns());
+            last_valid_ns = now_ns;
+            if frame.timeout_ms.is_finite() && frame.timeout_ms > 0.0 {
+                active_timeout_ms = frame.timeout_ms;
+            }
+            let v = evaluate_heartbeat(&frame, now_ns);
             if v.damping_stop {
-                write_stop_marker(&stop_path, v.age_ms);
+                write_stop_marker(&stop_path, v.age_ms, "heartbeat_timeout");
+                std::process::exit(0);
+            }
+        } else {
+            let v = evaluate_unreadable(last_valid_ns, now_ns, active_timeout_ms);
+            if v.damping_stop {
+                write_stop_marker(&stop_path, v.age_ms, "unreadable_or_torn_frame_timeout");
                 std::process::exit(0);
             }
         }
@@ -190,5 +228,14 @@ mod tests {
 
         let stale = evaluate_heartbeat(&f, 1_050_000_000);
         assert!(stale.damping_stop && stale.scale == 0.0);
+    }
+
+    #[test]
+    fn unreadable_or_torn_frame_triggers_damping_stop_after_ttl() {
+        let fresh = evaluate_unreadable(1_000_000_000, 1_010_000_000, 40.0);
+        assert!(!fresh.damping_stop && fresh.scale == 1.0);
+
+        let expired = evaluate_unreadable(1_000_000_000, 1_050_000_000, 40.0);
+        assert!(expired.damping_stop && expired.scale == 0.0);
     }
 }

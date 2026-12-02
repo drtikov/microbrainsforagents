@@ -1,4 +1,11 @@
+import json
 import math
+import os
+import subprocess
+import time
+from pathlib import Path
+
+import pytest
 
 from aetheris_microbrains.core.robotics_intelligence_layer import (
     ChunkDriftMonitor, LeRobotPolicyWrapper, RoboticsIntelligenceLayer,
@@ -94,3 +101,84 @@ def test_chunk_drift_monitor_and_lerobot_wrapper():
 def test_robo_cert_passes_all_fault_injection_scenarios():
     rep = run_robo_cert()
     assert rep["ok"] and rep["passed"] == rep["total"] == 5 and rep["flight_frames"] == 4
+
+
+def test_asup_heartbeat_encode_decode_and_writer(tmp_path):
+    from aetheris_microbrains.core.shm_sensorimotor_bus import (
+        ASUP_FRAME_BYTES,
+        SupervisorHeartbeatWriter,
+        decode_asup_frame,
+        encode_asup_frame,
+    )
+
+    odd = encode_asup_frame(seq=3, last_beat_ns=123456, status=0, timeout_ms=50.0)
+    assert len(odd) == ASUP_FRAME_BYTES
+    assert decode_asup_frame(odd) is None
+
+    hb_path = tmp_path / "hb.asup"
+    with SupervisorHeartbeatWriter(hb_path, timeout_ms=80.0) as w:
+        seq1 = w.beat(status=0)
+        seq2 = w.beat(status=0)
+        assert seq1 == 2 and seq2 == 4
+        decoded = decode_asup_frame(hb_path.read_bytes())
+        assert decoded is not None and decoded["seq"] == 4 and decoded["timeout_ms"] == 80.0
+
+
+def test_rt_supervisor_binary_stale_and_torn_frame_failover(tmp_path):
+    from aetheris_microbrains.core.shm_sensorimotor_bus import (
+        SupervisorHeartbeatWriter,
+        encode_asup_frame,
+    )
+
+    repo_root = Path(__file__).resolve().parents[2]
+    exe_name = "aetheris-rt-supervisor.exe" if os.name == "nt" else "aetheris-rt-supervisor"
+    bin_path = None
+    for profile in ("debug", "release"):
+        cand = repo_root / "rust" / "aetheris-gate" / "target" / profile / exe_name
+        if cand.is_file():
+            bin_path = cand
+            break
+    if bin_path is None:
+        pytest.skip("aetheris-rt-supervisor binary not compiled")
+
+    # Scenario A: healthy writer beating -> no stop marker emitted within max_ticks
+    hb_ok = tmp_path / "ok.asup"
+    stop_ok = tmp_path / "ok_stop.json"
+    with SupervisorHeartbeatWriter(hb_ok, timeout_ms=150.0) as w:
+        proc = subprocess.Popen(
+            [str(bin_path), "--heartbeat-file", str(hb_ok), "--stop-file", str(stop_ok),
+             "--interval-ms", "10", "--max-ticks", "8"],
+            stdout=subprocess.PIPE, stderr=subprocess.PIPE,
+        )
+        while proc.poll() is None:
+            w.beat()
+            time.sleep(0.01)
+        assert proc.returncode == 0
+        assert not stop_ok.exists()
+
+    # Scenario B: stopped writer -> heartbeat_timeout latches DAMPING_STOP
+    hb_stale = tmp_path / "stale.asup"
+    stop_stale = tmp_path / "stale_stop.json"
+    with SupervisorHeartbeatWriter(hb_stale, timeout_ms=80.0) as w:
+        w.beat()
+    res_b = subprocess.run(
+        [str(bin_path), "--heartbeat-file", str(hb_stale), "--stop-file", str(stop_stale),
+         "--interval-ms", "10", "--max-ticks", "60"],
+        capture_output=True, text=True, timeout=10, check=True,
+    )
+    assert res_b.returncode == 0
+    payload_b = json.loads(stop_stale.read_text(encoding="utf-8"))
+    assert payload_b["action"] == "DAMPING_STOP" and payload_b["reason"] == "heartbeat_timeout"
+
+    # Scenario C: torn odd-seq frame left in file -> unreadable_or_torn_frame_timeout latches DAMPING_STOP
+    hb_torn = tmp_path / "torn.asup"
+    stop_torn = tmp_path / "torn_stop.json"
+    hb_torn.write_bytes(encode_asup_frame(seq=7, last_beat_ns=time.time_ns(), status=0, timeout_ms=80.0))
+    res_c = subprocess.run(
+        [str(bin_path), "--heartbeat-file", str(hb_torn), "--stop-file", str(stop_torn),
+         "--interval-ms", "10", "--max-ticks", "60", "--timeout-ms", "80.0"],
+        capture_output=True, text=True, timeout=10, check=True,
+    )
+    assert res_c.returncode == 0
+    payload_c = json.loads(stop_torn.read_text(encoding="utf-8"))
+    assert payload_c["action"] == "DAMPING_STOP" and payload_c["reason"] == "unreadable_or_torn_frame_timeout"

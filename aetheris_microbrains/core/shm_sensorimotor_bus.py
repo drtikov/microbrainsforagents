@@ -17,7 +17,8 @@ import math
 import struct
 import time
 from multiprocessing.shared_memory import SharedMemory
-from typing import Any, Dict, Optional, Sequence, Tuple
+from pathlib import Path
+from typing import Any, Dict, Optional, Sequence, Tuple, Union
 
 _MAGIC = b"ASMB"
 _FORMAT_VERSION = 1
@@ -294,4 +295,118 @@ class SharedMemorySensorimotorBus:
             self.unlink()
 
 
-__all__ = ["SharedMemorySensorimotorBus"]
+ASUP_MAGIC = b"ASUP"
+# Layout: magic(4s), seq(Q), last_beat_ns(Q), status(I), timeout_ms(d) -> 32 bytes
+ASUP_FRAME_STRUCT = struct.Struct("<4sQQId")
+ASUP_FRAME_BYTES = ASUP_FRAME_STRUCT.size
+
+
+def encode_asup_frame(
+    *,
+    seq: int,
+    last_beat_ns: int,
+    status: int = 0,
+    timeout_ms: float = 50.0,
+) -> bytes:
+    """Encode a 32-byte Seqlock ASUP heartbeat frame for ``aetheris-rt-supervisor``."""
+    ttl = _validate_finite_scalar(timeout_ms, "timeout_ms")
+    if ttl <= 0.0:
+        raise ValueError("timeout_ms must be positive")
+    return ASUP_FRAME_STRUCT.pack(
+        ASUP_MAGIC,
+        int(seq) & 0xFFFFFFFFFFFFFFFF,
+        int(last_beat_ns) & 0xFFFFFFFFFFFFFFFF,
+        int(status) & 0xFFFFFFFF,
+        ttl,
+    )
+
+
+def decode_asup_frame(buf: bytes) -> Optional[Dict[str, Any]]:
+    """Decode a 32-byte ASUP frame; returns ``None`` on bad magic, size, or odd Seqlock seq."""
+    if len(buf) < ASUP_FRAME_BYTES or buf[:4] != ASUP_MAGIC:
+        return None
+    magic, seq, last_beat_ns, status, timeout_ms = ASUP_FRAME_STRUCT.unpack_from(buf, 0)
+    if magic != ASUP_MAGIC or (seq & 1) == 1:
+        return None
+    return {
+        "seq": seq,
+        "last_beat_ns": last_beat_ns,
+        "status": status,
+        "timeout_ms": timeout_ms,
+    }
+
+
+class SupervisorHeartbeatWriter:
+    """Pure-stdlib Seqlock writer for the out-of-process ``aetheris-rt-supervisor``."""
+
+    def __init__(self, path: Union[str, Path], *, timeout_ms: float = 50.0) -> None:
+        self.path = Path(path)
+        self.timeout_ms = _validate_finite_scalar(timeout_ms, "timeout_ms")
+        if self.timeout_ms <= 0.0:
+            raise ValueError("timeout_ms must be positive")
+        self.path.parent.mkdir(parents=True, exist_ok=True)
+        self._seq = 0
+        self._closed = False
+        # Pre-seed an initial even-seq frame before opening r+b for in-place Seqlock writes.
+        init_frame = encode_asup_frame(
+            seq=0,
+            last_beat_ns=time.time_ns(),
+            status=0,
+            timeout_ms=self.timeout_ms,
+        )
+        with open(self.path, "wb") as f:
+            f.write(init_frame)
+            f.flush()
+        self._fh = open(self.path, "r+b")
+
+    def beat(self, *, status: int = 0, timestamp_ns: Optional[int] = None) -> int:
+        """Publish a consistent even-seq ASUP frame using odd-then-even Seqlock writes."""
+        if self._closed:
+            raise RuntimeError("SupervisorHeartbeatWriter is closed")
+        ts_ns = time.time_ns() if timestamp_ns is None else int(timestamp_ns)
+        odd_seq = self._seq + 1
+        even_seq = self._seq + 2
+
+        odd_bytes = encode_asup_frame(
+            seq=odd_seq,
+            last_beat_ns=ts_ns,
+            status=status,
+            timeout_ms=self.timeout_ms,
+        )
+        self._fh.seek(0)
+        self._fh.write(odd_bytes)
+        self._fh.flush()
+
+        even_bytes = encode_asup_frame(
+            seq=even_seq,
+            last_beat_ns=ts_ns,
+            status=status,
+            timeout_ms=self.timeout_ms,
+        )
+        self._fh.seek(0)
+        self._fh.write(even_bytes)
+        self._fh.flush()
+
+        self._seq = even_seq
+        return even_seq
+
+    def close(self) -> None:
+        if not self._closed:
+            self._fh.close()
+            self._closed = True
+
+    def __enter__(self) -> "SupervisorHeartbeatWriter":
+        return self
+
+    def __exit__(self, exc_type: Any, exc: Any, tb: Any) -> None:
+        self.close()
+
+
+__all__ = [
+    "ASUP_FRAME_BYTES",
+    "ASUP_MAGIC",
+    "SharedMemorySensorimotorBus",
+    "SupervisorHeartbeatWriter",
+    "decode_asup_frame",
+    "encode_asup_frame",
+]
