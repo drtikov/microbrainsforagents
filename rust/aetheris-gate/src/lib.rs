@@ -912,6 +912,89 @@ pub extern "C" fn aetheris_rt_fk_min_clearance(
     )
 }
 
+/// Zero-heap C-ABI serial-chain FK self-collision clearance across non-adjacent links (`j >= i + 2`).
+#[no_mangle]
+pub extern "C" fn aetheris_rt_fk_self_collision_clearance(
+    offsets_ptr: *const f64,
+    axes_ptr: *const f64,
+    q_ptr: *const f64,
+    radii_ptr: *const f64,
+    n_joints: usize,
+) -> f64 {
+    if offsets_ptr.is_null()
+        || axes_ptr.is_null()
+        || q_ptr.is_null()
+        || radii_ptr.is_null()
+        || n_joints == 0
+        || n_joints > rt_fk::MAX_JOINTS
+    {
+        return f64::NAN;
+    }
+    let off_flat = unsafe { core::slice::from_raw_parts(offsets_ptr, n_joints * 3) };
+    let ax_flat = unsafe { core::slice::from_raw_parts(axes_ptr, n_joints * 3) };
+    let q_slice = unsafe { core::slice::from_raw_parts(q_ptr, n_joints) };
+    let r_slice = unsafe { core::slice::from_raw_parts(radii_ptr, n_joints) };
+    let mut offsets = [[0.0_f64; 3]; rt_fk::MAX_JOINTS];
+    let mut axes = [[0.0_f64; 3]; rt_fk::MAX_JOINTS];
+    for i in 0..n_joints {
+        let base = i * 3;
+        if !off_flat[base].is_finite()
+            || !off_flat[base + 1].is_finite()
+            || !off_flat[base + 2].is_finite()
+            || !ax_flat[base].is_finite()
+            || !ax_flat[base + 1].is_finite()
+            || !ax_flat[base + 2].is_finite()
+        {
+            return f64::NAN;
+        }
+        offsets[i] = [off_flat[base], off_flat[base + 1], off_flat[base + 2]];
+        axes[i] = [ax_flat[base], ax_flat[base + 1], ax_flat[base + 2]];
+    }
+    rt_fk::chain_self_collision_clearance(&offsets[..n_joints], &axes[..n_joints], q_slice, r_slice)
+}
+
+/// Zero-heap C-ABI serial-chain FK minimum clearance above horizontal plane `z = floor_z`.
+#[no_mangle]
+pub extern "C" fn aetheris_rt_fk_floor_clearance(
+    offsets_ptr: *const f64,
+    axes_ptr: *const f64,
+    q_ptr: *const f64,
+    radii_ptr: *const f64,
+    n_joints: usize,
+    floor_z: f64,
+) -> f64 {
+    if offsets_ptr.is_null()
+        || axes_ptr.is_null()
+        || q_ptr.is_null()
+        || radii_ptr.is_null()
+        || n_joints == 0
+        || n_joints > rt_fk::MAX_JOINTS
+    {
+        return f64::NAN;
+    }
+    let off_flat = unsafe { core::slice::from_raw_parts(offsets_ptr, n_joints * 3) };
+    let ax_flat = unsafe { core::slice::from_raw_parts(axes_ptr, n_joints * 3) };
+    let q_slice = unsafe { core::slice::from_raw_parts(q_ptr, n_joints) };
+    let r_slice = unsafe { core::slice::from_raw_parts(radii_ptr, n_joints) };
+    let mut offsets = [[0.0_f64; 3]; rt_fk::MAX_JOINTS];
+    let mut axes = [[0.0_f64; 3]; rt_fk::MAX_JOINTS];
+    for i in 0..n_joints {
+        let base = i * 3;
+        if !off_flat[base].is_finite()
+            || !off_flat[base + 1].is_finite()
+            || !off_flat[base + 2].is_finite()
+            || !ax_flat[base].is_finite()
+            || !ax_flat[base + 1].is_finite()
+            || !ax_flat[base + 2].is_finite()
+        {
+            return f64::NAN;
+        }
+        offsets[i] = [off_flat[base], off_flat[base + 1], off_flat[base + 2]];
+        axes[i] = [ax_flat[base], ax_flat[base + 1], ax_flat[base + 2]];
+    }
+    rt_fk::chain_min_floor_clearance(&offsets[..n_joints], &axes[..n_joints], q_slice, r_slice, floor_z)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

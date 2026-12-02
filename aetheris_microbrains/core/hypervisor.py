@@ -336,6 +336,7 @@ class AgentHypervisor:
         available_tools: Optional[Sequence[str]] = None,
         root_goal: Optional[str] = None,
         env: Optional[Mapping[str, Any]] = None,
+        domain_mode: Optional[str] = None,
     ) -> Dict[str, Any]:
         """Run unified hypervisor pre-execution checks, attenuation, sandbox, and checkpoints."""
         tool_low = str(tool_raw or norm.get("tool") or "").strip().lower()
@@ -363,6 +364,29 @@ class AgentHypervisor:
                 "capability_enforced": True,
                 "capability_result": cap_res,
             }
+
+        # 1b) Optional Cross-Domain Safety Envelope evaluation & projection
+        eff_domain = str(domain_mode or os.getenv("AETHERIS_DOMAIN_MODE") or "none").strip().lower()
+        dom_updated_args: Optional[Dict[str, Any]] = None
+        if eff_domain != "none":
+            from .domain_gateway import DomainEnvelopeGateway
+
+            dom_res = DomainEnvelopeGateway(domain_mode=eff_domain).evaluate_tool_call(
+                tool_raw or str(norm.get("tool") or ""),
+                tool_input,
+            )
+            if dom_res.get("matched"):
+                d_act = str(dom_res.get("action") or "allow")
+                if (not dom_res.get("allowed", False)) or d_act in {"deny", "escalate"}:
+                    return {
+                        "override_decision": "deny" if d_act == "deny" else "escalate",
+                        "reason_code": f"domain_{dom_res['domain']}_{dom_res['reason']}",
+                        "label": f"Cross-domain {dom_res['domain']} gate triggered ({dom_res['reason']}).",
+                        "layer": 1,
+                        "domain_verdict": dom_res,
+                    }
+                if dom_res.get("updated_args") is not None:
+                    dom_updated_args = dom_res["updated_args"]
 
         # 2) Trajectory loop & drift circuit-breaker
         traj_store = TrajectoryEngine(
@@ -392,6 +416,7 @@ class AgentHypervisor:
             "capability_enforced": bool(cap_res.get("enforced")),
             "additional_context_notes": [],
             "updated_cmd": None,
+            "updated_domain_args": dom_updated_args,
             "checkpoint": None,
             "subagent_capability_token": None,
         }

@@ -322,6 +322,27 @@ def _configure_cdll_signatures(lib: ctypes.CDLL) -> ctypes.CDLL:
         ]
         lib.aetheris_rt_fk_min_clearance.restype = ctypes.c_double
 
+    if hasattr(lib, "aetheris_rt_fk_self_collision_clearance"):
+        lib.aetheris_rt_fk_self_collision_clearance.argtypes = [
+            _F64_PTR,
+            _F64_PTR,
+            _F64_PTR,
+            _F64_PTR,
+            ctypes.c_size_t,
+        ]
+        lib.aetheris_rt_fk_self_collision_clearance.restype = ctypes.c_double
+
+    if hasattr(lib, "aetheris_rt_fk_floor_clearance"):
+        lib.aetheris_rt_fk_floor_clearance.argtypes = [
+            _F64_PTR,
+            _F64_PTR,
+            _F64_PTR,
+            _F64_PTR,
+            ctypes.c_size_t,
+            ctypes.c_double,
+        ]
+        lib.aetheris_rt_fk_floor_clearance.restype = ctypes.c_double
+
     return lib
 
 
@@ -744,6 +765,59 @@ class NativeRTGateLib:
             )
         )
         _ = (q_keep, r_keep, off_keep, ax_keep, op0_keep, op1_keep)
+        return res
+
+    def fk_self_collision_clearance(
+        self,
+        offsets: Any,
+        axes: Any,
+        q: Any,
+        link_radii: Any,
+    ) -> float:
+        """Compute exact non-adjacent link-pair self-collision clearance via native Rust C-ABI."""
+        if not hasattr(self._lib, "aetheris_rt_fk_self_collision_clearance"):
+            raise AttributeError("cdylib missing aetheris_rt_fk_self_collision_clearance; rebuild release cdylib")
+        q_ptr, n_joints, q_keep = _as_f64_vec(q)
+        r_ptr, r_len, r_keep = _as_f64_vec(link_radii)
+        if n_joints == 0 or r_len != n_joints:
+            return float("nan")
+        off_ptr, off_rows, off_ok, off_keep = _as_f64_matrix(offsets, expected_dim=3, expected_m=n_joints)
+        ax_ptr, ax_rows, ax_ok, ax_keep = _as_f64_matrix(axes, expected_dim=3, expected_m=n_joints)
+        if not (off_ok and ax_ok and off_rows == n_joints and ax_rows == n_joints):
+            return float("nan")
+        res = float(
+            self._lib.aetheris_rt_fk_self_collision_clearance(
+                off_ptr, ax_ptr, q_ptr, r_ptr, ctypes.c_size_t(n_joints)
+            )
+        )
+        _ = (q_keep, r_keep, off_keep, ax_keep)
+        return res
+
+    def fk_floor_clearance(
+        self,
+        offsets: Any,
+        axes: Any,
+        q: Any,
+        link_radii: Any,
+        floor_z: float = 0.0,
+    ) -> float:
+        """Compute minimum link height clearance above `z = floor_z` via native Rust C-ABI."""
+        if not hasattr(self._lib, "aetheris_rt_fk_floor_clearance"):
+            raise AttributeError("cdylib missing aetheris_rt_fk_floor_clearance; rebuild release cdylib")
+        q_ptr, n_joints, q_keep = _as_f64_vec(q)
+        r_ptr, r_len, r_keep = _as_f64_vec(link_radii)
+        if n_joints == 0 or r_len != n_joints:
+            return float("nan")
+        off_ptr, off_rows, off_ok, off_keep = _as_f64_matrix(offsets, expected_dim=3, expected_m=n_joints)
+        ax_ptr, ax_rows, ax_ok, ax_keep = _as_f64_matrix(axes, expected_dim=3, expected_m=n_joints)
+        if not (off_ok and ax_ok and off_rows == n_joints and ax_rows == n_joints):
+            return float("nan")
+        res = float(
+            self._lib.aetheris_rt_fk_floor_clearance(
+                off_ptr, ax_ptr, q_ptr, r_ptr, ctypes.c_size_t(n_joints), ctypes.c_double(float(floor_z))
+            )
+        )
+        _ = (q_keep, r_keep, off_keep, ax_keep)
         return res
 
 

@@ -173,6 +173,8 @@ class RoboticsIntelligenceLayer:
         packet_fresh: bool = True,
         now_s: Optional[float] = None,
         risk: str = "medium",
+        step_dt_s: Optional[float] = None,
+        max_joint_vel_rps: Optional[float] = None,
     ) -> RILVerdict:
         t0 = time.perf_counter()
         if self.meta_router is not None:
@@ -215,6 +217,27 @@ class RoboticsIntelligenceLayer:
                         violated.append(name)
                         if violated_step is None:
                             violated_step = i
+            if (
+                step_dt_s is not None
+                and max_joint_vel_rps is not None
+                and float(step_dt_s) > 0.0
+                and len(plan) >= 2
+            ):
+                dt_val = float(step_dt_s)
+                vmax_val = float(max_joint_vel_rps)
+                for i in range(len(plan) - 1):
+                    q_cur = plan[i].get("q")
+                    q_nxt = plan[i + 1].get("q")
+                    if isinstance(q_cur, Sequence) and isinstance(q_nxt, Sequence) and len(q_cur) == len(q_nxt):
+                        for a_q, b_q in zip(q_cur, q_nxt):
+                            if isinstance(a_q, (int, float)) and isinstance(b_q, (int, float)):
+                                step_rate = abs(float(b_q) - float(a_q)) / dt_val
+                                slack_kin = vmax_val - step_rate
+                                min_slack = min(min_slack, slack_kin)
+                                if slack_kin < 0.0:
+                                    violated.append("inter_step_kinematic_velocity")
+                                    if violated_step is None:
+                                        violated_step = i + 1
             if violated:
                 verdict = RILVerdict(False, "reject", "constraint_violation", tier, min_slack,
                                      sorted(set(violated)), violated_step, fresh.to_dict())
@@ -557,6 +580,88 @@ def capsule_clearance_check(
     return check
 
 
+def braking_tube_obstacle_check(
+    obs_pos: Sequence[float],
+    obs_radius: float,
+    *,
+    max_decel_mps2: float = 3.0,
+    min_clearance: float = 0.05,
+    pos_key: str = "pos",
+    vel_key: str = "vel",
+    required: bool = True,
+) -> ConstraintCheck:
+    """Discrete-time stopping-distance viability tube: d_obs(x) - v^2 / (2 * a_max) >= min_clearance."""
+    c_obs = [float(v) for v in obs_pos]
+    r_obs = float(obs_radius)
+    a_max = float(max_decel_mps2)
+    if not c_obs or a_max <= 0.0:
+        raise ValueError("braking_tube_obstacle_check requires non-empty obs_pos and max_decel_mps2 > 0")
+
+    def check(step: Mapping[str, Any]) -> float:
+        p = _require_finite_vec(step, pos_key, len(c_obs), required=required)
+        v = _require_finite_vec(step, vel_key, len(c_obs), required=required)
+        if p is None or v is None:
+            return math.inf
+        dist = math.sqrt(sum((p[i] - c_obs[i]) ** 2 for i in range(len(c_obs)))) - r_obs
+        speed_sq = sum(vi * vi for vi in v)
+        braking_dist = speed_sq / (2.0 * a_max)
+        return (dist - braking_dist) - float(min_clearance)
+
+    return check
+
+
+def self_collision_clearance_check(
+    offsets: Sequence[Sequence[float]],
+    axes: Sequence[Sequence[float]],
+    link_radii: Sequence[float],
+    *,
+    min_clearance: float = 0.02,
+    key: str = "q",
+    use_native_rust: bool = True,
+    required: bool = True,
+) -> ConstraintCheck:
+    """Whole-body non-adjacent link-pair self-collision clearance (Rust fast path + stdlib fallback)."""
+    n_joints = len(offsets)
+    if n_joints < 3 or len(axes) != n_joints or len(link_radii) != n_joints:
+        raise ValueError("self_collision_clearance_check requires >= 3 matching joints")
+
+    def check(step: Mapping[str, Any]) -> float:
+        q = _require_finite_vec(step, key, n_joints, required=required)
+        if q is None:
+            return math.inf
+        if use_native_rust:
+            try:
+                from .rust_shim import NativeRTGateLib
+
+                lib = NativeRTGateLib.get()
+                if lib is not None and hasattr(lib._lib, "aetheris_rt_fk_self_collision_clearance"):
+                    clr = lib.fk_self_collision_clearance(offsets, axes, q, link_radii)
+                    if math.isfinite(clr):
+                        return clr - float(min_clearance)
+            except Exception:
+                pass
+        rot = ([1.0, 0.0, 0.0], [0.0, 1.0, 0.0], [0.0, 0.0, 1.0])
+        pos = (0.0, 0.0, 0.0)
+        pts = [pos]
+        for off, ax, qi in zip(offsets, axes, q):
+            c0 = _rodrigues_stdlib((1.0, 0.0, 0.0), ax, qi)
+            c1 = _rodrigues_stdlib((0.0, 1.0, 0.0), ax, qi)
+            c2 = _rodrigues_stdlib((0.0, 0.0, 1.0), ax, qi)
+            r_j = ((c0[0], c1[0], c2[0]), (c0[1], c1[1], c2[1]), (c0[2], c1[2], c2[2]))
+            rot = tuple([sum(rot[r][k] * r_j[k][c] for k in range(3)) for c in range(3)] for r in range(3))
+            step_xyz = [sum(rot[r][k] * float(off[k]) for k in range(3)) for r in range(3)]
+            pos = (pos[0] + step_xyz[0], pos[1] + step_xyz[1], pos[2] + step_xyz[2])
+            pts.append(pos)
+        min_clr = math.inf
+        for i in range(n_joints):
+            for j in range(i + 2, n_joints):
+                d = _segment_distance_stdlib(pts[i], pts[i + 1], pts[j], pts[j + 1])
+                min_clr = min(min_clr, d - (float(link_radii[i]) + float(link_radii[j])))
+        return min_clr - float(min_clearance)
+
+    return check
+
+
 @dataclass
 class ChunkStepVerdict:
     step_index: int
@@ -564,6 +669,7 @@ class ChunkStepVerdict:
     error: float
     q_hat: float
     action: str  # "continue" | "replan_abort"
+    hold_action: Optional[List[float]] = None
 
     def to_dict(self) -> Dict[str, Any]:
         return asdict(self)
@@ -636,9 +742,37 @@ class LeRobotPolicyWrapper:
         confidence: float = 0.9,
         novelty: float = 0.2,
         now_s: Optional[float] = None,
+        inference_latency_s: float = 0.0,
+        control_dt_s: float = 0.02,
+        prev_action: Optional[Mapping[str, Any]] = None,
+        max_step_delta: Optional[float] = None,
     ) -> Dict[str, Any]:
         chunk = self.policy.select_action(observation)
-        plan = list(chunk) if isinstance(chunk, (list, tuple)) else [chunk]
+        plan = [dict(step) if isinstance(step, Mapping) else step for step in (chunk if isinstance(chunk, (list, tuple)) else [chunk])]
+        drop_n = 0
+        if inference_latency_s > 0.0 and control_dt_s > 0.0 and len(plan) > 1:
+            drop_n = min(len(plan) - 1, int(math.floor(float(inference_latency_s) / float(control_dt_s))))
+            if drop_n > 0:
+                plan = plan[drop_n:]
+
+        blended = False
+        if prev_action is not None and max_step_delta is not None and plan and isinstance(plan[0], dict):
+            delta_lim = max(1e-6, float(max_step_delta))
+            for vec_key in ("q", "pos"):
+                if isinstance(prev_action.get(vec_key), Sequence) and isinstance(plan[0].get(vec_key), Sequence):
+                    pv = [float(x) for x in prev_action[vec_key]]
+                    nv = [float(x) for x in plan[0][vec_key]]
+                    if len(pv) == len(nv):
+                        clamped = []
+                        for p0, n0 in zip(pv, nv):
+                            diff = n0 - p0
+                            if abs(diff) > delta_lim:
+                                clamped.append(p0 + math.copysign(delta_lim, diff))
+                                blended = True
+                            else:
+                                clamped.append(n0)
+                        plan[0][vec_key] = clamped
+
         verdict = self.ril.review(
             plan,
             state_observed_at_s=state_observed_at_s,
@@ -650,6 +784,8 @@ class LeRobotPolicyWrapper:
         return {
             "admitted": verdict.admitted,
             "plan": plan if verdict.admitted else [],
+            "dropped_stale_steps": drop_n,
+            "blended_first_step": blended,
             "verdict": verdict.to_dict(),
         }
 
@@ -658,8 +794,13 @@ class LeRobotPolicyWrapper:
         step_index: int,
         expected_state: Sequence[float],
         observed_state: Sequence[float],
+        *,
+        hold_action: Optional[Sequence[float]] = None,
     ) -> ChunkStepVerdict:
-        return self.drift_monitor.step(step_index, expected_state, observed_state)
+        ver = self.drift_monitor.step(step_index, expected_state, observed_state)
+        if ver.abort:
+            ver.hold_action = list(hold_action) if hold_action is not None else [0.0] * len(observed_state)
+        return ver
 
 
 def run_robo_cert(

@@ -361,6 +361,7 @@ class MCPProxyGateway:
         root_secret: Optional[bytes | str] = None,
         sensor_verifier: Optional[Any] = None,
         flight_recorder: Optional[Any] = None,
+        domain_mode: str = "none",
     ) -> None:
         base = Path(state_dir) if state_dir is not None else get_state_dir()
         resolved_pin = Path(pin_path) if pin_path is not None else (base / "mcp_manifest_pins.json")
@@ -379,6 +380,12 @@ class MCPProxyGateway:
         self.root_secret = root_secret
         self.sensor_verifier = sensor_verifier
         self.flight_recorder = flight_recorder
+        self.domain_mode = str(domain_mode or "none").strip().lower()
+        self.domain_gateway: Optional[Any] = None
+        if self.domain_mode != "none":
+            from .core.domain_gateway import DomainEnvelopeGateway
+
+            self.domain_gateway = DomainEnvelopeGateway(domain_mode=self.domain_mode)
         self._quarantined: Set[str] = set()
         self._pinned_prefix: List[str] = []
         self._servers: Dict[str, List[Dict[str, Any]]] = {}
@@ -562,6 +569,35 @@ class MCPProxyGateway:
         if self.embodied_mode or is_embodied_mcp_tool(tname, args_dict):
             return self._evaluate_embodied_tool_call(srv, tname, args_dict)
 
+        if self.domain_gateway is not None:
+            dom_res = self.domain_gateway.evaluate_tool_call(tname, args_dict)
+            if dom_res.get("matched"):
+                d_act = str(dom_res.get("action") or "allow")
+                if (not dom_res.get("allowed", False)) or d_act in {"deny", "escalate"}:
+                    return {
+                        "decision": "deny" if d_act == "deny" else "escalate",
+                        "reason_code": f"mcp_proxy_domain_{dom_res['domain']}:{dom_res['reason']}",
+                        "label": f"Cross-domain {dom_res['domain']} gate blocked ({dom_res['reason']})",
+                        "layer": 1,
+                        "domain_verdict": dom_res,
+                    }
+                if dom_res.get("updated_args") is not None:
+                    return {
+                        "decision": "allow",
+                        "reason_code": f"mcp_proxy_domain_projected:{dom_res['domain']}",
+                        "label": f"Cross-domain {dom_res['domain']} polytope projection applied",
+                        "layer": 1,
+                        "updated_args": dom_res["updated_args"],
+                        "domain_verdict": dom_res,
+                    }
+                return {
+                    "decision": "allow",
+                    "reason_code": f"mcp_proxy_domain_verified:{dom_res['domain']}",
+                    "label": f"Cross-domain {dom_res['domain']} envelope verified",
+                    "layer": 1,
+                    "domain_verdict": dom_res,
+                }
+
         from .core.layered_decision_engine import decide
 
         return decide(
@@ -716,7 +752,7 @@ class MCPProxyGateway:
                 "content": [{"type": "text", "text": f"No downstream transport configured for MCP server '{srv}'"}],
             }
 
-        args_dict = dict(arguments) if isinstance(arguments, dict) else {}
+        args_dict = dict(verdict.get("updated_args") if isinstance(verdict.get("updated_args"), dict) else (arguments if isinstance(arguments, dict) else {}))
         outbound_args = args_dict
         outbound_headers = dict(headers) if headers is not None else None
         resolved_handles: List[str] = []
@@ -913,6 +949,11 @@ def main(argv: Optional[List[str]] = None) -> int:
     )
     parser.add_argument("--block-injections", action="store_true", help="Quarantine downstream responses containing indirect prompt injections")
     parser.add_argument("--embodied-ros2", action="store_true", help="Force embodied physical action firewall gating on all MCP tool calls")
+    parser.add_argument(
+        "--domain",
+        default="auto",
+        help="Enable cross-domain polytope envelope gateway (`none|auto|energy|sre|quant|browser|wetlab|medical|aerial|plc|gpu`)",
+    )
     args = parser.parse_args(argv)
 
     if args.check:
@@ -934,6 +975,7 @@ def main(argv: Optional[List[str]] = None) -> int:
             downstream_transports=transports,
             block_response_injections=bool(args.block_injections),
             embodied_mode=bool(args.embodied_ros2),
+            domain_mode=str(getattr(args, "domain", "none") or "none"),
         )
         for sname, cl in clients.items():
             try:

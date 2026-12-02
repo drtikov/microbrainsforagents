@@ -19,7 +19,9 @@ import hashlib
 import json
 import math
 import os
+import struct
 import time
+import zlib
 from collections import deque
 from pathlib import Path
 from typing import Any, Deque, Dict, Iterable, List, Mapping, Optional, Sequence, Tuple, Union
@@ -173,6 +175,71 @@ class FlightDataRecorder:
             "first_tick": first_tick,
             "last_tick": last_tick,
             "head_hash": head_hash,
+        }
+
+    def export_mcap(
+        self,
+        path: Union[str, Path],
+        *,
+        topic: str = "/aetheris/flight_telemetry",
+        profile: str = "aetheris-flight-json",
+    ) -> Dict[str, Any]:
+        """Export buffered hash-chained frames in valid binary MCAP v0 container format (stdlib-only)."""
+        target = Path(path)
+        target.parent.mkdir(parents=True, exist_ok=True)
+        tmp = target.with_suffix(target.suffix + ".tmp")
+
+        _MAGIC = b"\x89MCAP0\r\n"
+
+        def _pack_str(s: str) -> bytes:
+            b = s.encode("utf-8")
+            return struct.pack("<I", len(b)) + b
+
+        def _record(opcode: int, payload: bytes) -> bytes:
+            return struct.pack("<BQ", opcode, len(payload)) + payload
+
+        schema_body = json.dumps({"type": "object", "title": "AetherisFlightFrame"}).encode("utf-8")
+        # Schema record (0x03): id(u16) + name(str) + encoding(str) + data(u32-prefixed bytes)
+        schema_rec = _record(
+            0x03,
+            struct.pack("<H", 1) + _pack_str("aetheris.FlightFrame") + _pack_str("jsonschema") + struct.pack("<I", len(schema_body)) + schema_body,
+        )
+        # Channel record (0x04): id(u16) + schema_id(u16) + topic(str) + message_encoding(str) + metadata_len(u32=0)
+        chan_rec = _record(
+            0x04,
+            struct.pack("<HH", 1, 1) + _pack_str(str(topic)) + _pack_str("json") + struct.pack("<I", 0),
+        )
+        header_rec = _record(0x01, _pack_str(str(profile)) + _pack_str("aetheris-microbrains"))
+
+        chunks: List[bytes] = [_MAGIC, header_rec, schema_rec, chan_rec]
+        snapshot = list(self._frames)
+        for idx, frame in enumerate(snapshot):
+            msg_bytes = json.dumps(frame, sort_keys=True, separators=(",", ":"), ensure_ascii=True).encode("utf-8")
+            ts_ns = int(frame.get("timestamp_ns") or 0)
+            # Message record (0x05): channel_id(u16) + sequence(u32) + log_time(u64) + publish_time(u64) + data
+            msg_payload = struct.pack("<HIQQ", 1, idx + 1, ts_ns, ts_ns) + msg_bytes
+            chunks.append(_record(0x05, msg_payload))
+
+        data_end_crc = zlib.crc32(b"".join(chunks)) & 0xFFFFFFFF
+        data_end_rec = _record(0x0F, struct.pack("<I", data_end_crc))
+        chunks.append(data_end_rec)
+        # Footer (0x02): summary_start(u64=0), summary_offset_start(u64=0), summary_crc(u32=0)
+        footer_rec = _record(0x02, struct.pack("<QQI", 0, 0, 0))
+        chunks.append(footer_rec)
+        chunks.append(_MAGIC)
+
+        raw = b"".join(chunks)
+        with open(tmp, "wb") as fh:
+            fh.write(raw)
+            fh.flush()
+            os.fsync(fh.fileno())
+        atomic_replace(str(tmp), str(target))
+        return {
+            "path": str(target),
+            "format": "mcap0",
+            "frame_count": len(snapshot),
+            "bytes_written": len(raw),
+            "topic": str(topic),
         }
 
 

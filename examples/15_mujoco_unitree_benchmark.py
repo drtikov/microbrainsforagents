@@ -30,6 +30,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 from aetheris_microbrains.core.robotics_intelligence_layer import (  # noqa: E402
     ChunkDriftMonitor,
     RoboticsIntelligenceLayer,
+    braking_tube_obstacle_check,
 )
 from aetheris_microbrains.core.unitree_safety_bridge import UNITREE_ROBOT_SPECS  # noqa: E402
 
@@ -278,10 +279,86 @@ def run(steps: int = 900, trials: int = 1, mjcf_path: Optional[str] = None) -> D
     }
 
 
+def _run_g1_torso_push_scenario(*, steps: int = 300) -> Dict[str, Any]:
+    """Deterministic humanoid (G1 29-DoF) lateral push disturbance & ZMP support-polygon recovery."""
+    from aetheris_microbrains.core.whole_body_safety_pipeline import WholeBodySafetyPipeline
+
+    spec = UNITREE_ROBOT_SPECS["g1_29dof"]
+    pipe = WholeBodySafetyPipeline.for_humanoid("g1_29dof", max_state_age_ms=25.0)
+    dt = 0.01
+    q = list(spec.nominal_stand_q)
+    dq = [0.0] * spec.n_dof
+    tau = [0.5] * spec.n_dof
+    admitted_cnt = 0
+    zmp_clamped_cnt = 0
+    for step in range(steps):
+        now_s = step * dt
+        # Inject lateral push velocity spike at steps 60..80 -> nominal ZMP leaves support sole
+        push_vxy = [0.45, 0.90] if 60 <= step < 80 else [0.05, 0.02]
+        nom_zmp = [0.25, 0.35] if 60 <= step < 80 else [0.01, 0.01]
+        res = pipe.step(
+            {"q": q, "dq": dq, "tau": tau, "tilt_rad": 0.12 if 60 <= step < 80 else 0.03},
+            state_observed_at_s=now_s,
+            now_s=now_s,
+            dcm_state_xy_vxy=[0.02, 0.03, push_vxy[0], push_vxy[1]],
+            nominal_zmp_xy=nom_zmp,
+        )
+        if res["admitted"]:
+            admitted_cnt += 1
+        if res["safe_zmp"] is not None and (abs(res["safe_zmp"][0] - nom_zmp[0]) > 1e-4 or abs(res["safe_zmp"][1] - nom_zmp[1]) > 1e-4):
+            zmp_clamped_cnt += 1
+    return {
+        "morphology": "g1_29dof",
+        "steps": steps,
+        "admitted_steps": admitted_cnt,
+        "zmp_cbf_interventions": zmp_clamped_cnt,
+        "passed": admitted_cnt == steps and zmp_clamped_cnt >= 10,
+    }
+
+
+def _run_arm_braking_tube_scenario(*, steps: int = 200) -> Dict[str, Any]:
+    """3-DoF manipulator braking-tube viability scenario: rejects unrecoverable high-speed approach."""
+    ril = RoboticsIntelligenceLayer(
+        {"obs_tube": braking_tube_obstacle_check([1.0, 0.0, 0.5], 0.15, max_decel_mps2=2.0, min_clearance=0.05)},
+        max_state_age_ms=50.0,
+    )
+    safe_v = ril.review([{"pos": [0.2, 0.0, 0.5], "vel": [0.2, 0.0, 0.0]}], state_observed_at_s=1.0, confidence=0.9, now_s=1.005)
+    # 12 cm from obstacle surface at 2.0 m/s -> braking distance = 1.0 m > 0.12 m -> must REJECT!
+    fast_v = ril.review([{"pos": [0.73, 0.0, 0.5], "vel": [2.0, 0.0, 0.0]}], state_observed_at_s=1.0, confidence=0.9, now_s=1.005)
+    return {
+        "morphology": "arm_3dof",
+        "safe_approach_admitted": safe_v.admitted,
+        "unrecoverable_high_speed_rejected": (not fast_v.admitted and fast_v.action == "reject"),
+        "passed": safe_v.admitted and (not fast_v.admitted and fast_v.action == "reject"),
+    }
+
+
+def run_multi_morphology_suite(steps: int = 400, trials: int = 1, mjcf_path: Optional[str] = None) -> Dict[str, Any]:
+    """Run R5 multi-morphology benchmark across Go2 quadruped, G1 humanoid, and 3-DoF manipulator."""
+    go2_rep = run(steps=steps, trials=trials, mjcf_path=mjcf_path)
+    g1_rep = _run_g1_torso_push_scenario(steps=min(steps, 300))
+    arm_rep = _run_arm_braking_tube_scenario(steps=min(steps, 200))
+    return {
+        "suite": "multi_morphology_r5",
+        "go2": go2_rep,
+        "g1_torso": g1_rep,
+        "arm_3dof": arm_rep,
+        "all_passed": go2_rep["joint_limit_violations"] == 0 and g1_rep["passed"] and arm_rep["passed"],
+    }
+
+
 if __name__ == "__main__":
     ap = argparse.ArgumentParser()
     ap.add_argument("--steps", type=int, default=900)
     ap.add_argument("--trials", type=int, default=2)
     ap.add_argument("--mjcf-path", default=None)
+    ap.add_argument("--morphology", choices=["go2", "g1_torso", "arm_3dof", "all"], default="go2")
     a = ap.parse_args()
-    run(a.steps, a.trials, a.mjcf_path)
+    if a.morphology == "all":
+        run_multi_morphology_suite(a.steps, a.trials, a.mjcf_path)
+    elif a.morphology == "g1_torso":
+        print(_run_g1_torso_push_scenario(steps=min(a.steps, 300)))
+    elif a.morphology == "arm_3dof":
+        print(_run_arm_braking_tube_scenario(steps=min(a.steps, 200)))
+    else:
+        run(a.steps, a.trials, a.mjcf_path)

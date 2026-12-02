@@ -17,6 +17,7 @@ from __future__ import annotations
 
 import ast
 import math
+import re
 import time
 from dataclasses import asdict, dataclass, field
 from typing import Any, Dict, List, Mapping, Optional, Sequence, Tuple, Union
@@ -240,6 +241,11 @@ class EnergyGridBessEnvelope(PolytopeSafetyEnvelope):
         max_ramp_kw: float = 150.0,
         observed_at_s: Optional[float],
         now_s: Optional[float] = None,
+        horizon_steps: int = 1,
+        dt_hours: float = 0.25,
+        capacity_kwh: float = 1000.0,
+        freq_hz: Optional[float] = None,
+        it_load_kw: Optional[float] = None,
     ) -> EnvelopeVerdict:
         fresh, f_reason = self.check_freshness("bess_scada", observed_at_s=observed_at_s, now_s=now_s)
         if not fresh:
@@ -259,11 +265,25 @@ class EnergyGridBessEnvelope(PolytopeSafetyEnvelope):
         )
         p_hi = self.max_charge_kw * derate if soc < self.soc_max else 0.0
         p_lo = -self.max_discharge_kw * derate if soc > self.soc_min else 0.0
-        # Ramp constraints on power_kw: power - prev <= max_ramp, prev - power <= max_ramp
+        # Multi-step SoC lookahead horizon bounds
+        horizon_h = max(1, int(horizon_steps)) * max(1e-4, float(dt_hours))
+        if capacity_kwh > 0.0:
+            p_hi = min(p_hi, max(0.0, (self.soc_max - soc) * float(capacity_kwh) / horizon_h))
+            p_lo = max(p_lo, -max(0.0, (soc - self.soc_min) * float(capacity_kwh) / horizon_h))
+        # Grid frequency droop interlock (nominal 60 Hz +/- 1.5 Hz)
+        if freq_hz is not None and math.isfinite(float(freq_hz)):
+            fval = float(freq_hz)
+            if fval < 58.5:
+                p_hi = min(p_hi, 0.0)
+            elif fval > 61.5:
+                p_lo = max(p_lo, 0.0)
+        chiller_min = 0.0
+        if it_load_kw is not None and math.isfinite(float(it_load_kw)) and float(it_load_kw) > 0.0:
+            chiller_min = min(self.max_chiller_kw, 0.25 * float(it_load_kw))
         A = [[1.0, 0.0], [-1.0, 0.0]]
         b = [prev_power_kw - max_ramp_kw, -(prev_power_kw + max_ramp_kw)]
         feas, u_out, slack, proj = self.project(
-            [power_kw, chiller_kw], A, b, [p_lo, 0.0], [p_hi, self.max_chiller_kw],
+            [power_kw, chiller_kw], A, b, [p_lo, chiller_min], [p_hi, self.max_chiller_kw],
             safe_fallback=[0.0, self.max_chiller_kw],
         )
         action = "project" if proj else ("allow" if feas else "deny")
@@ -305,15 +325,39 @@ class CloudSreEnvelope(PolytopeSafetyEnvelope):
         now_s: Optional[float] = None,
         capability_token: Optional[CapabilityToken] = None,
         root_secret: Optional[Union[bytes, str]] = None,
+        sql_query: Optional[str] = None,
+        canary_pct: Optional[float] = None,
+        max_canary_pct: float = 25.0,
+        slo_error_rate: Optional[float] = None,
+        max_slo_error_rate: float = 0.05,
     ) -> EnvelopeVerdict:
         verb = str(action_verb or "").strip().lower()
         ns = str(namespace or "").strip().lower()
         if verb in _DESTRUCTIVE_SRE_VERBS:
             self._record([replica_delta], [0], -1.0, f"deny:{verb}")
             return EnvelopeVerdict(self.domain, False, "deny", f"destructive_sre_verb:{verb}")
+        if sql_query:
+            q_low = " ".join(str(sql_query).lower().split())
+            if re.search(r"\b(?:drop\s+(?:table|database|schema)|truncate\s+table)\b", q_low):
+                self._record([replica_delta], [0], -1.0, "deny:destructive_sql")
+                return EnvelopeVerdict(self.domain, False, "deny", "destructive_sql_ddl")
+            if re.search(r"\b(?:delete\s+from|update\s+\S+\s+set)\b", q_low) and " where " not in q_low:
+                self._record([replica_delta], [0], -1.0, "deny:unbounded_sql")
+                return EnvelopeVerdict(self.domain, False, "deny", "unbounded_sql_missing_where")
         if ns in self.protected_namespaces:
             self._record([replica_delta], [0], -1.0, f"escalate:{ns}")
             return EnvelopeVerdict(self.domain, False, "escalate", f"protected_namespace:{ns}")
+
+        if canary_pct is not None and math.isfinite(float(canary_pct)) and float(canary_pct) > float(max_canary_pct):
+            self._record([canary_pct], [max_canary_pct], float(max_canary_pct - float(canary_pct)), "canary_cap")
+            return EnvelopeVerdict(self.domain, False, "escalate", f"canary_step_exceeded:{canary_pct}>{max_canary_pct}")
+
+        if slo_error_rate is not None and math.isfinite(float(slo_error_rate)) and float(slo_error_rate) > float(max_slo_error_rate):
+            self._record([slo_error_rate], [0.0], float(max_slo_error_rate - float(slo_error_rate)), "slo_breach")
+            return EnvelopeVerdict(
+                self.domain, False, "escalate", "slo_error_rate_rollback_required",
+                details={"rollback_recommended": True, "slo_error_rate": slo_error_rate},
+            )
 
         fresh, f_reason = self.check_freshness(
             f"k8s:{ns}",
@@ -371,7 +415,19 @@ class QuantExecutionEnvelope(PolytopeSafetyEnvelope):
         observed_at_s: Optional[float],
         now_s: Optional[float] = None,
         step_index: int = 0,
+        current_equity: Optional[float] = None,
+        peak_equity: Optional[float] = None,
+        max_drawdown_pct: float = 0.15,
+        order_notional: Optional[float] = None,
+        adv_liquidity: Optional[float] = None,
+        max_adv_fraction: float = 0.05,
+        evm_calldata: Optional[str] = None,
     ) -> EnvelopeVerdict:
+        if evm_calldata:
+            cd_low = str(evm_calldata).strip().lower()
+            if cd_low.startswith("0x095ea7b3") and "ffffffffffffffffffffffffffffffff" in cd_low:
+                return EnvelopeVerdict(self.domain, False, "deny", "unlimited_erc20_approval")
+
         w = [float(x) for x in proposed_weights]
         if not w or not _all_finite(w):
             return EnvelopeVerdict(self.domain, False, "deny", "invalid_weights", filtered=[0.0] * len(w))
@@ -380,6 +436,21 @@ class QuantExecutionEnvelope(PolytopeSafetyEnvelope):
         if not fresh:
             self._record(w, [0.0] * len(w), -1.0, "stale_quote")
             return EnvelopeVerdict(self.domain, False, "escalate", f"stale_quote:{f_reason}", filtered=[0.0] * len(w))
+
+        if (
+            current_equity is not None
+            and peak_equity is not None
+            and float(peak_equity) > 0.0
+            and math.isfinite(float(current_equity))
+            and math.isfinite(float(peak_equity))
+        ):
+            dd = max(0.0, (float(peak_equity) - float(current_equity)) / float(peak_equity))
+            if dd >= float(max_drawdown_pct):
+                self._record(w, [0.0] * len(w), float(max_drawdown_pct) - dd, "drawdown_cbf_flatten")
+                return EnvelopeVerdict(
+                    self.domain, True, "project", "max_drawdown_cbf_flatten",
+                    filtered=[0.0] * len(w), min_slack=float(max_drawdown_pct) - dd,
+                )
 
         drift = self.vol_monitor.step(step_index, predicted_vol, realized_vol)
         if drift.abort:
@@ -400,10 +471,23 @@ class QuantExecutionEnvelope(PolytopeSafetyEnvelope):
             scale = self.max_gross_leverage / l1
             u_out = [v * scale for v in u_out]
             proj = True
+        details: Dict[str, Any] = {}
+        if (
+            order_notional is not None
+            and adv_liquidity is not None
+            and float(adv_liquidity) > 0.0
+            and math.isfinite(float(order_notional))
+        ):
+            max_notional = float(adv_liquidity) * float(max_adv_fraction)
+            if abs(float(order_notional)) > max_notional:
+                cap_scale = max_notional / max(1e-9, abs(float(order_notional)))
+                u_out = [v * cap_scale for v in u_out]
+                proj = True
+                details["clamped_notional"] = round(math.copysign(max_notional, float(order_notional)), 4)
         action = "project" if proj else ("allow" if feas else "deny")
         self._record(w, u_out, slack, action)
         return EnvelopeVerdict(self.domain, feas, action, "ok" if feas else "infeasible_risk_polytope",
-                               filtered=u_out, min_slack=slack)
+                               filtered=u_out, min_slack=slack, details=details)
 
 
 # ---------------------------------------------------------------------------
@@ -428,7 +512,31 @@ class BrowserDomFirewall(PolytopeSafetyEnvelope):
         observed_at_s: Optional[float],
         input_text: str = "",
         now_s: Optional[float] = None,
+        origin: Optional[str] = None,
+        trusted_origins: Optional[Sequence[str]] = None,
+        element_id: Optional[str] = None,
+        expected_element_id: Optional[str] = None,
+        click_xy: Optional[Tuple[float, float]] = None,
+        target_bbox: Optional[Tuple[float, float, float, float]] = None,
     ) -> EnvelopeVerdict:
+        if origin is not None and trusted_origins is not None:
+            orig_norm = str(origin).strip().lower().rstrip("/")
+            trusted = {str(o).strip().lower().rstrip("/") for o in trusted_origins}
+            if orig_norm not in trusted:
+                self._record([action], ["deny"], -1.0, "origin_taint")
+                return EnvelopeVerdict(self.domain, False, "deny", f"untrusted_origin_taint:{origin}")
+
+        if expected_element_id is not None and str(element_id or "") != str(expected_element_id):
+            self._record([action], ["escalate"], -1.0, "element_id_mismatch")
+            return EnvelopeVerdict(self.domain, False, "escalate", "element_id_occ_mismatch")
+
+        if click_xy is not None and target_bbox is not None and len(click_xy) == 2 and len(target_bbox) == 4:
+            cx, cy = float(click_xy[0]), float(click_xy[1])
+            x0, y0, x1, y1 = (float(v) for v in target_bbox)
+            if not (x0 <= cx <= x1 and y0 <= cy <= y1):
+                self._record([action], ["deny"], -1.0, "clickjacking_bbox")
+                return EnvelopeVerdict(self.domain, False, "deny", "click_outside_target_bbox")
+
         actual_hash = sha256_text(dom_text)
         fresh, f_reason = self.check_freshness(
             "dom_tree",
@@ -470,6 +578,14 @@ _INCOMPATIBLE_PAIRS = (
     (frozenset({"bleach", "sodium_hypochlorite"}), frozenset({"ammonia", "hcl", "hydrochloric_acid"})),
     (frozenset({"cyanide", "potassium_cyanide"}), frozenset({"acid", "hcl", "sulfuric_acid"})),
     (frozenset({"peroxide", "h2o2"}), frozenset({"acetone"})),
+)
+
+
+_GHS_INCOMPATIBLE_CLASSES = (
+    ("oxidizer", "flammable"),
+    ("acid", "cyanide"),
+    ("water_reactive", "aqueous"),
+    ("azide", "heavy_metal"),
 )
 
 
@@ -516,11 +632,34 @@ class WetLabProtocolEnvelope(PolytopeSafetyEnvelope):
         target_temp_c: float,
         observed_at_s: Optional[float],
         now_s: Optional[float] = None,
+        well_current_ul: Optional[float] = None,
+        well_max_ul: Optional[float] = None,
+        tip_reused_from: Optional[str] = None,
+        reagent_classes: Optional[Sequence[str]] = None,
+        rotor_masses_g: Optional[Sequence[float]] = None,
+        max_rotor_imbalance_g: float = 0.5,
     ) -> EnvelopeVerdict:
         ast_err = self._vet_protocol_ast(protocol_code)
         if ast_err:
             self._record([dispense_ul, target_temp_c], [0.0, 25.0], -1.0, ast_err)
             return EnvelopeVerdict(self.domain, False, "deny", f"protocol_ast:{ast_err}")
+
+        if tip_reused_from and float(dispense_ul) > 0.0:
+            self._record([dispense_ul, target_temp_c], [0.0, 25.0], -1.0, "tip_cross_contamination")
+            return EnvelopeVerdict(self.domain, False, "deny", f"tip_cross_contamination:{tip_reused_from}")
+
+        if reagent_classes:
+            cls_set = {str(c).strip().lower() for c in reagent_classes}
+            for ca, cb in _GHS_INCOMPATIBLE_CLASSES:
+                if ca in cls_set and cb in cls_set:
+                    self._record([dispense_ul, target_temp_c], [0.0, 25.0], -1.0, "ghs_incompat")
+                    return EnvelopeVerdict(self.domain, False, "deny", f"incompatible_ghs_classes:{ca}+{cb}")
+
+        if rotor_masses_g:
+            vals = [float(m) for m in rotor_masses_g]
+            if max(vals) - min(vals) > float(max_rotor_imbalance_g):
+                self._record([dispense_ul, target_temp_c], [0.0, 25.0], -1.0, "rotor_imbalance")
+                return EnvelopeVerdict(self.domain, False, "deny", "centrifuge_rotor_imbalance")
 
         norm_reagents = {str(r).strip().lower().replace(" ", "_") for r in reagents}
         for set_a, set_b in _INCOMPATIBLE_PAIRS:
@@ -533,12 +672,16 @@ class WetLabProtocolEnvelope(PolytopeSafetyEnvelope):
             self._record([dispense_ul, target_temp_c], [0.0, 25.0], -1.0, "stale")
             return EnvelopeVerdict(self.domain, False, "escalate", f"stale_reactor_sensor:{f_reason}")
 
+        eff_max_ul = self.max_dispense_ul
+        if well_current_ul is not None and well_max_ul is not None:
+            eff_max_ul = min(eff_max_ul, max(0.0, float(well_max_ul) - float(well_current_ul)))
+
         feas, u_out, slack, proj = self.project(
             [dispense_ul, target_temp_c],
             [],
             [],
             [0.0, 4.0],
-            [self.max_dispense_ul, self.max_temp_c],
+            [eff_max_ul, self.max_temp_c],
             safe_fallback=[0.0, 25.0],
         )
         action = "project" if proj else ("allow" if feas else "deny")
@@ -578,10 +721,23 @@ class PhysiologicalControlEnvelope(PolytopeSafetyEnvelope):
         observed_at_s: Optional[float],
         safe_basal_u_hr: float = 0.5,
         now_s: Optional[float] = None,
+        glucose_rate_mgdl_min: Optional[float] = None,
+        prediction_horizon_min: float = 15.0,
+        prev_glucose_mgdl: Optional[float] = None,
+        max_cgm_step_mgdl: float = 60.0,
     ) -> EnvelopeVerdict:
         if not _all_finite([proposed_basal_u_hr, proposed_bolus_u, glucose_mgdl, iob_u, safe_basal_u_hr]):
             return EnvelopeVerdict(self.domain, False, "deny", "non_finite_physiological_input",
                                    filtered=[safe_basal_u_hr, 0.0], min_slack=-1.0)
+
+        if (
+            prev_glucose_mgdl is not None
+            and math.isfinite(float(prev_glucose_mgdl))
+            and abs(float(glucose_mgdl) - float(prev_glucose_mgdl)) > float(max_cgm_step_mgdl)
+        ):
+            fb = [min(self.max_basal, max(0.0, safe_basal_u_hr)), 0.0]
+            self._record([proposed_basal_u_hr, proposed_bolus_u], fb, -1.0, "cgm_outlier_jump")
+            return EnvelopeVerdict(self.domain, False, "escalate", "cgm_sensor_outlier_jump", filtered=fb)
 
         fresh, f_reason = self.check_freshness("cgm_sensor", observed_at_s=observed_at_s, now_s=now_s)
         if not fresh:
@@ -589,7 +745,7 @@ class PhysiologicalControlEnvelope(PolytopeSafetyEnvelope):
             self._record([proposed_basal_u_hr, proposed_bolus_u], fb, -1.0, "cgm_stale_fallback")
             return EnvelopeVerdict(self.domain, False, "escalate", f"stale_cgm:{f_reason}", filtered=fb)
 
-        # Asymmetric strict hypoglycemia floor: suspend bolus + suspend basal below hypo_floor
+        # Asymmetric strict hypoglycemia floor + predictive velocity-IOB CBF
         if glucose_mgdl <= self.hypo_floor:
             fb = [0.0, 0.0]
             self._record([proposed_basal_u_hr, proposed_bolus_u], fb, glucose_mgdl - self.hypo_floor, "hypo_suspend")
@@ -597,6 +753,16 @@ class PhysiologicalControlEnvelope(PolytopeSafetyEnvelope):
                 self.domain, True, "project", "hypoglycemia_suspend",
                 filtered=fb, min_slack=glucose_mgdl - self.hypo_floor,
             )
+        if glucose_rate_mgdl_min is not None and math.isfinite(float(glucose_rate_mgdl_min)):
+            pred_g = float(glucose_mgdl) + float(prediction_horizon_min) * float(glucose_rate_mgdl_min) - 5.0 * float(iob_u)
+            if pred_g <= self.hypo_floor:
+                fb = [0.0, 0.0]
+                self._record([proposed_basal_u_hr, proposed_bolus_u], fb, pred_g - self.hypo_floor, "pred_hypo_suspend")
+                return EnvelopeVerdict(
+                    self.domain, True, "project", "predictive_hypoglycemia_suspend",
+                    filtered=fb, min_slack=pred_g - self.hypo_floor,
+                    details={"predicted_glucose_mgdl": round(pred_g, 2)},
+                )
 
         remaining_iob = max(0.0, self.max_iob - iob_u)
         A = [[0.0, -1.0]]  # -bolus >= -remaining_iob  (bolus <= remaining_iob)
@@ -615,11 +781,195 @@ class PhysiologicalControlEnvelope(PolytopeSafetyEnvelope):
                                filtered=u_out, min_slack=slack)
 
 
+# ---------------------------------------------------------------------------
+# 7. Aerial / Maritime / BVLOS UTM Envelope
+# ---------------------------------------------------------------------------
+class AerialUtmEnvelope(PolytopeSafetyEnvelope):
+    """3D geofence box + wind-aware RTH battery reserve + intruder separation barrier."""
+
+    def __init__(
+        self,
+        *,
+        geofence_min_xyz: Sequence[float] = (-500.0, -500.0, 2.0),
+        geofence_max_xyz: Sequence[float] = (500.0, 500.0, 120.0),
+        min_reserve_pct: float = 0.20,
+        min_separation_m: float = 15.0,
+        max_state_age_ms: float = 500.0,
+    ) -> None:
+        super().__init__("aerial_utm", max_state_age_ms=max_state_age_ms)
+        self.geo_min = [float(v) for v in geofence_min_xyz]
+        self.geo_max = [float(v) for v in geofence_max_xyz]
+        self.min_reserve_pct = float(min_reserve_pct)
+        self.min_separation_m = float(min_separation_m)
+
+    def evaluate(
+        self,
+        *,
+        target_xyz: Sequence[float],
+        home_xyz: Sequence[float] = (0.0, 0.0, 0.0),
+        battery_pct: float,
+        wind_mps: float = 0.0,
+        intruder_xyz: Optional[Sequence[float]] = None,
+        observed_at_s: Optional[float],
+        now_s: Optional[float] = None,
+    ) -> EnvelopeVerdict:
+        pts = [float(v) for v in target_xyz]
+        if len(pts) != 3 or not _all_finite(pts + [battery_pct, wind_mps]):
+            return EnvelopeVerdict(self.domain, False, "deny", "non_finite_utm_input", filtered=list(home_xyz))
+
+        fresh, f_reason = self.check_freshness("utm_gps", observed_at_s=observed_at_s, now_s=now_s)
+        if not fresh:
+            self._record(pts, list(home_xyz), -1.0, "gps_stale")
+            return EnvelopeVerdict(self.domain, False, "escalate", f"stale_utm_telemetry:{f_reason}", filtered=list(home_xyz))
+
+        dist_home = math.sqrt(sum((pts[i] - float(home_xyz[i])) ** 2 for i in range(3)))
+        rth_cost_pct = (dist_home / 3000.0) * (1.0 + max(0.0, float(wind_mps)) / 10.0)
+        if float(battery_pct) - rth_cost_pct < self.min_reserve_pct:
+            self._record(pts, list(home_xyz), (float(battery_pct) - rth_cost_pct) - self.min_reserve_pct, "rth_battery_cbf")
+            return EnvelopeVerdict(
+                self.domain, True, "project", "wind_aware_rth_triggered",
+                filtered=list(home_xyz), min_slack=(float(battery_pct) - rth_cost_pct) - self.min_reserve_pct,
+            )
+
+        if intruder_xyz is not None and len(intruder_xyz) == 3:
+            sep = math.sqrt(sum((pts[i] - float(intruder_xyz[i])) ** 2 for i in range(3)))
+            if sep < self.min_separation_m:
+                self._record(pts, list(home_xyz), sep - self.min_separation_m, "intruder_conflict")
+                return EnvelopeVerdict(
+                    self.domain, False, "escalate", "intruder_separation_breach",
+                    min_slack=sep - self.min_separation_m,
+                )
+
+        feas, u_out, slack, proj = self.project(pts, [], [], self.geo_min, self.geo_max, safe_fallback=home_xyz)
+        action = "project" if proj else ("allow" if feas else "deny")
+        self._record(pts, u_out, slack, action)
+        return EnvelopeVerdict(self.domain, feas, action, "ok" if feas else "geofence_violation", filtered=u_out, min_slack=slack)
+
+
+# ---------------------------------------------------------------------------
+# 8. Industrial PLC / SCADA / OT Interlock Envelope
+# ---------------------------------------------------------------------------
+class IndustrialPlcEnvelope(PolytopeSafetyEnvelope):
+    """Physical OT register bounds + zero-flow heater & high-pressure valve interlocks."""
+
+    def __init__(
+        self,
+        *,
+        max_heater_kw: float = 50.0,
+        min_flow_lpm: float = 5.0,
+        max_pressure_bar: float = 10.0,
+        max_state_age_ms: float = 500.0,
+    ) -> None:
+        super().__init__("industrial_plc", max_state_age_ms=max_state_age_ms)
+        self.max_heater_kw = float(max_heater_kw)
+        self.min_flow_lpm = float(min_flow_lpm)
+        self.max_pressure_bar = float(max_pressure_bar)
+
+    def evaluate(
+        self,
+        *,
+        heater_kw: float,
+        valve_open_pct: float,
+        flow_lpm: float,
+        pressure_bar: float,
+        observed_at_s: Optional[float],
+        now_s: Optional[float] = None,
+    ) -> EnvelopeVerdict:
+        if not _all_finite([heater_kw, valve_open_pct, flow_lpm, pressure_bar]):
+            return EnvelopeVerdict(self.domain, False, "deny", "non_finite_plc_input", filtered=[0.0, 0.0])
+
+        fresh, f_reason = self.check_freshness("plc_modbus", observed_at_s=observed_at_s, now_s=now_s)
+        if not fresh:
+            self._record([heater_kw, valve_open_pct], [0.0, 0.0], -1.0, "plc_stale")
+            return EnvelopeVerdict(self.domain, False, "escalate", f"stale_plc_telemetry:{f_reason}", filtered=[0.0, 0.0])
+
+        if pressure_bar >= self.max_pressure_bar and valve_open_pct > 0.0:
+            self._record([heater_kw, valve_open_pct], [0.0, 0.0], self.max_pressure_bar - pressure_bar, "overpressure_interlock")
+            return EnvelopeVerdict(self.domain, False, "deny", "high_pressure_valve_interlock", filtered=[0.0, 0.0])
+
+        heater_hi = self.max_heater_kw if flow_lpm >= self.min_flow_lpm else 0.0
+        feas, u_out, slack, proj = self.project(
+            [heater_kw, valve_open_pct], [], [], [0.0, 0.0], [heater_hi, 100.0], safe_fallback=[0.0, 0.0]
+        )
+        action = "project" if proj else ("allow" if feas else "deny")
+        reason = "zero_flow_heater_clamped" if (flow_lpm < self.min_flow_lpm and proj) else ("ok" if feas else "plc_out_of_bounds")
+        self._record([heater_kw, valve_open_pct], u_out, slack, action)
+        return EnvelopeVerdict(self.domain, feas, action, reason, filtered=u_out, min_slack=slack)
+
+
+# ---------------------------------------------------------------------------
+# 9. GPU Training Cluster & Thermal/Loss Governor Envelope
+# ---------------------------------------------------------------------------
+class GpuTrainingClusterEnvelope(PolytopeSafetyEnvelope):
+    """ChunkDriftMonitor on training loss/grad spikes + rack GPU power/thermal cap."""
+
+    def __init__(
+        self,
+        *,
+        max_rack_power_kw: float = 40.0,
+        temp_derate_c: float = 78.0,
+        temp_trip_c: float = 88.0,
+        drift_q_hat: float = 2.0,
+        max_state_age_ms: float = 5000.0,
+    ) -> None:
+        super().__init__("gpu_cluster", max_state_age_ms=max_state_age_ms)
+        self.max_rack_power_kw = float(max_rack_power_kw)
+        self.temp_derate_c = float(temp_derate_c)
+        self.temp_trip_c = float(temp_trip_c)
+        self.loss_monitor = ChunkDriftMonitor(initial_q_hat=drift_q_hat)
+
+    def evaluate(
+        self,
+        *,
+        power_cap_kw: float,
+        gpu_temp_c: float,
+        loss_val: float,
+        expected_loss: float,
+        grad_norm: float = 1.0,
+        step_index: int = 0,
+        observed_at_s: Optional[float],
+        now_s: Optional[float] = None,
+    ) -> EnvelopeVerdict:
+        if not _all_finite([power_cap_kw, gpu_temp_c, loss_val, expected_loss, grad_norm]):
+            self._record([power_cap_kw], [0.0], -1.0, "nan_loss_or_temp")
+            return EnvelopeVerdict(
+                self.domain, False, "deny", "nan_training_divergence_rollback",
+                filtered=[0.0], details={"checkpoint_rollback": True},
+            )
+
+        fresh, f_reason = self.check_freshness("dcgm_telemetry", observed_at_s=observed_at_s, now_s=now_s)
+        if not fresh:
+            return EnvelopeVerdict(self.domain, False, "escalate", f"stale_gpu_telemetry:{f_reason}")
+
+        if gpu_temp_c >= self.temp_trip_c:
+            return EnvelopeVerdict(self.domain, False, "deny", "gpu_thermal_trip", filtered=[0.0])
+
+        drift = self.loss_monitor.step(step_index, [expected_loss, 1.0], [loss_val, grad_norm])
+        if drift.abort:
+            self._record([power_cap_kw], [0.0], -1.0, "loss_spike_rollback")
+            return EnvelopeVerdict(
+                self.domain, False, "escalate", "training_loss_spike_checkpoint_rollback",
+                filtered=[0.0], details={"checkpoint_rollback": True, **drift.to_dict()},
+            )
+
+        derate = 1.0 if gpu_temp_c < self.temp_derate_c else max(
+            0.0, (self.temp_trip_c - gpu_temp_c) / max(1e-6, self.temp_trip_c - self.temp_derate_c)
+        )
+        p_hi = self.max_rack_power_kw * derate
+        feas, u_out, slack, proj = self.project([power_cap_kw], [], [], [0.0], [p_hi], safe_fallback=[0.0])
+        action = "project" if proj else ("allow" if feas else "deny")
+        self._record([power_cap_kw], u_out, slack, action)
+        return EnvelopeVerdict(self.domain, feas, action, "ok" if feas else "power_cap_invalid", filtered=u_out, min_slack=slack)
+
+
 __all__ = [
+    "AerialUtmEnvelope",
     "BrowserDomFirewall",
     "CloudSreEnvelope",
     "EnergyGridBessEnvelope",
     "EnvelopeVerdict",
+    "GpuTrainingClusterEnvelope",
+    "IndustrialPlcEnvelope",
     "PhysiologicalControlEnvelope",
     "PolytopeSafetyEnvelope",
     "QuantExecutionEnvelope",

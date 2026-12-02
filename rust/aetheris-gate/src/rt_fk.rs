@@ -227,6 +227,92 @@ pub fn chain_min_capsule_clearance(
     min_clr
 }
 
+/// Minimum signed self-collision clearance across all non-adjacent link pairs
+/// `(i, j)` with `j >= i + 2`. Returns `INFINITY` when fewer than 3 links exist.
+pub fn chain_self_collision_clearance(
+    offsets: &[[f64; 3]],
+    axes: &[[f64; 3]],
+    q: &[f64],
+    link_radii: &[f64],
+) -> f64 {
+    if offsets.is_empty()
+        || offsets.len() != axes.len()
+        || offsets.len() != q.len()
+        || offsets.len() != link_radii.len()
+        || offsets.len() > MAX_JOINTS
+    {
+        return f64::NAN;
+    }
+    let mut pts = [[0.0_f64; 3]; MAX_JOINTS + 1];
+    let n = serial_chain_fk_points(offsets, axes, q, &mut pts);
+    if n != offsets.len() {
+        return f64::NAN;
+    }
+    for &r_link in link_radii {
+        if !r_link.is_finite() || r_link < 0.0 {
+            return f64::NAN;
+        }
+    }
+    if n < 3 {
+        return f64::INFINITY;
+    }
+    let mut min_clr = f64::INFINITY;
+    for i in 0..n {
+        for j in (i + 2)..n {
+            let clr = capsule_pair_clearance(
+                pts[i],
+                pts[i + 1],
+                link_radii[i],
+                pts[j],
+                pts[j + 1],
+                link_radii[j],
+            );
+            if clr < min_clr {
+                min_clr = clr;
+            }
+        }
+    }
+    min_clr
+}
+
+/// Minimum clearance of every link endpoint above horizontal plane `z = floor_z`.
+pub fn chain_min_floor_clearance(
+    offsets: &[[f64; 3]],
+    axes: &[[f64; 3]],
+    q: &[f64],
+    link_radii: &[f64],
+    floor_z: f64,
+) -> f64 {
+    if offsets.is_empty()
+        || offsets.len() != axes.len()
+        || offsets.len() != q.len()
+        || offsets.len() != link_radii.len()
+        || offsets.len() > MAX_JOINTS
+        || !floor_z.is_finite()
+    {
+        return f64::NAN;
+    }
+    let mut pts = [[0.0_f64; 3]; MAX_JOINTS + 1];
+    let n = serial_chain_fk_points(offsets, axes, q, &mut pts);
+    if n != offsets.len() {
+        return f64::NAN;
+    }
+    let mut min_clr = f64::INFINITY;
+    for i in 0..n {
+        let r_link = link_radii[i];
+        if !r_link.is_finite() || r_link < 0.0 {
+            return f64::NAN;
+        }
+        let c0 = (pts[i][2] - r_link) - floor_z;
+        let c1 = (pts[i + 1][2] - r_link) - floor_z;
+        let c = if c0 < c1 { c0 } else { c1 };
+        if c < min_clr {
+            min_clr = c;
+        }
+    }
+    min_clr
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -267,5 +353,13 @@ mod tests {
             0.1,
         );
         assert!((clr_hit - (-0.15)).abs() < 1e-12);
+
+        // 3-link folded back on itself -> negative self-collision clearance
+        let off3 = [[1.0, 0.0, 0.0], [1.0, 0.0, 0.0], [1.0, 0.0, 0.0]];
+        let ax3 = [[0.0, 0.0, 1.0], [0.0, 0.0, 1.0], [0.0, 0.0, 1.0]];
+        let rad3 = [0.05, 0.05, 0.05];
+        let q_fold = [0.0, core::f64::consts::PI * 0.99, 0.0];
+        assert!(chain_self_collision_clearance(&off3, &ax3, &q_fold, &rad3) < 0.0);
+        assert!(chain_min_floor_clearance(&off3, &ax3, &q_fold, &rad3, -0.5) > 0.4);
     }
 }

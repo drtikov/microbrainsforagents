@@ -179,16 +179,14 @@ pub fn unitree_crc32(words: &[u32]) -> u32 {
 
 /// Pack a `unitree_hg::msg::dds_::LowCmd_` damping-stop payload (`mode=0, kp=0, kd=kd, tau=0`)
 /// plus trailing 4-byte `unitree_crc32`: `4 + n_slots * 28 + 16 + 4` bytes.
-pub fn pack_hg_damping_lowcmd(n_slots: usize, kd: f32) -> Vec<u8> {
+pub fn pack_hg_damping_lowcmd_with_mode(n_slots: usize, kd: f32, mode_pr: u8, mode_machine: u8) -> Vec<u8> {
     let total_pre_crc = 4 + n_slots * 28 + 16;
     let mut buf = Vec::with_capacity(total_pre_crc + 4);
-    // <2B2x: mode_pr=0, mode_machine=0, 2 padding bytes
-    buf.extend_from_slice(&[0u8, 0u8, 0u8, 0u8]);
+    buf.extend_from_slice(&[mode_pr, mode_machine, 0u8, 0u8]);
     let kd_safe = if kd.is_finite() && kd >= 0.0 { kd } else { 3.0 };
     let kd_bytes = kd_safe.to_le_bytes();
     let zero_f = 0.0_f32.to_le_bytes();
     for _ in 0..n_slots {
-        // <B3x5fI: mode=0, 3 pad, q=0, dq=0, tau=0, kp=0, kd=kd_safe, reserve=0
         buf.extend_from_slice(&[0u8, 0u8, 0u8, 0u8]);
         buf.extend_from_slice(&zero_f);
         buf.extend_from_slice(&zero_f);
@@ -197,7 +195,6 @@ pub fn pack_hg_damping_lowcmd(n_slots: usize, kd: f32) -> Vec<u8> {
         buf.extend_from_slice(&kd_bytes);
         buf.extend_from_slice(&0u32.to_le_bytes());
     }
-    // <4I reserve
     for _ in 0..4 {
         buf.extend_from_slice(&0u32.to_le_bytes());
     }
@@ -210,6 +207,102 @@ pub fn pack_hg_damping_lowcmd(n_slots: usize, kd: f32) -> Vec<u8> {
     buf
 }
 
+pub fn pack_hg_damping_lowcmd(n_slots: usize, kd: f32) -> Vec<u8> {
+    pack_hg_damping_lowcmd_with_mode(n_slots, kd, 0, 0)
+}
+
+/// Pack a `unitree_go::msg::dds_::LowCmd_` (Go2/B2) damping-stop packet (`head=0xFE,0xEF`,
+/// `level_flag=0xFF`, `n_slots` motor commands with `mode=0x01, kp=0, kd=kd`, trailing CRC32).
+pub fn pack_go_damping_lowcmd(n_slots: usize, kd: f32) -> Vec<u8> {
+    let slots = n_slots.max(12);
+    let total_pre_crc = 8 + slots * 28 + 16;
+    let mut buf = Vec::with_capacity(total_pre_crc + 4);
+    buf.extend_from_slice(&[0xFE, 0xEF, 0xFF, 0u8, 0u8, 0u8, 0u8, 0u8]);
+    let kd_safe = if kd.is_finite() && kd >= 0.0 { kd } else { 3.0 };
+    let kd_bytes = kd_safe.to_le_bytes();
+    let zero_f = 0.0_f32.to_le_bytes();
+    for _ in 0..slots {
+        buf.extend_from_slice(&[0x01u8, 0u8, 0u8, 0u8]);
+        buf.extend_from_slice(&zero_f);
+        buf.extend_from_slice(&zero_f);
+        buf.extend_from_slice(&zero_f);
+        buf.extend_from_slice(&zero_f);
+        buf.extend_from_slice(&kd_bytes);
+        buf.extend_from_slice(&0u32.to_le_bytes());
+    }
+    for _ in 0..4 {
+        buf.extend_from_slice(&0u32.to_le_bytes());
+    }
+    let words: Vec<u32> = buf
+        .chunks_exact(4)
+        .map(|c| u32::from_le_bytes([c[0], c[1], c[2], c[3]]))
+        .collect();
+    let crc = unitree_crc32(&words);
+    buf.extend_from_slice(&crc.to_le_bytes());
+    buf
+}
+
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct AsmbTelemetryFrame {
+    pub seq: u64,
+    pub frame_index: u64,
+    pub timestamp_ns: u64,
+    pub min_barrier_slack: f64,
+    pub tank_energy: f64,
+    pub watchdog_scale: f64,
+    pub state_dim: usize,
+    pub control_dim: usize,
+}
+
+/// Race-safe Seqlock decoder for `ASMB` (`shm_sensorimotor_bus.py`) binary shared-memory buffers.
+pub fn decode_asmb_latest_frame(buf: &[u8]) -> Option<AsmbTelemetryFrame> {
+    if buf.len() < 32 || &buf[0..4] != b"ASMB" {
+        return None;
+    }
+    let version = u32::from_le_bytes(buf[4..8].try_into().ok()?);
+    let state_dim = u32::from_le_bytes(buf[8..12].try_into().ok()?) as usize;
+    let control_dim = u32::from_le_bytes(buf[12..16].try_into().ok()?) as usize;
+    let capacity = u32::from_le_bytes(buf[16..20].try_into().ok()?) as usize;
+    let head_index = u64::from_le_bytes(buf[24..32].try_into().ok()?) as usize;
+    if version != 1 || state_dim == 0 || control_dim == 0 || capacity == 0 || head_index == 0 {
+        return None;
+    }
+    let payload_size = 40 + (state_dim + 2 * control_dim) * 8;
+    let slot_size = 8 + payload_size;
+    let slot_idx = (head_index - 1) % capacity;
+    let off = 32 + slot_idx * slot_size;
+    if buf.len() < off + slot_size {
+        return None;
+    }
+    let seq1 = u64::from_le_bytes(buf[off..off + 8].try_into().ok()?);
+    if (seq1 & 1) == 1 || seq1 == 0 {
+        return None;
+    }
+    let frame_index = u64::from_le_bytes(buf[off + 8..off + 16].try_into().ok()?);
+    let timestamp_ns = u64::from_le_bytes(buf[off + 16..off + 24].try_into().ok()?);
+    let min_barrier_slack = f64::from_le_bytes(buf[off + 24..off + 32].try_into().ok()?);
+    let tank_energy = f64::from_le_bytes(buf[off + 32..off + 40].try_into().ok()?);
+    let watchdog_scale = f64::from_le_bytes(buf[off + 40..off + 48].try_into().ok()?);
+    let seq2 = u64::from_le_bytes(buf[off..off + 8].try_into().ok()?);
+    if seq1 != seq2
+        || !min_barrier_slack.is_finite()
+        || !tank_energy.is_finite()
+        || !watchdog_scale.is_finite()
+    {
+        return None;
+    }
+    Some(AsmbTelemetryFrame {
+        seq: seq1,
+        frame_index,
+        timestamp_ns,
+        min_barrier_slack,
+        tank_energy,
+        watchdog_scale,
+        state_dim,
+        control_dim,
+    })
+}
+
 fn send_udp_damping_burst(
     target: Option<&str>,
     n_slots: usize,
@@ -217,9 +310,14 @@ fn send_udp_damping_burst(
     burst: usize,
     require_ack: bool,
     ack_timeout_ms: u64,
+    idl_family: &str,
 ) -> Option<UdpDeliveryReport> {
     let addr = target?;
-    let pkt = pack_hg_damping_lowcmd(n_slots, kd);
+    let pkt = if idl_family == "go" {
+        pack_go_damping_lowcmd(n_slots, kd)
+    } else {
+        pack_hg_damping_lowcmd(n_slots, kd)
+    };
     let Ok(sock) = UdpSocket::bind("0.0.0.0:0") else {
         return Some(UdpDeliveryReport {
             packets_sent: 0,
@@ -265,6 +363,7 @@ fn main() {
     let mut udp_burst: usize = 3;
     let mut require_udp_ack: bool = false;
     let mut ack_timeout_ms: u64 = 100;
+    let mut idl_family: String = "hg".to_string();
 
     let mut i = 1;
     while i < args.len() {
@@ -321,6 +420,10 @@ fn main() {
                 ack_timeout_ms = args[i + 1].parse().unwrap_or(100).max(1);
                 i += 2;
             }
+            "--idl-family" if i + 1 < args.len() => {
+                idl_family = args[i + 1].trim().to_ascii_lowercase();
+                i += 2;
+            }
             _ => i += 1,
         }
     }
@@ -352,7 +455,7 @@ fn main() {
             let v = evaluate_monotonic_elapsed(elapsed_ms, active_timeout_ms);
             if v.damping_stop {
                 let udp_rep = send_udp_damping_burst(
-                    udp_target.as_deref(), udp_slots, udp_kd, udp_burst, require_udp_ack, ack_timeout_ms,
+                    udp_target.as_deref(), udp_slots, udp_kd, udp_burst, require_udp_ack, ack_timeout_ms, &idl_family,
                 );
                 write_stop_marker(&stop_path, v.age_ms, "heartbeat_timeout", udp_rep);
                 let rc = match udp_rep {
@@ -366,7 +469,7 @@ fn main() {
             let v = evaluate_monotonic_elapsed(elapsed_ms, active_timeout_ms);
             if v.damping_stop {
                 let udp_rep = send_udp_damping_burst(
-                    udp_target.as_deref(), udp_slots, udp_kd, udp_burst, require_udp_ack, ack_timeout_ms,
+                    udp_target.as_deref(), udp_slots, udp_kd, udp_burst, require_udp_ack, ack_timeout_ms, &idl_family,
                 );
                 write_stop_marker(&stop_path, v.age_ms, "unreadable_or_torn_frame_timeout", udp_rep);
                 let rc = match udp_rep {
@@ -494,5 +597,33 @@ mod tests {
         writer.join().unwrap();
         let _ = std::fs::remove_file(&path);
         assert!(valid_reads > 0);
+    }
+
+    #[test]
+    fn unitree_go_damping_and_asmb_shm_decoder_work() {
+        let go_pkt = pack_go_damping_lowcmd(12, 2.5);
+        assert_eq!(go_pkt.len(), 8 + 12 * 28 + 16 + 4);
+        assert_eq!(&go_pkt[0..3], &[0xFE, 0xEF, 0xFF]);
+
+        // Minimal ASMB layout matching shm_sensorimotor_bus.py (state_dim=1, control_dim=1, cap=2)
+        let payload_bytes = 40 + (1 + 2) * 8;
+        let slot_size = 8 + payload_bytes;
+        let mut shm = vec![0u8; 32 + 2 * slot_size];
+        shm[0..4].copy_from_slice(b"ASMB");
+        shm[4..8].copy_from_slice(&1u32.to_le_bytes());
+        shm[8..12].copy_from_slice(&1u32.to_le_bytes());
+        shm[12..16].copy_from_slice(&1u32.to_le_bytes());
+        shm[16..20].copy_from_slice(&2u32.to_le_bytes());
+        shm[24..32].copy_from_slice(&1u64.to_le_bytes()); // head_index=1 -> slot 0
+
+        shm[32..40].copy_from_slice(&2u64.to_le_bytes()); // seq=2 (even)
+        shm[40..48].copy_from_slice(&7u64.to_le_bytes()); // frame_index
+        shm[48..56].copy_from_slice(&1234u64.to_le_bytes()); // timestamp_ns
+        shm[56..64].copy_from_slice(&0.42f64.to_le_bytes()); // min_barrier_slack
+        shm[64..72].copy_from_slice(&5.5f64.to_le_bytes()); // tank_energy
+        shm[72..80].copy_from_slice(&0.9f64.to_le_bytes()); // watchdog_scale
+        let decoded = decode_asmb_latest_frame(&shm).unwrap();
+        assert_eq!(decoded.frame_index, 7);
+        assert!((decoded.min_barrier_slack - 0.42).abs() < 1e-12);
     }
 }
