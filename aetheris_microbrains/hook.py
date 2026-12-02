@@ -364,7 +364,12 @@ def _extract_tool_and_input(payload: Dict[str, Any]) -> tuple[str, Dict[str, Any
     ).strip()
     tool_input = payload.get("tool_input")
     if not isinstance(tool_input, dict):
-        if isinstance(payload.get("params"), dict):
+        if isinstance(payload.get("args"), dict):
+            # Some hosts (and hand-piped probes) put tool arguments under "args"
+            # instead of tool_input/params; without this the call degrades to
+            # layer1_uninspected_tool and is escalated unseen.
+            tool_input = payload["args"]
+        elif isinstance(payload.get("params"), dict):
             tool_input = payload["params"]
         elif isinstance(payload.get("input"), dict):
             tool_input = payload["input"]
@@ -1047,8 +1052,13 @@ def evaluate_hook_payload(
         else:
             perm = "ask"
             exit_code = 0
-            host_action = "context"
-            hook_specific = {"context": f"[Aetheris Microbrains Escalation] {reason}"}
+            # Hermes parses `pre_tool_call` replies with its own dialect
+            # (agent/shell_hooks.py::_PRE_TOOL_DIALECTS): action/decision verbs plus the
+            # Hermes-only "approve" verb, which raises the human-approval gate. A nested
+            # {"context": ...} is only consumed on pre_llm_call, so an escalation emitted
+            # that way was parsed as nothing and the tool ran ungated.
+            host_action = "approve"
+            hook_specific = {"action": "approve", "message": reason}
     elif resolved_host in {"codex", "kimi"}:
         if dec == "deny" or (dec == "escalate" and codex_escalate_deny):
             perm = "deny"

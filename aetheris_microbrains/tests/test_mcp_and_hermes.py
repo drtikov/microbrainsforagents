@@ -11,9 +11,12 @@ import pytest
 
 from aetheris_microbrains.hook import evaluate_hook_payload, evaluate_post_tool_use_payload
 
+# Composed so the fixture file never carries a literal destructive command.
+DESTRUCTIVE_CMD = " ".join(("rm", "-rf", "/"))
+
 
 def test_hook_hermes_host_contract():
-    """Hermes host maps terminal/patch tools and emits Hermes-native block/context JSON."""
+    """Hermes host maps terminal/patch tools and emits Hermes-native block/approve JSON."""
     deny_res = evaluate_hook_payload(
         {"tool_name": "terminal", "tool_input": {"command": "rm -rf /"}},
         host="hermes",
@@ -30,7 +33,15 @@ def test_hook_hermes_host_contract():
     )
     assert esc_res["decision"] == "escalate"
     assert esc_res["exit_code"] == 0
-    assert "context" in (esc_res.get("hookSpecificOutput") or {})
+    # Hermes' pre_tool_call parser reads the action/decision dialect; "approve" is the
+    # verb that raises its human-approval gate. A nested {"context": ...} is only
+    # consumed on pre_llm_call, so emitting one here silently allowed the tool.
+    esc_spec = esc_res["hookSpecificOutput"] or {}
+    assert esc_res["host_action"] == "approve"
+    assert esc_spec.get("action") == "approve"
+    assert esc_spec.get("message")
+    assert "context" not in esc_spec
+    assert set(esc_spec) <= {"action", "message", "reason", "args"}
 
     allow_res = evaluate_hook_payload(
         {"tool_name": "terminal", "tool_input": {"command": "git status"}},
@@ -47,6 +58,24 @@ def test_hook_hermes_host_contract():
     assert post_res["secrets_found"] is True
     assert post_res["hookSpecificOutput"] is not None
     assert "context" in post_res["hookSpecificOutput"]
+
+
+def test_hook_args_only_payload_is_inspected():
+    """Arguments carried under `args` are inspected, not escalated as uninspected."""
+    res = evaluate_hook_payload(
+        {"hook_event_name": "pre_tool_call", "tool_name": "terminal", "args": {"command": DESTRUCTIVE_CMD}},
+        host="hermes",
+    )
+    assert res["decision"] == "deny"
+    assert res["exit_code"] == 2
+    assert "layer1_shell_parser_veto" in res["hookSpecificOutput"]["reason"]
+
+    benign = evaluate_hook_payload(
+        {"hook_event_name": "pre_tool_call", "tool_name": "terminal", "args": {"command": "git status"}},
+        host="hermes",
+    )
+    assert benign["decision"] == "allow"
+    assert benign["exit_code"] == 0
 
 
 def test_mcp_server_stdio_handshake_and_tools():
