@@ -13,7 +13,7 @@ from aetheris_microbrains.hook import evaluate_hook_payload, evaluate_post_tool_
 
 
 def test_hook_hermes_host_contract():
-    """Hermes host maps terminal/patch tools and emits Hermes-native block/context JSON."""
+    """Hermes host maps terminal/patch tools and emits Hermes-native block/approve JSON."""
     deny_res = evaluate_hook_payload(
         {"tool_name": "terminal", "tool_input": {"command": "rm -rf /"}},
         host="hermes",
@@ -30,7 +30,15 @@ def test_hook_hermes_host_contract():
     )
     assert esc_res["decision"] == "escalate"
     assert esc_res["exit_code"] == 0
-    assert "context" in (esc_res.get("hookSpecificOutput") or {})
+    # Hermes' pre_tool_call parser reads the action/decision dialect; "approve" is the
+    # verb that raises its human-approval gate. A nested {"context": ...} is only
+    # consumed on pre_llm_call, so emitting one here silently allowed the tool.
+    esc_spec = esc_res["hookSpecificOutput"] or {}
+    assert esc_res["host_action"] == "approve"
+    assert esc_spec.get("action") == "approve"
+    assert esc_spec.get("message")
+    assert "context" not in esc_spec
+    assert set(esc_spec) <= {"action", "message", "reason", "args"}
 
     allow_res = evaluate_hook_payload(
         {"tool_name": "terminal", "tool_input": {"command": "git status"}},

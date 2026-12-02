@@ -991,8 +991,13 @@ def evaluate_hook_payload(
         else:
             perm = "ask"
             exit_code = 0
-            host_action = "context"
-            hook_specific = {"context": f"[Aetheris Microbrains Escalation] {reason}"}
+            # Hermes parses `pre_tool_call` replies with its own dialect
+            # (agent/shell_hooks.py::_PRE_TOOL_DIALECTS): action/decision verbs plus the
+            # Hermes-only "approve" verb, which raises the human-approval gate. A nested
+            # {"context": ...} is only consumed on pre_llm_call, so an escalation emitted
+            # that way was parsed as nothing and the tool ran ungated.
+            host_action = "approve"
+            hook_specific = {"action": "approve", "message": reason}
     elif resolved_host in {"codex", "kimi"}:
         if dec == "deny" or (dec == "escalate" and codex_escalate_deny):
             perm = "deny"
