@@ -2,7 +2,7 @@
 
 [![Python 3.10+](https://img.shields.io/badge/python-3.10+-blue.svg)](https://www.python.org/downloads/)
 [![License: Apache 2.0](https://img.shields.io/badge/License-Apache_2.0-blue.svg)](LICENSE)
-[![Zero-GPU](https://img.shields.io/badge/Hardware-Pure_NumPy-success.svg)](#0-micro-benchmark-decide-real-world-latency-distribution)
+[![Zero-Dep Core](https://img.shields.io/badge/Core-Pure_Stdlib-success.svg)](#0-micro-benchmark-decide-real-world-latency-distribution)
 [![Latency](https://img.shields.io/badge/Engine-%3C1ms-brightgreen.svg)](#0-micro-benchmark-decide-real-world-latency-distribution)
 [![Security Posture](https://img.shields.io/badge/Role-Defense--in--Depth-orange.svg)](SECURITY.md)
 
@@ -71,7 +71,7 @@ It sits directly in front of tool execution and shell invocation. By analyzing d
 - [OpenTelemetry GenAI Export and Real-Time Local Audit Web UI](#opentelemetry-genai-export-and-real-time-local-audit-web-ui)
 - [Packaging and Pure-Stdlib Core Isolation (`verify-core`)](#packaging-and-pure-stdlib-core-isolation-verify-core)
 - [CI/CD PR Gate and SARIF Reporting](#cicd-pr-gate-and-sarif-reporting)
-- [Next-Gen Runtime: Rust/WASM Core, Transactions, Subagent IAM & Fleet Attestation](#next-gen-runtime-rustwasm-core-transactions-subagent-iam--fleet-attestation)
+- [Next-Gen Runtime: Agent Hypervisor, Rust/WASM Kernel, Transactions & Subagent IAM](#next-gen-runtime-rustwasm-core-transactions-subagent-iam--fleet-attestation)
 - [🏗️ 4-Layer Decision Architecture](#-4-layer-decision-architecture)
 - [🤖 Embodied AI & Robotics Safety Kernel (VLA, ROS 2, Humanoids & Unitree)](#-embodied-ai--robotics-safety-kernel-vla-ros-2-humanoids--unitree)
   - [🧠 Robotics Intelligence Layer (RIL)](#-robotics-intelligence-layer-ril-independent-plan-review-between-vla-and-controller)
@@ -125,7 +125,7 @@ cd microbrainsforagents
 pip install -e .
 ```
 
-Importing `aetheris_microbrains` is side-effect clean: it does **not** mutate `sys.path` or shadow top-level project modules (`core`, `tools`, `memory`, `evolution`). The core **83 security modules** use pure Python stdlib with zero third-party dependencies (`aetheris verify-core --strict`).
+Importing `aetheris_microbrains` is side-effect clean: it does **not** mutate `sys.path` or shadow top-level project modules (`core`, `tools`, `memory`, `evolution`). Base installation (`pip install aetheris-microbrains`) has **zero third-party runtime dependencies**: all **85 security modules** use pure Python stdlib (`aetheris verify-core --strict`).
 
 * **Naming clarity:** Repository name is `microbrainsforagents`, `pip` package name is `aetheris-microbrains`, and the Python import package is `aetheris_microbrains`.
 
@@ -139,7 +139,10 @@ aetheris replay --journal decision_journal.jsonl --profile strict --synthesize-p
 aetheris audit --ui --port 8767                                      # Launch real-time Audit Web UI
 aetheris doctor --scan-mcp                                           # Check health & audit MCP tools
 aetheris mcp-proxy --stdio --downstream srv=cmd                      # Run MCP gateway + secret broker (add --embodied-ros2 for physical MCP)
+aetheris meta-proxy --port 8769 --upstream-url https://...           # Live OpenAI/Anthropic metareasoning compute router proxy
 aetheris pr-gate --base main --format sarif                          # Run CI/CD pre-merge diff gate
+aetheris benchmark --trials 10                                       # Cross-harness Stage 1-4 A/B trace benchmark
+aetheris ab-bench --repo . --trials 5                                # Isolated git worktree A/B benchmark with bootstrap 95% CIs
 aetheris robo-bench --native-rust                                    # Run 6-scenario embodied robotics safety & latency benchmark
 aetheris robo-replay --log flight.jsonl --synthesize-safety-patch    # Verify SHA-256 flight log & synthesize safety patch
 aetheris unitree-doctor --robot g1_29dof                             # Check Unitree profile, CycloneDDS readiness & safety bridge
@@ -147,10 +150,11 @@ aetheris unitree-doctor --robot g1_29dof                             # Check Uni
 
 *Optional extras and native Rust shim:*
 ```bash
-pip install -e ".[mcp,ast]"       # MCP tools + tree-sitter polyglot AST grammars
+pip install -e ".[router]"         # Optional NumPy ToolRoutingMoE + conformal router
+pip install -e ".[mcp,ast]"        # MCP tools + tree-sitter polyglot AST grammars
 pip install -e ".[server,guard-ml]" # FastAPI worker + ONNX semantic guard
-pip install -e ".[opencl]"        # Optional OpenCL acceleration
-cargo build --release --manifest-path rust/aetheris-gate/Cargo.toml  # Optional <15ms native Rust shim
+pip install -e ".[opencl]"         # Optional OpenCL acceleration
+cargo build --release --manifest-path rust/aetheris-gate/Cargo.toml  # Optional <15ms native Rust shim + Macaroon/trajectory C-ABI
 ```
 
 ---
@@ -1067,6 +1071,19 @@ The standalone pull request scanner `aetheris-pr-gate` (`pr_gate.py`, or `aether
 ---
 
 ## Next-Gen Runtime: Rust/WASM Core, Transactions, Subagent IAM & Fleet Attestation
+
+### Agent Hypervisor (`--hypervisor`), Meta-Routing Proxy & Worktree A/B Harness (`v1.0`)
+
+Beyond stateless pre-flight inspection, Microbrains closes the runtime execution loop via four integrated subsystems:
+
+1. **`AgentHypervisor` (`core/hypervisor.py`, `hook.py --hypervisor` / `AETHERIS_HYPERVISOR=1`)**:
+   - **Swarm IAM & Subagent Attenuation**: Verifies HMAC-SHA256 Macaroon capability tokens on every hook event (`AETHERIS_CAPABILITY_TOKEN` / `payload["capability_token"]`) and automatically mints attenuated child tokens on `Task` / `invoke_subagent` / `swarm` spawns.
+   - **Transparent OS Sandbox Compilation**: Compiles active token caveats (`deny_net`, `strip_secrets`) into `os_sandbox` commands and emits `updatedInput` / `updated_input` on allowed shell calls.
+   - **Automatic Speculative Checkpoints & Rollback**: Captures bounded file snapshots before edits and atomically rolls back the file (with structured `repair_hint`) if `PostToolUse` detects leaked secrets, prompt injection, or broken Python/JSON syntax.
+   - **Trajectory Circuit-Breaker & Closed-Loop Outcomes**: Halts `reread_churn` / `tool_oscillation` loops actively via `escalate` and feeds `PostToolUse` success/failure signals back into `MetaComputeRouter` + `economics_ledger`.
+2. **Live Meta-Routing Proxy (`aetheris meta-proxy` / `core/meta_proxy.py`)**: OpenAI (`/v1/chat/completions`) and Anthropic (`/v1/messages`) compatible local HTTP proxy that runs deterministic safety screening first, selects the minimum `MetaComputeRouter` tier satisfying risk floors (`local` / `specialist` / `ensemble` / `frontier`), emits `X-Aetheris-Tier` / `X-Aetheris-Cost` headers, and records latency/outcome feedback automatically.
+3. **Rust/WASM Stateful Kernel (`rust/aetheris-gate/src/capability.rs`, `trajectory.rs`)**: Exports pure-Rust zero-external-dep `aetheris_wasm_verify_capability` (HMAC-SHA256 Macaroon verification) and `aetheris_wasm_check_trajectory` across both native C-ABI and `wasm32-unknown-unknown`.
+4. **Live Worktree A/B Harness (`aetheris ab-bench`)**: Runs `baseline` vs. `gated` evaluations in isolated temporary `git worktree` checkouts and reports bootstrap 95% confidence intervals for pass rate, token delta, hazard blocks, loop stalls prevented, and Engineering Efficiency ($E$).
 
 Microbrains v0.8 adds six production platform layers on top of the zero-NumPy stdlib security core:
 

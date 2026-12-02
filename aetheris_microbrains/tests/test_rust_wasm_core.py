@@ -313,5 +313,7 @@ def test_wasm32_binary_exists_and_exports_required_symbols():
         "aetheris_wasm_dealloc",
         "aetheris_wasm_eval_pretool",
         "aetheris_wasm_scrub",
+        "aetheris_wasm_verify_capability",
+        "aetheris_wasm_check_trajectory",
     ):
         assert sym in exports, f"Missing WASM export {sym}; got {sorted(exports)}"

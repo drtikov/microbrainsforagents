@@ -1,5 +1,6 @@
 //! Library + WASM/C-ABI entrypoints for `aetheris_gate`.
 
+pub mod capability;
 pub mod dlp;
 pub mod json;
 pub mod layer0;
@@ -7,6 +8,7 @@ pub mod layer1_shell;
 pub mod rt_cbf;
 pub mod rt_fk;
 pub mod ternary_simd;
+pub mod trajectory;
 
 #[cfg(not(target_arch = "wasm32"))]
 pub mod ipc;
@@ -247,6 +249,30 @@ pub extern "C" fn aetheris_wasm_scrub(
 ) -> *mut u8 {
     let text = unsafe { read_utf8_cow(text_ptr, text_len) };
     let res = scrub_text_json(&text);
+    write_output_buf(&res, out_len)
+}
+
+/// WASM/C-ABI HMAC-SHA256 Macaroon capability verifier. Caller frees returned pointer via `aetheris_wasm_dealloc`.
+#[no_mangle]
+pub extern "C" fn aetheris_wasm_verify_capability(
+    req_ptr: *const u8,
+    req_len: usize,
+    out_len: *mut usize,
+) -> *mut u8 {
+    let req = unsafe { read_utf8_cow(req_ptr, req_len) };
+    let res = capability::verify_macaroon_json(&req);
+    write_output_buf(&res, out_len)
+}
+
+/// WASM/C-ABI trajectory loop/churn/oscillation detector. Caller frees returned pointer via `aetheris_wasm_dealloc`.
+#[no_mangle]
+pub extern "C" fn aetheris_wasm_check_trajectory(
+    req_ptr: *const u8,
+    req_len: usize,
+    out_len: *mut usize,
+) -> *mut u8 {
+    let req = unsafe { read_utf8_cow(req_ptr, req_len) };
+    let res = trajectory::check_trajectory_json(&req);
     write_output_buf(&res, out_len)
 }
 

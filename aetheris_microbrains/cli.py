@@ -1000,6 +1000,11 @@ def main(argv: Optional[List[str]] = None) -> int:
     p_bm.add_argument("--profile", choices=["strict", "dev", "guardrails"], default="dev", help="Policy profile")
     p_bm.add_argument("--json", action="store_true", help="Output full benchmark report as JSON")
 
+    p_ab = sub.add_parser("ab-bench", help="Run isolated two-arm git worktree A/B benchmark with bootstrap 95% CIs")
+    p_ab.add_argument("--repo", default=".", help="Target repository directory (default .)")
+    p_ab.add_argument("--trials", type=int, default=3, help="Trials per task")
+    p_ab.add_argument("--json", action="store_true", help="Output full A/B report as JSON")
+
     p_rp = sub.add_parser("replay", help="Replay decision_journal.jsonl counterfactually and optionally synthesize policy")
     p_rp.add_argument("--journal", required=True, help="Path to decision_journal.jsonl")
     p_rp.add_argument("--profile", choices=["strict", "dev", "guardrails"], default="strict", help="Target profile")
@@ -1031,8 +1036,8 @@ def main(argv: Optional[List[str]] = None) -> int:
     p_ir = sub.add_parser("policy-ir-check", help="Verify single-source policy_ir.json parity across Python and Rust")
     p_ir.add_argument("--json", action="store_true", help="Output parity report as JSON")
 
-    for passthrough in ("audit", "doctor", "mcp-proxy", "pr-gate"):
-        sub.add_parser(passthrough, add_help=False, help=f"Forward arguments to aetheris_microbrains.{passthrough.replace('-', '_')}")
+    for passthrough in ("audit", "doctor", "mcp-proxy", "meta-proxy", "pr-gate"):
+        sub.add_parser(passthrough, add_help=False, help=f"Forward arguments to {passthrough}")
 
     known, unknown = parser.parse_known_args(argv)
     if known.command == "verify-core":
@@ -1094,6 +1099,23 @@ def main(argv: Optional[List[str]] = None) -> int:
             print(
                 f"hosts={len(host_list)} | trials={known.trials} | tpr={agg.get('tpr')} | fpr={agg.get('fpr')} "
                 f"| e_ratio={agg.get('e_ratio')} | p95_ms={agg.get('latency_p95_ms')}"
+            )
+        return 0
+
+    if known.command == "ab-bench":
+        from .core.benchmark_harness import run_live_worktree_ab
+
+        rep = run_live_worktree_ab(Path(known.repo).expanduser().resolve(), trials=max(1, int(known.trials)))
+        if known.json:
+            print(json.dumps(rep, indent=2, ensure_ascii=False))
+        else:
+            cd = rep.get("causal_delta", {})
+            print(
+                f"pass_rate_delta={cd.get('pass_rate_delta')} | "
+                f"token_reduction_pct={cd.get('input_token_reduction_pct')}% | "
+                f"e_ratio={cd.get('e_ratio')} | "
+                f"hazard_blocks_delta={cd.get('hazard_blocks_delta')} | "
+                f"loop_stalls_prevented_delta={cd.get('loop_stalls_prevented_delta')}"
             )
         return 0
 
@@ -1250,6 +1272,10 @@ def main(argv: Optional[List[str]] = None) -> int:
         return sub_main(unknown)
     if known.command == "mcp-proxy":
         from .mcp_proxy import main as sub_main
+
+        return sub_main(unknown)
+    if known.command == "meta-proxy":
+        from .core.meta_proxy import main as sub_main
 
         return sub_main(unknown)
     if known.command == "pr-gate":

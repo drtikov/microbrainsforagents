@@ -5,7 +5,7 @@ build-backend = "setuptools.build_meta"
 [project]
 name = "aetheris-microbrains"
 version = "0.9.0"
-description = "Deterministic, sub-2ms pre-flight policy engine and tool router for AI agents (pure NumPy, zero-GPU)."
+description = "Deterministic, sub-2ms pre-flight policy engine and tool router for AI agents (zero-dep core, optional NumPy router & Rust/WASM kernel)."
 readme = "README.md"
 authors = [
     { name = "Dmitry Tikov", email = "drtikov@gmail.com" }
@@ -32,15 +32,14 @@ keywords = [
     "tool-routing",
 ]
 requires-python = ">=3.10"
-dependencies = [
-    "numpy>=1.22.0",
-]
+dependencies = []
 
 [project.optional-dependencies]
 opencl = [
     "pyopencl>=2022.1",
 ]
 server = [
+    "numpy>=1.22.0",
     "fastapi>=0.100.0",
     "starlette>=0.40.0",
     "anyio>=4.4.0",
@@ -51,6 +50,10 @@ server = [
 dev = [
     "pytest>=8.0.0",
     "hypothesis>=6.0.0",
+    "numpy>=1.22.0",
+]
+router = [
+    "numpy>=1.22.0",
 ]
 ast = [
     "tree-sitter>=0.23.0",
@@ -88,6 +91,7 @@ aetheris-daemon = "aetheris_microbrains.hook_daemon:main"
 aetheris-verify = "aetheris_microbrains.verify:main"
 aetheris-mcp = "aetheris_microbrains.mcp_server:main"
 aetheris-mcp-proxy = "aetheris_microbrains.mcp_proxy:main"
+aetheris-meta-proxy = "aetheris_microbrains.core.meta_proxy:main"
 aetheris-pr-gate = "aetheris_microbrains.pr_gate:main"
 aetheris-install-antigravity = "aetheris_microbrains.install_antigravity:main"
 aetheris-install-openclaw = "aetheris_microbrains.install_openclaw:main"

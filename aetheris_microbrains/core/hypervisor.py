@@ -1,0 +1,542 @@
+"""Deterministic Agent Hypervisor: Swarm IAM, Auto-Sandbox, Auto-Tx Rollback & Closed-Loop Metareasoning (stdlib-only).
+
+Bridges existing standalone primitives into a single closed-loop control plane around
+`PreToolUse` -> Execution -> `PostToolUse`:
+  1. Macaroon Capability Enforcement & Subagent Attenuation (`capability_tokens`, `capability_enforcer`).
+  2. Transparent OS Sandbox Compilation (`os_sandbox` + token caveats via `updatedInput`).
+  3. Speculative Edit Checkpointing & Automatic Rollback on Secret/Syntax/Injection Breach (`atomic`).
+  4. Active Trajectory Loop Circuit-Breaker (`trajectory_engine` -> `escalate` + `repair_hint`).
+  5. Closed-Loop Outcome Metareasoning (`meta_compute_router` + `economics_ledger`).
+"""
+
+from __future__ import annotations
+
+import ast
+import base64
+import hashlib
+import json
+import os
+import tempfile
+import time
+from pathlib import Path
+from typing import Any, Dict, List, Mapping, Optional, Sequence, Tuple
+
+from .atomic import atomic_replace
+from .capability_enforcer import (
+    compile_sandbox_policy_from_token,
+    enforce_capability_for_hook,
+    extract_capability_token,
+)
+from .capability_tokens import CapabilityCaveat, attenuate_capability, mint_root_capability
+from .meta_compute_router import DEFAULT_TIERS, MetaComputeRouter
+from .os_sandbox import build_os_sandbox_command
+from .runtime_paths import file_lock, get_state_dir
+from .trajectory_engine import TrajectoryEngine
+
+_SUBAGENT_TOOLS = frozenset({"task", "invoke_subagent", "spawn_agent", "swarm", "subagent"})
+_EDIT_TOOLS = frozenset({
+    "edit",
+    "edit_file",
+    "write",
+    "write_file",
+    "multiedit",
+    "notebookedit",
+    "str_replace_editor",
+    "apply_patch",
+    "repo_write",
+    "patch",
+})
+_SHELL_TOOLS = frozenset({"bash", "shell", "execute_shell", "run_command", "terminal"})
+_MAX_CHECKPOINT_BYTES = 512 * 1024
+
+
+def _safe_session_slug(session_id: str) -> str:
+    raw = str(session_id or "default").strip() or "default"
+    return hashlib.sha256(raw.encode("utf-8")).hexdigest()[:24]
+
+
+def _read_json_dict(path: Path) -> Dict[str, Any]:
+    if not path.is_file():
+        return {}
+    try:
+        data = json.loads(path.read_text(encoding="utf-8"))
+        return data if isinstance(data, dict) else {}
+    except Exception:
+        return {}
+
+
+def _write_json_dict(path: Path, data: Mapping[str, Any]) -> None:
+    path.parent.mkdir(parents=True, exist_ok=True)
+    fd, tmp_name = tempfile.mkstemp(prefix=f".{path.name}.", suffix=".tmp", dir=str(path.parent))
+    try:
+        with os.fdopen(fd, "w", encoding="utf-8") as fh:
+            fh.write(json.dumps(dict(data), indent=2, ensure_ascii=False) + "\n")
+            fh.flush()
+        os.replace(tmp_name, path)
+    except Exception:
+        try:
+            os.unlink(tmp_name)
+        except OSError:
+            pass
+        raise
+
+
+def _resolve_target_file(raw_path: str, cwd: Optional[str]) -> Optional[Path]:
+    clean = str(raw_path or "").strip()
+    if not clean:
+        return None
+    p = Path(clean)
+    if not p.is_absolute():
+        base = Path(cwd).resolve() if cwd else Path.cwd().resolve()
+        p = base / p
+    try:
+        resolved = p.resolve()
+    except OSError:
+        return None
+    if cwd:
+        try:
+            root = Path(cwd).resolve()
+            if not resolved.is_relative_to(root):
+                return None
+        except OSError:
+            return None
+    return resolved
+
+
+def _check_disk_syntax_error(target: Path) -> Optional[str]:
+    """Return an error reason if a Python or JSON file on disk has invalid syntax."""
+    if not target.is_file():
+        return None
+    try:
+        if target.stat().st_size > _MAX_CHECKPOINT_BYTES:
+            return None
+        text = target.read_text(encoding="utf-8", errors="replace")
+    except OSError:
+        return None
+    suffix = target.suffix.lower()
+    if suffix == ".py":
+        try:
+            ast.parse(text, filename=str(target))
+        except SyntaxError as exc:
+            return f"post_edit_python_syntax_error: line {exc.lineno}: {exc.msg}"
+    elif suffix == ".json":
+        try:
+            json.loads(text)
+        except json.JSONDecodeError as exc:
+            return f"post_edit_json_syntax_error: line {exc.lineno}: {exc.msg}"
+    return None
+
+
+def _default_root_secret() -> str:
+    env_secret = str(os.environ.get("AETHERIS_CAPABILITY_SECRET") or "").strip()
+    if env_secret:
+        return env_secret
+    return "aetheris-local-session-capability-secret"
+
+
+class AgentHypervisor:
+    """Closed-loop hypervisor governing capabilities, sandboxing, checkpoints, and metareasoning."""
+
+    def __init__(
+        self,
+        session_id: str = "default",
+        *,
+        state_dir: Optional[Path | str] = None,
+        root_secret: Optional[str] = None,
+        ledger_path: Optional[Path | str] = None,
+        max_trajectory_actions: int = 200,
+    ) -> None:
+        self.session_id = str(session_id or "default").strip() or "default"
+        base_dir = Path(state_dir) if state_dir is not None else (get_state_dir() / "hypervisor")
+        self.state_dir = base_dir
+        self.slug = _safe_session_slug(self.session_id)
+        self.checkpoint_path = self.state_dir / f"{self.slug}_checkpoints.json"
+        self.meta_path = self.state_dir / f"{self.slug}_meta.json"
+        self.trajectory_path = self.state_dir / f"{self.slug}_trajectory.json"
+        self.root_secret = root_secret if root_secret else _default_root_secret()
+        self.ledger_path = ledger_path
+        self.max_trajectory_actions = int(max_trajectory_actions)
+
+    # ------------------------------------------------------------------ Router State
+    def _load_router(self) -> MetaComputeRouter:
+        router = MetaComputeRouter(seed=7)
+        raw = _read_json_dict(self.meta_path)
+        post = raw.get("posteriors")
+        if isinstance(post, dict):
+            for key, ab in post.items():
+                if "|" not in key or not isinstance(ab, list) or len(ab) != 2:
+                    continue
+                ctx, tier = key.split("|", 1)
+                if tier in router.tiers:
+                    router._post[(ctx, tier)] = [max(1e-3, float(ab[0])), max(1e-3, float(ab[1]))]
+        return router
+
+    def _save_router(self, router: MetaComputeRouter) -> None:
+        serialized: Dict[str, List[float]] = {}
+        for (ctx, tier), ab in router._post.items():
+            serialized[f"{ctx}|{tier}"] = [float(ab[0]), float(ab[1])]
+        _write_json_dict(
+            self.meta_path,
+            {
+                "session_id": self.session_id,
+                "updated_at": round(time.time(), 3),
+                "posteriors": serialized,
+                "summary": router.summary(),
+            },
+        )
+
+    @staticmethod
+    def _infer_context_and_risk(tool_low: str, findings: Sequence[str], is_protected: bool = False) -> Tuple[str, str]:
+        if tool_low in _SHELL_TOOLS or tool_low == "execute_shell":
+            ctx = "shell_exec"
+            risk = "high" if (is_protected or any(f in findings for f in ("monotonic_confinement", "untrusted_artifact_exec"))) else "medium"
+        elif tool_low in _EDIT_TOOLS or tool_low in {"edit_file", "write_file", "delete_file"}:
+            ctx = "code_edit"
+            risk = "high" if is_protected else "medium"
+        elif tool_low.startswith("mcp__"):
+            ctx = "mcp_call"
+            risk = "medium"
+        elif tool_low in _SUBAGENT_TOOLS:
+            ctx = "subagent_spawn"
+            risk = "high"
+        else:
+            ctx = "read_inspect"
+            risk = "low"
+        if any(f in findings for f in ("search_loop", "reread_churn", "tool_oscillation")):
+            risk = "high"
+        return ctx, risk
+
+    # ------------------------------------------------------------------ Checkpoints
+    def _capture_checkpoint(self, target: Path) -> Dict[str, Any]:
+        resolved = target.resolve()
+        key = str(resolved)
+        lock_file = self.checkpoint_path.with_suffix(".lock")
+        with file_lock(lock_file):
+            store = _read_json_dict(self.checkpoint_path)
+            checkpoints = dict(store.get("files") or {})
+            existed = resolved.is_file()
+            content_b64: Optional[str] = None
+            skipped = False
+            if existed:
+                try:
+                    raw = resolved.read_bytes()
+                    if len(raw) <= _MAX_CHECKPOINT_BYTES:
+                        content_b64 = base64.b64encode(raw).decode("ascii")
+                    else:
+                        skipped = True
+                except OSError:
+                    skipped = True
+            checkpoints[key] = {
+                "path": key,
+                "existed": existed,
+                "content_b64": content_b64,
+                "skipped_oversize": skipped,
+                "captured_at": round(time.time(), 3),
+            }
+            _write_json_dict(self.checkpoint_path, {"session_id": self.session_id, "files": checkpoints})
+        return {"captured": not skipped, "path": key, "existed": existed}
+
+    def _rollback_checkpoint(self, target: Path, reason: str) -> Dict[str, Any]:
+        resolved = target.resolve()
+        key = str(resolved)
+        lock_file = self.checkpoint_path.with_suffix(".lock")
+        with file_lock(lock_file):
+            store = _read_json_dict(self.checkpoint_path)
+            checkpoints = dict(store.get("files") or {})
+            rec = checkpoints.pop(key, None)
+            if not isinstance(rec, dict) or rec.get("skipped_oversize"):
+                return {"tx_rolled_back": False, "path": key, "reason": "no_restorable_checkpoint"}
+            _write_json_dict(self.checkpoint_path, {"session_id": self.session_id, "files": checkpoints})
+
+        existed = bool(rec.get("existed"))
+        if existed:
+            content_b64 = rec.get("content_b64")
+            if not isinstance(content_b64, str):
+                return {"tx_rolled_back": False, "path": key, "reason": "missing_snapshot_bytes"}
+            raw_bytes = base64.b64decode(content_b64.encode("ascii"))
+            resolved.parent.mkdir(parents=True, exist_ok=True)
+            fd, tmp_name = tempfile.mkstemp(prefix=f".{resolved.name}.rb.", dir=str(resolved.parent))
+            try:
+                with os.fdopen(fd, "wb") as fh:
+                    fh.write(raw_bytes)
+                    fh.flush()
+                atomic_replace(tmp_name, resolved)
+            except Exception:
+                try:
+                    os.unlink(tmp_name)
+                except OSError:
+                    pass
+                raise
+            return {"tx_rolled_back": True, "action": "restored_previous_bytes", "path": key, "reason": reason}
+
+        if resolved.is_file():
+            resolved.unlink()
+            return {"tx_rolled_back": True, "action": "removed_newly_created_file", "path": key, "reason": reason}
+        return {"tx_rolled_back": False, "path": key, "reason": "file_already_absent"}
+
+    # ------------------------------------------------------------------ Subagent Attenuation
+    def _mint_subagent_token(
+        self,
+        payload: Mapping[str, Any],
+        tool_input: Mapping[str, Any],
+    ) -> Dict[str, Any]:
+        sub_id = str(
+            tool_input.get("role")
+            or tool_input.get("subagent_id")
+            or tool_input.get("name")
+            or tool_input.get("description")
+            or "subagent"
+        )[:64]
+        raw_tools = tool_input.get("allowed_tools")
+        allowed_tools: Optional[Tuple[str, ...]] = None
+        if isinstance(raw_tools, (list, tuple)) and raw_tools:
+            allowed_tools = tuple(str(t) for t in raw_tools if str(t).strip())
+        target_scope = str(
+            tool_input.get("target_dir")
+            or tool_input.get("scope")
+            or tool_input.get("path")
+            or ""
+        ).strip()
+        read_globs: Optional[Tuple[str, ...]] = (f"{target_scope}/**", target_scope) if target_scope else None
+        write_globs: Optional[Tuple[str, ...]] = (f"{target_scope}/**", target_scope) if target_scope else None
+
+        parent_tok = extract_capability_token(payload)
+        sub_caveat = CapabilityCaveat(
+            allowed_tools=allowed_tools,
+            read_globs=read_globs,
+            write_globs=write_globs,
+            subagent_id=sub_id,
+            depth_remaining=1,
+            expires_at=time.time() + 1800.0,
+        )
+        if parent_tok is not None:
+            child = attenuate_capability(parent_tok, sub_caveat)
+        else:
+            root = mint_root_capability(
+                self.root_secret,
+                subject=f"session:{self.session_id}",
+                caveat=CapabilityCaveat(depth_remaining=2, expires_at=time.time() + 3600.0),
+            )
+            child = attenuate_capability(root, sub_caveat)
+        return child.to_dict()
+
+    # ------------------------------------------------------------------ Pre-Tool Hook
+    def pre_tool(
+        self,
+        *,
+        payload: Mapping[str, Any],
+        tool_raw: str,
+        norm: Mapping[str, Any],
+        tool_input: Mapping[str, Any],
+        cwd: Optional[str],
+        gate_decision: str,
+        sandbox_wrap: str = "none",
+        auto_sandbox: bool = False,
+        checkpoint_edits: bool = True,
+        available_tools: Optional[Sequence[str]] = None,
+        root_goal: Optional[str] = None,
+        env: Optional[Mapping[str, Any]] = None,
+    ) -> Dict[str, Any]:
+        """Run unified hypervisor pre-execution checks, attenuation, sandbox, and checkpoints."""
+        tool_low = str(tool_raw or norm.get("tool") or "").strip().lower()
+        target_path = str(norm.get("path") or tool_input.get("file_path") or tool_input.get("path") or "").strip() or None
+        cmd_str = str(norm.get("cmd") or tool_input.get("command") or tool_input.get("cmd") or "").strip() or None
+        is_write = bool(norm.get("tool") in {"edit_file", "write_file", "delete_file"} or tool_low in _EDIT_TOOLS)
+        is_shell = bool(norm.get("tool") == "execute_shell" or tool_low in _SHELL_TOOLS)
+
+        # 1) Cryptographic capability verification (always fail closed if token present)
+        cap_res = enforce_capability_for_hook(
+            payload,
+            root_secret=self.root_secret,
+            tool_name=tool_raw or str(norm.get("tool") or ""),
+            path=target_path,
+            is_write=is_write,
+            is_shell=is_shell,
+            env=env,
+        )
+        if cap_res.get("enforced") and not cap_res.get("allowed"):
+            return {
+                "override_decision": "deny",
+                "reason_code": f"capability_{cap_res['reason']}",
+                "label": f"Capability token rejected tool execution ({cap_res['reason']}).",
+                "layer": 0,
+                "capability_enforced": True,
+                "capability_result": cap_res,
+            }
+
+        # 2) Trajectory loop & drift circuit-breaker
+        traj_store = TrajectoryEngine(
+            self.session_id,
+            state_dir=self.state_dir,
+            max_actions=self.max_trajectory_actions,
+        )
+        traj = traj_store.record_step(
+            tool_raw or str(norm.get("tool") or ""),
+            path=target_path or "",
+            cmd=cmd_str or "",
+            root_goal=root_goal or "",
+            available_tools=available_tools,
+        )
+        findings = list(traj.get("findings") or [])
+
+        # 3) Metareasoning tier recommendation on top of deterministic verdict
+        router = self._load_router()
+        ctx_key, risk_level = self._infer_context_and_risk(tool_low, findings)
+        meta_dec = router.route(ctx_key, risk=risk_level, gate_decision=gate_decision, explore=False)
+        self._save_router(router)
+
+        out: Dict[str, Any] = {
+            "override_decision": None,
+            "trajectory": traj,
+            "meta_decision": meta_dec.to_dict(),
+            "capability_enforced": bool(cap_res.get("enforced")),
+            "additional_context_notes": [],
+            "updated_cmd": None,
+            "checkpoint": None,
+            "subagent_capability_token": None,
+        }
+
+        if traj.get("additionalContext"):
+            out["additional_context_notes"].append(str(traj["additionalContext"]))
+
+        if traj.get("decision") == "escalate" and gate_decision == "allow":
+            rc = str(traj.get("reason_code") or "trajectory_loop_detected")
+            hint = (
+                "Break out of repetitive loop: summarize what changed, switch tools/tier "
+                f"(recommended compute tier: {meta_dec.tier or router.escalation_tier}), or ask user."
+            )
+            out["override_decision"] = "escalate"
+            out["reason_code"] = rc
+            out["label"] = f"Trajectory circuit-breaker triggered ({', '.join(findings) or rc})."
+            out["repair_hint"] = hint
+            return out
+
+        if gate_decision != "allow":
+            return out
+
+        # 4) Subagent capability attenuation on agent spawn
+        if tool_low in _SUBAGENT_TOOLS:
+            child_tok = self._mint_subagent_token(payload, tool_input)
+            out["subagent_capability_token"] = child_tok
+            out["additional_context_notes"].append(
+                f"Attenuated Macaroon capability minted for subagent (token_id={child_tok['token_id'][:12]})."
+            )
+
+        # 5) Automatic speculative edit checkpoint
+        if checkpoint_edits and is_write and target_path:
+            resolved_target = _resolve_target_file(target_path, cwd)
+            if resolved_target is not None:
+                out["checkpoint"] = self._capture_checkpoint(resolved_target)
+
+        # 6) Transparent OS sandbox compilation (combining token caveats if present)
+        eff_mode = sandbox_wrap if sandbox_wrap != "none" else ("auto" if auto_sandbox else "none")
+        if eff_mode != "none" and is_shell and cmd_str:
+            tok = extract_capability_token(payload, env=env)
+            deny_net = False
+            strip_secrets = False
+            if tok is not None:
+                sb_pol = compile_sandbox_policy_from_token(tok)
+                deny_net = bool(sb_pol.get("deny_net"))
+                strip_secrets = bool(sb_pol.get("strip_secrets"))
+            wrapped = build_os_sandbox_command(
+                cmd_str,
+                sandbox_mode=eff_mode,
+                project_dir=cwd,
+                deny_net=deny_net,
+                strip_secrets=strip_secrets,
+            )
+            if wrapped:
+                out["updated_cmd"] = wrapped
+
+        return out
+
+    # ------------------------------------------------------------------ Post-Tool Closed Loop
+    def post_tool(
+        self,
+        *,
+        payload: Mapping[str, Any],
+        tool_raw: str,
+        target_path: Optional[str],
+        cwd: Optional[str],
+        secrets_found: bool,
+        injection_detected: bool,
+        host: str = "default",
+    ) -> Dict[str, Any]:
+        """Verify post-edit invariants (rollback on breach) and update MetaComputeRouter + ledger."""
+        tool_low = str(tool_raw or "").strip().lower()
+        is_edit = tool_low in _EDIT_TOOLS
+        failed = bool(
+            payload.get("error")
+            or payload.get("is_error")
+            or (isinstance(payload.get("exit_code"), int) and int(payload["exit_code"]) != 0)
+        )
+
+        rollback_info: Dict[str, Any] = {"tx_rolled_back": False}
+        repair_hint: Optional[str] = None
+        if is_edit and target_path:
+            resolved_target = _resolve_target_file(target_path, cwd)
+            if resolved_target is not None:
+                breach_reason: Optional[str] = None
+                if secrets_found:
+                    breach_reason = "post_edit_secret_exposure"
+                elif injection_detected:
+                    breach_reason = "post_edit_prompt_injection"
+                else:
+                    breach_reason = _check_disk_syntax_error(resolved_target)
+
+                if breach_reason:
+                    rollback_info = self._rollback_checkpoint(resolved_target, breach_reason)
+                    if rollback_info.get("tx_rolled_back"):
+                        repair_hint = (
+                            f"Workspace transaction rolled back {resolved_target.name} due to {breach_reason}; "
+                            "fix the violation before re-applying."
+                        )
+
+        # Feed outcome back into TrajectoryEngine & MetaComputeRouter
+        traj_post: Dict[str, Any] = {}
+        if failed or injection_detected:
+            traj_store = TrajectoryEngine(
+                self.session_id,
+                state_dir=self.state_dir,
+                max_actions=self.max_trajectory_actions,
+            )
+            traj_post = traj_store.record_step(
+                tool_raw,
+                path=target_path or "",
+                failed=failed,
+                untrusted_external=bool(injection_detected),
+            )
+
+        success = not failed and not secrets_found and not injection_detected and not rollback_info.get("tx_rolled_back")
+        ctx_key, _ = self._infer_context_and_risk(tool_low, ())
+        tier = str(payload.get("meta_tier") or "").strip() or (
+            "ensemble" if tool_low in _EDIT_TOOLS | _SHELL_TOOLS else "local"
+        )
+        if tier not in DEFAULT_TIERS:
+            tier = "local"
+
+        router = self._load_router()
+        router.record_outcome(
+            ctx_key,
+            tier,
+            success,
+            host=host,
+            session_id=self.session_id,
+            ledger_path=self.ledger_path,
+        )
+        self._save_router(router)
+
+        return {
+            "tx_rolled_back": bool(rollback_info.get("tx_rolled_back")),
+            "rollback_details": rollback_info,
+            "repair_hint": repair_hint,
+            "meta_outcome_recorded": True,
+            "meta_context": ctx_key,
+            "meta_tier": tier,
+            "meta_success": success,
+            "meta_expected_success": round(router.expected_success(ctx_key, tier), 4),
+            "trajectory_post": traj_post,
+        }
+
+
+__all__ = ["AgentHypervisor"]

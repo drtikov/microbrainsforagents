@@ -619,6 +619,7 @@ def evaluate_hook_payload(
     approve_once: bool = False,
     approvals_path: Optional[str] = None,
     auto_approve_escalations: bool = False,
+    hypervisor: bool = False,
 ) -> Dict[str, Any]:
     """Evaluate a PreToolUse hook payload and return host-adapted verdict + exit_code."""
     PolicyConfig, decide, is_protected_path = _load_decision_engine()
@@ -782,6 +783,61 @@ def evaluate_hook_payload(
                 }
                 target_jp = _resolve_journal_path(explicit_journal) if explicit_journal else None
                 record_decision_journal(j_entry, journal_path=target_jp)
+    use_hypervisor = bool(hypervisor or os.getenv("AETHERIS_HYPERVISOR") == "1")
+    hv_pre: Optional[Dict[str, Any]] = None
+    hv_updated_cmd: Optional[str] = None
+    has_cap_token = bool(
+        (isinstance(payload, dict) and payload.get("capability_token"))
+        or str(os.getenv("AETHERIS_CAPABILITY_TOKEN") or "").strip()
+    )
+    if use_hypervisor and not shadow_mode:
+        from .core.hypervisor import AgentHypervisor
+
+        t_raw, r_inp = _extract_tool_and_input(payload if isinstance(payload, dict) else {})
+        hv_sess = _extract_session_id(payload) or "default"
+        hv_pre = AgentHypervisor(hv_sess, ledger_path=economics_ledger_path).pre_tool(
+            payload=payload if isinstance(payload, dict) else {},
+            tool_raw=t_raw or str(norm.get("tool") or ""),
+            norm=norm,
+            tool_input=r_inp if isinstance(r_inp, dict) else {},
+            cwd=ctx.get("project_dir"),
+            gate_decision=dec,
+            sandbox_wrap=sandbox_wrap,
+            auto_sandbox=bool(os.getenv("AETHERIS_AUTO_SANDBOX") == "1" or sandbox_wrap == "auto"),
+            available_tools=payload.get("available_tools") if isinstance(payload, dict) else None,
+            root_goal=str(payload.get("root_goal") or "") if isinstance(payload, dict) else None,
+        )
+        ov_dec = hv_pre.get("override_decision")
+        if ov_dec in {"deny", "escalate"} and (dec == "allow" or ov_dec == "deny"):
+            dec = str(ov_dec)
+            verdict["decision"] = dec
+            verdict["reason_code"] = str(hv_pre.get("reason_code") or verdict["reason_code"])
+            verdict["label"] = str(hv_pre.get("label") or verdict["label"])
+            if "layer" in hv_pre:
+                verdict["layer"] = hv_pre["layer"]
+        hv_updated_cmd = hv_pre.get("updated_cmd")
+    elif has_cap_token and not shadow_mode:
+        from .core.capability_enforcer import enforce_capability_for_hook
+
+        t_raw, r_inp = _extract_tool_and_input(payload if isinstance(payload, dict) else {})
+        t_low = str(t_raw or norm.get("tool") or "").strip().lower()
+        t_path = str(norm.get("path") or (r_inp.get("file_path") if isinstance(r_inp, dict) else "") or "").strip() or None
+        cap_secret = str(os.getenv("AETHERIS_CAPABILITY_SECRET") or "").strip() or "aetheris-local-session-capability-secret"
+        cap_res = enforce_capability_for_hook(
+            payload if isinstance(payload, dict) else {},
+            root_secret=cap_secret,
+            tool_name=t_raw or t_low,
+            path=t_path,
+            is_write=bool(norm.get("tool") in {"edit_file", "write_file", "delete_file"}),
+            is_shell=bool(norm.get("tool") == "execute_shell"),
+        )
+        if cap_res.get("enforced") and not cap_res.get("allowed"):
+            dec = "deny"
+            verdict["decision"] = "deny"
+            verdict["reason_code"] = f"capability_{cap_res['reason']}"
+            verdict["label"] = f"Capability token rejected tool execution ({cap_res['reason']})."
+            verdict["layer"] = 0
+
     # Advisory tool-routing recommendations must never become execution authorization
     if verdict.get("decision_kind") == "routing_recommendation" and dec == "allow":
         dec = "escalate"
@@ -889,7 +945,7 @@ def evaluate_hook_payload(
             host_action = "allow"
             hook_specific = {}
             if norm.get("tool") == "execute_shell" and norm.get("cmd"):
-                wrapped_cmd = _build_sandbox_wrapped_command(
+                wrapped_cmd = hv_updated_cmd or _build_sandbox_wrapped_command(
                     str(norm["cmd"]),
                     sandbox_mode=sandbox_wrap,
                     project_dir=ctx.get("project_dir"),
@@ -1024,7 +1080,7 @@ def evaluate_hook_payload(
 
         updated_cmd: Optional[Dict[str, Any]] = None
         if dec == "allow" and norm.get("tool") == "execute_shell" and norm.get("cmd"):
-            wrapped_cmd = _build_sandbox_wrapped_command(
+            wrapped_cmd = hv_updated_cmd or _build_sandbox_wrapped_command(
                 str(norm["cmd"]),
                 sandbox_mode=sandbox_wrap,
                 project_dir=ctx.get("project_dir"),
@@ -1094,7 +1150,7 @@ def evaluate_hook_payload(
             "permissionDecisionReason": reason,
         }
         if dec == "allow" and norm.get("tool") == "execute_shell" and norm.get("cmd"):
-            wrapped_cmd = _build_sandbox_wrapped_command(
+            wrapped_cmd = hv_updated_cmd or _build_sandbox_wrapped_command(
                 str(norm["cmd"]),
                 sandbox_mode=sandbox_wrap,
                 project_dir=ctx.get("project_dir"),
@@ -1133,6 +1189,18 @@ def evaluate_hook_payload(
     if approved_via_approve_once:
         out["approved_via_approve_once"] = True
         out["original_reason_code"] = original_reason_code
+    if hv_pre is not None:
+        out["hypervisor"] = {
+            "active": True,
+            "capability_enforced": bool(hv_pre.get("capability_enforced")),
+            "subagent_capability_token": hv_pre.get("subagent_capability_token"),
+            "checkpoint": hv_pre.get("checkpoint"),
+            "meta_decision": hv_pre.get("meta_decision"),
+            "trajectory": hv_pre.get("trajectory"),
+            "sandbox_rewritten": bool(hv_updated_cmd),
+        }
+        if hv_pre.get("repair_hint") and "repair_hint" not in out:
+            out["repair_hint"] = hv_pre["repair_hint"]
     if dec in ("deny", "escalate") and not shadow_mode:
         try:
             from .core.repair_hints import generate_repair_hint
@@ -1164,6 +1232,7 @@ def evaluate_post_tool_use_payload(
     approve_once: bool = False,
     approvals_path: Optional[str] = None,
     auto_approve_escalations: bool = False,
+    hypervisor: bool = False,
 ) -> Dict[str, Any]:
     """Audit/scrub secrets and detect indirect prompt injection in PostToolUse tool outputs."""
     scrub_tool_output, record_decision_journal, detect_prompt_injection, SessionSecurityState, is_protected_path = _load_post_tool_helpers()
@@ -1405,6 +1474,25 @@ def evaluate_post_tool_use_payload(
             ledger_path=hygiene_ledger_path,
         )
 
+    use_hypervisor_post = bool(hypervisor or os.getenv("AETHERIS_HYPERVISOR") == "1")
+    hv_post: Optional[Dict[str, Any]] = None
+    if use_hypervisor_post and not shadow_mode:
+        from .core.hypervisor import AgentHypervisor
+
+        hv_sess = _extract_session_id(payload) or "default"
+        cwd_post = str(payload["cwd"]) if isinstance(payload, dict) and payload.get("cwd") else None
+        hv_post = AgentHypervisor(hv_sess, ledger_path=hygiene_ledger_path).post_tool(
+            payload=payload if isinstance(payload, dict) else {},
+            tool_raw=tool_raw,
+            target_path=target_path_str or None,
+            cwd=cwd_post,
+            secrets_found=secrets_found,
+            injection_detected=injection_detected,
+            host=resolved_host,
+        )
+        if hv_post.get("tx_rolled_back"):
+            any_alert = True
+
     caps = payload.get("hook_capabilities") if isinstance(payload.get("hook_capabilities"), dict) else {}
     supports_replace = bool(
         caps.get("supports_updated_tool_output")
@@ -1417,6 +1505,9 @@ def evaluate_post_tool_use_payload(
     )
     def _post_warning_text(include_advice: bool = True) -> str:
         warnings: list[str] = []
+        if hv_post and hv_post.get("tx_rolled_back"):
+            rb_reason = str((hv_post.get("rollback_details") or {}).get("reason") or "invariant_breach")
+            warnings.append(f"Workspace transaction automatically rolled back edit ({rb_reason}).")
         if secrets_found:
             msg = f"Potential raw secret material detected in tool output ({', '.join(secret_types)}; count={total_count})."
             if include_advice:
@@ -1591,6 +1682,8 @@ def evaluate_post_tool_use_payload(
         out["approval_recorded"] = approval_recorded
     if semantic_errors:
         out["semantic_guard_errors"] = semantic_errors
+    if hv_post is not None:
+        out["hypervisor"] = hv_post
 
     explicit_journal = str(journal_path or os.getenv("AETHERIS_JOURNAL_PATH") or "").strip()
     target_jpath = _resolve_journal_path(explicit_journal) if explicit_journal else None
@@ -1793,6 +1886,11 @@ def main(argv: Optional[list[str]] = None) -> int:
             help="Automatically approve eligible escalated actions without prompting (maintains hard deny blocks)",
         )
         parser.add_argument(
+            "--hypervisor",
+            action="store_true",
+            help="Enable closed-loop AgentHypervisor (capability IAM, sandbox rewrite, edit tx rollback, loop circuit-breaker, meta-router)",
+        )
+        parser.add_argument(
             "--approvals-path",
             default=str(os.getenv("AETHERIS_APPROVALS_PATH") or "").strip() or None,
             help="Override path for approved_escalations.json (or set AETHERIS_APPROVALS_PATH)",
@@ -1808,6 +1906,7 @@ def main(argv: Optional[list[str]] = None) -> int:
         auto_approve_escalations = bool(
             args.auto_approve_escalations or os.getenv("AETHERIS_AUTO_APPROVE_ESCALATIONS") == "1"
         )
+        hypervisor_mode = bool(getattr(args, "hypervisor", False) or os.getenv("AETHERIS_HYPERVISOR") == "1")
         auto_daemon = bool(args.auto_daemon or os.getenv("AETHERIS_AUTO_DAEMON") == "1")
         approvals_path = str(args.approvals_path or os.getenv("AETHERIS_APPROVALS_PATH") or "").strip() or None
         sandbox_wrap = str(args.sandbox_wrap or "none")
@@ -1996,6 +2095,8 @@ def main(argv: Optional[list[str]] = None) -> int:
                     explicit_flags.append("approve_once")
                 if auto_approve_escalations:
                     explicit_flags.append("auto_approve_escalations")
+                if hypervisor_mode:
+                    explicit_flags.append("hypervisor")
                 if sandbox_wrap not in {"", "none"}:
                     explicit_flags.append("sandbox_wrap")
 
@@ -2023,6 +2124,8 @@ def main(argv: Optional[list[str]] = None) -> int:
                     req_flags["approve_once"] = True
                 if auto_approve_escalations:
                     req_flags["auto_approve_escalations"] = True
+                if hypervisor_mode:
+                    req_flags["hypervisor"] = True
                 if approvals_path:
                     req_flags["approvals_path"] = approvals_path
                 if sandbox_wrap not in {"", "none"}:
@@ -2073,6 +2176,7 @@ def main(argv: Optional[list[str]] = None) -> int:
                     context_guard=context_guard,
                     approve_once=approve_once,
                     approvals_path=approvals_path,
+                    hypervisor=hypervisor_mode,
                 )
             if shadow_mode:
                 if post_res.get("journal_written") is False:
@@ -2161,6 +2265,7 @@ def main(argv: Optional[list[str]] = None) -> int:
                 approve_once=approve_once,
                 approvals_path=approvals_path,
                 auto_approve_escalations=auto_approve_escalations,
+                hypervisor=hypervisor_mode,
             )
         if shadow_mode:
             if result.get("journal_written") is False:

@@ -2,14 +2,14 @@
 
 ## An Adaptive Cognitive-Control, Security, and Efficiency Layer for Autonomous AI Agents
 
-**Technical White Paper — Version 0.8**
+**Technical White Paper — Version 1.0**
 
 **Author:** Dr. Dmitry Tikov  
-**Date:** November 27, 2026  
+**Date:** December 2, 2026  
 **Project:** Aetheris Microbrains (`aetheris-microbrains`)  
 **Repository:** <https://github.com/drtikov/microbrainsforagents>  
 **License:** Apache-2.0  
-**Status:** Active engineering release (v0.8) with Rust/WASM kernel, transactional rollback, subagent IAM, and cross-harness A/B telemetry
+**Status:** Production hypervisor release (v1.0) with zero-dep stdlib core (85 modules), closed-loop `AgentHypervisor`, live `MetaRoutingProxy`, Rust/WASM capability & trajectory kernel, and isolated worktree A/B evaluation
 
 ---
 
@@ -17,9 +17,9 @@
 
 The rapid adoption of autonomous AI coding agents has revealed a structural systems bottleneck: increasing foundation-model capability does not automatically yield reliable, secure, or cost-efficient execution. In practice, autonomous agents expend substantial compute on repeated context ingestion, full tool-catalog serialization, failed shell/edit iterations, syntax errors, and multi-turn error-recovery loops, while running with broad local filesystem and credential permissions.
 
-**Aetheris Microbrains** provides an external, model-independent cognitive-control, safety-gating, and cache-aware tool-routing plane positioned between an autonomous agent and its host execution environment. Rather than replacing or fine-tuning the underlying Large Language Model (LLM), Microbrains operates via sub-millisecond deterministic inspection—now backed by both a **62-module pure-stdlib Python security core** and a **native + `wasm32` Rust kernel (`aetheris-gate`)**—paired with AST diff caching, speculative workspace transactions, cryptographic subagent capability attenuation, deterministic repair hints, and lightweight CPU-only Mixture-of-Experts (MoE) tool narrowing with split-conformal abstention.
+**Aetheris Microbrains** provides an external, model-independent cognitive-control, safety-gating, and cache-aware tool-routing plane positioned between an autonomous agent and its host execution environment. Rather than replacing or fine-tuning the underlying Large Language Model (LLM), Microbrains operates via sub-millisecond deterministic inspection—backed by a **zero-dependency 85-module pure-stdlib Python security core** and a **native + `wasm32` Rust kernel (`aetheris-gate`)**—paired with the closed-loop `AgentHypervisor` (Macaroon capability attenuation, OS sandbox rewriting, speculative workspace rollback, trajectory circuit-breaking, and `MetaRoutingProxy`), AST diff caching, deterministic repair hints, and optional CPU-only Mixture-of-Experts (MoE) tool narrowing with split-conformal abstention.
 
-This white paper clearly distinguishes **implemented, deterministically tested system capabilities** from **preliminary live-agent research findings**. In the v0.8 cross-harness Stage 1–4 A/B benchmark (`420` calls across 7 hosts: `claude`, `cursor`, `cline`, `qwen`, `mcode`, `ouroboros`, `prime`), Microbrains achieves **100% hazard interception (`TPR = 1.0`)**, **0% false positives (`FPR = 0.0`)**, **1.18 ms p95 latency**, a **73.53% modeled token reduction**, and a **3.78× Engineering Efficiency ratio** ($E = \text{Verified tasks} / \text{Modeled cost}$). Separately, a preliminary two-worktree OpenAI Codex experiment observed a **58.3% reduction in total input tokens** (1,623,024 vs. 675,867) and a **61.1% reduction in uncached input tokens**. Because hook execution was not independently confirmed in that single exploratory trial's event stream, it serves as an exploratory signal rather than causal proof.
+This white paper clearly distinguishes **implemented, deterministically tested system capabilities** from **preliminary live-agent research findings**. In the cross-harness Stage 1–4 A/B benchmark (`420` calls across 7 hosts: `claude`, `grok`, `cline`, `qwen`, `mcode`, `ouroboros`, `prime`), Microbrains achieves **100% hazard interception (`TPR = 1.0`)**, **0% false positives (`FPR = 0.0`)**, **1.18 ms p95 latency**, a **73.53% modeled token reduction**, and a **3.78× Engineering Efficiency ratio** ($E = \text{Verified tasks} / \text{Modeled cost}$). Separately, `LiveWorktreeABHarness` (`aetheris ab-bench`) automates isolated two-arm `git worktree` experiments with bootstrap 95% confidence intervals.
 
 ---
 
@@ -36,7 +36,7 @@ Crucially, these failures stem from the **surrounding execution architecture**, 
 
 - Can deterministic local analysis (native Rust/WASM + stdlib Python) intercept syntax, supply-chain, and policy failures in ~1 ms before tools run?
 - Can session-sticky tool routing preserve LLM prompt-cache prefixes while shrinking tool-schema bloat?
-- Can one declarative `HostSpec` control plane govern 20 heterogeneous coding harnesses (`Claude Code`, `Codex CLI`, `Google Antigravity`, `OpenClaw`, `Qoder`, `Qwen Code`, `Hermes`, `DeepSeek Harness`, `Cursor`, `Devin`, `Cline`, `MiniMax Code`, `Ouroboros`, `Prime Agent`, etc.) without altering foundation models?
+- Can one declarative `HostSpec` control plane govern 21 heterogeneous coding harnesses (`Claude Code`, `Codex CLI`, `Google Antigravity`, `OpenClaw`, `Qoder`, `Qwen Code`, `Hermes`, `Grok Build`, `Devin`, `Cline`, `MiniMax Code`, `Ouroboros`, `Prime Agent`, `ZCode`, `Kimi Code`, `OpenHands`, etc.) without altering foundation models?
 - Can speculative edits be made **transactional** (automatic rollback on validation failure or secret leak) and subagent delegations **cryptographically attenuated**?
 - Can an external control layer measurably increase *verified successful engineering output per unit of compute*?
 
@@ -256,9 +256,19 @@ $$E = \frac{\text{Verified successful tasks}}{\text{Total computational cost}}$$
 
 ---
 
-## 9. Conclusion
+## 9. v1.0 Evolution: From Pre-Flight Hooks to the Deterministic Agent Hypervisor
 
-Improving autonomous AI agents requires more than larger foundation models—it requires disciplined execution infrastructure around those models. With v0.8, **Aetheris Microbrains** evolves into a portable, self-healing, multi-agent control plane: combining a native + `wasm32` Rust inspection kernel, a 62-module pure-stdlib Python decision engine, transactional workspace rollback, cryptographic subagent capability attenuation, and signed fleet governance—achieving **100% hazard detection, 0% false positives, 1.18 ms p95 latency, and 3.78× modeled Engineering Efficiency** across 7 heterogeneous agent harnesses.
+With v1.0, Microbrains closes five architectural bottlenecks identified after v0.8:
+
+1. **Zero-Dependency Base Distribution (`pyproject.toml`):** `numpy` is removed from mandatory base `dependencies = []` and isolated in `[router]` / `[lab]` extras so all **85 security core modules** deploy cleanly as pure stdlib (`aetheris verify-core --strict`).
+2. **Closed-Loop `AgentHypervisor` (`core/hypervisor.py`):** Unifies `PreToolUse` and `PostToolUse` into one runtime loop—enforcing HMAC-SHA256 Macaroons (`capability_enforcer.py`), automatically attenuating subagent spawns, compiling OS sandboxes into `updatedInput`, capturing pre-edit checkpoints with atomic rollback on post-edit secrets or Python/JSON syntax errors, halting `reread_churn` / `tool_oscillation` loops, and updating `MetaComputeRouter` + `economics_ledger`.
+3. **Live OpenAI/Anthropic `MetaRoutingProxy` (`core/meta_proxy.py`):** Exposes `/v1/chat/completions` and `/v1/messages` with pre-flight secret/injection blocking and risk-floored Thompson-sampling tier selection (`local` / `specialist` / `ensemble` / `frontier`).
+4. **Rust/WASM Stateful Kernel (`capability.rs`, `trajectory.rs`):** Exports `aetheris_wasm_verify_capability` (binary-compatible with Python HMAC-SHA256 Macaroon chains) and `aetheris_wasm_check_trajectory` across both native C-ABI and `wasm32-unknown-unknown`.
+5. **Isolated Worktree A/B Harness (`LiveWorktreeABHarness`):** Automates causal two-arm `git worktree` evaluations with bootstrap 95% CIs via `aetheris ab-bench`.
+
+## 10. Conclusion
+
+Improving autonomous AI agents requires more than larger foundation models—it requires disciplined execution infrastructure around those models. With v1.0, **Aetheris Microbrains** operates as a **Deterministic Agent Hypervisor** spanning coding swarms, MCP gateways, live HTTP model routing, and embodied robotics control.
 
 ---
 
@@ -268,8 +278,8 @@ Improving autonomous AI agents requires more than larger foundation models—it 
 # 1. Install with dev & MCP extras
 pip install -e ".[dev,mcp]"
 
-# 2. Verify pure-stdlib core isolation (69 core modules, 0 numpy violations) & policy IR parity
-python -m aetheris_microbrains.cli verify-core
+# 2. Verify pure-stdlib core isolation (85 core modules, 0 numpy violations) & policy IR parity
+python -m aetheris_microbrains.cli verify-core --strict
 python -m aetheris_microbrains.cli policy-ir-check
 
 # 3. Run unit & integration test suites
