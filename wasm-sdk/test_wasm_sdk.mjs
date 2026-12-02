@@ -1,0 +1,77 @@
+import assert from "node:assert/strict";
+import { describe, it } from "node:test";
+import { loadAetherisWasm } from "./index.mjs";
+import { createWebXRTeleopShield } from "./teleop_shield.mjs";
+
+describe("@aetheris/gate-wasm SDK", () => {
+  it("loadAetherisWasm evaluates pretool vetoes and scrubs secrets", async () => {
+    const gate = await loadAetherisWasm();
+
+    const veto = gate.evalPretool(
+      { tool_name: "write_file", tool_input: { file_path: ".env", content: "SECRET=1" } },
+      "claude",
+      "dev",
+    );
+    assert.equal(veto.decision, "deny");
+    assert.equal(veto.reason_code, "layer0_protected_path_veto");
+
+    const allow = gate.evalPretool(
+      { tool_name: "read_file", tool_input: { file_path: "README.md" } },
+      "claude",
+      "dev",
+    );
+    assert.equal(allow.decision, "allow");
+
+    const scrubbed = gate.scrub("token=ghp_1234567890abcdefghijklmnopqrstuvwxyz1234");
+    assert.equal(scrubbed.secrets_found, true);
+    assert.ok(!scrubbed.redacted_text.includes("ghp_1234567890"));
+  });
+
+  it("evalDomainEnvelope enforces TOCTOU hash and CBF constraints", async () => {
+    const gate = await loadAetherisWasm();
+
+    const toctou = gate.evalDomainEnvelope({
+      domain: "robotics",
+      expected_hash: "abc123",
+      actual_hash: "def456",
+    });
+    assert.equal(toctou.domain, "robotics");
+    assert.equal(toctou.allowed, false);
+    assert.equal(toctou.action, "escalate");
+    assert.equal(toctou.reason, "toctou_state_mismatch");
+
+    const safe = gate.evalDomainEnvelope({
+      domain: "robotics",
+      expected_hash: "abc123",
+      actual_hash: "abc123",
+      u_nominal: [0.2, 0.1, 0.0],
+      A: [[1, 0, 0]],
+      b: [-1.0],
+      u_min: [-1.0, -1.0, -1.0],
+      u_max: [1.0, 1.0, 1.0],
+    });
+    assert.equal(safe.domain, "robotics");
+    assert.equal(safe.allowed, true);
+  });
+
+  it("TeleopShield clamps velocity and triggers watchdog damping stop on stale packets", async () => {
+    const gate = await loadAetherisWasm();
+    const shield = createWebXRTeleopShield(gate, {
+      maxSpeed: 0.8,
+      ttlMs: 40.0,
+      rampMs: 80.0,
+    });
+
+    const fresh = shield.step([0.2, 0.1, 0.0], { ageMs: 0.0 });
+    assert.equal(fresh.verified_safe, true);
+    assert.equal(fresh.authority_scale, 1.0);
+    assert.equal(fresh.u_filtered.length, 3);
+
+    const stale = shield.step([0.5, 0.5, 0.0], { ageMs: 200.0 });
+    assert.equal(stale.status, "watchdog_damping_stop");
+    assert.equal(stale.verified_safe, false);
+    assert.equal(stale.authority_scale, 0.0);
+    assert.deepEqual(stale.u_filtered, [0.0, 0.0, 0.0]);
+    assert.deepEqual(shield.stats(), { packetsSeen: 2, dampedCount: 1 });
+  });
+});

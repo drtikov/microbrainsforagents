@@ -24,16 +24,19 @@ import threading
 import time
 import urllib.error
 import urllib.request
+from collections import OrderedDict
 from dataclasses import dataclass, field
 from http import HTTPStatus
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
-from typing import Any, Callable, Dict, Mapping, Optional, Tuple
+from typing import Any, Callable, Dict, Iterable, Iterator, Mapping, Optional, Tuple, Union
+import uuid
 
 from .mcp_security import detect_prompt_injection
 from .meta_compute_router import DEFAULT_TIERS, MetaComputeRouter
 from .secrets import scrub_tool_output
 
 UpstreamHandler = Callable[[str, Dict[str, Any], str], Tuple[int, Dict[str, Any]]]
+StreamHandler = Callable[[str, Dict[str, Any], str], Tuple[int, Iterable[Union[bytes, str]]]]
 
 DEFAULT_TIER_MODELS: Dict[str, str] = {
     "local": "qwen2.5-coder-7b-instruct",
@@ -51,6 +54,15 @@ DEFAULT_TIER_MAX_TOKENS: Dict[str, int] = {
 
 
 @dataclass
+class TierUpstreamConfig:
+    """Per-tier upstream provider endpoint and API dialect configuration."""
+
+    base_url: str = ""
+    api_key: str = ""
+    dialect: str = "auto"  # "openai" | "anthropic" | "auto"
+
+
+@dataclass
 class MetaRoutingProxyConfig:
     host: str = "127.0.0.1"
     port: int = 8769
@@ -58,9 +70,20 @@ class MetaRoutingProxyConfig:
     upstream_api_key: str = ""
     tier_models: Dict[str, str] = field(default_factory=lambda: dict(DEFAULT_TIER_MODELS))
     tier_max_tokens: Dict[str, int] = field(default_factory=lambda: dict(DEFAULT_TIER_MAX_TOKENS))
+    tier_upstreams: Dict[str, TierUpstreamConfig] = field(default_factory=dict)
     ledger_path: Optional[str] = None
     proxy_host_label: str = "meta-proxy"
     timeout_sec: float = 30.0
+    max_pending_turns: int = 2048
+
+
+@dataclass
+class _PendingTurn:
+    context: str
+    tier: str
+    model_id: str
+    latency_ms: float
+    session_id: str
 
 
 def _extract_prompt_text(body: Mapping[str, Any]) -> str:
@@ -113,29 +136,372 @@ def classify_request_context_and_risk(body: Mapping[str, Any]) -> Tuple[str, str
     return "allow", "clean", context, risk
 
 
-def _forward_upstream_http(
-    config: MetaRoutingProxyConfig,
+def _path_dialect(path: str) -> str:
+    return "anthropic" if path.split("?", 1)[0].rstrip("/") == "/v1/messages" else "openai"
+
+
+def _dialect_path(dialect: str) -> str:
+    return "/v1/messages" if dialect == "anthropic" else "/v1/chat/completions"
+
+
+def _resolve_tier_upstream(config: MetaRoutingProxyConfig, tier: str) -> TierUpstreamConfig:
+    override = config.tier_upstreams.get(tier)
+    if override is not None:
+        dialect = (override.dialect or "auto").strip().lower()
+        if dialect not in {"openai", "anthropic", "auto"}:
+            dialect = "auto"
+        return TierUpstreamConfig(
+            base_url=override.base_url or config.upstream_base_url,
+            api_key=override.api_key or config.upstream_api_key,
+            dialect=dialect,
+        )
+    return TierUpstreamConfig(
+        base_url=config.upstream_base_url,
+        api_key=config.upstream_api_key,
+        dialect="auto",
+    )
+
+
+def _content_to_text(content: Any) -> str:
+    if isinstance(content, str):
+        return content
+    if isinstance(content, list):
+        parts: list[str] = []
+        for item in content:
+            if isinstance(item, Mapping) and isinstance(item.get("text"), str):
+                parts.append(item["text"])
+        return "".join(parts)
+    return ""
+
+
+def translate_request_payload(
+    payload: Mapping[str, Any],
+    src_dialect: str,
+    dst_dialect: str,
+) -> Dict[str, Any]:
+    """Translate an LLM request body between OpenAI Chat Completions and Anthropic Messages."""
+    if dst_dialect == "auto" or src_dialect == dst_dialect:
+        return dict(payload)
+
+    out: Dict[str, Any] = {}
+    if "model" in payload:
+        out["model"] = payload["model"]
+    for key in ("temperature", "top_p", "stream"):
+        if key in payload:
+            out[key] = payload[key]
+
+    if src_dialect == "openai" and dst_dialect == "anthropic":
+        sys_parts: list[str] = []
+        if isinstance(payload.get("system"), str) and payload["system"]:
+            sys_parts.append(payload["system"])
+        msgs: list[Dict[str, Any]] = []
+        for msg in payload.get("messages") or []:
+            if not isinstance(msg, Mapping):
+                continue
+            role = str(msg.get("role") or "user")
+            content = msg.get("content")
+            if role == "system":
+                txt = _content_to_text(content)
+                if txt:
+                    sys_parts.append(txt)
+                continue
+            if isinstance(content, list):
+                blocks = [
+                    {"type": "text", "text": b["text"]}
+                    for b in content
+                    if isinstance(b, Mapping) and isinstance(b.get("text"), str)
+                ]
+                msgs.append({"role": role, "content": blocks or _content_to_text(content)})
+            else:
+                msgs.append({"role": role, "content": _content_to_text(content)})
+        if sys_parts:
+            out["system"] = "\n".join(sys_parts)
+        out["messages"] = msgs
+        out["max_tokens"] = int(payload.get("max_tokens") or 1024)
+        if "stop" in payload:
+            stop = payload["stop"]
+            out["stop_sequences"] = [stop] if isinstance(stop, str) else list(stop)
+        return out
+
+    if src_dialect == "anthropic" and dst_dialect == "openai":
+        msgs = []
+        if "system" in payload:
+            sys_txt = _content_to_text(payload["system"])
+            if sys_txt:
+                msgs.append({"role": "system", "content": sys_txt})
+        for msg in payload.get("messages") or []:
+            if not isinstance(msg, Mapping):
+                continue
+            role = str(msg.get("role") or "user")
+            msgs.append({"role": role, "content": _content_to_text(msg.get("content"))})
+        out["messages"] = msgs
+        if "max_tokens" in payload:
+            out["max_tokens"] = payload["max_tokens"]
+        if "stop_sequences" in payload:
+            out["stop"] = payload["stop_sequences"]
+        return out
+
+    return dict(payload)
+
+
+def translate_response_payload(
+    payload: Mapping[str, Any],
+    src_dialect: str,
+    dst_dialect: str,
+) -> Dict[str, Any]:
+    """Translate a non-streaming LLM response body between Anthropic and OpenAI formats."""
+    if src_dialect == dst_dialect or "error" in payload:
+        return dict(payload)
+
+    if src_dialect == "anthropic" and dst_dialect == "openai":
+        text = _content_to_text(payload.get("content"))
+        stop_reason = str(payload.get("stop_reason") or "stop")
+        finish_reason = {"end_turn": "stop", "max_tokens": "length"}.get(stop_reason, stop_reason)
+        usage = payload.get("usage") if isinstance(payload.get("usage"), Mapping) else {}
+        in_tok = int(usage.get("input_tokens") or 0)
+        out_tok = int(usage.get("output_tokens") or 0)
+        return {
+            "id": payload.get("id") or "chatcmpl-proxy",
+            "object": "chat.completion",
+            "model": payload.get("model") or "",
+            "choices": [
+                {
+                    "index": 0,
+                    "message": {"role": "assistant", "content": text},
+                    "finish_reason": finish_reason,
+                }
+            ],
+            "usage": {
+                "prompt_tokens": in_tok,
+                "completion_tokens": out_tok,
+                "total_tokens": in_tok + out_tok,
+            },
+        }
+
+    if src_dialect == "openai" and dst_dialect == "anthropic":
+        choices = payload.get("choices") if isinstance(payload.get("choices"), list) else []
+        first = choices[0] if choices and isinstance(choices[0], Mapping) else {}
+        msg = first.get("message") if isinstance(first.get("message"), Mapping) else {}
+        text = _content_to_text(msg.get("content"))
+        finish = str(first.get("finish_reason") or "end_turn")
+        stop_reason = {"stop": "end_turn", "length": "max_tokens"}.get(finish, finish)
+        usage = payload.get("usage") if isinstance(payload.get("usage"), Mapping) else {}
+        in_tok = int(usage.get("prompt_tokens") or 0)
+        out_tok = int(usage.get("completion_tokens") or 0)
+        return {
+            "id": payload.get("id") or "msg_proxy",
+            "type": "message",
+            "role": "assistant",
+            "model": payload.get("model") or "",
+            "content": [{"type": "text", "text": text}],
+            "stop_reason": stop_reason,
+            "usage": {"input_tokens": in_tok, "output_tokens": out_tok},
+        }
+
+    return dict(payload)
+
+
+def _format_sse(data: Any, event: Optional[str] = None) -> bytes:
+    payload = data if isinstance(data, str) else json.dumps(data, ensure_ascii=False)
+    if event:
+        return f"event: {event}\ndata: {payload}\n\n".encode("utf-8")
+    return f"data: {payload}\n\n".encode("utf-8")
+
+
+def _translate_sse_event(
+    event_name: Optional[str],
+    data_str: str,
+    src_dialect: str,
+    dst_dialect: str,
+    state: Dict[str, Any],
+) -> list[bytes]:
+    if data_str == "[DONE]":
+        if src_dialect == "openai" and dst_dialect == "anthropic" and not state.get("stopped"):
+            state["stopped"] = True
+            return [_format_sse({"type": "message_stop"}, event="message_stop")]
+        return [_format_sse("[DONE]")]
+
+    try:
+        obj = json.loads(data_str)
+    except Exception:
+        return []
+    if not isinstance(obj, Mapping):
+        return []
+
+    if src_dialect == "anthropic" and dst_dialect == "openai":
+        ev_type = str(obj.get("type") or event_name or "")
+        if ev_type == "message_start":
+            msg = obj.get("message") if isinstance(obj.get("message"), Mapping) else {}
+            state["id"] = msg.get("id") or state.get("id", "chatcmpl-proxy")
+            state["model"] = msg.get("model") or state.get("model", "")
+            usage = msg.get("usage") if isinstance(msg.get("usage"), Mapping) else {}
+            state["input_tokens"] = int(usage.get("input_tokens") or 0)
+            return [
+                _format_sse(
+                    {
+                        "id": state["id"],
+                        "object": "chat.completion.chunk",
+                        "model": state["model"],
+                        "choices": [{"index": 0, "delta": {"role": "assistant", "content": ""}, "finish_reason": None}],
+                    }
+                )
+            ]
+        if ev_type == "content_block_delta":
+            delta = obj.get("delta") if isinstance(obj.get("delta"), Mapping) else {}
+            if delta.get("type") == "text_delta":
+                return [
+                    _format_sse(
+                        {
+                            "id": state.get("id", "chatcmpl-proxy"),
+                            "object": "chat.completion.chunk",
+                            "model": state.get("model", ""),
+                            "choices": [
+                                {"index": 0, "delta": {"content": str(delta.get("text") or "")}, "finish_reason": None}
+                            ],
+                        }
+                    )
+                ]
+            return []
+        if ev_type == "message_delta":
+            delta = obj.get("delta") if isinstance(obj.get("delta"), Mapping) else {}
+            stop_reason = str(delta.get("stop_reason") or "stop")
+            finish_reason = {"end_turn": "stop", "max_tokens": "length"}.get(stop_reason, stop_reason)
+            usage = obj.get("usage") if isinstance(obj.get("usage"), Mapping) else {}
+            out_tok = int(usage.get("output_tokens") or 0)
+            in_tok = int(state.get("input_tokens") or 0)
+            return [
+                _format_sse(
+                    {
+                        "id": state.get("id", "chatcmpl-proxy"),
+                        "object": "chat.completion.chunk",
+                        "model": state.get("model", ""),
+                        "choices": [{"index": 0, "delta": {}, "finish_reason": finish_reason}],
+                        "usage": {
+                            "prompt_tokens": in_tok,
+                            "completion_tokens": out_tok,
+                            "total_tokens": in_tok + out_tok,
+                        },
+                    }
+                )
+            ]
+        if ev_type == "message_stop":
+            state["stopped"] = True
+            return [_format_sse("[DONE]")]
+        if ev_type == "error":
+            return [_format_sse(obj)]
+        return []
+
+    if src_dialect == "openai" and dst_dialect == "anthropic":
+        if "error" in obj:
+            return [_format_sse(obj, event="error")]
+        out_events: list[bytes] = []
+        if not state.get("started"):
+            state["started"] = True
+            state["id"] = obj.get("id") or "msg_proxy"
+            state["model"] = obj.get("model") or ""
+            out_events.append(
+                _format_sse(
+                    {
+                        "type": "message_start",
+                        "message": {
+                            "id": state["id"],
+                            "type": "message",
+                            "role": "assistant",
+                            "model": state["model"],
+                            "content": [],
+                            "usage": {"input_tokens": 0, "output_tokens": 0},
+                        },
+                    },
+                    event="message_start",
+                )
+            )
+            out_events.append(
+                _format_sse(
+                    {"type": "content_block_start", "index": 0, "content_block": {"type": "text", "text": ""}},
+                    event="content_block_start",
+                )
+            )
+        choices = obj.get("choices") if isinstance(obj.get("choices"), list) else []
+        if choices and isinstance(choices[0], Mapping):
+            delta = choices[0].get("delta") if isinstance(choices[0].get("delta"), Mapping) else {}
+            if isinstance(delta.get("content"), str) and delta["content"]:
+                out_events.append(
+                    _format_sse(
+                        {
+                            "type": "content_block_delta",
+                            "index": 0,
+                            "delta": {"type": "text_delta", "text": delta["content"]},
+                        },
+                        event="content_block_delta",
+                    )
+                )
+            finish = choices[0].get("finish_reason")
+            if finish:
+                stop_reason = {"stop": "end_turn", "length": "max_tokens"}.get(str(finish), str(finish))
+                usage = obj.get("usage") if isinstance(obj.get("usage"), Mapping) else {}
+                out_tok = int(usage.get("completion_tokens") or 0)
+                out_events.append(
+                    _format_sse({"type": "content_block_stop", "index": 0}, event="content_block_stop")
+                )
+                out_events.append(
+                    _format_sse(
+                        {
+                            "type": "message_delta",
+                            "delta": {"stop_reason": stop_reason, "stop_sequence": None},
+                            "usage": {"output_tokens": out_tok},
+                        },
+                        event="message_delta",
+                    )
+                )
+        return out_events
+
+    return [_format_sse(obj, event=event_name)]
+
+
+def _build_upstream_request(
+    upstream: TierUpstreamConfig,
     path: str,
     payload: Mapping[str, Any],
     incoming_headers: Mapping[str, str],
-) -> Tuple[int, Dict[str, Any]]:
-    base = config.upstream_base_url.rstrip("/")
+) -> Tuple[Optional[urllib.request.Request], Optional[Tuple[int, Dict[str, Any]]]]:
+    base = upstream.base_url.rstrip("/")
     if not base:
-        return (
+        return None, (
             HTTPStatus.BAD_GATEWAY,
             {"error": {"type": "no_upstream_configured", "message": "Set --upstream-url or AETHERIS_UPSTREAM_URL."}},
         )
     target_url = f"{base}{path}"
     data = json.dumps(dict(payload), ensure_ascii=False).encode("utf-8")
     req_headers: Dict[str, str] = {"Content-Type": "application/json"}
-    if config.upstream_api_key:
-        req_headers["Authorization"] = f"Bearer {config.upstream_api_key}"
-        req_headers["x-api-key"] = config.upstream_api_key
-    elif "authorization" in {k.lower(): v for k, v in incoming_headers.items()}:
+    if path.rstrip("/") == "/v1/messages":
+        req_headers.setdefault("anthropic-version", "2023-06-01")
+    if upstream.api_key:
+        req_headers["Authorization"] = f"Bearer {upstream.api_key}"
+        req_headers["x-api-key"] = upstream.api_key
+    else:
         for k, v in incoming_headers.items():
-            if k.lower() == "authorization":
-                req_headers["Authorization"] = v
-    req = urllib.request.Request(target_url, data=data, headers=req_headers, method="POST")
+            kl = k.lower()
+            if kl in {"authorization", "x-api-key", "anthropic-version"}:
+                req_headers[k] = v
+    return urllib.request.Request(target_url, data=data, headers=req_headers, method="POST"), None
+
+
+def _forward_upstream_http(
+    config: MetaRoutingProxyConfig,
+    path: str,
+    payload: Mapping[str, Any],
+    incoming_headers: Mapping[str, str],
+    *,
+    upstream: Optional[TierUpstreamConfig] = None,
+) -> Tuple[int, Dict[str, Any]]:
+    eff_upstream = upstream or TierUpstreamConfig(
+        base_url=config.upstream_base_url,
+        api_key=config.upstream_api_key,
+    )
+    req, err = _build_upstream_request(eff_upstream, path, payload, incoming_headers)
+    if err is not None or req is None:
+        assert err is not None
+        return err
     try:
         with urllib.request.urlopen(req, timeout=config.timeout_sec) as resp:
             raw = resp.read().decode("utf-8", errors="replace")
@@ -152,6 +518,44 @@ def _forward_upstream_http(
         return HTTPStatus.BAD_GATEWAY, {"error": {"type": "upstream_error", "message": str(exc)}}
 
 
+def _forward_upstream_stream(
+    config: MetaRoutingProxyConfig,
+    path: str,
+    payload: Mapping[str, Any],
+    incoming_headers: Mapping[str, str],
+    *,
+    upstream: Optional[TierUpstreamConfig] = None,
+) -> Tuple[int, Iterator[bytes]]:
+    """Open an upstream SSE connection and yield raw lines without buffering the full body."""
+    eff_upstream = upstream or TierUpstreamConfig(
+        base_url=config.upstream_base_url,
+        api_key=config.upstream_api_key,
+    )
+    req, err = _build_upstream_request(eff_upstream, path, payload, incoming_headers)
+    if err is not None or req is None:
+        assert err is not None
+        code, err_payload = err
+        return int(code), iter([json.dumps(err_payload, ensure_ascii=False).encode("utf-8")])
+    try:
+        resp = urllib.request.urlopen(req, timeout=config.timeout_sec)
+        status = int(resp.status)
+
+        def _iter_lines() -> Iterator[bytes]:
+            try:
+                for raw_line in resp:
+                    yield raw_line
+            finally:
+                resp.close()
+
+        return status, _iter_lines()
+    except urllib.error.HTTPError as exc:
+        err_raw = exc.read().decode("utf-8", errors="replace")
+        return int(exc.code), iter([err_raw.encode("utf-8")])
+    except Exception as exc:
+        err_bytes = json.dumps({"error": {"type": "upstream_error", "message": str(exc)}}, ensure_ascii=False).encode("utf-8")
+        return int(HTTPStatus.BAD_GATEWAY), iter([err_bytes])
+
+
 class MetaRoutingProxyServer:
     """Thread-safe local metareasoning proxy server backed by `MetaComputeRouter`."""
 
@@ -161,22 +565,113 @@ class MetaRoutingProxyServer:
         *,
         router: Optional[MetaComputeRouter] = None,
         upstream_handler: Optional[UpstreamHandler] = None,
+        stream_handler: Optional[StreamHandler] = None,
     ) -> None:
         self.config = config or MetaRoutingProxyConfig()
         self.router = router or MetaComputeRouter(seed=0)
         self.upstream_handler = upstream_handler
+        self.stream_handler = stream_handler
         self._lock = threading.RLock()
+        self._pending_turns: "OrderedDict[str, _PendingTurn]" = OrderedDict()
         self._httpd: Optional[ThreadingHTTPServer] = None
         self._thread: Optional[threading.Thread] = None
 
-    def handle_inference_request(
+        if self.config.ledger_path and os.path.exists(self.config.ledger_path):
+            try:
+                tier_map = {model: tier for tier, model in self.config.tier_models.items()}
+                self.router.sync_from_ledger(
+                    ledger_path=self.config.ledger_path,
+                    tier_map=tier_map,
+                )
+            except Exception:
+                pass
+
+    def _cache_pending_turn(self, turn_id: str, turn: _PendingTurn) -> None:
+        max_n = max(1, int(self.config.max_pending_turns))
+        with self._lock:
+            self._pending_turns[turn_id] = turn
+            self._pending_turns.move_to_end(turn_id)
+            while len(self._pending_turns) > max_n:
+                self._pending_turns.popitem(last=False)
+
+    def _record_proxy_outcome(
+        self,
+        context: str,
+        tier: str,
+        success: bool,
+        *,
+        model_id: str,
+        latency_ms: float,
+        session_id: str,
+        tool_cluster: str = "general",
+    ) -> None:
+        with self._lock:
+            if self.config.ledger_path:
+                self.router.record_outcome(
+                    context,
+                    tier,
+                    success,
+                    model_id=model_id,
+                    host=self.config.proxy_host_label,
+                    tool_cluster=tool_cluster,
+                    latency_ms=latency_ms,
+                    ledger_path=self.config.ledger_path,
+                    session_id=session_id,
+                )
+            else:
+                self.router.update(context, tier, success)
+
+    def record_turn_outcome(
+        self,
+        turn_id: str,
+        success: bool,
+        *,
+        source: str = "feedback",
+        latency_ms: Optional[float] = None,
+    ) -> Dict[str, Any]:
+        """Attribute empirical task success back to a previously routed turn."""
+        with self._lock:
+            turn = self._pending_turns.pop(turn_id, None)
+            if turn is None:
+                return {"ok": False, "error": "unknown_turn_id", "turn_id": turn_id}
+        eff_latency = float(latency_ms) if latency_ms is not None else turn.latency_ms
+        self._record_proxy_outcome(
+            turn.context,
+            turn.tier,
+            bool(success),
+            model_id=turn.model_id,
+            latency_ms=eff_latency,
+            session_id=turn.session_id,
+            tool_cluster=source,
+        )
+        with self._lock:
+            policy_table = self.router.policy_table()
+        return {
+            "ok": True,
+            "turn_id": turn_id,
+            "context": turn.context,
+            "tier": turn.tier,
+            "model_id": turn.model_id,
+            "success": bool(success),
+            "source": source,
+            "policy_table": policy_table,
+        }
+
+    def _prepare_routed_request(
         self,
         path: str,
         body: Mapping[str, Any],
         headers: Optional[Mapping[str, str]] = None,
-    ) -> Tuple[int, Dict[str, Any], Dict[str, str]]:
+    ) -> Tuple[
+        Optional[Tuple[int, Dict[str, Any], Dict[str, str]]],
+        Dict[str, Any],
+    ]:
         gate_dec, gate_reason, context, risk = classify_request_context_and_risk(body)
-        explore = bool((body.get("aetheris_meta") or {}).get("explore", True)) if isinstance(body.get("aetheris_meta"), Mapping) else True
+        explore = (
+            bool((body.get("aetheris_meta") or {}).get("explore", True))
+            if isinstance(body.get("aetheris_meta"), Mapping)
+            else True
+        )
 
         with self._lock:
             decision = self.router.route(context, risk=risk, gate_decision=gate_dec, explore=explore)
@@ -201,7 +696,7 @@ class MetaRoutingProxyServer:
                     }
                 },
                 resp_headers,
-            )
+            ), {}
         if decision.action != "compute" or not decision.tier:
             return (
                 HTTPStatus.CONFLICT,
@@ -213,9 +708,12 @@ class MetaRoutingProxyServer:
                     }
                 },
                 resp_headers,
-            )
+            ), {}
 
         tier = decision.tier
+        turn_id = f"turn_{uuid.uuid4().hex[:16]}"
+        resp_headers["X-Aetheris-Turn-Id"] = turn_id
+
         forwarded = dict(body)
         forwarded.pop("aetheris_meta", None)
         forwarded.pop("task_context", None)
@@ -224,31 +722,223 @@ class MetaRoutingProxyServer:
         if "max_tokens" not in forwarded and tier in self.config.tier_max_tokens:
             forwarded["max_tokens"] = self.config.tier_max_tokens[tier]
 
+        incoming_dialect = _path_dialect(path)
+        upstream = _resolve_tier_upstream(self.config, tier)
+        target_dialect = incoming_dialect if upstream.dialect == "auto" else upstream.dialect
+        target_path = _dialect_path(target_dialect)
+        if target_dialect != incoming_dialect:
+            forwarded = translate_request_payload(forwarded, incoming_dialect, target_dialect)
+
+        session_id = str((headers or {}).get("X-Session-Id") or (body.get("user") or "proxy"))
+        ctx = {
+            "turn_id": turn_id,
+            "context": context,
+            "tier": tier,
+            "model_id": str(forwarded.get("model") or tier),
+            "session_id": session_id,
+            "incoming_dialect": incoming_dialect,
+            "target_dialect": target_dialect,
+            "target_path": target_path,
+            "upstream": upstream,
+            "forwarded": forwarded,
+            "resp_headers": resp_headers,
+        }
+        return None, ctx
+
+    def handle_inference_request(
+        self,
+        path: str,
+        body: Mapping[str, Any],
+        headers: Optional[Mapping[str, str]] = None,
+    ) -> Tuple[int, Dict[str, Any], Dict[str, str]]:
+        blocked, ctx = self._prepare_routed_request(path, body, headers)
+        if blocked is not None:
+            return blocked
+
+        tier = ctx["tier"]
+        forwarded = ctx["forwarded"]
+        target_path = ctx["target_path"]
+        upstream = ctx["upstream"]
+        resp_headers = ctx["resp_headers"]
+
         t0 = time.perf_counter()
         if self.upstream_handler is not None:
-            status_code, upstream_json = self.upstream_handler(tier, forwarded, path)
+            status_code, upstream_json = self.upstream_handler(tier, forwarded, target_path)
         else:
-            status_code, upstream_json = _forward_upstream_http(self.config, path, forwarded, headers or {})
+            status_code, upstream_json = _forward_upstream_http(
+                self.config,
+                target_path,
+                forwarded,
+                headers or {},
+                upstream=upstream,
+            )
         latency_ms = round((time.perf_counter() - t0) * 1000.0, 3)
 
+        if ctx["target_dialect"] != ctx["incoming_dialect"] and 200 <= int(status_code) < 300:
+            upstream_json = translate_response_payload(
+                upstream_json,
+                ctx["target_dialect"],
+                ctx["incoming_dialect"],
+            )
+
         success = 200 <= int(status_code) < 300 and "error" not in upstream_json
-        session_id = str((headers or {}).get("X-Session-Id") or (body.get("user") or "proxy"))
-        with self._lock:
-            if self.config.ledger_path:
-                self.router.record_outcome(
-                    context,
-                    tier,
-                    success,
-                    model_id=str(forwarded.get("model") or tier),
-                    host=self.config.proxy_host_label,
-                    latency_ms=latency_ms,
-                    ledger_path=self.config.ledger_path,
-                    session_id=session_id,
-                )
-            else:
-                self.router.update(context, tier, success)
+        self._cache_pending_turn(
+            ctx["turn_id"],
+            _PendingTurn(
+                context=ctx["context"],
+                tier=tier,
+                model_id=ctx["model_id"],
+                latency_ms=latency_ms,
+                session_id=ctx["session_id"],
+            ),
+        )
+        self._record_proxy_outcome(
+            ctx["context"],
+            tier,
+            success,
+            model_id=ctx["model_id"],
+            latency_ms=latency_ms,
+            session_id=ctx["session_id"],
+        )
 
         return int(status_code), upstream_json, resp_headers
+
+    def handle_streaming_inference_request(
+        self,
+        path: str,
+        body: Mapping[str, Any],
+        headers: Optional[Mapping[str, str]] = None,
+    ) -> Tuple[int, Dict[str, str], Iterator[bytes]]:
+        """Stream SSE chunks from upstream without buffering the full response."""
+        blocked, ctx = self._prepare_routed_request(path, body, headers)
+        if blocked is not None:
+            code, err_json, resp_headers = blocked
+            resp_headers["Content-Type"] = "application/json; charset=utf-8"
+            return int(code), resp_headers, iter([json.dumps(err_json, ensure_ascii=False).encode("utf-8")])
+
+        tier = ctx["tier"]
+        forwarded = ctx["forwarded"]
+        target_path = ctx["target_path"]
+        upstream = ctx["upstream"]
+        resp_headers = ctx["resp_headers"]
+        incoming_dialect = ctx["incoming_dialect"]
+        target_dialect = ctx["target_dialect"]
+
+        t0 = time.perf_counter()
+        if self.stream_handler is not None:
+            status_code, raw_iter = self.stream_handler(tier, forwarded, target_path)
+        else:
+            status_code, raw_iter = _forward_upstream_stream(
+                self.config,
+                target_path,
+                forwarded,
+                headers or {},
+                upstream=upstream,
+            )
+
+        if not (200 <= int(status_code) < 300):
+            latency_ms = round((time.perf_counter() - t0) * 1000.0, 3)
+            self._cache_pending_turn(
+                ctx["turn_id"],
+                _PendingTurn(
+                    context=ctx["context"],
+                    tier=tier,
+                    model_id=ctx["model_id"],
+                    latency_ms=latency_ms,
+                    session_id=ctx["session_id"],
+                ),
+            )
+            self._record_proxy_outcome(
+                ctx["context"],
+                tier,
+                False,
+                model_id=ctx["model_id"],
+                latency_ms=latency_ms,
+                session_id=ctx["session_id"],
+            )
+            resp_headers["Content-Type"] = "application/json; charset=utf-8"
+            return int(status_code), resp_headers, (
+                c.encode("utf-8") if isinstance(c, str) else c for c in raw_iter
+            )
+
+        resp_headers["Content-Type"] = "text/event-stream; charset=utf-8"
+        needs_translation = target_dialect != incoming_dialect
+
+        def _stream_generator() -> Iterator[bytes]:
+            had_error = False
+            line_buf = ""
+            event_name: Optional[str] = None
+            data_lines: list[str] = []
+            state: Dict[str, Any] = {}
+
+            def _inspect_event(ev_data: str) -> None:
+                nonlocal had_error
+                if not ev_data or ev_data == "[DONE]":
+                    return
+                try:
+                    obj = json.loads(ev_data)
+                except Exception:
+                    return
+                if isinstance(obj, Mapping) and ("error" in obj or obj.get("type") == "error"):
+                    had_error = True
+
+            try:
+                for raw_chunk in raw_iter:
+                    chunk_bytes = raw_chunk.encode("utf-8") if isinstance(raw_chunk, str) else raw_chunk
+                    if not needs_translation:
+                        yield chunk_bytes
+                    line_buf += chunk_bytes.decode("utf-8", errors="replace")
+                    while "\n" in line_buf:
+                        line, line_buf = line_buf.split("\n", 1)
+                        line = line.rstrip("\r")
+                        if not line:
+                            if data_lines:
+                                joined = "\n".join(data_lines)
+                                _inspect_event(joined)
+                                if needs_translation:
+                                    for out_chunk in _translate_sse_event(
+                                        event_name, joined, target_dialect, incoming_dialect, state
+                                    ):
+                                        yield out_chunk
+                            event_name = None
+                            data_lines = []
+                        elif line.startswith("event:"):
+                            event_name = line[6:].strip()
+                        elif line.startswith("data:"):
+                            data_lines.append(line[5:].strip())
+                if data_lines:
+                    joined = "\n".join(data_lines)
+                    _inspect_event(joined)
+                    if needs_translation:
+                        for out_chunk in _translate_sse_event(
+                            event_name, joined, target_dialect, incoming_dialect, state
+                        ):
+                            yield out_chunk
+            except Exception:
+                had_error = True
+                raise
+            finally:
+                latency_ms = round((time.perf_counter() - t0) * 1000.0, 3)
+                self._cache_pending_turn(
+                    ctx["turn_id"],
+                    _PendingTurn(
+                        context=ctx["context"],
+                        tier=tier,
+                        model_id=ctx["model_id"],
+                        latency_ms=latency_ms,
+                        session_id=ctx["session_id"],
+                    ),
+                )
+                self._record_proxy_outcome(
+                    ctx["context"],
+                    tier,
+                    not had_error,
+                    model_id=ctx["model_id"],
+                    latency_ms=latency_ms,
+                    session_id=ctx["session_id"],
+                )
+
+        return int(status_code), resp_headers, _stream_generator()
 
     def health_payload(self) -> Dict[str, Any]:
         with self._lock:
@@ -257,6 +947,7 @@ class MetaRoutingProxyServer:
                 "service": "aetheris-meta-proxy",
                 "tiers": dict(DEFAULT_TIERS),
                 "tier_models": dict(self.config.tier_models),
+                "pending_turns": len(self._pending_turns),
                 "summary": self.router.summary(),
                 "policy_table": self.router.policy_table(),
             }
@@ -276,9 +967,29 @@ class MetaRoutingProxyServer:
                 self.send_header("Content-Type", "application/json; charset=utf-8")
                 self.send_header("Content-Length", str(len(raw)))
                 for hk, hv in (extra_headers or {}).items():
-                    self.send_header(hk, hv)
+                    if hk.lower() != "content-type":
+                        self.send_header(hk, hv)
                 self.end_headers()
                 self.wfile.write(raw)
+
+            def _read_json_body(self) -> Optional[Dict[str, Any]]:
+                try:
+                    length = int(self.headers.get("Content-Length") or "0")
+                except ValueError:
+                    self._send_json(HTTPStatus.BAD_REQUEST, {"error": "invalid_content_length"})
+                    return None
+                if length <= 0 or length > 8 * 1024 * 1024:
+                    self._send_json(HTTPStatus.BAD_REQUEST, {"error": "invalid_payload_size"})
+                    return None
+                try:
+                    body = json.loads(self.rfile.read(length).decode("utf-8"))
+                except Exception:
+                    self._send_json(HTTPStatus.BAD_REQUEST, {"error": "invalid_json"})
+                    return None
+                if not isinstance(body, dict):
+                    self._send_json(HTTPStatus.BAD_REQUEST, {"error": "expected_json_object"})
+                    return None
+                return body
 
             def do_GET(self) -> None:  # noqa: N802
                 if self.path.split("?", 1)[0] == "/health":
@@ -288,26 +999,61 @@ class MetaRoutingProxyServer:
 
             def do_POST(self) -> None:  # noqa: N802
                 clean_path = self.path.split("?", 1)[0]
+                if clean_path == "/v1/outcomes":
+                    body = self._read_json_body()
+                    if body is None:
+                        return
+                    turn_id = str(body.get("turn_id") or "").strip()
+                    if not turn_id or not isinstance(body.get("success"), bool):
+                        self._send_json(
+                            HTTPStatus.BAD_REQUEST,
+                            {"error": "expected_turn_id_and_bool_success"},
+                        )
+                        return
+                    source = str(body.get("source") or "feedback")
+                    raw_lat = body.get("latency_ms")
+                    lat = float(raw_lat) if isinstance(raw_lat, (int, float)) else None
+                    res = parent.record_turn_outcome(
+                        turn_id,
+                        bool(body["success"]),
+                        source=source,
+                        latency_ms=lat,
+                    )
+                    self._send_json(HTTPStatus.OK if res.get("ok") else HTTPStatus.NOT_FOUND, res)
+                    return
+
                 if clean_path not in {"/v1/chat/completions", "/v1/messages"}:
                     self._send_json(HTTPStatus.NOT_FOUND, {"error": "unsupported_endpoint"})
                     return
-                try:
-                    length = int(self.headers.get("Content-Length") or "0")
-                except ValueError:
-                    self._send_json(HTTPStatus.BAD_REQUEST, {"error": "invalid_content_length"})
-                    return
-                if length <= 0 or length > 8 * 1024 * 1024:
-                    self._send_json(HTTPStatus.BAD_REQUEST, {"error": "invalid_payload_size"})
-                    return
-                try:
-                    body = json.loads(self.rfile.read(length).decode("utf-8"))
-                except Exception:
-                    self._send_json(HTTPStatus.BAD_REQUEST, {"error": "invalid_json"})
-                    return
-                if not isinstance(body, dict):
-                    self._send_json(HTTPStatus.BAD_REQUEST, {"error": "expected_json_object"})
+                body = self._read_json_body()
+                if body is None:
                     return
                 hdrs = {k: v for k, v in self.headers.items()}
+                if body.get("stream") is True:
+                    code, extra, chunks = parent.handle_streaming_inference_request(clean_path, body, hdrs)
+                    if str(extra.get("Content-Type", "")).startswith("text/event-stream"):
+                        self.send_response(code)
+                        self.send_header("Cache-Control", "no-cache")
+                        self.send_header("Connection", "close")
+                        for hk, hv in extra.items():
+                            self.send_header(hk, hv)
+                        self.end_headers()
+                        self.close_connection = True
+                        for chunk in chunks:
+                            if chunk:
+                                self.wfile.write(chunk)
+                                self.wfile.flush()
+                    else:
+                        raw = b"".join(chunks)
+                        self.send_response(code)
+                        self.send_header("Content-Type", "application/json; charset=utf-8")
+                        self.send_header("Content-Length", str(len(raw)))
+                        for hk, hv in extra.items():
+                            if hk.lower() != "content-type":
+                                self.send_header(hk, hv)
+                        self.end_headers()
+                        self.wfile.write(raw)
+                    return
                 code, resp_json, extra = parent.handle_inference_request(clean_path, body, hdrs)
                 self._send_json(code, resp_json, extra)
 
@@ -366,6 +1112,11 @@ __all__ = [
     "DEFAULT_TIER_MODELS",
     "MetaRoutingProxyConfig",
     "MetaRoutingProxyServer",
+    "StreamHandler",
+    "TierUpstreamConfig",
+    "UpstreamHandler",
     "classify_request_context_and_risk",
     "main",
+    "translate_request_payload",
+    "translate_response_payload",
 ]

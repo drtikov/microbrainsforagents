@@ -78,6 +78,7 @@ It sits directly in front of tool execution and shell invocation. By analyzing d
   - [🧮 Cost-Aware Metareasoning (H1)](#-cost-aware-metareasoning-on-top-of-the-deterministic-core-h1)
   - [🤖 Robotics R1–R10 Runtime Upgrades](#-robotics-r1r10-runtime-upgrades)
   - [🌐 Cross-Domain Safety Envelopes (12 High-Consequence Domains & Live Gateway)](#-cross-domain-safety-envelopes-12-high-consequence-domains--live-gateway)
+  - [🚀 Platform M1–M6 Control-Plane & Runtime Upgrades](#-platform-m1m6-control-plane--runtime-upgrades)
 - [🔬 Experimental & Research Extensions (Optional Modules)](#-experimental--research-extensions-optional-modules)
 - [🎯 Scope, Where It Fits & Alternatives](#-scope-where-it-fits--alternatives)
 - [🧪 Testing & Reproducible Benchmarks](#-testing--reproducible-benchmarks)
@@ -1259,6 +1260,15 @@ Reading the table:
 | **`NetworkControlPlaneEnvelope`** *(D7)* | Enforces management-CIDR anti-lockout invariants, BGP prefix-delta blast-radius caps, packet-loss SLO rollback, and RF TX power polytope projection (`netops`). |
 
 **Live Stateful Gateway, WASM Kernel & Policy Replay (D1/D4/D6/D8):** `DomainEnvelopeGateway` (`core/domain_gateway.py`) supports `--domain none|auto|energy|sre|quant|browser|wetlab|medical|aerial|plc|gpu|mobility|finops|netops` on `aetheris mcp-proxy`, stateful `AgentHypervisor.pre_tool` persistence forwarding `updated_domain_args` into `hook.py` `updatedInput` (plus `ouroboros_gate.py`, `prime_gate.py`, `microbrain_domain_check` MCP tool, and `POST /v1/domains/evaluate`), `strict_freshness` + out-of-band `state_provider` callbacks, `from_policy_file` + `replay_domain_log` counterfactual simulation, and native Rust WASM evaluation (`aetheris_wasm_domain_eval` / `evalDomainEnvelope` in `wasm-sdk`).
+
+### 🚀 Platform M1–M6 Control-Plane & Runtime Upgrades
+
+- **M1 — Streaming Multi-Provider `MetaRoutingProxy` (`core/meta_proxy.py`):** True `text/event-stream` SSE pass-through for `/v1/chat/completions` and `/v1/messages`, per-tier `TierUpstreamConfig` routing with OpenAI ↔ Anthropic dialect translation, startup posterior hydration (`sync_from_ledger`), and closed-loop outcome attribution via `X-Aetheris-Turn-Id` + `POST /v1/outcomes`.
+- **M2 — Native Rust Hot-Path & Packaging (`rust/aetheris-gate/`, `hook_daemon.py`, `scripts/build_native_dist.py`):** Compile-time `build.rs` Policy IR codegen from `core/policy_ir.json`, native Rust JSONL journal append on `--log-decisions`, full `--domain` / `--domain-policy` / `--hypervisor` IPC forwarding to `hook_daemon.py`, Node.js WASM SDK tests (`wasm-sdk/test_wasm_sdk.mjs`), CI `rust-wasm` coverage of R1–R10/D1–D8, and `scripts/build_native_dist.py` native artifact staging.
+- **M3 — Dynamic IFC Taint Lattice & Verified Handbacks (`core/ifc_journal.py`, `core/lifecycle_engine.py`, `hook.py`):** Persistent per-session `IFCTaintLattice` (`UNTRUSTED_WEB`, `UNTRUSTED_MCP`, `SECRET_READ`, `PII_READ`, `EXTERNAL_REPO`) blocking lethal-trifecta egress until declassified, plus `subagent-stop` `validate_handback_envelope` & taint propagation.
+- **M4 — Streamable HTTP 2026-07-28 MCP Gateway (`mcp_proxy.py`):** Stdlib `StreamableHTTPMCPDownstreamClient` (`Mcp-Session-Id` pinning, JSON + SSE parsing) and `MCPStreamableHTTPServer` (`aetheris-mcp-proxy --http`, `POST /mcp`, `GET /health`, DNS-rebinding `Origin` defense).
+- **M5 — Hierarchical OTLP Tracing & Unified `AuditUIServer` (`core/otel_exporter.py`, `core/audit_ui.py`):** Session-scoped `traceId` + `parentSpanId` delegation linking and domain/hypervisor/router span attributes in OTLP export, plus `DirectiveVault` pending/stale approvals (`POST /api/directives/approve|reject`), domain, hypervisor, router, and robotics summaries in `AuditUIServer`.
+- **M6 — Replay Benchmark Harness & 12-Domain Example (`core/replay_bench.py`, `cli.py`, `examples/16_cross_domain_envelopes.py`):** Stdlib `aetheris replay-bench --trace <file.jsonl>` scorecard (`p50`/`p95`/`p99`, `tokens_preserved`, `domain_projections`, `hypervisor_blocks`) and updated 12-domain demo in `examples/16_cross_domain_envelopes.py`.
 
 ---
 

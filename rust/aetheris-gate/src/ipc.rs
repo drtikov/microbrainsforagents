@@ -167,6 +167,15 @@ fn build_daemon_request(
     if let Some(pol) = &flags.policy {
         flag_entries.push(("policy_path", JsonValue::Str(pol.clone())));
     }
+    if let Some(dom) = &flags.domain {
+        flag_entries.push(("domain", JsonValue::Str(dom.clone())));
+    }
+    if let Some(dp) = &flags.domain_policy_path {
+        flag_entries.push(("domain_policy_path", JsonValue::Str(dp.clone())));
+    }
+    if flags.hypervisor {
+        flag_entries.push(("hypervisor", JsonValue::Bool(true)));
+    }
     let exp_arr = JsonValue::Array(
         flags
             .explicit_flags

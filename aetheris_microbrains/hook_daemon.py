@@ -188,6 +188,7 @@ def _merge_flags(daemon_flags: Dict[str, Any], req: Dict[str, Any]) -> Dict[str,
         "approve_once",
         "auto_approve_escalations",
         "auto_allow",
+        "hypervisor",
     }
     for k, v in req_flags.items():
         if v is None:
@@ -304,6 +305,7 @@ def evaluate_request(
         and not flags.get("context_guard")
         and not flags.get("approve_once")
         and not flags.get("auto_approve_escalations")
+        and not flags.get("hypervisor")
         and not _payload_is_editish(payload)
     )
     key = (
@@ -347,6 +349,9 @@ def evaluate_request(
             approve_once=bool(flags.get("approve_once")),
             approvals_path=_resolve_under_cwd(flags.get("approvals_path"), caller_cwd),
             auto_approve_escalations=bool(flags.get("auto_approve_escalations")),
+            hypervisor=bool(flags.get("hypervisor")),
+            domain=flags.get("domain"),
+            domain_policy_path=_resolve_under_cwd(flags.get("domain_policy_path"), caller_cwd),
         )
     else:
         verdict = evaluate_hook_payload(
@@ -365,6 +370,9 @@ def evaluate_request(
             approve_once=bool(flags.get("approve_once")),
             approvals_path=_resolve_under_cwd(flags.get("approvals_path"), caller_cwd),
             auto_approve_escalations=bool(flags.get("auto_approve_escalations")),
+            hypervisor=bool(flags.get("hypervisor")),
+            domain=flags.get("domain"),
+            domain_policy_path=_resolve_under_cwd(flags.get("domain_policy_path"), caller_cwd),
         )
     if key is not None:
         cache.put(key, verdict)

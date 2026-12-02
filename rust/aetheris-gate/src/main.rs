@@ -10,7 +10,9 @@ use aetheris_gate::ipc::{
     spawn_daemon_detached,
 };
 use aetheris_gate::json::{obj, parse_json, to_json_string, JsonValue};
-use aetheris_gate::layer0::{emit_veto, fast_layer0_veto, parse_cli_flags};
+use aetheris_gate::layer0::{
+    append_layer0_journal_rust, emit_veto, fast_layer0_veto, parse_cli_flags,
+};
 use aetheris_gate::sandbox::run_sandbox_command;
 
 fn run_self_test() -> i32 {
@@ -85,8 +87,11 @@ fn main() {
         _ => process::exit(fallback_python_hook(&raw_stdin, &raw_args)),
     };
 
-    // 1. Sub-100us native Rust Layer 0/1 hard veto (skipped when journal logging/shadow needs Python)
+    // 1. Sub-100us native Rust Layer 0/1 hard veto (skipped when shadow mode needs Python)
     if let Some(veto) = fast_layer0_veto(&payload, &flags) {
+        if flags.log_decisions && !flags.shadow {
+            append_layer0_journal_rust(&veto, &payload, &flags);
+        }
         process::exit(emit_veto(&veto, &flags));
     }
 

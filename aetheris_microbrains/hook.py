@@ -657,6 +657,8 @@ def evaluate_hook_payload(
     approvals_path: Optional[str] = None,
     auto_approve_escalations: bool = False,
     hypervisor: bool = False,
+    domain: Optional[str] = None,
+    domain_policy_path: Optional[str] = None,
 ) -> Dict[str, Any]:
     """Evaluate a PreToolUse hook payload and return host-adapted verdict + exit_code."""
     PolicyConfig, decide, is_protected_path = _load_decision_engine()
@@ -833,6 +835,19 @@ def evaluate_hook_payload(
 
         t_raw, r_inp = _extract_tool_and_input(payload if isinstance(payload, dict) else {})
         hv_sess = _extract_session_id(payload) or "default"
+        eff_domain = str(
+            domain
+            or (payload.get("domain_mode") if isinstance(payload, dict) else "")
+            or os.getenv("AETHERIS_DOMAIN")
+            or ""
+        ).strip() or None
+        eff_domain_cfg: Optional[Dict[str, Any]] = None
+        eff_dpolicy = str(domain_policy_path or os.getenv("AETHERIS_DOMAIN_POLICY") or "").strip()
+        if eff_dpolicy:
+            try:
+                eff_domain_cfg = json.loads(Path(eff_dpolicy).expanduser().read_text(encoding="utf-8"))
+            except Exception:
+                eff_domain_cfg = None
         hv_pre = AgentHypervisor(hv_sess, ledger_path=economics_ledger_path).pre_tool(
             payload=payload if isinstance(payload, dict) else {},
             tool_raw=t_raw or str(norm.get("tool") or ""),
@@ -844,7 +859,8 @@ def evaluate_hook_payload(
             auto_sandbox=bool(os.getenv("AETHERIS_AUTO_SANDBOX") == "1" or sandbox_wrap == "auto"),
             available_tools=payload.get("available_tools") if isinstance(payload, dict) else None,
             root_goal=str(payload.get("root_goal") or "") if isinstance(payload, dict) else None,
-            domain_mode=str(payload.get("domain_mode") or "") if isinstance(payload, dict) and payload.get("domain_mode") else None,
+            domain_mode=eff_domain,
+            domain_config=eff_domain_cfg,
         )
         ov_dec = hv_pre.get("override_decision")
         dv = hv_pre.get("domain_verdict")
@@ -891,6 +907,25 @@ def evaluate_hook_payload(
             verdict["reason_code"] = f"capability_{cap_res['reason']}"
             verdict["label"] = f"Capability token rejected tool execution ({cap_res['reason']})."
             verdict["layer"] = 0
+
+    if raw_sid and not shadow_mode and os.getenv("AETHERIS_IFC_TAINT", "1") != "0":
+        from .core.ifc_journal import IFCTaintLattice
+
+        t_raw_ifc, r_inp_ifc = _extract_tool_and_input(payload if isinstance(payload, dict) else {})
+        ifc_check = IFCTaintLattice().check_pre_tool(
+            raw_sid,
+            t_raw_ifc or str(norm.get("tool") or ""),
+            r_inp_ifc if isinstance(r_inp_ifc, dict) else {},
+        )
+        if not ifc_check.get("allowed", True) and dec == "allow":
+            dec = str(ifc_check.get("decision") or "escalate")
+            verdict["decision"] = dec
+            verdict["reason_code"] = str(ifc_check.get("reason_code") or "ifc_lethal_trifecta_egress")
+            verdict["label"] = (
+                f"Dynamic IFC taint barrier triggered ({', '.join(ifc_check.get('taints') or [])}); "
+                "requires explicit declassification before outbound egress."
+            )
+            verdict["layer"] = 1
 
     # Advisory tool-routing recommendations must never become execution authorization
     if verdict.get("decision_kind") == "routing_recommendation" and dec == "allow":
@@ -1294,6 +1329,8 @@ def evaluate_post_tool_use_payload(
     approvals_path: Optional[str] = None,
     auto_approve_escalations: bool = False,
     hypervisor: bool = False,
+    domain: Optional[str] = None,
+    domain_policy_path: Optional[str] = None,
 ) -> Dict[str, Any]:
     """Audit/scrub secrets and detect indirect prompt injection in PostToolUse tool outputs."""
     scrub_tool_output, record_decision_journal, detect_prompt_injection, SessionSecurityState, is_protected_path = _load_post_tool_helpers()
@@ -1720,6 +1757,17 @@ def evaluate_post_tool_use_payload(
                     }
                     _save_approvals_store(ap_path, ap_store)
                     approval_recorded = full_key
+
+    post_sid = _extract_session_id(payload)
+    if post_sid and not shadow_mode and os.getenv("AETHERIS_IFC_TAINT", "1") != "0":
+        from .core.ifc_journal import IFCTaintLattice
+
+        IFCTaintLattice().observe_post_tool(
+            post_sid,
+            tool_raw,
+            tool_input if isinstance(tool_input, dict) else {},
+            raw_output,
+        )
 
     out: Dict[str, Any] = {
         "event": "post-tool-use",

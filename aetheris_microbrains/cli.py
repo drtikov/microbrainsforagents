@@ -1044,6 +1044,13 @@ def main(argv: Optional[List[str]] = None) -> int:
     p_ir = sub.add_parser("policy-ir-check", help="Verify single-source policy_ir.json parity across Python and Rust")
     p_ir.add_argument("--json", action="store_true", help="Output parity report as JSON")
 
+    p_rpb = sub.add_parser("replay-bench", help="Replay a JSONL tool-call trace through the gate and emit a latency/safety scorecard")
+    p_rpb.add_argument("--trace", required=True, help="Path to JSONL trace file")
+    p_rpb.add_argument("--host", default="claude", help="Hook host adapter")
+    p_rpb.add_argument("--domain", default="auto", help="Cross-domain envelope mode")
+    p_rpb.add_argument("--profile", default=None, help="Policy profile (strict|dev|guardrails)")
+    p_rpb.add_argument("--json", action="store_true", help="Output scorecard as JSON")
+
     for passthrough in ("audit", "doctor", "mcp-proxy", "meta-proxy", "pr-gate"):
         sub.add_parser(passthrough, add_help=False, help=f"Forward arguments to {passthrough}")
 
@@ -1285,6 +1292,21 @@ def main(argv: Optional[List[str]] = None) -> int:
         else:
             print(f"policy_ir_parity={rep.get('ok')} | missing_in_ir={rep.get('missing_in_ir')} | missing_in_rust={rep.get('missing_in_rust')}")
         return 0 if rep.get("ok") else 2
+
+    if known.command == "replay-bench":
+        from .core.replay_bench import format_replay_report, replay_trace_file
+
+        rep = replay_trace_file(
+            known.trace,
+            host=known.host,
+            domain=known.domain,
+            profile=known.profile,
+        )
+        if known.json:
+            print(json.dumps(rep, indent=2, ensure_ascii=False))
+        else:
+            print(format_replay_report(rep))
+        return 0
 
     if known.command == "install":
         if known.host == "auto":

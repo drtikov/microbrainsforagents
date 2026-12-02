@@ -25,6 +25,15 @@ def _hex_id(seed: str, length_chars: int) -> str:
     return secrets.token_hex(length_chars // 2)
 
 
+def _normalize_span_id(raw: Any) -> Optional[str]:
+    s = str(raw or "").strip()
+    if not s:
+        return None
+    if len(s) == 16 and all(c in "0123456789abcdefABCDEF" for c in s):
+        return s.lower()
+    return _hex_id(s, 16)
+
+
 def _attr_value(val: Any) -> Dict[str, Any]:
     if isinstance(val, bool):
         return {"boolValue": val}
@@ -65,10 +74,16 @@ def journal_entry_to_otel_span(
     start_ns = int(ts_sec * 1_000_000_000)
     end_ns = max(start_ns + 1, start_ns + int(lat_ms * 1_000_000))
 
-    sess_seed = str(entry.get("session_id") or "")
-    sha_seed = str(entry.get("input_sha256") or "")
-    resolved_trace_id = trace_id or _hex_id(sess_seed or sha_seed, 32)
+    sess_seed = str(entry.get("session_id") or "").strip()
+    entry_trace_seed = str(entry.get("trace_id") or "").strip()
+    sha_seed = str(entry.get("input_sha256") or "").strip()
+    resolved_trace_id = trace_id or _hex_id(sess_seed or entry_trace_seed or sha_seed, 32)
     span_id = _hex_id(f"{sha_seed}:{ts_sec}" if sha_seed else "", 16)
+    parent_span_id = _normalize_span_id(
+        entry.get("parent_span_id")
+        or entry.get("parent_token")
+        or entry.get("subagent_id")
+    )
 
     attrs_map: Dict[str, Any] = {
         "gen_ai.operation.name": "execute_tool",
@@ -83,6 +98,16 @@ def journal_entry_to_otel_span(
     }
     if entry.get("avoided_tokens") is not None:
         attrs_map["aetheris.avoided_tokens"] = int(entry["avoided_tokens"])
+    if entry.get("domain"):
+        attrs_map["aetheris.domain"] = str(entry["domain"])
+    if entry.get("domain_min_slack") is not None:
+        attrs_map["aetheris.domain_min_slack"] = float(entry["domain_min_slack"])
+    if entry.get("hypervisor_rollback") is not None:
+        attrs_map["aetheris.hypervisor_rollback"] = bool(entry["hypervisor_rollback"])
+    if entry.get("router_tier"):
+        attrs_map["aetheris.router_tier"] = str(entry["router_tier"])
+    if entry.get("subagent_id"):
+        attrs_map["aetheris.subagent_id"] = str(entry["subagent_id"])
 
     status = (
         {"code": 2, "message": str(entry.get("label") or eff_reason)}
@@ -90,7 +115,7 @@ def journal_entry_to_otel_span(
         else {"code": 1}
     )
 
-    return {
+    span: Dict[str, Any] = {
         "traceId": resolved_trace_id,
         "spanId": span_id,
         "name": f"aetheris.gate.{tool}",
@@ -100,6 +125,9 @@ def journal_entry_to_otel_span(
         "attributes": _make_attrs(attrs_map),
         "status": status,
     }
+    if parent_span_id:
+        span["parentSpanId"] = parent_span_id
+    return span
 
 
 def build_otlp_trace_payload(
@@ -122,14 +150,14 @@ def build_otlp_trace_payload(
                         "service.name": svc,
                         "telemetry.sdk.name": "aetheris-microbrains-otel",
                         "telemetry.sdk.language": "python",
-                        "telemetry.sdk.version": "0.9.0",
+                        "telemetry.sdk.version": "0.9.5",
                     })
                 },
                 "scopeSpans": [
                     {
                         "scope": {
                             "name": "aetheris_microbrains.core.otel_exporter",
-                            "version": "0.9.0",
+                            "version": "0.9.5",
                         },
                         "spans": spans,
                     }

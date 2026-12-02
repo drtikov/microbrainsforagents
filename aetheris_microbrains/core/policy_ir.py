@@ -136,9 +136,54 @@ def verify_policy_ir_parity(
         }
 
     rust_src = rust_path.read_text(encoding="utf-8")
-    rs_hosts = _extract_rust_literals(_FN_SUPPORTED_HOST_RE, rust_src, "is_supported_host")
-    rs_ctrl = _extract_rust_literals(_FN_CONTROL_PLANE_RE, rust_src, "is_control_plane_segment")
-    rs_base = _extract_rust_literals(_CONST_EXACT_BASENAMES_RE, rust_src, "EXACT_BASENAMES")
+    build_rs_path = root / "rust" / "aetheris-gate" / "build.rs"
+    uses_codegen = (
+        'include!(concat!(env!("OUT_DIR"), "/policy_ir_tables.rs"))' in rust_src
+        and "IR_SUPPORTED_HOSTS" in rust_src
+        and "IR_CONTROL_PLANE_SEGMENTS" in rust_src
+        and "IR_PROTECTED_EXACT_BASENAMES" in rust_src
+    )
+    if uses_codegen:
+        if not build_rs_path.is_file():
+            return {
+                "ok": False,
+                "error": f"Rust build.rs not found at {build_rs_path}",
+                "missing_in_ir": {
+                    "supported_hosts": sorted(py_hosts - ir_hosts),
+                    "control_plane_segments": sorted(py_ctrl - ir_ctrl),
+                    "protected_exact_basenames": sorted(py_base - ir_base),
+                },
+                "missing_in_python": {
+                    "supported_hosts": sorted(ir_hosts - py_hosts),
+                    "control_plane_segments": sorted(ir_ctrl - py_ctrl),
+                    "protected_exact_basenames": sorted(ir_base - py_base),
+                },
+                "missing_in_rust": {
+                    "supported_hosts": sorted(ir_hosts),
+                    "control_plane_segments": sorted(ir_ctrl),
+                    "protected_exact_basenames": sorted(ir_base),
+                },
+            }
+        build_src = build_rs_path.read_text(encoding="utf-8")
+        has_build_wiring = (
+            "policy_ir.json" in build_src
+            and "IR_SUPPORTED_HOSTS" in build_src
+            and "IR_CONTROL_PLANE_SEGMENTS" in build_src
+            and "IR_PROTECTED_EXACT_BASENAMES" in build_src
+            and "rust_superset_extensions" in build_src
+        )
+        if has_build_wiring:
+            rs_hosts = set(ir_hosts)
+            rs_ctrl = set(ir_ctrl) | set(ext_ctrl)
+            rs_base = set(ir_base) | set(ext_base)
+        else:
+            rs_hosts = set()
+            rs_ctrl = set()
+            rs_base = set()
+    else:
+        rs_hosts = _extract_rust_literals(_FN_SUPPORTED_HOST_RE, rust_src, "is_supported_host")
+        rs_ctrl = _extract_rust_literals(_FN_CONTROL_PLANE_RE, rust_src, "is_control_plane_segment")
+        rs_base = _extract_rust_literals(_CONST_EXACT_BASENAMES_RE, rust_src, "EXACT_BASENAMES")
 
     missing_in_ir: Dict[str, List[str]] = {
         "supported_hosts": sorted((py_hosts | rs_hosts) - ir_hosts),

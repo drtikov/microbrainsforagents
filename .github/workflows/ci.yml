@@ -112,6 +112,10 @@ jobs:
       - uses: actions/setup-python@v5
         with:
           python-version: "3.12"
+      - name: Setup Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: "20"
       - name: Install Python test dependencies
         run: |
           python -m pip install --upgrade pip
@@ -124,5 +128,7 @@ jobs:
         run: cargo build --release --manifest-path rust/aetheris-gate/Cargo.toml
       - name: Build Rust WASM library
         run: cargo build --release --target wasm32-unknown-unknown --lib --manifest-path rust/aetheris-gate/Cargo.toml
+      - name: Run Node.js WASM SDK tests
+        run: node --test wasm-sdk/test_wasm_sdk.mjs
       - name: Run Rust/WASM Python verification tests
-        run: python -m pytest aetheris_microbrains/tests/test_rust_wasm_core.py aetheris_microbrains/tests/test_native_rt_ffi_and_wasm_teleop.py aetheris_microbrains/tests/test_humanoid_64dof_rust_cbf.py aetheris_microbrains/tests/test_differentiable_clf_cbf.py -q
+        run: python -m pytest aetheris_microbrains/tests/test_rust_wasm_core.py aetheris_microbrains/tests/test_native_rt_ffi_and_wasm_teleop.py aetheris_microbrains/tests/test_humanoid_64dof_rust_cbf.py aetheris_microbrains/tests/test_differentiable_clf_cbf.py aetheris_microbrains/tests/test_robotics_r1_r5_and_domains_d1_d3.py aetheris_microbrains/tests/test_robotics_r6_r10_and_domains_d4_d8.py -q

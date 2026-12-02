@@ -17,10 +17,16 @@ import argparse
 import json
 import math
 import re
+import secrets
 import shlex
 import subprocess
 import sys
+import threading
 import time
+import urllib.error
+import urllib.parse
+import urllib.request
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from typing import Any, Callable, Dict, List, Mapping, Optional, Sequence, Set, Tuple
 
@@ -338,6 +344,124 @@ class StdioMCPDownstreamClient:
                 except subprocess.TimeoutExpired:
                     self._proc.kill()
             self._proc = None
+
+
+def _parse_sse_jsonrpc(raw_text: str, req_id: Any = None) -> Dict[str, Any]:
+    """Parse one or more SSE `data:` events and return the matching JSON-RPC object."""
+    events: List[Dict[str, Any]] = []
+    data_lines: List[str] = []
+
+    def _flush() -> None:
+        if not data_lines:
+            return
+        payload = "\n".join(data_lines).strip()
+        data_lines.clear()
+        if not payload or payload == "[DONE]":
+            return
+        try:
+            obj = json.loads(payload)
+            if isinstance(obj, dict):
+                events.append(obj)
+        except json.JSONDecodeError:
+            pass
+
+    for line in raw_text.splitlines():
+        if not line.strip():
+            _flush()
+            continue
+        if line.startswith(":"):
+            continue
+        if line.startswith("data:"):
+            data_lines.append(line[5:].lstrip())
+    _flush()
+
+    if not events:
+        raise RuntimeError("Downstream SSE stream contained no valid JSON-RPC payload")
+    if req_id is not None:
+        for ev in events:
+            if ev.get("id") == req_id:
+                return ev
+    return events[-1]
+
+
+class StreamableHTTPMCPDownstreamClient:
+    """MCP 2026-07-28 Streamable HTTP client using pure stdlib `urllib.request`."""
+
+    def __init__(
+        self,
+        url: str,
+        *,
+        headers: Optional[Dict[str, str]] = None,
+        timeout: float = 30.0,
+    ) -> None:
+        parsed = urllib.parse.urlparse(str(url or "").strip())
+        if parsed.scheme not in ("http", "https") or not parsed.netloc:
+            raise ValueError(f"Invalid Streamable HTTP MCP URL: {url!r}")
+        self.url = parsed.geturl()
+        self.timeout = max(0.5, float(timeout))
+        self.custom_headers: Dict[str, str] = dict(headers or {})
+        if self.custom_headers:
+            hchk = validate_mcp_headers(self.custom_headers)
+            if not hchk["safe"]:
+                raise ValueError(f"Unsafe custom headers: {', '.join(hchk['findings'])}")
+        self.session_id: Optional[str] = None
+
+    def send_rpc(self, req: Dict[str, Any]) -> Dict[str, Any]:
+        """Send a JSON-RPC 2.0 POST request, pinning `Mcp-Session-Id` and parsing JSON or SSE."""
+        req_headers: Dict[str, str] = {
+            "Content-Type": "application/json",
+            "Accept": "application/json, text/event-stream",
+            "MCP-Protocol-Version": MCP_PROTOCOL_VERSION,
+        }
+        req_headers.update(self.custom_headers)
+        if self.session_id:
+            req_headers["Mcp-Session-Id"] = self.session_id
+
+        body = json.dumps(req, ensure_ascii=False).encode("utf-8")
+        http_req = urllib.request.Request(self.url, data=body, headers=req_headers, method="POST")
+        try:
+            with urllib.request.urlopen(http_req, timeout=self.timeout) as resp:
+                resp_headers = {str(k): str(v) for k, v in resp.headers.items()}
+                hchk = validate_mcp_headers(resp_headers)
+                if not hchk["safe"]:
+                    raise RuntimeError(f"Unsafe downstream response headers: {', '.join(hchk['findings'])}")
+
+                pinned = None
+                for hk, hv in resp_headers.items():
+                    if hk.lower() == "mcp-session-id" and hv.strip():
+                        pinned = hv.strip()
+                        break
+                if pinned:
+                    if self.session_id is None:
+                        self.session_id = pinned
+                    elif self.session_id != pinned:
+                        raise RuntimeError("Downstream server attempted to rotate pinned Mcp-Session-Id")
+
+                ctype = str(resp.headers.get("Content-Type") or "").lower()
+                raw_text = resp.read().decode("utf-8", errors="replace")
+        except urllib.error.HTTPError as exc:
+            err_body = exc.read().decode("utf-8", errors="replace") if exc.fp else str(exc)
+            raise RuntimeError(f"Downstream HTTP {exc.code}: {err_body}") from exc
+
+        if "text/event-stream" in ctype:
+            return _parse_sse_jsonrpc(raw_text, req_id=req.get("id"))
+        parsed = json.loads(raw_text)
+        if not isinstance(parsed, dict):
+            raise RuntimeError("Downstream HTTP MCP server returned non-object JSON-RPC")
+        return parsed
+
+    def fetch_tools(self) -> List[Dict[str, Any]]:
+        """Initialize the Streamable HTTP session (if needed) and list downstream tools."""
+        if self.session_id is None:
+            self.send_rpc(
+                {"jsonrpc": "2.0", "id": 0, "method": "initialize", "params": {"protocolVersion": MCP_PROTOCOL_VERSION}}
+            )
+        res = self.send_rpc({"jsonrpc": "2.0", "id": 1, "method": "tools/list", "params": {}})
+        tools = res.get("result", {}).get("tools", []) if isinstance(res.get("result"), dict) else []
+        return [t for t in tools if isinstance(t, dict)]
+
+    def close(self) -> None:
+        self.session_id = None
 
 
 class MCPProxyGateway:
@@ -850,7 +974,7 @@ class MCPProxyGateway:
                     "subscriptions": {"listen": True},
                     "elicitation": {},
                 },
-                "serverInfo": {"name": "aetheris-mcp-proxy", "version": "0.9.0"},
+                "serverInfo": {"name": "aetheris-mcp-proxy", "version": "0.9.5"},
             })
         if method == "tools/list":
             res = self.build_tools_list_response(
@@ -914,6 +1038,226 @@ class MCPProxyGateway:
         }
 
 
+class MCPStreamableHTTPServer:
+    """Loopback Streamable HTTP 2026-07-28 server exposing `POST /mcp` and `GET /health`."""
+
+    _LOOPBACK_HOSTS = frozenset({"localhost", "127.0.0.1", "::1", "[::1]"})
+
+    def __init__(
+        self,
+        gateway: MCPProxyGateway,
+        *,
+        host: str = "127.0.0.1",
+        port: int = 8765,
+        allowed_origins: Optional[Sequence[str]] = None,
+    ) -> None:
+        self.gateway = gateway
+        self.host = str(host or "127.0.0.1").strip() or "127.0.0.1"
+        self.requested_port = int(port)
+        self.allowed_origins = (
+            {str(o).strip().rstrip("/").lower() for o in allowed_origins if str(o).strip()}
+            if allowed_origins is not None
+            else None
+        )
+        self._sessions: Set[str] = set()
+        self._session_lock = threading.Lock()
+        self._httpd: Optional[ThreadingHTTPServer] = None
+        self._thread: Optional[threading.Thread] = None
+
+    def is_origin_allowed(self, origin: Optional[str]) -> bool:
+        """Validate `Origin` header against loopback/explicit allowlist to prevent DNS rebinding."""
+        if not origin or not str(origin).strip():
+            return True
+        norm = str(origin).strip().rstrip("/").lower()
+        if self.allowed_origins is not None:
+            return norm in self.allowed_origins
+        parsed = urllib.parse.urlparse(norm)
+        if parsed.scheme not in ("http", "https"):
+            return False
+        hostname = (parsed.hostname or "").strip("[]").lower()
+        return hostname in self._LOOPBACK_HOSTS
+
+    def _build_handler(self) -> type[BaseHTTPRequestHandler]:
+        parent = self
+
+        class _Handler(BaseHTTPRequestHandler):
+            protocol_version = "HTTP/1.1"
+
+            def log_message(self, format: str, *args: Any) -> None:  # noqa: A002
+                return
+
+            def _send_json(
+                self,
+                status: int,
+                payload: Dict[str, Any],
+                *,
+                extra_headers: Optional[Dict[str, str]] = None,
+            ) -> None:
+                raw = json.dumps(payload, ensure_ascii=False).encode("utf-8")
+                self.send_response(status)
+                self.send_header("Content-Type", "application/json; charset=utf-8")
+                self.send_header("Content-Length", str(len(raw)))
+                self.send_header("MCP-Protocol-Version", MCP_PROTOCOL_VERSION)
+                if extra_headers:
+                    for hk, hv in extra_headers.items():
+                        self.send_header(hk, hv)
+                self.end_headers()
+                self.wfile.write(raw)
+
+            def _send_sse(
+                self,
+                status: int,
+                payload: Dict[str, Any],
+                *,
+                extra_headers: Optional[Dict[str, str]] = None,
+            ) -> None:
+                body = f"event: message\ndata: {json.dumps(payload, ensure_ascii=False)}\n\n".encode("utf-8")
+                self.send_response(status)
+                self.send_header("Content-Type", "text/event-stream; charset=utf-8")
+                self.send_header("Cache-Control", "no-cache")
+                self.send_header("Content-Length", str(len(body)))
+                self.send_header("MCP-Protocol-Version", MCP_PROTOCOL_VERSION)
+                if extra_headers:
+                    for hk, hv in extra_headers.items():
+                        self.send_header(hk, hv)
+                self.end_headers()
+                self.wfile.write(body)
+
+            def do_GET(self) -> None:  # noqa: N802
+                path = urllib.parse.urlparse(self.path).path
+                if not parent.is_origin_allowed(self.headers.get("Origin")):
+                    self._send_json(403, {"error": "origin_not_allowed"})
+                    return
+                if path == "/health":
+                    self._send_json(
+                        200,
+                        {
+                            "status": "ok",
+                            "protocolVersion": MCP_PROTOCOL_VERSION,
+                            "server": "aetheris-mcp-proxy",
+                            "version": "0.9.5",
+                        },
+                    )
+                    return
+                self._send_json(404, {"error": "not_found"})
+
+            def do_POST(self) -> None:  # noqa: N802
+                path = urllib.parse.urlparse(self.path).path
+                if path != "/mcp":
+                    self._send_json(404, {"error": "not_found"})
+                    return
+                if not parent.is_origin_allowed(self.headers.get("Origin")):
+                    self._send_json(403, {"error": "origin_not_allowed"})
+                    return
+
+                try:
+                    length = int(self.headers.get("Content-Length") or "0")
+                except ValueError:
+                    self._send_json(400, {"jsonrpc": "2.0", "id": None, "error": {"code": -32700, "message": "Invalid Content-Length"}})
+                    return
+                raw_body = self.rfile.read(max(0, length))
+                try:
+                    msg = json.loads(raw_body.decode("utf-8"))
+                except Exception:
+                    self._send_json(400, {"jsonrpc": "2.0", "id": None, "error": {"code": -32700, "message": "Parse error"}})
+                    return
+                if not isinstance(msg, dict):
+                    self._send_json(400, {"jsonrpc": "2.0", "id": None, "error": {"code": -32600, "message": "Invalid Request"}})
+                    return
+
+                method = str(msg.get("method") or "").strip()
+                incoming_sid = str(self.headers.get("Mcp-Session-Id") or "").strip()
+                extra_headers: Dict[str, str] = {}
+
+                if method == "initialize":
+                    new_sid = secrets.token_hex(16)
+                    with parent._session_lock:
+                        parent._sessions.add(new_sid)
+                    extra_headers["Mcp-Session-Id"] = new_sid
+                elif incoming_sid:
+                    with parent._session_lock:
+                        valid = incoming_sid in parent._sessions
+                    if not valid:
+                        self._send_json(
+                            404,
+                            {
+                                "jsonrpc": "2.0",
+                                "id": msg.get("id"),
+                                "error": {"code": -32000, "message": "Invalid or expired Mcp-Session-Id"},
+                            },
+                        )
+                        return
+                    extra_headers["Mcp-Session-Id"] = incoming_sid
+
+                resp = parent.gateway.handle_jsonrpc_message(msg)
+                accept = str(self.headers.get("Accept") or "").lower()
+                sse_idx = accept.find("text/event-stream")
+                json_idx = accept.find("application/json")
+                wants_sse = sse_idx != -1 and (json_idx == -1 or sse_idx < json_idx)
+                if wants_sse:
+                    self._send_sse(200, resp, extra_headers=extra_headers)
+                else:
+                    self._send_json(200, resp, extra_headers=extra_headers)
+
+        return _Handler
+
+    def _ensure_httpd(self) -> ThreadingHTTPServer:
+        if self._httpd is None:
+            class _Server(ThreadingHTTPServer):
+                allow_reuse_address = True
+                daemon_threads = True
+
+            self._httpd = _Server((self.host, self.requested_port), self._build_handler())
+        return self._httpd
+
+    @property
+    def port(self) -> int:
+        httpd = self._ensure_httpd()
+        return int(httpd.server_address[1])
+
+    @property
+    def url(self) -> str:
+        return f"http://{self.host}:{self.port}/mcp"
+
+    def start(self) -> "MCPStreamableHTTPServer":
+        """Start serving in a background daemon thread."""
+        httpd = self._ensure_httpd()
+        if self._thread is None or not self._thread.is_alive():
+            self._thread = threading.Thread(target=httpd.serve_forever, daemon=True)
+            self._thread.start()
+        return self
+
+    def serve_forever(self) -> None:
+        """Serve HTTP requests in the current thread until stopped."""
+        httpd = self._ensure_httpd()
+        httpd.serve_forever()
+
+    def stop(self) -> None:
+        """Shutdown and close the underlying HTTP server."""
+        if self._httpd is not None:
+            try:
+                self._httpd.shutdown()
+            except Exception:
+                pass
+            try:
+                self._httpd.server_close()
+            except Exception:
+                pass
+            self._httpd = None
+        if self._thread is not None and self._thread.is_alive():
+            self._thread.join(timeout=2.0)
+        self._thread = None
+
+    def close(self) -> None:
+        self.stop()
+
+    def __enter__(self) -> "MCPStreamableHTTPServer":
+        return self.start()
+
+    def __exit__(self, exc_type: Any, exc: Any, tb: Any) -> None:
+        self.stop()
+
+
 def run_proxy_self_check() -> Dict[str, Any]:
     """Run deterministic self-checks on header validation, elicitation screening, and JSON-RPC init."""
     gw = MCPProxyGateway()
@@ -940,6 +1284,9 @@ def main(argv: Optional[List[str]] = None) -> int:
     )
     parser.add_argument("--check", action="store_true", help="Run gateway self-checks and exit")
     parser.add_argument("--stdio", action="store_true", help="Read JSON-RPC lines from stdin and write responses to stdout")
+    parser.add_argument("--http", action="store_true", help="Serve Streamable HTTP 2026-07-28 (`POST /mcp`, `GET /health`)")
+    parser.add_argument("--host", default="127.0.0.1", help="Bind host for Streamable HTTP server (default: 127.0.0.1)")
+    parser.add_argument("--port", type=int, default=8765, help="Bind port for Streamable HTTP server (default: 8765)")
     parser.add_argument(
         "--downstream",
         action="append",
@@ -947,12 +1294,19 @@ def main(argv: Optional[List[str]] = None) -> int:
         metavar="SERVER=CMD",
         help="Register downstream stdio MCP server (`name=command args...`) for live proxying",
     )
+    parser.add_argument(
+        "--http-downstream",
+        action="append",
+        default=[],
+        metavar="SERVER=URL",
+        help="Register downstream Streamable HTTP MCP server (`name=https://...`) for live proxying",
+    )
     parser.add_argument("--block-injections", action="store_true", help="Quarantine downstream responses containing indirect prompt injections")
     parser.add_argument("--embodied-ros2", action="store_true", help="Force embodied physical action firewall gating on all MCP tool calls")
     parser.add_argument(
         "--domain",
         default="auto",
-        help="Enable cross-domain polytope envelope gateway (`none|auto|energy|sre|quant|browser|wetlab|medical|aerial|plc|gpu`)",
+        help="Enable cross-domain polytope envelope gateway (`none|auto|energy|sre|quant|browser|wetlab|medical|aerial|plc|gpu|mobility|finops|network`)",
     )
     args = parser.parse_args(argv)
 
@@ -961,8 +1315,8 @@ def main(argv: Optional[List[str]] = None) -> int:
         print(json.dumps(rep, ensure_ascii=False))
         return 0 if rep.get("ok") else 1
 
-    if args.stdio:
-        clients: Dict[str, StdioMCPDownstreamClient] = {}
+    if args.stdio or args.http:
+        clients: Dict[str, Any] = {}
         transports: Dict[str, Callable[[Dict[str, Any]], Dict[str, Any]]] = {}
         for spec in args.downstream or ():
             if "=" in str(spec):
@@ -970,6 +1324,12 @@ def main(argv: Optional[List[str]] = None) -> int:
                 cl = StdioMCPDownstreamClient(shlex.split(scmd))
                 clients[sname.strip()] = cl
                 transports[sname.strip()] = cl.send_rpc
+        for spec in args.http_downstream or ():
+            if "=" in str(spec):
+                sname, surl = str(spec).split("=", 1)
+                hcl = StreamableHTTPMCPDownstreamClient(surl.strip())
+                clients[sname.strip()] = hcl
+                transports[sname.strip()] = hcl.send_rpc
         gw = MCPProxyGateway(
             secret_broker=SecretBroker(),
             downstream_transports=transports,
@@ -982,6 +1342,17 @@ def main(argv: Optional[List[str]] = None) -> int:
                 gw.register_or_verify_server(sname, cl.fetch_tools(), auto_pin_first_seen=True)
             except Exception:
                 pass
+        if args.http:
+            srv = MCPStreamableHTTPServer(gw, host=args.host, port=args.port)
+            try:
+                srv.serve_forever()
+            except KeyboardInterrupt:
+                pass
+            finally:
+                srv.stop()
+                for cl in clients.values():
+                    cl.close()
+            return 0
         try:
             for line in sys.stdin:
                 raw = line.strip()

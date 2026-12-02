@@ -26,6 +26,7 @@ from typing import Any, Dict, List, Optional, Sequence, Tuple
 
 from .directive_vault import DirectiveVault
 from .envelope_parser import parse_handback_envelope, validate_handback_envelope
+from .ifc_journal import IFCTaintLattice, TAINT_SECRET_READ, TAINT_UNTRUSTED_MCP
 from .mcp_security import detect_prompt_injection
 from .policy_governance import RuleVitalityLedger
 from .runtime_paths import append_jsonl_bounded, file_lock, get_default_journal_path, get_state_dir
@@ -727,7 +728,11 @@ def evaluate_stop_or_subagent_stop(
     sid = _session_id_from_payload(payload)
     store = LifecycleSessionStore(sid, state_dir=base)
     sdata = store.load()
-    ev_slug = "subagent-stop" if str(event_name).lower().replace("_", "-") == "subagent-stop" else "stop"
+    ev_slug = (
+        "subagent-stop"
+        if str(event_name).lower().replace("_", "-") in {"subagent-stop", "subagentstop"}
+        else "stop"
+    )
 
     msg = str(
         payload.get("last_assistant_message")
@@ -739,9 +744,14 @@ def evaluate_stop_or_subagent_stop(
     stop_active = bool(payload.get("stop_hook_active"))
     block_count = int(sdata.get("stop_block_count") or 0)
 
-    def _maybe_block(reason_msg: str, env_res: Optional[Dict[str, Any]] = None) -> Dict[str, Any]:
+    def _maybe_block(
+        reason_msg: str,
+        env_res: Optional[Dict[str, Any]] = None,
+        *,
+        extra: Optional[Dict[str, Any]] = None,
+    ) -> Dict[str, Any]:
         if stop_active or block_count >= max(1, int(max_blocks)):
-            return {
+            out: Dict[str, Any] = {
                 "event": ev_slug,
                 "decision": "allow",
                 "exit_code": 0,
@@ -749,9 +759,12 @@ def evaluate_stop_or_subagent_stop(
                 "envelope_validation": env_res,
                 "hookSpecificOutput": None,
             }
+            if extra:
+                out.update(extra)
+            return out
         store.increment_stop_block()
         hook_out, exit_code = _format_block_output(reason_msg, host=host)
-        return {
+        out = {
             "event": ev_slug,
             "decision": "block",
             "exit_code": exit_code,
@@ -759,9 +772,75 @@ def evaluate_stop_or_subagent_stop(
             "envelope_validation": env_res,
             "hookSpecificOutput": hook_out,
         }
+        if extra:
+            out.update(extra)
+        return out
 
     env_res: Optional[Dict[str, Any]] = None
-    if msg.strip() and (has_env or require_envelope):
+    taints_propagated: List[str] = []
+    quarantine_warnings: List[str] = []
+
+    if ev_slug == "subagent-stop":
+        lattice = IFCTaintLattice(state_dir=base)
+        parent_sid = str(payload.get("parent_session_id") or payload.get("parent_session") or sid).strip() or sid
+        subagent_sid = str(payload.get("subagent_session_id") or "").strip()
+        subagent_id = str(
+            payload.get("subagent_id") or payload.get("agent_id") or payload.get("agent_name") or "subagent"
+        ).strip() or "subagent"
+
+        to_propagate: List[str] = []
+        if subagent_sid and subagent_sid != parent_sid:
+            to_propagate.extend(lattice.get_taints(subagent_sid))
+        raw_payload_taints = payload.get("subagent_taints") or payload.get("taints") or []
+        if isinstance(raw_payload_taints, (list, tuple, set)):
+            to_propagate.extend(str(t) for t in raw_payload_taints)
+
+        inj = {"injection_detected": False, "findings": []}
+        sec = {"secrets_found": False, "secret_types": []}
+        if msg.strip():
+            env_res = validate_handback_envelope(msg, require_verification=True)
+            inj = detect_prompt_injection(msg)
+            sec = scrub_tool_output(msg)
+            if inj["injection_detected"] or not env_res["valid"]:
+                to_propagate.append(TAINT_UNTRUSTED_MCP)
+            if sec["secrets_found"]:
+                to_propagate.append(TAINT_SECRET_READ)
+                quarantine_warnings.append("secrets_detected_in_subagent_output")
+            if inj["injection_detected"]:
+                quarantine_warnings.append("prompt_injection:" + ",".join(inj["findings"]))
+            if not env_res["valid"]:
+                quarantine_warnings.append("invalid_handback_envelope:" + "; ".join(env_res["errors"]))
+
+        if to_propagate:
+            prop_res = lattice.add_taint(
+                parent_sid,
+                to_propagate,
+                tool_name="subagent_stop",
+                source=f"subagent:{subagent_id}",
+                reason="subagent_handback_taint_propagation",
+            )
+            taints_propagated = list(prop_res.get("taints") or [])
+
+        if inj["injection_detected"]:
+            return _maybe_block(
+                "Subagent output quarantined due to prompt injection: " + ", ".join(inj["findings"]),
+                env_res=env_res,
+                extra={
+                    "quarantine_warning": "; ".join(quarantine_warnings),
+                    "taints_propagated": taints_propagated,
+                    "injection_detected": True,
+                },
+            )
+        if env_res is not None and not env_res["valid"]:
+            return _maybe_block(
+                "Handback envelope validation failed: " + "; ".join(env_res["errors"]),
+                env_res=env_res,
+                extra={
+                    "quarantine_warning": "; ".join(quarantine_warnings),
+                    "taints_propagated": taints_propagated,
+                },
+            )
+    elif msg.strip() and (has_env or require_envelope):
         env_res = validate_handback_envelope(msg, require_verification=True)
         if not env_res["valid"]:
             return _maybe_block(
@@ -783,13 +862,18 @@ def evaluate_stop_or_subagent_stop(
         body=f"Completed {ev_slug} cleanly (session={sid}, root_hash={sdata.get('root_hash') or ''}).",
         metadata={"session_id": sid},
     )
-    return {
+    out_ok: Dict[str, Any] = {
         "event": ev_slug,
         "decision": "allow",
         "exit_code": 0,
         "envelope_validation": env_res,
         "hookSpecificOutput": None,
     }
+    if ev_slug == "subagent-stop":
+        out_ok["taints_propagated"] = taints_propagated
+        if quarantine_warnings:
+            out_ok["quarantine_warning"] = "; ".join(quarantine_warnings)
+    return out_ok
 
 
 def evaluate_permission_feedback(

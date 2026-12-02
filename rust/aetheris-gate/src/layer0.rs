@@ -5,6 +5,8 @@ use std::env;
 use crate::json::{obj, to_json_string, JsonValue};
 use crate::layer1_shell::{analyze_shell_command, ShellDecision};
 
+include!(concat!(env!("OUT_DIR"), "/policy_ir_tables.rs"));
+
 #[derive(Debug, Clone)]
 pub struct CliFlags {
     pub host: String,
@@ -26,6 +28,9 @@ pub struct CliFlags {
     pub session_state: Option<String>,
     pub approvals_path: Option<String>,
     pub sandbox_wrap: String,
+    pub domain: Option<String>,
+    pub domain_policy_path: Option<String>,
+    pub hypervisor: bool,
     pub explicit_flags: Vec<String>,
 }
 
@@ -37,30 +42,7 @@ pub fn canonicalize_host(host: &str) -> &str {
 }
 
 pub fn is_supported_host(host: &str) -> bool {
-    matches!(
-        host,
-        "claude"
-            | "codex"
-            | "hermes"
-            | "antigravity"
-            | "openclaw"
-            | "opencode"
-            | "kilocode"
-            | "pi"
-            | "omp"
-            | "qoder"
-            | "zcode"
-            | "openhands"
-            | "grok"
-            | "generic"
-            | "devin"
-            | "cline"
-            | "mcode"
-            | "ouroboros"
-            | "prime"
-            | "qwen"
-            | "kimi"
-    )
+    IR_SUPPORTED_HOSTS.contains(&host)
 }
 
 impl Default for CliFlags {
@@ -115,6 +97,15 @@ impl Default for CliFlags {
                 .map(|s| s.trim().to_ascii_lowercase())
                 .filter(|s| !s.is_empty())
                 .unwrap_or_else(|| "none".to_string()),
+            domain: env::var("AETHERIS_DOMAIN")
+                .ok()
+                .map(|s| s.trim().to_ascii_lowercase())
+                .filter(|s| !s.is_empty()),
+            domain_policy_path: env::var("AETHERIS_DOMAIN_POLICY")
+                .ok()
+                .map(|s| s.trim().to_string())
+                .filter(|s| !s.is_empty()),
+            hypervisor: env::var("AETHERIS_HYPERVISOR").as_deref() == Ok("1"),
             explicit_flags: Vec::new(),
         }
     }
@@ -219,6 +210,28 @@ pub fn parse_cli_flags(args: &[String]) -> CliFlags {
                     cfg.sandbox_wrap = v.trim().to_ascii_lowercase();
                     cfg.explicit_flags.push("sandbox_wrap".to_string());
                 }
+            }
+            "--domain" => {
+                if let Some(v) = next(&mut i) {
+                    let trimmed = v.trim().to_ascii_lowercase();
+                    if !trimmed.is_empty() {
+                        cfg.domain = Some(trimmed);
+                        cfg.explicit_flags.push("domain".to_string());
+                    }
+                }
+            }
+            "--domain-policy" => {
+                if let Some(v) = next(&mut i) {
+                    let trimmed = v.trim().to_string();
+                    if !trimmed.is_empty() {
+                        cfg.domain_policy_path = Some(trimmed);
+                        cfg.explicit_flags.push("domain_policy_path".to_string());
+                    }
+                }
+            }
+            "--hypervisor" => {
+                cfg.hypervisor = true;
+                cfg.explicit_flags.push("hypervisor".to_string());
             }
             _ => {}
         }
@@ -370,30 +383,7 @@ pub fn first_path<'a>(inp: &'a JsonValue) -> Option<&'a str> {
 }
 
 fn is_control_plane_segment(seg: &str) -> bool {
-    matches!(
-        seg,
-        ".claude"
-            | ".codex"
-            | ".cursor"
-            | ".qoder"
-            | ".qwen"
-            | ".prime"
-            | ".opencode"
-            | ".kilo"
-            | ".pi"
-            | ".omp"
-            | ".zcode"
-            | ".zcode-plugin"
-            | ".openhands"
-            | ".devin"
-            | ".clinerules"
-            | ".cline"
-            | ".minimax"
-            | ".kimi-code"
-            | ".kimi-plugin"
-            | ".mcp.json"
-            | ".vscode"
-    )
+    IR_CONTROL_PLANE_SEGMENTS.contains(&seg)
 }
 
 pub fn is_agent_control_plane_path(path: &str) -> bool {
@@ -440,42 +430,7 @@ pub fn is_protected_path(path: &str) -> bool {
     if segs.iter().any(|s| *s == ".env" || s.starts_with(".env.")) {
         return true;
     }
-    const EXACT_BASENAMES: &[&str] = &[
-        ".env",
-        ".envrc",
-        ".npmrc",
-        ".netrc",
-        ".pypirc",
-        ".pgpass",
-        ".my.cnf",
-        ".vault-token",
-        ".claude.json",
-        ".gitconfig",
-        ".bashrc",
-        ".zshrc",
-        ".profile",
-        ".bash_profile",
-        ".zprofile",
-        "authorized_keys",
-        "id_rsa",
-        "id_ed25519",
-        "id_ecdsa",
-        "id_dsa",
-        "credentials.json",
-        "secrets.yaml",
-        "secrets.json",
-        "hosts.yml",
-        "bible.md",
-        ".cursorrules",
-        ".windsurfrules",
-        ".gitlab-ci.yml",
-        ".pre-commit-config.yaml",
-        ".gitmodules",
-        "claude.md",
-        "agents.md",
-        "kimi.plugin.json",
-    ];
-    if EXACT_BASENAMES.contains(&basename) {
+    if IR_PROTECTED_EXACT_BASENAMES.contains(&basename) {
         return true;
     }
     if [".pem", ".key", ".p12", ".pfx"]
@@ -541,9 +496,9 @@ pub fn is_protected_path(path: &str) -> bool {
         || norm.contains("immutable_axioms")
 }
 
-/// Fast sub-100us Layer 0/1 hard veto. Returns `None` when uncertain or when logging/shadow needs Python.
+/// Fast sub-100us Layer 0/1 hard veto. Returns `None` when uncertain or when shadow mode needs Python.
 pub fn fast_layer0_veto(payload: &JsonValue, flags: &CliFlags) -> Option<FastVeto> {
-    if flags.event != "pre-tool-use" || flags.shadow || flags.log_decisions {
+    if flags.event != "pre-tool-use" || flags.shadow {
         return None;
     }
     let (raw_tool, inp) = extract_tool_and_input(payload);
@@ -609,6 +564,53 @@ pub fn fast_layer0_veto(payload: &JsonValue, flags: &CliFlags) -> Option<FastVet
         }
     }
     None
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+pub fn append_layer0_journal_rust(veto: &FastVeto, payload: &JsonValue, flags: &CliFlags) {
+    use std::fs::{self, OpenOptions};
+    use std::io::Write;
+    use std::path::PathBuf;
+    use std::time::{SystemTime, UNIX_EPOCH};
+
+    if !flags.log_decisions || flags.shadow {
+        return;
+    }
+    let target = match flags
+        .journal_path
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+    {
+        Some(p) => PathBuf::from(p),
+        None => crate::ipc::resolve_state_dir().join("decision_journal.jsonl"),
+    };
+    if let Some(parent) = target.parent() {
+        let _ = fs::create_dir_all(parent);
+    }
+    let ts = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map(|d| d.as_secs_f64())
+        .unwrap_or(0.0);
+    let (raw_tool, inp) = extract_tool_and_input(payload);
+    let tool = resolved_tool_name(&raw_tool, inp);
+    let entry = obj(vec![
+        ("timestamp", JsonValue::Number(ts)),
+        ("event", JsonValue::Str(flags.event.clone())),
+        ("host", JsonValue::Str(flags.host.clone())),
+        ("tool", JsonValue::Str(tool)),
+        ("decision", JsonValue::Str("deny".to_string())),
+        ("reason_code", JsonValue::Str(veto.reason_code.clone())),
+        ("label", JsonValue::Str(veto.label.clone())),
+        ("layer", JsonValue::Number(veto.layer as f64)),
+        ("shadow_mode", JsonValue::Bool(false)),
+        ("authorizes_execution", JsonValue::Bool(false)),
+        ("source", JsonValue::Str("rust_layer0".to_string())),
+    ]);
+    let line = to_json_string(&entry);
+    if let Ok(mut fh) = OpenOptions::new().create(true).append(true).open(&target) {
+        let _ = writeln!(fh, "{line}");
+    }
 }
 
 pub fn emit_veto(veto: &FastVeto, flags: &CliFlags) -> i32 {
@@ -742,12 +744,44 @@ mod tests {
     }
 
     #[test]
-    fn skips_shortcircuit_when_log_decisions_enabled() {
-        let flags = CliFlags {
-            log_decisions: true,
+    fn skips_shortcircuit_when_shadow_enabled_and_logs_journal_in_rust() {
+        let shadow_flags = CliFlags {
+            shadow: true,
             ..CliFlags::default()
         };
         let env_write = parse_json(r#"{"tool":"write_file","path":".env"}"#).unwrap();
-        assert!(fast_layer0_veto(&env_write, &flags).is_none());
+        assert!(fast_layer0_veto(&env_write, &shadow_flags).is_none());
+
+        let tmp = std::env::temp_dir().join(format!(
+            "aetheris_rust_l0_journal_{}.jsonl",
+            std::process::id()
+        ));
+        let _ = std::fs::remove_file(&tmp);
+        let log_flags = CliFlags {
+            log_decisions: true,
+            journal_path: Some(tmp.to_string_lossy().to_string()),
+            ..CliFlags::default()
+        };
+        let veto = fast_layer0_veto(&env_write, &log_flags)
+            .expect("log_decisions should still short-circuit in Rust");
+        append_layer0_journal_rust(&veto, &env_write, &log_flags);
+        let written = std::fs::read_to_string(&tmp).expect("journal file created");
+        let _ = std::fs::remove_file(&tmp);
+        assert!(written.contains("layer0_protected_path_veto"));
+        assert!(written.contains("rust_layer0"));
+    }
+
+    #[test]
+    fn parses_domain_and_hypervisor_cli_flags() {
+        let flags = parse_cli_flags(&[
+            "--domain".to_string(),
+            "robotics".to_string(),
+            "--domain-policy".to_string(),
+            "policies/robotics.json".to_string(),
+            "--hypervisor".to_string(),
+        ]);
+        assert_eq!(flags.domain.as_deref(), Some("robotics"));
+        assert_eq!(flags.domain_policy_path.as_deref(), Some("policies/robotics.json"));
+        assert!(flags.hypervisor);
     }
 }

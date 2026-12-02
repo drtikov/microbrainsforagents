@@ -75,6 +75,7 @@ CORE_SECURITY_MODULES: Tuple[str, ...] = (
     "core/policy_ir",
     "core/policy_paths",
     "core/repair_hints",
+    "core/replay_bench",
     "core/repo_context",
     "core/runtime_paths",
     "core/rust_shim",

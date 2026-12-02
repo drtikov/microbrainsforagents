@@ -14,12 +14,192 @@ import threading
 import time
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
-from typing import Any, Dict, Optional
+from typing import Any, Dict, List, Optional
 from urllib.parse import parse_qs, urlsplit
 
-from .economics_ledger import summarize_savings
+from .directive_vault import DirectiveVault
+from .economics_ledger import (
+    read_savings_events,
+    summarize_capability_twins,
+    summarize_savings,
+)
 from .otel_exporter import build_otlp_trace_payload
 from .policy_governance import PendingRuleQueue
+from .runtime_paths import file_lock
+
+
+def _collect_pending_directives(directives_path: Optional[str | Path]) -> List[Dict[str, Any]]:
+    vault = DirectiveVault(path=directives_path)
+    with file_lock(vault.path):
+        cards = vault._load_unlocked()
+    out: List[Dict[str, Any]] = []
+    now = time.time()
+    for card in sorted(cards.values(), key=lambda c: c.directive_id):
+        metrics = vault.score_card(card, now=now)
+        if card.status in {"pending", "stale"} or metrics["disposition"] in {"PENDING", "RECONFIRM"}:
+            out.append({**card.to_dict(), **metrics})
+    return out
+
+
+def _collect_domain_summary(entries: List[Dict[str, Any]]) -> Dict[str, Any]:
+    evaluations = 0
+    projections = 0
+    min_slack: Optional[float] = None
+    by_domain: Dict[str, int] = {}
+    for e in entries:
+        dom = str(e.get("domain") or "").strip()
+        rc = str(e.get("reason_code") or "")
+        if dom:
+            evaluations += 1
+            by_domain[dom] = by_domain.get(dom, 0) + 1
+        elif rc.startswith("domain_"):
+            evaluations += 1
+        if e.get("updatedInput") or e.get("domain_action") == "project" or rc.endswith("_project"):
+            projections += 1
+        slack = e.get("domain_min_slack")
+        if isinstance(slack, (int, float)) and not isinstance(slack, bool):
+            val = float(slack)
+            min_slack = val if min_slack is None else min(min_slack, val)
+    return {
+        "evaluations": evaluations,
+        "projections": projections,
+        "min_slack": round(min_slack, 6) if min_slack is not None else None,
+        "by_domain": by_domain,
+    }
+
+
+def _collect_hypervisor_summary(
+    entries: List[Dict[str, Any]],
+    state_dir: Optional[str | Path],
+) -> Dict[str, Any]:
+    rollbacks = 0
+    loop_trips = 0
+    checkpoints = 0
+    for e in entries:
+        rc = str(e.get("reason_code") or "").lower()
+        if e.get("hypervisor_rollback") or e.get("tx_rolled_back") or "rollback" in rc:
+            rollbacks += 1
+        if e.get("loop_tripped") or "loop" in rc:
+            loop_trips += 1
+        if e.get("checkpoint_captured"):
+            checkpoints += 1
+    if state_dir is not None:
+        sdir = Path(state_dir)
+        if sdir.is_dir():
+            for cp_file in sdir.rglob("*_checkpoints.json"):
+                try:
+                    data = json.loads(cp_file.read_text(encoding="utf-8"))
+                    if isinstance(data, dict) and isinstance(data.get("files"), dict):
+                        checkpoints += len(data["files"])
+                except Exception:
+                    continue
+    return {
+        "rollbacks": rollbacks,
+        "checkpoints": checkpoints,
+        "loop_trips": loop_trips,
+    }
+
+
+def _collect_router_summary(
+    entries: List[Dict[str, Any]],
+    economics_path: Optional[str | Path],
+    state_dir: Optional[str | Path],
+) -> Dict[str, Any]:
+    tiers: Dict[str, int] = {}
+    posteriors: Dict[str, Dict[str, Any]] = {}
+
+    for e in entries:
+        tier = str(e.get("router_tier") or "").strip()
+        if tier:
+            tiers[tier] = tiers.get(tier, 0) + 1
+
+    events = list(read_savings_events(ledger_path=economics_path))
+    if state_dir is not None:
+        meta_file = Path(state_dir) / "meta_ledger.jsonl"
+        if meta_file.is_file():
+            try:
+                for line in meta_file.read_text(encoding="utf-8", errors="ignore").splitlines():
+                    s = line.strip()
+                    if s:
+                        rec = json.loads(s)
+                        if isinstance(rec, dict):
+                            events.append(rec)
+            except Exception:
+                pass
+
+    for ev in events:
+        kind = str(ev.get("event_kind") or "")
+        tier = str(ev.get("tier") or ev.get("router_tier") or "").strip()
+        if kind == "router_outcome" or tier:
+            t_name = tier or str(ev.get("model_id") or "unknown")
+            tiers[t_name] = tiers.get(t_name, 0) + 1
+            bucket = posteriors.setdefault(t_name, {"alpha": 1.0, "beta": 1.0, "samples": 0})
+            bucket["samples"] += 1
+            ok = ev.get("success")
+            if ok is None:
+                ok = not bool(ev.get("abstained") or ev.get("starved"))
+            if ok:
+                bucket["alpha"] += 1.0
+            else:
+                bucket["beta"] += 1.0
+
+    for bucket in posteriors.values():
+        a = bucket["alpha"]
+        b = bucket["beta"]
+        bucket["mean"] = round(a / (a + b), 4)
+
+    twins = summarize_capability_twins(ledger_path=economics_path)
+    return {
+        "total_routed": sum(tiers.values()),
+        "tiers": tiers,
+        "posteriors": posteriors,
+        "twin_count": twins.get("twin_count", 0),
+        "twins": twins.get("twins", {}),
+    }
+
+
+def _collect_robotics_summary(state_dir: Optional[str | Path]) -> Dict[str, Any]:
+    if state_dir is None:
+        return {"present": False, "frames": 0, "summary": None}
+    sdir = Path(state_dir)
+    if not sdir.is_dir():
+        return {"present": False, "frames": 0, "summary": None}
+
+    candidates = sorted(
+        [
+            p
+            for p in sdir.rglob("*")
+            if p.is_file()
+            and p.suffix.lower() in {".json", ".jsonl"}
+            and any(k in p.name.lower() for k in ("asmb", "flight", "robotics"))
+        ],
+        key=lambda p: p.stat().st_mtime,
+        reverse=True,
+    )
+    for cand in candidates:
+        try:
+            if cand.suffix.lower() == ".jsonl":
+                lines = [ln.strip() for ln in cand.read_text(encoding="utf-8", errors="ignore").splitlines() if ln.strip()]
+                if not lines:
+                    continue
+                first = json.loads(lines[0])
+                return {
+                    "present": True,
+                    "source": cand.name,
+                    "frames": max(0, len(lines) - (1 if isinstance(first, dict) and first.get("record_type") == "header" else 0)),
+                    "summary": first,
+                }
+            data = json.loads(cand.read_text(encoding="utf-8"))
+            if isinstance(data, dict):
+                return {
+                    "present": True,
+                    "source": cand.name,
+                    "frames": int(data.get("frames") or data.get("frame_count") or 0),
+                    "summary": data,
+                }
+        except Exception:
+            continue
+    return {"present": False, "frames": 0, "summary": None}
 
 
 def build_dashboard_snapshot(
@@ -27,9 +207,11 @@ def build_dashboard_snapshot(
     journal_path: Optional[str | Path] = None,
     economics_path: Optional[str | Path] = None,
     pending_path: Optional[str | Path] = None,
+    directives_path: Optional[str | Path] = None,
+    state_dir: Optional[str | Path] = None,
     limit: int = 200,
 ) -> Dict[str, Any]:
-    """Assemble live audit counts, friction hotspots, token ROI, and staged rules."""
+    """Assemble live audit counts, friction hotspots, token ROI, staged rules, and control-plane state."""
     from ..audit import build_friction_digest, get_journal_entries
 
     entries = get_journal_entries(journal_path=journal_path, limit=max(1, int(limit)))
@@ -49,6 +231,11 @@ def build_dashboard_snapshot(
     digest = build_friction_digest(entries)
     savings = summarize_savings(ledger_path=economics_path)
     pending = PendingRuleQueue(path=pending_path).list_pending()
+    pending_directives = _collect_pending_directives(directives_path)
+    domain_summary = _collect_domain_summary(entries)
+    hypervisor_summary = _collect_hypervisor_summary(entries, state_dir)
+    router_summary = _collect_router_summary(entries, economics_path, state_dir)
+    robotics_summary = _collect_robotics_summary(state_dir)
 
     return {
         "generated_at": round(time.time(), 3),
@@ -58,6 +245,11 @@ def build_dashboard_snapshot(
         "savings": savings,
         "friction": digest,
         "pending_rules": pending,
+        "pending_directives": pending_directives,
+        "domain_summary": domain_summary,
+        "hypervisor_summary": hypervisor_summary,
+        "router_summary": router_summary,
+        "robotics_summary": robotics_summary,
         "recent_entries": list(reversed(entries[-50:])),
     }
 
@@ -98,6 +290,14 @@ def render_dashboard_html(api_token: str) -> str:
     <div class="card"><div class="muted">Avg Latency (ms)</div><div class="kpi" id="k-lat">-</div></div>
     <div class="card"><div class="muted">Tokens Preserved</div><div class="kpi allow" id="k-tok">-</div></div>
   </div>
+  <div class="grid">
+    <div class="card"><div class="muted">Domain Envelopes</div><div class="kpi" id="k-dom">-</div><div class="muted" id="k-dom-sub">-</div></div>
+    <div class="card"><div class="muted">Hypervisor</div><div class="kpi" id="k-hv">-</div><div class="muted" id="k-hv-sub">-</div></div>
+    <div class="card"><div class="muted">Meta-Router</div><div class="kpi" id="k-rtr">-</div><div class="muted" id="k-rtr-sub">-</div></div>
+    <div class="card"><div class="muted">Robotics / ASMB</div><div class="kpi" id="k-rob">-</div><div class="muted" id="k-rob-sub">-</div></div>
+  </div>
+  <h3>Pending Directives</h3>
+  <div id="directives-box" class="card" style="margin-bottom:20px;">Loading...</div>
   <h3>Pending Policy Rules</h3>
   <div id="pending-box" class="card" style="margin-bottom:20px;">Loading...</div>
   <h3>Recent Decisions</h3>
@@ -113,6 +313,56 @@ function applySnapshot(s) {{
   document.getElementById("k-esc").textContent = s.decisions.escalate || 0;
   document.getElementById("k-lat").textContent = s.avg_latency_ms;
   document.getElementById("k-tok").textContent = (s.savings && s.savings.tokens_preserved) || 0;
+  const ds = s.domain_summary || {{}};
+  document.getElementById("k-dom").textContent = ds.evaluations || 0;
+  document.getElementById("k-dom-sub").textContent = "projections=" + (ds.projections || 0) + " min_slack=" + (ds.min_slack ?? "-");
+  const hv = s.hypervisor_summary || {{}};
+  document.getElementById("k-hv").textContent = (hv.rollbacks || 0) + " rollbacks";
+  document.getElementById("k-hv-sub").textContent = "checkpoints=" + (hv.checkpoints || 0) + " loops=" + (hv.loop_trips || 0);
+  const rt = s.router_summary || {{}};
+  document.getElementById("k-rtr").textContent = rt.total_routed || 0;
+  document.getElementById("k-rtr-sub").textContent = "twins=" + (rt.twin_count || 0) + " tiers=" + Object.keys(rt.tiers || {{}}).length;
+  const rb = s.robotics_summary || {{}};
+  document.getElementById("k-rob").textContent = rb.present ? ((rb.frames || 0) + " frames") : "idle";
+  document.getElementById("k-rob-sub").textContent = rb.source || "no ASMB/flight log";
+
+  const dbox = document.getElementById("directives-box");
+  dbox.textContent = "";
+  const directives = s.pending_directives || [];
+  if (!directives.length) {{ dbox.textContent = "No pending or stale directives."; }}
+  directives.forEach((d) => {{
+    const row = document.createElement("div");
+    row.style.margin = "6px 0";
+    const span = document.createElement("span");
+    span.textContent = d.directive_id + " [" + (d.status || d.disposition || "pending") + "] — " + (d.guidance || "").slice(0, 80) + " ";
+    const btnApp = document.createElement("button");
+    btnApp.textContent = "Approve";
+    btnApp.style.marginRight = "6px";
+    btnApp.onclick = async () => {{
+      await fetch("/api/directives/approve", {{
+        method: "POST",
+        headers: {{ "Content-Type": "application/json", "X-Aetheris-Token": API_TOKEN }},
+        body: JSON.stringify({{ directive_id: d.directive_id }})
+      }});
+      refresh();
+    }};
+    const btnRej = document.createElement("button");
+    btnRej.textContent = "Reject";
+    btnRej.style.background = "#dc2626";
+    btnRej.onclick = async () => {{
+      await fetch("/api/directives/reject", {{
+        method: "POST",
+        headers: {{ "Content-Type": "application/json", "X-Aetheris-Token": API_TOKEN }},
+        body: JSON.stringify({{ directive_id: d.directive_id }})
+      }});
+      refresh();
+    }};
+    row.appendChild(span);
+    row.appendChild(btnApp);
+    row.appendChild(btnRej);
+    dbox.appendChild(row);
+  }});
+
   const pbox = document.getElementById("pending-box");
   pbox.textContent = "";
   const pending = s.pending_rules || [];
@@ -175,6 +425,8 @@ class AuditUIServer:
         economics_path: Optional[str | Path] = None,
         pending_path: Optional[str | Path] = None,
         policy_out_path: Optional[str | Path] = None,
+        directives_path: Optional[str | Path] = None,
+        state_dir: Optional[str | Path] = None,
         sse_interval_sec: float = 2.0,
     ) -> None:
         self.host = str(host or "127.0.0.1")
@@ -183,6 +435,8 @@ class AuditUIServer:
         self.economics_path = economics_path
         self.pending_path = pending_path
         self.policy_out_path = policy_out_path
+        self.directives_path = directives_path
+        self.state_dir = state_dir
         self.sse_interval_sec = max(0.1, float(sse_interval_sec))
         self.api_token = secrets.token_hex(16)
         self._httpd: Optional[ThreadingHTTPServer] = None
@@ -204,6 +458,8 @@ class AuditUIServer:
             journal_path=self.journal_path,
             economics_path=self.economics_path,
             pending_path=self.pending_path,
+            directives_path=self.directives_path,
+            state_dir=self.state_dir,
         )
 
     def start(self) -> "AuditUIServer":
@@ -264,7 +520,9 @@ class AuditUIServer:
 
             def do_POST(self) -> None:
                 route = urlsplit(self.path).path
-                if route != "/api/pending-rules/approve":
+                length = int(self.headers.get("Content-Length") or "0")
+                raw_body = self.rfile.read(min(max(0, length), 65536)) if length > 0 else b""
+                if route not in {"/api/pending-rules/approve", "/api/directives/approve", "/api/directives/reject"}:
                     self._send_json(404, {"error": "not_found"})
                     return
                 tok = str(self.headers.get("X-Aetheris-Token") or "").strip()
@@ -272,16 +530,34 @@ class AuditUIServer:
                     self._send_json(403, {"error": "invalid_api_token"})
                     return
                 try:
-                    length = int(self.headers.get("Content-Length") or "0")
-                    body = json.loads(self.rfile.read(min(length, 65536)).decode("utf-8"))
-                    rule_id = str(body.get("rule_id") or "").strip()
+                    body = json.loads(raw_body.decode("utf-8")) if raw_body else {}
+                    if route == "/api/pending-rules/approve":
+                        rule_id = str(body.get("rule_id") or "").strip()
+                        approver = str(body.get("approver") or "audit_ui_operator").strip()
+                        rec = PendingRuleQueue(path=parent.pending_path).approve(
+                            rule_id,
+                            approver=approver,
+                            policy_out_path=parent.policy_out_path,
+                        )
+                        self._send_json(200, {"ok": True, "rule": rec})
+                        return
+
+                    directive_id = str(body.get("directive_id") or "").strip()
                     approver = str(body.get("approver") or "audit_ui_operator").strip()
-                    rec = PendingRuleQueue(path=parent.pending_path).approve(
-                        rule_id,
-                        approver=approver,
-                        policy_out_path=parent.policy_out_path,
-                    )
-                    self._send_json(200, {"ok": True, "rule": rec})
+                    vault = DirectiveVault(path=parent.directives_path)
+                    if route == "/api/directives/approve":
+                        card = vault.approve(directive_id, approver=approver)
+                        self._send_json(200, {"ok": True, "directive": card.to_dict()})
+                        return
+                    with file_lock(vault.path):
+                        cards = vault._load_unlocked()
+                        card = cards.get(directive_id)
+                        if card is None:
+                            raise ValueError(f"Directive {directive_id!r} not found")
+                        card.status = "archived"
+                        cards[directive_id] = card
+                        vault._save_unlocked(cards)
+                    self._send_json(200, {"ok": True, "directive": card.to_dict()})
                 except Exception as exc:
                     self._send_json(400, {"ok": False, "error": f"{type(exc).__name__}: {exc}"})
 
@@ -321,6 +597,8 @@ def serve_audit_ui(
     economics_path: Optional[str | Path] = None,
     pending_path: Optional[str | Path] = None,
     policy_out_path: Optional[str | Path] = None,
+    directives_path: Optional[str | Path] = None,
+    state_dir: Optional[str | Path] = None,
 ) -> int:
     """Start the local Audit Web UI server until Ctrl+C."""
     srv = AuditUIServer(
@@ -329,6 +607,8 @@ def serve_audit_ui(
         economics_path=economics_path,
         pending_path=pending_path,
         policy_out_path=policy_out_path,
+        directives_path=directives_path,
+        state_dir=state_dir,
     )
     srv.start()
     print(f"Aetheris Audit Web UI running at {srv.url} (Ctrl+C to stop)")
