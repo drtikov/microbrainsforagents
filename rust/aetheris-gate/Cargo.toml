@@ -13,6 +13,10 @@ crate-type = ["cdylib", "rlib"]
 name = "aetheris-gate"
 path = "src/main.rs"
 
+[[bin]]
+name = "aetheris-rt-supervisor"
+path = "src/bin/rt_supervisor.rs"
+
 [dependencies]
 
 [profile.release]

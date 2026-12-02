@@ -120,6 +120,72 @@ class MetaComputeRouter:
         cell = self._cell(context, tier)
         cell[0 if success else 1] += 1.0
 
+    def record_outcome(
+        self,
+        context: str,
+        tier: str,
+        success: bool,
+        *,
+        model_id: Optional[str] = None,
+        host: str = "default",
+        tool_cluster: str = "general",
+        abstained: bool = False,
+        abstain_reason: Optional[str] = None,
+        tokens_saved: int = 0,
+        latency_ms: float = 0.0,
+        ledger_path: Optional[object] = None,
+        session_id: str = "",
+    ) -> Dict[str, object]:
+        """Update posterior AND persist empirical outcome to economics_ledger."""
+        self.update(context, tier, success)
+        from .economics_ledger import record_router_outcome
+
+        return record_router_outcome(
+            model_id=model_id or tier,
+            host=host,
+            tool_cluster=f"{context}|{tool_cluster}",
+            narrowed=(tier != self.order[-1]),
+            abstained=abstained,
+            abstain_reason=abstain_reason,
+            starved=(not success),
+            retried=(not success),
+            tokens_saved=tokens_saved,
+            latency_ms=latency_ms,
+            session_id=session_id,
+            ledger_path=ledger_path,
+        )
+
+    def sync_from_ledger(
+        self,
+        *,
+        ledger_path: Optional[object] = None,
+        session_id: Optional[str] = None,
+        tier_map: Optional[Mapping[str, str]] = None,
+    ) -> int:
+        """Warm-start Beta posteriors from empirical `router_outcome` events."""
+        from .economics_ledger import read_savings_events
+
+        events = read_savings_events(ledger_path=ledger_path, session_id=session_id)
+        applied = 0
+        for ev in events:
+            if ev.get("event_kind") != "router_outcome":
+                continue
+            raw_cluster = str(ev.get("tool_cluster") or "general")
+            ctx = raw_cluster.split("|", 1)[0]
+            model_id = str(ev.get("model_id") or "")
+            tier = (tier_map or {}).get(model_id)
+            if tier is None:
+                if model_id in self.tiers:
+                    tier = model_id
+                else:
+                    tier = self.order[-1] if not ev.get("narrowed", True) else self.order[0]
+            if tier not in self.tiers:
+                continue
+            success = not bool(ev.get("starved")) and not bool(ev.get("retried"))
+            self.update(ctx, tier, success)
+            applied += 1
+        return applied
+
     def policy_table(self) -> Dict[str, Dict[str, float]]:
         out: Dict[str, Dict[str, float]] = {}
         for (ctx, tier), (a, b) in sorted(self._post.items()):

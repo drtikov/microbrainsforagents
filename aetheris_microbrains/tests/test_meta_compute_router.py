@@ -63,3 +63,19 @@ def test_static_ladder_respects_floor():
     r = MetaComputeRouter()
     assert static_ladder_tier(0, "high", r) == "ensemble"
     assert static_ladder_tier(1, "low", r) == "specialist"
+
+
+def test_sync_from_economics_ledger(tmp_path):
+    ledger = tmp_path / "economics_ledger.jsonl"
+    writer = MetaComputeRouter(seed=2)
+    for _ in range(8):
+        writer.record_outcome("agent:read", "local", True, model_id="qwen-7b", ledger_path=ledger)
+    for _ in range(8):
+        writer.record_outcome("agent:refactor", "local", False, model_id="qwen-7b", ledger_path=ledger)
+        writer.record_outcome("agent:refactor", "frontier", True, model_id="claude-sonnet", ledger_path=ledger)
+
+    reader = MetaComputeRouter(seed=2, value_of_success=3.0)
+    n = reader.sync_from_ledger(ledger_path=ledger, tier_map={"qwen-7b": "local", "claude-sonnet": "frontier"})
+    assert n == 24
+    assert reader.route("agent:read", risk="low", gate_decision="allow", explore=False).tier == "local"
+    assert reader.route("agent:refactor", risk="low", gate_decision="allow", explore=False).tier == "frontier"

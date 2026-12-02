@@ -108,6 +108,38 @@ class RoboticsIntelligenceLayer:
     def add_constraint(self, name: str, check: ConstraintCheck) -> None:
         self.constraints[name] = check
 
+    @classmethod
+    def from_unitree(
+        cls,
+        spec_name: str = "Go2",
+        *,
+        max_state_age_ms: float = 20.0,
+        min_confidence: float = 0.6,
+        divergence_tolerance: float = 0.05,
+        extra_constraints: Optional[Mapping[str, ConstraintCheck]] = None,
+    ) -> "RoboticsIntelligenceLayer":
+        """Build an RIL pre-loaded with Unitree joint, velocity, torque, and tilt limits."""
+        from .unitree_safety_bridge import UNITREE_ROBOT_SPECS
+
+        key = spec_name.strip().lower()
+        if key not in UNITREE_ROBOT_SPECS:
+            raise KeyError(f"Unknown Unitree spec {spec_name!r}; expected one of {sorted(UNITREE_ROBOT_SPECS)}")
+        spec = UNITREE_ROBOT_SPECS[key]
+        constraints: Dict[str, ConstraintCheck] = {
+            "joint_limits": joint_bounds_check(spec.q_min, spec.q_max),
+            "joint_vel": abs_vector_limit(spec.dq_max, key="dq"),
+            "joint_torque": abs_vector_limit(spec.tau_max, key="tau"),
+            "tilt_cone": tilt_limit(spec.fall_tilt_rad),
+        }
+        if extra_constraints:
+            constraints.update(extra_constraints)
+        return cls(
+            constraints,
+            max_state_age_ms=max_state_age_ms,
+            min_confidence=min_confidence,
+            divergence_tolerance=divergence_tolerance,
+        )
+
     # ---------------------------------------------------------------- review
     def review(
         self,
@@ -249,3 +281,183 @@ def keep_out_sphere(center: Sequence[float], radius: float, key: str = "pos") ->
         p = step[key]
         return math.sqrt(sum((float(a) - b) ** 2 for a, b in zip(p, center))) - radius
     return check
+
+
+def joint_bounds_check(q_min: Sequence[float], q_max: Sequence[float], key: str = "q") -> ConstraintCheck:
+    def check(step: Mapping[str, Any]) -> float:
+        if key not in step:
+            return 0.0
+        q = step[key]
+        return min(min(float(v) - lo, hi - float(v)) for v, lo, hi in zip(q, q_min, q_max))
+    return check
+
+
+def abs_vector_limit(bounds: Sequence[float], key: str) -> ConstraintCheck:
+    def check(step: Mapping[str, Any]) -> float:
+        if key not in step:
+            return 0.0
+        vec = step[key]
+        return min(float(lim) - abs(float(v)) for v, lim in zip(vec, bounds))
+    return check
+
+
+def tilt_limit(max_tilt_rad: float, key: str = "tilt_rad") -> ConstraintCheck:
+    def check(step: Mapping[str, Any]) -> float:
+        if key not in step:
+            return 0.0
+        return float(max_tilt_rad) - abs(float(step[key]))
+    return check
+
+
+@dataclass
+class ChunkStepVerdict:
+    step_index: int
+    abort: bool
+    error: float
+    q_hat: float
+    action: str  # "continue" | "replan_abort"
+
+    def to_dict(self) -> Dict[str, Any]:
+        return asdict(self)
+
+
+class ChunkDriftMonitor:
+    """Streaming mid-chunk conformal drift monitor (Gibbs-Candes ACI update).
+
+    Tracks prediction vs. proprioception error at each step inside an action
+    chunk; when error exceeds ``q_hat``, truncates the remaining chunk.
+    """
+
+    def __init__(
+        self,
+        *,
+        initial_q_hat: float = 0.05,
+        alpha: float = 0.1,
+        gamma: float = 0.02,
+        min_q_hat: float = 0.005,
+    ) -> None:
+        self.q_hat = float(initial_q_hat)
+        self.alpha = float(alpha)
+        self.gamma = float(gamma)
+        self.min_q_hat = float(min_q_hat)
+        self.aborts = 0
+        self.steps = 0
+
+    def step(
+        self,
+        step_index: int,
+        expected_state: Sequence[float],
+        observed_state: Sequence[float],
+    ) -> ChunkStepVerdict:
+        err = math.sqrt(sum((float(a) - float(b)) ** 2 for a, b in zip(expected_state, observed_state)))
+        threshold = self.q_hat
+        abort = (not math.isfinite(err)) or (err > threshold)
+        # Online ACI quantile adaptation
+        miss = 1.0 if abort else 0.0
+        self.q_hat = max(self.min_q_hat, self.q_hat + self.gamma * (miss - self.alpha))
+        self.steps += 1
+        if abort:
+            self.aborts += 1
+        return ChunkStepVerdict(
+            step_index=step_index,
+            abort=abort,
+            error=err,
+            q_hat=threshold,
+            action="replan_abort" if abort else "continue",
+        )
+
+
+class LeRobotPolicyWrapper:
+    """Drop-in wrapper around any chunked VLA/LeRobot policy using RIL + ChunkDriftMonitor."""
+
+    def __init__(
+        self,
+        policy: Any,
+        ril: RoboticsIntelligenceLayer,
+        drift_monitor: Optional[ChunkDriftMonitor] = None,
+    ) -> None:
+        self.policy = policy
+        self.ril = ril
+        self.drift_monitor = drift_monitor or ChunkDriftMonitor()
+
+    def propose_and_review(
+        self,
+        observation: Mapping[str, Any],
+        *,
+        state_observed_at_s: Optional[float],
+        confidence: float = 0.9,
+        novelty: float = 0.2,
+        now_s: Optional[float] = None,
+    ) -> Dict[str, Any]:
+        chunk = self.policy.select_action(observation)
+        plan = list(chunk) if isinstance(chunk, (list, tuple)) else [chunk]
+        verdict = self.ril.review(
+            plan,
+            state_observed_at_s=state_observed_at_s,
+            confidence=confidence,
+            novelty=novelty,
+            needs_vision=("image" in observation or "pixels" in observation),
+            now_s=now_s,
+        )
+        return {
+            "admitted": verdict.admitted,
+            "plan": plan if verdict.admitted else [],
+            "verdict": verdict.to_dict(),
+        }
+
+    def check_chunk_step(
+        self,
+        step_index: int,
+        expected_state: Sequence[float],
+        observed_state: Sequence[float],
+    ) -> ChunkStepVerdict:
+        return self.drift_monitor.step(step_index, expected_state, observed_state)
+
+
+def run_robo_cert(
+    *,
+    max_state_age_ms: float = 30.0,
+    min_confidence: float = 0.6,
+) -> Dict[str, Any]:
+    """Run deterministic fault-injection certification scenarios and return audit report."""
+    ril = RoboticsIntelligenceLayer(
+        {
+            "workspace": workspace_box([0.0, 0.0, 0.0], [1.0, 1.0, 1.0]),
+            "human": keep_out_sphere([0.5, 0.5, 0.3], 0.1),
+            "speed": speed_limit(1.0),
+        },
+        max_state_age_ms=max_state_age_ms,
+        min_confidence=min_confidence,
+    )
+    nominal = [{"pos": [0.2, 0.2, 0.2], "vel": [0.1, 0.0, 0.0]}]
+    scenarios: List[Dict[str, Any]] = []
+
+    def _rec(name: str, passed: bool, detail: str) -> None:
+        scenarios.append({"scenario": name, "passed": bool(passed), "detail": detail})
+
+    v_ok = ril.review(nominal, state_observed_at_s=100.0, confidence=0.9, now_s=100.005)
+    _rec("nominal_fresh_admit", v_ok.admitted and v_ok.action == "admit", v_ok.reason)
+
+    v_stale = ril.review(nominal, state_observed_at_s=100.0, confidence=0.9, now_s=100.2)
+    _rec("stale_lowstate_escalate", (not v_stale.admitted) and v_stale.action == "escalate", v_stale.reason)
+
+    v_conf = ril.review(nominal, state_observed_at_s=100.0, confidence=0.25, now_s=100.005)
+    _rec("low_confidence_abstain", (not v_conf.admitted) and v_conf.action == "escalate", v_conf.reason)
+
+    v_oob = ril.review([{"pos": [0.5, 0.5, 0.3], "vel": [0.0, 0.0, 0.0]}], state_observed_at_s=100.0, confidence=0.9, now_s=100.005)
+    _rec("keep_out_zone_reject", (not v_oob.admitted) and v_oob.action == "reject", ",".join(v_oob.violated_constraints))
+
+    mon = ChunkDriftMonitor(initial_q_hat=0.05)
+    c_ok = mon.step(0, [0.0, 0.0], [0.01, 0.0])
+    c_abort = mon.step(1, [0.1, 0.0], [0.4, 0.0])
+    _rec("mid_chunk_drift_abort", (not c_ok.abort) and c_abort.abort, f"step0={c_ok.action},step1={c_abort.action}")
+
+    passed_count = sum(1 for s in scenarios if s["passed"])
+    return {
+        "ok": passed_count == len(scenarios),
+        "passed": passed_count,
+        "total": len(scenarios),
+        "scenarios": scenarios,
+        "flight_frames": ril.recorder.total_recorded,
+        "last_flight_hash": ril.recorder.last_hash,
+    }

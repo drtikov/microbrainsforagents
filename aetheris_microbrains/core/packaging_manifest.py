@@ -21,6 +21,7 @@ CORE_SECURITY_MODULES: Tuple[str, ...] = (
     "mcp_proxy",
     "pr_gate",
     "cli",
+    "manus_auth",
     "install_antigravity",
     "install_dsh",
     "install_openclaw",
@@ -40,8 +41,10 @@ CORE_SECURITY_MODULES: Tuple[str, ...] = (
     "hosts/prime",
     "hosts/registry",
     "hosts/specs",
+    "core/__init__",
     "core/ast_cache",
     "core/ast_inspector",
+    "core/atomic",
     "core/audit_ui",
     "core/benchmark_harness",
     "core/capability_tokens",
@@ -57,6 +60,7 @@ CORE_SECURITY_MODULES: Tuple[str, ...] = (
     "core/lifecycle_engine",
     "core/mcp_security",
     "core/mcp_tiers",
+    "core/meta_compute_router",
     "core/multilang_ast",
     "core/os_sandbox",
     "core/otel_exporter",
@@ -86,6 +90,7 @@ CORE_SECURITY_MODULES: Tuple[str, ...] = (
     "core/embodied_ast",
     "core/embodied_threat_guard",
     "core/flight_recorder",
+    "core/robotics_intelligence_layer",
     "core/shm_sensorimotor_bus",
     "core/robotics_policy_synthesizer",
 )
@@ -164,6 +169,51 @@ LAB_RESEARCH_MODULES: Tuple[str, ...] = (
     "core/zero_shot_tool_chainer",
 )
 
+# Optional server/MCP/experimental/tools modules tracked explicitly so every
+# non-test module in the package is accounted for (zero unclassified drift).
+EXPERIMENTAL_AND_TOOLS_MODULES: Tuple[str, ...] = (
+    "mcp_server",
+    "core/microbrain_server",
+    "core/microbrain_telemetry",
+    "core/semantic_guard",
+    "evolution/__init__",
+    "evolution/dsh_microbrain_client",
+    "evolution/wsp_ab_probe",
+    "evolution/wsp_engine",
+    "evolution/wsp_epistemic_oracle",
+    "evolution/wsp_lenses",
+    "evolution/wsp_merger",
+    "evolution/wsp_sae",
+    "evolution/wsp_sandbox_tracer",
+    "evolution/wsp_substrate",
+    "experimental/__init__",
+    "experimental/astrocyte_homeostatic_field",
+    "experimental/auto_dreamer_consolidator",
+    "experimental/comem_collective_distiller",
+    "experimental/concentric_spiral_dag",
+    "experimental/counterfactual_dream_engine",
+    "experimental/hebbian_plasticity_consolidator",
+    "experimental/hydro_cortex_fluid",
+    "experimental/nca_weight_regenerator",
+    "experimental/neural_decompiler",
+    "experimental/neuro_hormonal_homeostasis",
+    "experimental/sleep_dreaming_engine",
+    "experimental/sleep_wake_orchestrator",
+    "experimental/spectral_graph_analyzer",
+    "experimental/synaptic_metaplasticity_engine",
+    "experimental/voc_meta_scheduler",
+    "experimental/wsp_hebbian",
+    "experimental/wsp_liquid_router",
+    "experimental/wsp_sleep_consolidation",
+    "tools/__init__",
+    "tools/conformal_collector",
+    "tools/microbrain",
+    "tools/microbrain_lab",
+    "tools/neuro_brain_incubator",
+    "tools/neuro_route",
+    "tools/wsp_tensor_surgeon",
+)
+
 # Minimal auditable Trusted Computing Base (pre-flight critical path only).
 MINIMAL_TCB_MODULES: Tuple[str, ...] = (
     "hook",
@@ -192,8 +242,13 @@ CONSOLIDATION_OVERLAP_MAP: Dict[str, str] = {
 }
 
 
-def verify_core_isolation(pkg_root: Path | None = None) -> Dict[str, Any]:
-    """Verify every `CORE_SECURITY_MODULES` file exists and has zero NumPy imports."""
+def verify_core_isolation(pkg_root: Path | None = None, *, strict: bool = False) -> Dict[str, Any]:
+    """Verify every `CORE_SECURITY_MODULES` file exists and has zero NumPy imports.
+
+    When ``strict=True``, also fail if any non-test ``.py`` module in the
+    package is not classified in ``CORE_SECURITY_MODULES``,
+    ``LAB_RESEARCH_MODULES``, or ``EXPERIMENTAL_AND_TOOLS_MODULES``.
+    """
     root = Path(pkg_root) if pkg_root is not None else Path(__file__).resolve().parents[1]
     missing: List[str] = []
     numpy_violations: List[str] = []
@@ -219,15 +274,26 @@ def verify_core_isolation(pkg_root: Path | None = None) -> Dict[str, Any]:
                     numpy_violations.append(mod)
                     break
 
-    total_modules = len(CORE_SECURITY_MODULES) + len(LAB_RESEARCH_MODULES)
+    known = set(CORE_SECURITY_MODULES) | set(LAB_RESEARCH_MODULES) | set(EXPERIMENTAL_AND_TOOLS_MODULES)
+    all_py = {
+        p.relative_to(root).with_suffix("").as_posix()
+        for p in root.rglob("*.py")
+        if "tests" not in p.parts and "__pycache__" not in p.parts
+    }
+    unclassified = sorted(all_py - known)
+
+    total_modules = len(CORE_SECURITY_MODULES) + len(LAB_RESEARCH_MODULES) + len(EXPERIMENTAL_AND_TOOLS_MODULES)
+    ok = (len(missing) == 0 and len(numpy_violations) == 0 and (not strict or len(unclassified) == 0))
     return {
-        "ok": (len(missing) == 0 and len(numpy_violations) == 0),
+        "ok": ok,
         "package_root": str(root),
         "core_count": len(CORE_SECURITY_MODULES),
         "lab_count": len(LAB_RESEARCH_MODULES),
+        "experimental_tools_count": len(EXPERIMENTAL_AND_TOOLS_MODULES),
         "minimal_tcb_count": len(MINIMAL_TCB_MODULES),
         "tcb_ratio": round(len(MINIMAL_TCB_MODULES) / max(1, total_modules), 4),
         "consolidation_candidates": dict(CONSOLIDATION_OVERLAP_MAP),
         "missing_modules": sorted(set(missing)),
         "numpy_violations": sorted(set(numpy_violations)),
+        "unclassified_modules": unclassified,
     }

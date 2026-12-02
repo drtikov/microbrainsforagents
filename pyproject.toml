@@ -74,6 +74,9 @@ hermes = [
 lab = [
     "numpy>=1.22.0",
 ]
+mujoco = [
+    "mujoco>=3.0.0",
+]
 otel = []
 
 [project.scripts]

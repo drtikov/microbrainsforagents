@@ -1,7 +1,8 @@
 import math
 
 from aetheris_microbrains.core.robotics_intelligence_layer import (
-    RoboticsIntelligenceLayer, keep_out_sphere, select_compute_tier, speed_limit, workspace_box,
+    ChunkDriftMonitor, LeRobotPolicyWrapper, RoboticsIntelligenceLayer,
+    keep_out_sphere, run_robo_cert, select_compute_tier, speed_limit, workspace_box,
 )
 
 
@@ -62,3 +63,34 @@ def test_reconcile_finds_first_divergence_and_flight_log_chain():
     assert r.recorder.total_recorded == 2
     s = r.summary()
     assert math.isclose(s["admit_rate"], 0.0) or s["reviews"] == 0
+
+
+def test_from_unitree_enforces_joint_and_tilt_limits():
+    from aetheris_microbrains.core.unitree_safety_bridge import UNITREE_ROBOT_SPECS
+
+    spec = UNITREE_ROBOT_SPECS["go2"]
+    r = RoboticsIntelligenceLayer.from_unitree("Go2")
+    ok = [{"q": list(spec.nominal_stand_q), "dq": [0.5] * 12, "tau": [1.0] * 12, "tilt_rad": 0.1}]
+    assert r.review(ok, state_observed_at_s=10.0, confidence=0.9, now_s=10.005).admitted
+    bad_calf = [{"q": [0.0] * 12, "tilt_rad": 0.1}]
+    assert "joint_limits" in r.review(bad_calf, state_observed_at_s=10.0, confidence=0.9, now_s=10.005).violated_constraints
+    bad_tilt = [{"q": list(spec.nominal_stand_q), "tilt_rad": 1.2}]
+    v = r.review(bad_tilt, state_observed_at_s=10.0, confidence=0.9, now_s=10.005)
+    assert v.action == "reject" and "tilt_cone" in v.violated_constraints
+
+
+def test_chunk_drift_monitor_and_lerobot_wrapper():
+    class _FakePolicy:
+        def select_action(self, obs):
+            return [{"pos": [0.2, 0.2, 0.2], "vel": [0.1, 0, 0]}, {"pos": [0.3, 0.2, 0.2], "vel": [0.1, 0, 0]}]
+
+    wrap = LeRobotPolicyWrapper(_FakePolicy(), _ril(), ChunkDriftMonitor(initial_q_hat=0.05))
+    res = wrap.propose_and_review({"image": None}, state_observed_at_s=10.0, now_s=10.01)
+    assert res["admitted"] and len(res["plan"]) == 2
+    assert not wrap.check_chunk_step(0, [0.2, 0.2], [0.21, 0.2]).abort
+    assert wrap.check_chunk_step(1, [0.3, 0.2], [0.6, 0.2]).abort
+
+
+def test_robo_cert_passes_all_fault_injection_scenarios():
+    rep = run_robo_cert()
+    assert rep["ok"] and rep["passed"] == rep["total"] == 5 and rep["flight_frames"] == 4

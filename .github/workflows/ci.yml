@@ -17,6 +17,8 @@ jobs:
         run: pip install ruff
       - name: Check critical lint rules (syntax & undefined names)
         run: ruff check --select E9,F63,F7,F82 aetheris_microbrains examples .claude/skills/microbrains/install_hook.py
+      - name: Verify stdlib-only core isolation (strict)
+        run: python aetheris_microbrains/cli.py verify-core --strict
 
   test:
     runs-on: ubuntu-latest

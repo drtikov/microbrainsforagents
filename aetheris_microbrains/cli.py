@@ -972,6 +972,10 @@ def main(argv: Optional[List[str]] = None) -> int:
 
     p_vc = sub.add_parser("verify-core", help="Verify stdlib-only core isolation vs lab research modules")
     p_vc.add_argument("--json", action="store_true", help="Output verification report as JSON")
+    p_vc.add_argument("--strict", action="store_true", help="Fail if any non-test module is unclassified")
+
+    p_rc = sub.add_parser("robo-cert", help="Run deterministic robotics fault-injection certification")
+    p_rc.add_argument("--json", action="store_true", help="Output certification report as JSON")
 
     p_fv = sub.add_parser("fleet-verify", help="Verify a signed fleet policy bundle and optional journal hash chain")
     p_fv.add_argument("--bundle", required=True, help="Path to signed fleet bundle JSON")
@@ -1024,13 +1028,27 @@ def main(argv: Optional[List[str]] = None) -> int:
     if known.command == "verify-core":
         from .core.packaging_manifest import verify_core_isolation
 
-        rep = verify_core_isolation()
+        rep = verify_core_isolation(strict=bool(getattr(known, "strict", False)))
         if known.json:
             print(json.dumps(rep, indent=2))
         else:
             print(
                 f"core_isolated={rep['ok']} | core_modules={rep['core_count']} | "
-                f"lab_modules={rep['lab_count']} | numpy_violations={rep['numpy_violations']}"
+                f"lab_modules={rep['lab_count']} | unclassified={len(rep.get('unclassified_modules', []))} | "
+                f"numpy_violations={rep['numpy_violations']}"
+            )
+        return 0 if rep["ok"] else 1
+
+    if known.command == "robo-cert":
+        from .core.robotics_intelligence_layer import run_robo_cert
+
+        rep = run_robo_cert()
+        if known.json:
+            print(json.dumps(rep, indent=2))
+        else:
+            print(
+                f"robo_cert_ok={rep['ok']} | passed={rep['passed']}/{rep['total']} | "
+                f"flight_frames={rep['flight_frames']}"
             )
         return 0 if rep["ok"] else 1
 
