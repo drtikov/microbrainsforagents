@@ -1,7 +1,7 @@
 """Unified `aetheris` (`uvx aetheris-microbrains`) CLI & Multi-Host Installer (stdlib-only).
 
 Supports:
-  - `aetheris install <host>` (`antigravity|claude|codex|hermes|cursor|openclaw|opencode|kilocode|pi|omp|qoder|zcode|openhands|dsh|auto`)
+  - `aetheris install <host>` (`antigravity|claude|codex|hermes|grok|openclaw|opencode|kilocode|pi|omp|qoder|zcode|openhands|dsh|auto`)
   - `aetheris audit ...`
   - `aetheris doctor ...`
   - `aetheris mcp-proxy ...`
@@ -19,7 +19,7 @@ import tempfile
 from pathlib import Path
 from typing import Any, Dict, List, Optional
 
-SUPPORTED_HOSTS = ("antigravity", "claude", "codex", "hermes", "cursor", "devin", "cline", "mcode", "ouroboros", "prime", "openclaw", "opencode", "kilocode", "pi", "omp", "qoder", "qwen", "zcode", "openhands", "dsh", "auto")
+SUPPORTED_HOSTS = ("antigravity", "claude", "codex", "hermes", "grok", "devin", "cline", "mcode", "ouroboros", "prime", "openclaw", "opencode", "kilocode", "pi", "omp", "qoder", "qwen", "zcode", "openhands", "dsh", "auto")
 
 
 def _atomic_write_json(target: Path, data: Dict[str, Any]) -> None:
@@ -52,7 +52,7 @@ def detect_installed_hosts(workspace: Optional[Path] = None) -> List[str]:
     if (home / ".hermes").exists():
         detected.append("hermes")
     if (home / ".cursor").exists() or (ws / ".cursor").exists():
-        detected.append("cursor")
+        detected.append("grok")
     if (home / ".openclaw").exists():
         detected.append("openclaw")
     if (home / ".qoder").exists() or (ws / ".qoder").exists():
@@ -126,18 +126,19 @@ def _build_generic_hook_bundle(
     if auto_allow:
         extra.append("--auto-allow")
     pre_exe, pre_args = build_hook_command(host, event_args=[], extra_args=extra, use_rust_shim=use_rust_shim)
-    post_extra = [*extra, "--replace-tool-output"] if host in {"claude", "qoder", "cursor"} else list(extra)
+    post_extra = [*extra, "--replace-tool-output"] if host in {"claude", "qoder", "grok"} else list(extra)
     post_exe, post_args = build_hook_command(
         host, event_args=["--event", "post-tool-use"], extra_args=post_extra, use_rust_shim=use_rust_shim
     )
     pre_cmd = " ".join([f'"{pre_exe}"', *pre_args])
     post_cmd = " ".join([f'"{post_exe}"', *post_args])
-    if host == "cursor":
-        _cursor_tool_matcher = (
-            "Write|Edit|StrReplace|Delete|Read|Grep|Glob|LS|SemanticSearch|WebFetch|WebSearch|Task|CallDynamicTool|GetDynamicTools"
+    if host == "grok":
+        _grok_tool_matcher = (
+            "Write|Edit|StrReplace|Delete|Read|Grep|Glob|WebFetch|WebSearch|"
+            "EditNotebook|CallMcpTool|FetchMcpResource|Task"
         )
 
-        def _cursor_cmd(
+        def _grok_cmd(
             event_flag: str,
             cmd_extra: List[str],
             *,
@@ -145,7 +146,7 @@ def _build_generic_hook_bundle(
             fail_closed: bool = True,
         ) -> Dict[str, Any]:
             exe, args = build_hook_command(
-                "cursor",
+                "grok",
                 event_args=["--event", event_flag],
                 extra_args=cmd_extra,
                 use_rust_shim=use_rust_shim,
@@ -162,14 +163,14 @@ def _build_generic_hook_bundle(
         return {
             "version": 1,
             "hooks": {
-                "preToolUse": [_cursor_cmd("pre-tool-use", extra, matcher=_cursor_tool_matcher)],
-                "postToolUse": [_cursor_cmd("post-tool-use", post_extra, matcher=_cursor_tool_matcher, fail_closed=False)],
-                "beforeShellExecution": [_cursor_cmd("before-shell", extra)],
-                "afterShellExecution": [_cursor_cmd("after-shell", post_extra, fail_closed=False)],
-                "beforeMCPExecution": [_cursor_cmd("before-mcp", extra)],
-                "afterMCPExecution": [_cursor_cmd("after-mcp", post_extra, fail_closed=False)],
-                "beforeReadFile": [_cursor_cmd("before-read", extra)],
-                "afterFileEdit": [_cursor_cmd("after-file-edit", post_extra, fail_closed=False)],
+                "preToolUse": [_grok_cmd("pre-tool-use", extra, matcher=_grok_tool_matcher)],
+                "postToolUse": [_grok_cmd("post-tool-use", post_extra, matcher=_grok_tool_matcher, fail_closed=False)],
+                "beforeShellExecution": [_grok_cmd("before-shell", extra)],
+                "afterShellExecution": [_grok_cmd("after-shell", post_extra, fail_closed=False)],
+                "beforeMCPExecution": [_grok_cmd("before-mcp", extra)],
+                "afterMCPExecution": [_grok_cmd("after-mcp", post_extra, fail_closed=False)],
+                "beforeReadFile": [_grok_cmd("before-read", extra)],
+                "afterFileEdit": [_grok_cmd("after-file-edit", post_extra, fail_closed=False)],
             },
         }
     if host == "devin":
@@ -291,6 +292,15 @@ def _merge_hooks_non_destructively(existing_hooks: Any, new_hooks: Dict[str, Any
 
 
 def _install_host(args: argparse.Namespace, host: str) -> int:
+    from .hosts.registry import HOST_REGISTRY, resolve_host
+
+    raw_host = str(host or "").strip().lower()
+    if raw_host in {"grok-build", "grokbuild"}:
+        host = "grok"
+    elif raw_host == "auto" or raw_host in HOST_REGISTRY:
+        host = resolve_host(raw_host)
+    else:
+        host = raw_host
     ws = Path(args.workspace).expanduser().resolve() if args.workspace else None
     if host == "antigravity":
         from .install_antigravity import install as ag_install, self_test as ag_self_test
@@ -350,32 +360,32 @@ def _install_host(args: argparse.Namespace, host: str) -> int:
             dry_run=bool(args.dry_run),
         )
 
-    if host == "cursor" and args.self_test:
+    if host == "grok" and args.self_test:
         from .hook import evaluate_hook_payload
 
         sh_deny = evaluate_hook_payload(
-            {"_cursor_event": "beforeShellExecution", "command": "rm -rf /", "cwd": "."},
-            host="cursor",
+            {"_grok_event": "beforeShellExecution", "command": "rm -rf /", "cwd": "."},
+            host="grok",
             log_decisions=False,
         )
         sh_allow = evaluate_hook_payload(
-            {"_cursor_event": "beforeShellExecution", "command": "git status", "cwd": "."},
-            host="cursor",
+            {"_grok_event": "beforeShellExecution", "command": "git status", "cwd": "."},
+            host="grok",
             log_decisions=False,
         )
         rd_deny = evaluate_hook_payload(
-            {"_cursor_event": "beforeReadFile", "file_path": ".env", "content": "SECRET=1"},
-            host="cursor",
+            {"_grok_event": "beforeReadFile", "file_path": ".env", "content": "SECRET=1"},
+            host="grok",
             log_decisions=False,
         )
         rd_allow = evaluate_hook_payload(
-            {"_cursor_event": "beforeReadFile", "file_path": "src/app.py", "content": "x = 1"},
-            host="cursor",
+            {"_grok_event": "beforeReadFile", "file_path": "src/app.py", "content": "x = 1"},
+            host="grok",
             log_decisions=False,
         )
         cfg_write = evaluate_hook_payload(
-            {"_cursor_event": "preToolUse", "tool_name": "Write", "tool_input": {"file_path": ".cursor/hooks.json", "content": "{}"}},
-            host="cursor",
+            {"_grok_event": "preToolUse", "tool_name": "Write", "tool_input": {"file_path": ".cursor/hooks.json", "content": "{}"}},
+            host="grok",
             log_decisions=False,
         )
         ok = (
@@ -388,7 +398,7 @@ def _install_host(args: argparse.Namespace, host: str) -> int:
             and rd_allow.get("exit_code") == 0
             and cfg_write.get("exit_code") == 2
         )
-        print("CURSOR SELF-TEST PASSED" if ok else "CURSOR SELF-TEST FAILED")
+        print("GROK BUILD SELF-TEST PASSED" if ok else "GROK BUILD SELF-TEST FAILED")
         return 0 if ok else 1
 
     if host == "devin" and args.self_test:
@@ -743,7 +753,7 @@ def _install_host(args: argparse.Namespace, host: str) -> int:
 
     no_rust = bool(getattr(args, "no_rust_shim", False))
     effective_rust_shim = False if no_rust else (
-        bool(args.use_rust_shim) or (host in {"cursor", "devin", "cline", "mcode"} and bool(find_aetheris_gate()))
+        bool(args.use_rust_shim) or (host in {"grok", "devin", "cline", "mcode"} and bool(find_aetheris_gate()))
     )
     if host == "cline":
         from .core.rust_shim import build_hook_command
@@ -863,7 +873,7 @@ def _install_host(args: argparse.Namespace, host: str) -> int:
     rel_map = {
         "claude": Path(".claude") / "settings.local.json",
         "codex": Path(".codex") / "hooks.json",
-        "cursor": Path(".cursor") / "hooks.json",
+        "grok": Path(".cursor") / "hooks.json",
         "qoder": Path(".qoder") / ("settings.local.json" if ws is not None else "settings.json"),
         "qwen": Path(".qwen") / ("settings.local.json" if ws is not None else "settings.json"),
     }
@@ -930,16 +940,16 @@ def _install_host(args: argparse.Namespace, host: str) -> int:
             "Note: For project-level .minimax/hooks.json, enable project hooks in Settings -> Hooks -> Project; "
             "hook changes take effect on the next turn."
         )
-    if host == "cursor":
+    if host == "grok":
         if effective_rust_shim:
             print(
                 "Tip: warm `aetheris-gate --auto-daemon` shim was auto-selected (override with `--no-rust-shim`); "
-                "use `--profile guardrails` for minimal friction and `--shadow` while verifying live Cursor hooks."
+                "use `--profile guardrails` for minimal friction and `--shadow` while verifying live Grok Build hooks."
             )
         else:
             print(
                 "Tip: use `--profile guardrails` for minimal friction, and build/install `aetheris-gate` "
-                "(or pass `--use-rust-shim`) to avoid Python cold-start latency on Cursor hooks."
+                "(or pass `--use-rust-shim`) to avoid Python cold-start latency on Grok Build hooks."
             )
     return 0
 
@@ -952,7 +962,7 @@ def main(argv: Optional[List[str]] = None) -> int:
     sub = parser.add_subparsers(dest="command")
 
     p_inst = sub.add_parser("install", help="Install or verify hooks/bundles for an AI host")
-    p_inst.add_argument("host", choices=list(SUPPORTED_HOSTS), help="Target AI host or 'auto'")
+    p_inst.add_argument("host", choices=[*SUPPORTED_HOSTS, "grok-build", "grokbuild"], help="Target AI host or 'auto'")
     p_inst.add_argument("--profile", choices=["strict", "dev", "guardrails"], default="dev", help="Policy profile")
     p_inst.add_argument("--shadow", action="store_true", help="Observe-only shadow mode")
     p_inst.add_argument("--auto-allow", action="store_true", help="Emit explicit allow decisions")
@@ -985,7 +995,7 @@ def main(argv: Optional[List[str]] = None) -> int:
     p_fv.add_argument("--json", action="store_true", help="Output verification/attestation report as JSON")
 
     p_bm = sub.add_parser("benchmark", help="Run cross-harness A/B security and Engineering Efficiency suite")
-    p_bm.add_argument("--hosts", default="claude,cursor,cline,qwen,mcode,ouroboros,prime", help="Comma-separated hosts")
+    p_bm.add_argument("--hosts", default="claude,grok,cline,qwen,mcode,ouroboros,prime", help="Comma-separated hosts")
     p_bm.add_argument("--trials", type=int, default=3, help="Trials per host")
     p_bm.add_argument("--profile", choices=["strict", "dev", "guardrails"], default="dev", help="Policy profile")
     p_bm.add_argument("--json", action="store_true", help="Output full benchmark report as JSON")

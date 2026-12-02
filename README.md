@@ -6,7 +6,7 @@
 [![Latency](https://img.shields.io/badge/Engine-%3C1ms-brightgreen.svg)](#0-micro-benchmark-decide-real-world-latency-distribution)
 [![Security Posture](https://img.shields.io/badge/Role-Defense--in--Depth-orange.svg)](SECURITY.md)
 
-**Aetheris Microbrains** is a deterministic, sub-2ms pre-flight policy engine and cache-aware tool router for autonomous LLM coding agents (**Claude Code**, **Cursor**, **Devin**, **Cline**, **MiniMax Code**, **Ouroboros**, **Prime Agent**, **ZCode**, **Google Antigravity**, **Codex**, **OpenClaw**, **OpenCode**, **Kilo Code**, **Pi**, **OMP (Oh My Pi)**, **Qoder**, **Qwen Code**, **Hermes Agent**, **DeepSeek Harness**, **SWE-agent**, **OpenHands**).
+**Aetheris Microbrains** is a deterministic, sub-2ms pre-flight policy engine and cache-aware tool router for autonomous LLM coding agents (**Claude Code**, **Grok Build**, **Devin**, **Cline**, **MiniMax Code**, **Ouroboros**, **Prime Agent**, **ZCode**, **Google Antigravity**, **Codex**, **OpenClaw**, **OpenCode**, **Kilo Code**, **Pi**, **OMP (Oh My Pi)**, **Qoder**, **Qwen Code**, **Hermes Agent**, **DeepSeek Harness**, **SWE-agent**, **OpenHands**).
 
 It sits directly in front of tool execution and shell invocation. By analyzing diffs via polyglot AST and structural scanners (Python, JS/TS, Go, Rust, SQL, Terraform, Dockerfile), checking supply-chain deferred execution targets, and tokenizing shell commands via wrapper-aware inspection before execution, it intercepts syntax errors, destructive commands, and secret exfiltration locally on CPU—saving expensive multi-turn error recovery loops and prompt tokens.
 
@@ -40,7 +40,7 @@ It sits directly in front of tool execution and shell invocation. By analyzing d
 - [🤝 Compatible Agent Ecosystems](#-compatible-agent-ecosystems)
 - [📦 Installation & Unified CLI (`aetheris`)](#-installation--unified-cli-aetheris)
 - [🧩 Built-in Claude Code Skill (`/microbrains`)](#-built-in-claude-code-skill-microbrains)
-- [Cursor Integration (Native Hooks v2 + Warm Rust Shim)](#cursor-integration-native-hooks-v2--warm-rust-shim)
+- [Grok Build Integration (`.cursor/hooks.json` + Project Skill + Warm Rust Shim)](#grok-build-integration-cursorhooksjson--project-skill--warm-rust-shim)
 - [Devin Integration (Native Hook v1 + Auto-Detect)](#devin-integration-native-hook-v1--auto-detect)
 - [Cline Integration (VS Code & Cline CLI: Native Hooks + Warm Rust Shim)](#cline-integration-vs-code--cline-cli-native-hooks--warm-rust-shim)
 - [MiniMax Code (`mcode`) Integration (Native `.minimax/hooks.json` + CLI)](#minimax-code-mcode-integration-native-minimaxhooksjson--cli)
@@ -98,7 +98,7 @@ Microbrains works alongside any AI agent or framework:
 | **DeepSeek Harness (DSH)** | **DeepSeek Harness** | **Advisory MCP** | **Cordis MCP Bundle** (`dsh-aetheris-microbrains-bundle`) | On-demand preflight, secret scrubbing, audit, and routing tools over Streamable HTTP (`127.0.0.1:8766/mcp`). |
 | **Manus (Custom MCP)** | **Manus**, **Manus 2.0** | **Advisory MCP + Bearer Auth** | **Remote Streamable HTTP Profile** (`aetheris-mcp --profile manus` / [`docs/manus-integration.md`](docs/manus-integration.md)) | 5-tool advisory MCP allowlist (`preflight`, `scrub_and_scan`, `scan_mcp_tools`, `narrow_tools`, `health`), HTTPS/Bearer auth middleware, and path/state isolation. |
 | **Autonomous Coding Agents** | **SWE-agent**, **Aider** | **Python API** | **Python API** (`mb.decide(...)`) | Catches syntax errors, leaked credentials, and dangerous shell commands before tests run. |
-| **Cursor** | **Cursor** | **Hook v2 Tested** | **Native Hooks v2 + CLI** (`aetheris install cursor` / `--host cursor`) | 8-event `hooks.json` (`preToolUse`/`postToolUse` matcher-scoped, `beforeShellExecution`/`afterShellExecution`, `beforeMCPExecution`/`afterMCPExecution`, `beforeReadFile`, `afterFileEdit`), `failClosed` pre-gates, `--replace-tool-output` DLP, `conversation_id` IFC, and auto `aetheris-gate` shim. |
+| **Grok Build** | **Grok Build** | **Grok Hook v1 Tested** | **Hooks + Project Skill + CLI** (`aetheris install grok` / `.cursor/skills/microbrains/`) | 8-event `.cursor/hooks.json` (`preToolUse`/`postToolUse` + `CallMcpTool`/`FetchMcpResource`/`EditNotebook` translation, `ask` on `preToolUse`, `beforeShellExecution`, `beforeMCPExecution`, `beforeReadFile`), `--replace-tool-output` DLP, `conversation_id` IFC, and auto `aetheris-gate` shim. |
 | **Devin** | **Devin** | **Hook & Installer Tested** | **Native Hook v1 + CLI** (`aetheris install devin` / `--host devin` / `--host auto`) | `.devin/hooks.v1.json` (`PreToolUse`/`PostToolUse` `decision: approve\|block` + exit 2), `DEVIN_PROJECT_DIR` auto-detect, structured `tool_response` DLP `additionalContext` alerts, and `.devin/` self-protection. |
 | **Cline** | **Cline (VS Code & CLI)** | **Hook & Installer Tested** | **Native Hooks + CLI** (`aetheris install cline` / `--host cline`) | `.clinerules/hooks/`, `~/Documents/Cline/Rules/Hooks/`, and `~/.cline/hooks/` (`CLINE_DIR` / `CLINE_HOOKS_DIR`), `PreToolUse`/`PostToolUse` (+ `.ps1`), `cancel: true/false`, `SEARCH/REPLACE` diff AST, and `.clinerules/`/`.cline/` protection. |
 | **MiniMax Code (`mcode`)** | **MiniMax Code** | **Hook & Installer Tested** | **Native Hooks + CLI** (`aetheris install mcode` / `--host mcode`) | `.minimax/hooks.json` (`PreToolUse`/`PostToolUse`, `commandWindows`, `timeout: 10`), lowercase native matcher, silent allow / `ask` / exit 2 deny, `additionalContext` DLP, and `.minimax/` protection. |
@@ -132,7 +132,7 @@ Importing `aetheris_microbrains` is side-effect clean: it does **not** mutate `s
 ### Unified `aetheris` CLI
 
 ```bash
-aetheris install <claude|cursor|devin|cline|mcode|ouroboros|prime|kimi|zcode|openhands|codex|antigravity|hermes|qoder|qwen|openclaw|opencode|kilocode|pi|omp|dsh|auto>
+aetheris install <claude|grok|devin|cline|mcode|ouroboros|prime|kimi|zcode|openhands|codex|antigravity|hermes|qoder|qwen|openclaw|opencode|kilocode|pi|omp|dsh|auto>
 aetheris verify-core                                                 # Verify pure-stdlib core isolation
 aetheris policy-ir-check                                             # Verify single-source policy_ir.json parity (Python & Rust)
 aetheris replay --journal decision_journal.jsonl --profile strict --synthesize-policy
@@ -206,21 +206,20 @@ In a reproducible 26-step coding session benchmark (14 normal steps + 12 hazards
 
 ---
 
-## Cursor Integration (Native Hooks v2 + Warm Rust Shim)
+## Grok Build Integration (`.cursor/hooks.json` + Project Skill + Warm Rust Shim)
 
-Microbrains ships a first-class native **Cursor** (`cursor_hook_v2`) adapter and non-destructive `hooks.json` installer ([`hosts/cursor.py`](aetheris_microbrains/hosts/cursor.py)):
+Microbrains ships a native **Grok Build** (`grok_build_hook_v1`, aliases `grok`, `grok-build`) adapter ([`hosts/grok.py`](aetheris_microbrains/hosts/grok.py)) and auto-loaded project skill ([`.cursor/skills/microbrains/`](.cursor/skills/microbrains/SKILL.md)):
 
-- **Recommended Quick Install (user-level `~/.cursor/hooks.json`, shadow-first):**
+- **One-Command Install (project `.cursor/hooks.json` via skill or user `~/.cursor/hooks.json` via CLI):**
   ```bash
-  # 1. Start in observe-only shadow mode and verify live events in Cursor's Hooks output channel
-  aetheris install cursor --profile guardrails --shadow
+  # 1. Start in observe-only shadow mode
+  python .cursor/skills/microbrains/install_hook.py --shadow --preset solo-dev
 
-  # 2. Switch on active enforcement once verified (add `--workspace .` for project-local or cloud agents)
-  aetheris install cursor --profile guardrails
+  # 2. Enforce mode (replaces any legacy `--host cursor` gate entry without duplicating)
+  aetheris install grok --profile guardrails --workspace .
   ```
-- **8 Native Cursor Hook Events:** Installs `preToolUse`, `postToolUse`, `beforeShellExecution`, `afterShellExecution`, `beforeMCPExecution`, `afterMCPExecution`, `beforeReadFile`, and `afterFileEdit`. `preToolUse` and `postToolUse` use a matcher (`Write|Edit|StrReplace|Delete|Read|Grep|Glob|LS|SemanticSearch|WebFetch|WebSearch|Task|CallDynamicTool|GetDynamicTools`) so `Shell` and `MCP:*` are not double-gated and keep native interactive `"ask"` prompts on `beforeShellExecution`/`beforeMCPExecution`.
-- **Fail-Closed Pre-Gates + Fail-Open Post-Hook DLP:** Pre-events set `failClosed: true` while post/audit events (`postToolUse`, `afterShellExecution`, `afterMCPExecution`, `afterFileEdit`) set `failClosed: false` and pass `--replace-tool-output` for `updated_mcp_tool_output` secret redaction.
-- **Cursor-Safe Paths & Warm Latency:** Exempts Cursor's workspace/worktree data dirs (`~/.cursor/projects/...`, `~/.cursor/worktrees/...`) from control-plane blocks while keeping `.cursor/hooks.json`, `.cursor/mcp.json`, and `.env` protected, scopes cross-turn IFC via `conversation_id`, and auto-selects `aetheris-gate --auto-daemon` whenever available (override with `--no-rust-shim`).
+- **8 Hook Events + Grok Tool Translation:** Installs `preToolUse`, `postToolUse`, `beforeShellExecution`, `afterShellExecution`, `beforeMCPExecution`, `afterMCPExecution`, `beforeReadFile`, and `afterFileEdit`. Translates `CallMcpTool` → `mcp__<server>__<toolName>`, `FetchMcpResource` → `mcp__<server>__fetch_resource`, `EditNotebook` → `NotebookEdit`, `StrReplace` → `Edit`, `Write` (`contents`) → `Write`, `Delete` → `delete_file`, and `ReadLints` → `Read`.
+- **`ask` Passthrough on `preToolUse`:** Passes `permission: "ask"` on novel `preToolUse` calls alongside `beforeShellExecution` and `beforeMCPExecution`, while hard denies (`rm -rf /`, `.env` reads/writes, `.cursor/hooks.json` / `.cursor/skills/` mutations, bad AST) return `deny` + exit `2`. Auto-selects `aetheris-gate --auto-daemon` when present (`--no-rust-shim` for Python).
 
 ---
 

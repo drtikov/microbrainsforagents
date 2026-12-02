@@ -84,21 +84,21 @@ def test_qoder_pre_and_post_hook_contract():
     assert fake_tok not in str(post_v["hookSpecificOutput"].get("updatedToolOutput", ""))
 
 
-def test_cursor_host_flag_accepted_by_cli_and_hook(monkeypatch, capsys):
+def test_grok_host_flag_accepted_by_cli_and_hook(monkeypatch, capsys):
     payload = json.dumps({"tool_name": "Bash", "tool_input": {"command": "git status"}})
     monkeypatch.setattr("sys.stdin", io.StringIO(payload))
-    rc = hook_main(["--host", "cursor", "--profile", "dev"])
+    rc = hook_main(["--host", "grok", "--profile", "dev"])
     assert rc == 0
     capsys.readouterr()
 
     res = evaluate_hook_payload(
         {"tool_name": "Bash", "tool_input": {"command": "rm -rf /"}},
-        host="cursor",
+        host="grok",
         profile="dev",
         log_decisions=False,
     )
-    assert res["host"] == "cursor"
-    assert res["host_contract"] == "cursor_hook_v2"
+    assert res["host"] == "grok"
+    assert res["host_contract"] == "grok_build_hook_v1"
     assert res["decision"] == "deny"
 
 

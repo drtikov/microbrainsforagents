@@ -15,8 +15,8 @@ pub mod sandbox;
 
 use crate::json::{obj, parse_json, to_json_string, JsonValue};
 use crate::layer0::{
-    extract_tool_and_input, fast_layer0_veto, first_cmd, is_protected_path, is_supported_host,
-    resolved_tool_name, CliFlags,
+    canonicalize_host, extract_tool_and_input, fast_layer0_veto, first_cmd, is_protected_path,
+    is_supported_host, resolved_tool_name, CliFlags,
 };
 use crate::layer1_shell::{analyze_shell_command, ShellDecision};
 
@@ -41,8 +41,9 @@ fn eval_response_json(
 /// Evaluate a PreToolUse JSON payload in-process (OS-independent, safe on `wasm32`).
 pub fn evaluate_pretool_json(input_json: &str, host: &str, profile: &str) -> String {
     let host_low = host.trim().to_ascii_lowercase();
-    let resolved_host = if is_supported_host(&host_low) {
-        host_low
+    let host_canon = canonicalize_host(&host_low);
+    let resolved_host = if is_supported_host(host_canon) {
+        host_canon.to_string()
     } else {
         "claude".to_string()
     };

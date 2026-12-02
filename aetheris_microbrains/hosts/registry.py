@@ -108,9 +108,9 @@ _BUILTIN_ADAPTERS: Tuple[HostAdapter, ...] = (
         supports_replace_tool_output=True,
     ),
     HostAdapter(
-        name="cursor",
-        contract="cursor_hook_v2",
-        family="cursor",
+        name="grok",
+        contract="grok_build_hook_v1",
+        family="grok",
         supports_replace_tool_output=True,
     ),
     HostAdapter(
@@ -167,6 +167,8 @@ for _adapter in _BUILTIN_ADAPTERS:
 def get_host_adapter(host: Optional[str], default: str = "claude") -> HostAdapter:
     """Return the registered ``HostAdapter`` for ``host``, falling back to ``default``."""
     key = str(host or default).strip().lower()
+    if key in {"grok-build", "grokbuild"}:
+        key = "grok"
     if key == "auto":
         key = "devin" if str(os.environ.get("DEVIN_PROJECT_DIR") or "").strip() else default
     if key in HOST_REGISTRY:
@@ -190,5 +192,5 @@ PLUGIN_BLOCK_HOSTS: FrozenSet[str] = frozenset(k for k, v in HOST_REGISTRY.items
 HTTP_DIRECT_HSO_HOSTS: FrozenSet[str] = frozenset(k for k, v in HOST_REGISTRY.items() if v.returns_hso_directly_http)
 REPLACE_OUTPUT_HOSTS: FrozenSet[str] = frozenset(k for k, v in HOST_REGISTRY.items() if v.supports_replace_tool_output)
 POST_CLAUDE_COMPAT_HOSTS: FrozenSet[str] = frozenset(
-    k for k, v in HOST_REGISTRY.items() if v.family in {"claude_compat", "codex", "cursor", "devin"}
+    k for k, v in HOST_REGISTRY.items() if v.family in {"claude_compat", "codex", "grok", "devin"}
 )

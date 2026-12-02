@@ -210,7 +210,7 @@ def test_packaging_manifest_and_unified_cli(tmp_path, capsys):
     assert (ag_dir / "hooks.json").is_file()
 
     assert cli_main(["install", "claude", "--workspace", str(tmp_path), "--dry-run"]) == 0
-    assert cli_main(["install", "cursor", "--workspace", str(tmp_path), "--dry-run"]) == 0
+    assert cli_main(["install", "grok", "--workspace", str(tmp_path), "--dry-run"]) == 0
     assert cli_main(["install", "dsh", "--self-test"]) == 0
 
 

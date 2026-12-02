@@ -102,12 +102,12 @@ def test_compile_hook_config_from_spec_hosts() -> None:
     assert devin_cfg["hooks"]["PreToolUse"][0]["matcher"].startswith("^(exec|")
     assert devin_cfg["hooks"]["PreToolUse"][0]["hooks"][0]["timeout"] == 10
 
-    cursor_cfg = compile_hook_config_from_spec("cursor", pre_cmd=pre, post_cmd=post)
-    assert cursor_cfg["version"] == 1
-    assert cursor_cfg["hooks"]["preToolUse"][0]["failClosed"] is True
-    assert cursor_cfg["hooks"]["postToolUse"][0]["failClosed"] is False
-    assert "beforeShellExecution" in cursor_cfg["hooks"]
-    assert "afterFileEdit" in cursor_cfg["hooks"]
+    grok_cfg = compile_hook_config_from_spec("grok", pre_cmd=pre, post_cmd=post)
+    assert grok_cfg["version"] == 1
+    assert grok_cfg["hooks"]["preToolUse"][0]["failClosed"] is True
+    assert grok_cfg["hooks"]["postToolUse"][0]["failClosed"] is False
+    assert "beforeShellExecution" in grok_cfg["hooks"]
+    assert "afterFileEdit" in grok_cfg["hooks"]
 
     pre_only = compile_hook_config_from_spec("claude", pre_cmd=pre)
     assert "PreToolUse" in pre_only["hooks"]

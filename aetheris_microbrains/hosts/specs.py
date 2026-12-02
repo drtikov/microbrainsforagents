@@ -14,9 +14,9 @@ _QWEN_TOOL_MATCHER = (
     "run_shell_command|read_file|write_file|edit|grep_search|glob|find_files|list_directory|"
     "web_fetch|web_search|" + _CLAUDE_TOOL_MATCHER
 )
-_CURSOR_TOOL_MATCHER = (
-    "Write|Edit|StrReplace|Delete|Read|Grep|Glob|LS|SemanticSearch|WebFetch|WebSearch|"
-    "Task|CallDynamicTool|GetDynamicTools"
+_GROK_TOOL_MATCHER = (
+    "Write|Edit|StrReplace|Delete|Read|Grep|Glob|WebFetch|WebSearch|"
+    "EditNotebook|CallMcpTool|FetchMcpResource|Task"
 )
 _DEVIN_TOOL_MATCHER = (
     "^(exec|get_output|write_to_process|kill_shell|edit|write|apply_patch|"
@@ -107,12 +107,12 @@ _SPECS_LIST: tuple[HostSpec, ...] = (
         uses_on_failure_block=True,
     ),
     HostSpec(
-        name="cursor",
-        contract="cursor_hook_v2",
-        family="cursor",
+        name="grok",
+        contract="grok_build_hook_v1",
+        family="grok",
         config_rel_workspace=".cursor/hooks.json",
         config_rel_user=".cursor/hooks.json",
-        tool_matcher=_CURSOR_TOOL_MATCHER,
+        tool_matcher=_GROK_TOOL_MATCHER,
         timeout_sec=10,
         supports_http_daemon=False,
         supports_replace_tool_output=True,
@@ -384,10 +384,12 @@ HOST_SPECS: Dict[str, HostSpec] = {spec.name: spec for spec in _SPECS_LIST}
 def get_host_spec(host: str) -> Optional[HostSpec]:
     """Return the ``HostSpec`` for ``host`` (case-insensitive), or ``None`` if unknown."""
     key = str(host or "").strip().lower()
+    if key in {"grok-build", "grokbuild"}:
+        key = "grok"
     return HOST_SPECS.get(key)
 
 
-def _compile_cursor_config(spec: HostSpec, *, pre_cmd: str, post_cmd: str) -> Dict[str, Any]:
+def _compile_grok_config(spec: HostSpec, *, pre_cmd: str, post_cmd: str) -> Dict[str, Any]:
     def _entry(cmd: str, *, fail_closed: bool, matcher: Optional[str] = None) -> Dict[str, Any]:
         item: Dict[str, Any] = {
             "command": cmd,
@@ -538,8 +540,8 @@ def compile_hook_config_from_spec(
         raise ValueError(f"Unknown host: {host!r}")
 
     name = spec.name
-    if name == "cursor":
-        return _compile_cursor_config(spec, pre_cmd=pre_cmd, post_cmd=post_cmd)
+    if name == "grok":
+        return _compile_grok_config(spec, pre_cmd=pre_cmd, post_cmd=post_cmd)
     if name == "mcode":
         return _compile_mcode_config(
             spec, pre_cmd=pre_cmd, post_cmd=post_cmd, is_workspace=is_workspace

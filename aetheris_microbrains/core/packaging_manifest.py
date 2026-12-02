@@ -33,7 +33,7 @@ CORE_SECURITY_MODULES: Tuple[str, ...] = (
     "hosts/__init__",
     "hosts/base",
     "hosts/cline",
-    "hosts/cursor",
+    "hosts/grok",
     "hosts/devin",
     "hosts/hermes_config",
     "hosts/mcode",

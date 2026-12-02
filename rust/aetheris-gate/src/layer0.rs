@@ -29,6 +29,13 @@ pub struct CliFlags {
     pub explicit_flags: Vec<String>,
 }
 
+pub fn canonicalize_host(host: &str) -> &str {
+    match host {
+        "grok-build" | "grokbuild" => "grok",
+        _ => host,
+    }
+}
+
 pub fn is_supported_host(host: &str) -> bool {
     matches!(
         host,
@@ -44,7 +51,7 @@ pub fn is_supported_host(host: &str) -> bool {
             | "qoder"
             | "zcode"
             | "openhands"
-            | "cursor"
+            | "grok"
             | "generic"
             | "devin"
             | "cline"
@@ -63,8 +70,9 @@ impl Default for CliFlags {
             .unwrap_or_else(|_| "claude".to_string())
             .trim()
             .to_ascii_lowercase();
-        let host = if is_supported_host(&raw_host) {
-            raw_host
+        let canon = canonicalize_host(&raw_host);
+        let host = if is_supported_host(canon) {
+            canon.to_string()
         } else {
             "claude".to_string()
         };
@@ -129,8 +137,9 @@ pub fn parse_cli_flags(args: &[String]) -> CliFlags {
             "--host" => {
                 if let Some(v) = next(&mut i) {
                     let low = v.trim().to_ascii_lowercase();
-                    if is_supported_host(&low) {
-                        cfg.host = low;
+                    let canon = canonicalize_host(&low);
+                    if is_supported_host(canon) {
+                        cfg.host = canon.to_string();
                     }
                 }
             }

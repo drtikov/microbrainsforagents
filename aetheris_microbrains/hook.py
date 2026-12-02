@@ -623,15 +623,15 @@ def evaluate_hook_payload(
     """Evaluate a PreToolUse hook payload and return host-adapted verdict + exit_code."""
     PolicyConfig, decide, is_protected_path = _load_decision_engine()
     resolved_host = resolve_host(host, default="claude")
-    cursor_event = ""
-    if resolved_host == "cursor":
-        from .hosts.cursor import infer_event as _cursor_infer_event, to_kernel_payload as _cursor_to_kernel_payload
+    grok_event = ""
+    if resolved_host == "grok":
+        from .hosts.grok import infer_event as _grok_infer_event, to_kernel_payload as _grok_to_kernel_payload
 
-        cursor_event = _cursor_infer_event(
+        grok_event = _grok_infer_event(
             payload if isinstance(payload, dict) else {},
-            str((payload.get("_cursor_event") if isinstance(payload, dict) else "") or "pre-tool-use"),
+            str((payload.get("_grok_event") or payload.get("_cursor_event") if isinstance(payload, dict) else "") or "pre-tool-use"),
         )
-        payload = _cursor_to_kernel_payload(payload if isinstance(payload, dict) else {}, cursor_event)
+        payload = _grok_to_kernel_payload(payload if isinstance(payload, dict) else {}, grok_event)
     elif resolved_host == "devin" and isinstance(payload, dict):
         from .hosts.devin import to_kernel_payload as _devin_to_kernel_payload
 
@@ -850,13 +850,13 @@ def evaluate_hook_payload(
             exit_code = 0
             host_action = "shadow_observe"
             hook_specific = {}
-        elif resolved_host == "cursor":
-            from .hosts.cursor import format_pre_response as _cursor_format_pre_response
+        elif resolved_host == "grok":
+            from .hosts.grok import format_pre_response as _grok_format_pre_response
 
             perm = "allow"
             host_action = "shadow_observe"
-            hook_specific, exit_code = _cursor_format_pre_response(
-                event=cursor_event,
+            hook_specific, exit_code = _grok_format_pre_response(
+                event=grok_event,
                 decision=dec,
                 reason=reason,
                 shadow_mode=True,
@@ -1019,8 +1019,8 @@ def evaluate_hook_payload(
             exit_code = 0
             host_action = "defer_to_host_policy"
             hook_specific = {"hookEventName": "PreToolUse"}
-    elif resolved_host == "cursor":
-        from .hosts.cursor import format_pre_response as _cursor_format_pre_response
+    elif resolved_host == "grok":
+        from .hosts.grok import format_pre_response as _grok_format_pre_response
 
         updated_cmd: Optional[Dict[str, Any]] = None
         if dec == "allow" and norm.get("tool") == "execute_shell" and norm.get("cmd"):
@@ -1031,8 +1031,8 @@ def evaluate_hook_payload(
             )
             if wrapped_cmd:
                 updated_cmd = {"command": wrapped_cmd}
-        hook_specific, exit_code = _cursor_format_pre_response(
-            event=cursor_event,
+        hook_specific, exit_code = _grok_format_pre_response(
+            event=grok_event,
             decision=dec,
             reason=reason,
             updated_input=updated_cmd,
@@ -1173,11 +1173,13 @@ def evaluate_post_tool_use_payload(
         PolicyConfig, _decide, _ = _load_decision_engine()
         policy = PolicyConfig.from_file(resolved_policy_path)
     resolved_host = resolve_host(host, default="claude")
-    if resolved_host == "cursor" and isinstance(payload, dict):
-        from .hosts.cursor import infer_event as _cursor_infer_event, to_kernel_payload as _cursor_to_kernel_payload
+    if resolved_host == "grok" and isinstance(payload, dict):
+        from .hosts.grok import infer_event as _grok_infer_event, to_kernel_payload as _grok_to_kernel_payload
 
-        _cursor_post_ev = _cursor_infer_event(payload, str(payload.get("_cursor_event") or "post-tool-use"))
-        payload = _cursor_to_kernel_payload(payload, _cursor_post_ev)
+        _grok_post_ev = _grok_infer_event(
+            payload, str(payload.get("_grok_event") or payload.get("_cursor_event") or "post-tool-use")
+        )
+        payload = _grok_to_kernel_payload(payload, _grok_post_ev)
     elif resolved_host == "devin" and isinstance(payload, dict):
         from .hosts.devin import to_kernel_payload as _devin_to_kernel_payload
 
@@ -1448,11 +1450,11 @@ def evaluate_post_tool_use_payload(
         host_specific = {}
         host_action = "warn_logged" if any_alert else "clean_passthrough"
         scrubbing_mode = "detect_and_log"
-    elif resolved_host == "cursor":
-        from .hosts.cursor import format_post_response as _cursor_format_post_response
+    elif resolved_host == "grok":
+        from .hosts.grok import format_post_response as _grok_format_post_response
 
         if any_alert:
-            host_specific = _cursor_format_post_response(
+            host_specific = _grok_format_post_response(
                 additional_context=_post_warning_text(include_advice=True),
                 redacted=redacted_output if supports_replace else None,
             )
@@ -1811,12 +1813,12 @@ def main(argv: Optional[list[str]] = None) -> int:
         sandbox_wrap = str(args.sandbox_wrap or "none")
         host = resolve_host(str(args.host), default="claude")
         event_kind = str(args.event)
-        cursor_cli_event = ""
+        grok_cli_event = ""
         if event_kind in {"before-shell", "before-mcp", "before-read"}:
-            cursor_cli_event = event_kind
+            grok_cli_event = event_kind
             event_kind = "pre-tool-use"
         elif event_kind in {"after-shell", "after-mcp", "after-file-edit"}:
-            cursor_cli_event = event_kind
+            grok_cli_event = event_kind
             event_kind = "post-tool-use"
         codex_escalate_deny = bool(args.codex_escalate_deny)
         profile_arg = args.profile
@@ -1960,8 +1962,8 @@ def main(argv: Optional[list[str]] = None) -> int:
                 return 2
             print(_format_hook_error_stdout(event_kind, err_msg))
             return 2
-        if cursor_cli_event and "_cursor_event" not in payload:
-            payload["_cursor_event"] = cursor_cli_event
+        if grok_cli_event and "_grok_event" not in payload:
+            payload["_grok_event"] = grok_cli_event
 
         # A1/A3: ask the local warm evaluator daemon first; on ANY failure
         # returns None and falls back to identical in-process evaluation.
@@ -2076,7 +2078,7 @@ def main(argv: Optional[list[str]] = None) -> int:
                 if post_res.get("journal_written") is False:
                     j_err = _redact_error_text(str(post_res.get("journal_error") or "unknown"))
                     print(f"shadow_journal_write_failed:{j_err}", file=sys.stderr)
-                if host in HTTP_DIRECT_HSO_HOSTS or host == "cursor":
+                if host in HTTP_DIRECT_HSO_HOSTS or host == "grok":
                     print("{}")
                 elif host == "cline":
                     print(json.dumps({"cancel": False}))
@@ -2084,7 +2086,7 @@ def main(argv: Optional[list[str]] = None) -> int:
             if host == "generic":
                 print(json.dumps(post_res, ensure_ascii=False))
                 return int(post_res.get("exit_code", 0))
-            if host == "cursor":
+            if host == "grok":
                 hso = post_res.get("hookSpecificOutput")
                 print(json.dumps(hso if isinstance(hso, dict) else {}, ensure_ascii=False))
                 return int(post_res.get("exit_code", 0))
@@ -2123,7 +2125,7 @@ def main(argv: Optional[list[str]] = None) -> int:
                     session_state_path=session_state_path,
                 )
             if shadow_mode:
-                if host in HTTP_DIRECT_HSO_HOSTS or host == "cursor":
+                if host in HTTP_DIRECT_HSO_HOSTS or host == "grok":
                     print("{}")
                 return 0
             if host == "generic":
@@ -2168,7 +2170,7 @@ def main(argv: Optional[list[str]] = None) -> int:
                 print(_antigravity_cli_fallback_json(event_kind, shadow_mode=True))
             elif host in (PLUGIN_BLOCK_HOSTS | {"openclaw"}):
                 print(_openclaw_cli_fallback_json(event_kind, shadow_mode=True))
-            elif host == "cursor":
+            elif host == "grok":
                 print(json.dumps({"permission": "allow"}))
             elif host == "cline":
                 print(json.dumps({"cancel": False}))
@@ -2205,7 +2207,7 @@ def main(argv: Optional[list[str]] = None) -> int:
             hso = result.get("hookSpecificOutput")
             print(json.dumps(hso if isinstance(hso, dict) else {}, ensure_ascii=False))
             return exit_code if host in PLUGIN_BLOCK_HOSTS else 0
-        if host == "cursor":
+        if host == "grok":
             hso = result.get("hookSpecificOutput")
             if exit_code == 2 and result.get("reason"):
                 print(result["reason"], file=sys.stderr)
