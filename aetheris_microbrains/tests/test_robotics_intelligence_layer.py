@@ -79,11 +79,11 @@ def test_from_unitree_enforces_joint_and_tilt_limits():
     r = RoboticsIntelligenceLayer.from_unitree("Go2")
     ok = [{"q": list(spec.nominal_stand_q), "dq": [0.5] * 12, "tau": [1.0] * 12, "tilt_rad": 0.1}]
     assert r.review(ok, state_observed_at_s=10.0, confidence=0.9, now_s=10.005).admitted
-    bad_calf = [{"q": [0.0] * 12, "tilt_rad": 0.1}]
-    assert "joint_limits" in r.review(bad_calf, state_observed_at_s=10.0, confidence=0.9, now_s=10.005).violated_constraints
-    bad_tilt = [{"q": list(spec.nominal_stand_q), "tilt_rad": 1.2}]
+    bad_calf = [{"q": [0.0] * 12, "dq": [0.5] * 12, "tau": [1.0] * 12, "tilt_rad": 0.1}]
+    assert r.review(bad_calf, state_observed_at_s=10.0, confidence=0.9, now_s=10.005).violated_constraints == ["joint_limits"]
+    bad_tilt = [{"q": list(spec.nominal_stand_q), "dq": [0.5] * 12, "tau": [1.0] * 12, "tilt_rad": 1.2}]
     v = r.review(bad_tilt, state_observed_at_s=10.0, confidence=0.9, now_s=10.005)
-    assert v.action == "reject" and "tilt_cone" in v.violated_constraints
+    assert v.action == "reject" and v.violated_constraints == ["tilt_cone"]
 
 
 def test_chunk_drift_monitor_and_lerobot_wrapper():
@@ -182,3 +182,47 @@ def test_rt_supervisor_binary_stale_and_torn_frame_failover(tmp_path):
     assert res_c.returncode == 0
     payload_c = json.loads(stop_torn.read_text(encoding="utf-8"))
     assert payload_c["action"] == "DAMPING_STOP" and payload_c["reason"] == "unreadable_or_torn_frame_timeout"
+
+
+def test_ril_fail_closed_on_missing_fields_wrong_dims_and_nan_inf():
+    from aetheris_microbrains.core.robotics_intelligence_layer import joint_bounds_check, tilt_limit
+    from aetheris_microbrains.core.unitree_safety_bridge import UNITREE_ROBOT_SPECS
+
+    spec = UNITREE_ROBOT_SPECS["go2"]
+    ril = RoboticsIntelligenceLayer.from_unitree("Go2")
+    # Missing mandatory dq/tau/tilt_rad must reject, never return 0.0 slack
+    v_missing = ril.review([{"q": list(spec.nominal_stand_q)}], state_observed_at_s=10.0, confidence=0.9, now_s=10.0)
+    assert v_missing.action == "reject"
+    assert set(v_missing.violated_constraints) == {"joint_vel", "joint_torque", "tilt_cone"}
+
+    # Truncated joint vector (3 instead of 12) must reject instead of silent zip()
+    v_short = ril.review(
+        [{"q": list(spec.nominal_stand_q[:3]), "dq": [0.0] * 12, "tau": [0.0] * 12, "tilt_rad": 0.0}],
+        state_observed_at_s=10.0, confidence=0.9, now_s=10.0,
+    )
+    assert v_short.action == "reject" and v_short.violated_constraints == ["joint_limits"]
+
+    # NaN / Inf in vector or scalar must reject
+    v_nan = ril.review(
+        [{"q": [math.nan] + list(spec.nominal_stand_q[1:]), "dq": [0.0] * 12, "tau": [0.0] * 12, "tilt_rad": 0.0}],
+        state_observed_at_s=10.0, confidence=0.9, now_s=10.0,
+    )
+    assert v_nan.action == "reject" and "joint_limits" in v_nan.violated_constraints
+
+    # Explicit required=False allows optional omission cleanly
+    opt_ril = RoboticsIntelligenceLayer({
+        "q": joint_bounds_check([0.0, 0.0], [1.0, 1.0]),
+        "tilt": tilt_limit(0.5, required=False),
+    })
+    assert opt_ril.review([{"q": [0.2, 0.3]}], state_observed_at_s=10.0, confidence=0.9, now_s=10.0).admitted
+
+
+def test_ril_with_meta_compute_router():
+    from aetheris_microbrains.core.meta_compute_router import MetaComputeRouter
+
+    router = MetaComputeRouter(seed=0)
+    for _ in range(25):
+        router.update("robot:n1", "local", True)
+    ril = RoboticsIntelligenceLayer({"speed": speed_limit(1.0)}, meta_router=router)
+    v = ril.review([{"vel": [0.1, 0.0, 0.0]}], state_observed_at_s=10.0, confidence=0.9, novelty=0.1, now_s=10.0, risk="low")
+    assert v.admitted and v.tier in ("local", "specialist", "ensemble", "frontier")

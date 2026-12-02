@@ -31,7 +31,7 @@ from __future__ import annotations
 
 import random
 from dataclasses import asdict, dataclass
-from typing import Dict, Mapping, Optional, Sequence, Tuple
+from typing import Any, Dict, Mapping, Optional, Sequence, Tuple
 
 DEFAULT_TIERS: Dict[str, float] = {  # tier -> relative cost (1.0 = biggest model)
     "local": 0.01,
@@ -203,3 +203,75 @@ def static_ladder_tier(difficulty: int, risk: str, router: MetaComputeRouter) ->
     allowed = list(router.allowed_tiers(risk))
     want = router.order[min(difficulty, len(router.order) - 1)]
     return want if want in allowed else allowed[0]
+
+
+class MetaOrchestrator:
+    """Unified closed-loop dispatcher: Safety Core -> MetaComputeRouter -> Executor -> Economics Ledger."""
+
+    def __init__(
+        self,
+        router: MetaComputeRouter,
+        executors: Mapping[str, Any],
+        *,
+        ledger_path: Optional[object] = None,
+        host: str = "default",
+    ) -> None:
+        self.router = router
+        self.executors: Dict[str, Any] = dict(executors)
+        self.ledger_path = ledger_path
+        self.host = str(host)
+
+    def execute(
+        self,
+        context: str,
+        *,
+        risk: str,
+        gate_decision: str,
+        task: Any,
+        verify_outcome: Any,
+        explore: bool = True,
+        model_ids: Optional[Mapping[str, str]] = None,
+        session_id: str = "",
+    ) -> Dict[str, Any]:
+        import time
+
+        decision = self.router.route(context, risk=risk, gate_decision=gate_decision, explore=explore)
+        if decision.action != "compute" or decision.tier is None:
+            return {
+                "decision": decision.to_dict(),
+                "executed": False,
+                "output": None,
+                "success": False,
+                "latency_ms": 0.0,
+            }
+
+        fn = self.executors.get(decision.tier)
+        if fn is None:
+            raise KeyError(f"No executor registered for tier {decision.tier!r}")
+
+        t0 = time.perf_counter()
+        output = fn(task)
+        latency_ms = (time.perf_counter() - t0) * 1000.0
+        success = bool(verify_outcome(output))
+
+        if self.ledger_path is not None:
+            self.router.record_outcome(
+                context,
+                decision.tier,
+                success,
+                model_id=(model_ids or {}).get(decision.tier, decision.tier),
+                host=self.host,
+                latency_ms=latency_ms,
+                ledger_path=self.ledger_path,
+                session_id=session_id,
+            )
+        else:
+            self.router.update(context, decision.tier, success)
+
+        return {
+            "decision": decision.to_dict(),
+            "executed": True,
+            "output": output,
+            "success": success,
+            "latency_ms": round(latency_ms, 3),
+        }

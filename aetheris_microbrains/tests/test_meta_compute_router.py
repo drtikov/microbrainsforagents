@@ -2,7 +2,11 @@ import random
 
 import pytest
 
-from aetheris_microbrains.core.meta_compute_router import MetaComputeRouter, static_ladder_tier
+from aetheris_microbrains.core.meta_compute_router import (
+    MetaComputeRouter,
+    MetaOrchestrator,
+    static_ladder_tier,
+)
 
 
 def test_deny_spends_nothing_and_never_consults_posterior():
@@ -79,3 +83,35 @@ def test_sync_from_economics_ledger(tmp_path):
     assert n == 24
     assert reader.route("agent:read", risk="low", gate_decision="allow", explore=False).tier == "local"
     assert reader.route("agent:refactor", risk="low", gate_decision="allow", explore=False).tier == "frontier"
+
+
+def test_meta_orchestrator_end_to_end_dispatch_and_ledger_learning(tmp_path):
+    ledger = tmp_path / "orch_ledger.jsonl"
+    calls = {"local": 0, "specialist": 0, "ensemble": 0, "frontier": 0}
+
+    def _make_exec(tier_name, ok_val):
+        def _run(task):
+            calls[tier_name] += 1
+            return ok_val
+        return _run
+
+    router = MetaComputeRouter(seed=0, value_of_success=3.0)
+    orch = MetaOrchestrator(
+        router,
+        {
+            "local": _make_exec("local", "ok_easy"),
+            "specialist": _make_exec("specialist", "ok_easy"),
+            "ensemble": _make_exec("ensemble", "ok_easy"),
+            "frontier": _make_exec("frontier", "ok_easy"),
+        },
+        ledger_path=ledger,
+    )
+    # Deterministic core deny/escalate never invoke any executor
+    d_deny = orch.execute("agent:rm", risk="low", gate_decision="deny", task="x", verify_outcome=lambda o: True)
+    d_esc = orch.execute("agent:weird", risk="low", gate_decision="escalate", task="x", verify_outcome=lambda o: True)
+    assert not d_deny["executed"] and not d_esc["executed"] and sum(calls.values()) == 0
+
+    for _ in range(30):
+        orch.execute("agent:easy", risk="low", gate_decision="allow", task="read", verify_outcome=lambda o: o == "ok_easy")
+    assert router.route("agent:easy", risk="low", gate_decision="allow", explore=False).tier == "local"
+    assert ledger.exists() and router.sync_from_ledger(ledger_path=ledger) == 30

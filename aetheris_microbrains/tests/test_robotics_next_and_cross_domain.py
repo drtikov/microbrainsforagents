@@ -79,6 +79,64 @@ def test_rt_supervisor_sends_udp_lowcmd_damping_with_matching_unitree_crc32(tmp_
     assert got_crc == unitree_crc32(words)
 
 
+def test_rt_supervisor_udp_ack_and_unacknowledged_failure(tmp_path):
+    import json
+    import threading
+
+    bin_path = _find_bin("aetheris-rt-supervisor")
+    if bin_path is None:
+        pytest.skip("aetheris-rt-supervisor binary not compiled")
+
+    hb = tmp_path / "ack_stale.asup"
+    hb.write_bytes(b"\x00" * 32)
+    stop_ok = tmp_path / "stop_ack_ok.json"
+
+    # Case 1: UDP listener sends ACK back -> exit code 0 & udp_ack_received=True
+    srv = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
+    srv.bind(("127.0.0.1", 0))
+    srv.settimeout(5.0)
+    port = srv.getsockname()[1]
+
+    def _ack_once():
+        _, addr = srv.recvfrom(4096)
+        srv.sendto(b"ACK", addr)
+
+    t = threading.Thread(target=_ack_once, daemon=True)
+    t.start()
+    res_ok = subprocess.run(
+        [
+            str(bin_path), "--heartbeat-file", str(hb), "--stop-file", str(stop_ok),
+            "--timeout-ms", "30.0", "--interval-ms", "5", "--max-ticks", "40",
+            "--udp-target", f"127.0.0.1:{port}", "--udp-burst", "1",
+            "--require-udp-ack", "--ack-timeout-ms", "200",
+        ],
+        capture_output=True, text=True, timeout=10,
+    )
+    t.join(timeout=2)
+    srv.close()
+    assert res_ok.returncode == 0
+    assert json.loads(stop_ok.read_text(encoding="utf-8"))["udp_ack_received"] is True
+
+    # Case 2: No ACK returned with --require-udp-ack -> exit code 3 & udp_delivery_ok=False
+    srv2 = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
+    srv2.bind(("127.0.0.1", 0))
+    port2 = srv2.getsockname()[1]
+    stop_fail = tmp_path / "stop_ack_fail.json"
+    res_fail = subprocess.run(
+        [
+            str(bin_path), "--heartbeat-file", str(hb), "--stop-file", str(stop_fail),
+            "--timeout-ms", "30.0", "--interval-ms", "5", "--max-ticks", "40",
+            "--udp-target", f"127.0.0.1:{port2}", "--udp-burst", "1",
+            "--require-udp-ack", "--ack-timeout-ms", "40",
+        ],
+        capture_output=True, text=True, timeout=10,
+    )
+    srv2.close()
+    assert res_fail.returncode == 3
+    fail_meta = json.loads(stop_fail.read_text(encoding="utf-8"))
+    assert fail_meta["udp_ack_received"] is False and fail_meta["udp_delivery_ok"] is False
+
+
 def test_rust_fk_and_ril_capsule_clearance():
     offsets = [[1.0, 0.0, 0.0], [1.0, 0.0, 0.0]]
     axes = [[0.0, 0.0, 1.0], [0.0, 0.0, 1.0]]
@@ -101,9 +159,13 @@ def test_mujoco_go2_floating_benchmark():
     spec = importlib.util.spec_from_file_location("ex15", repo_root / "examples" / "15_mujoco_unitree_benchmark.py")
     mod = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(mod)
-    rep = mod.run(steps=900)
+    rep = mod.run(steps=900, trials=1)
     assert rep["joint_limit_violations"] == 0
-    assert rep["t0_to_t1_ms"] >= 0.0 and rep["t0_to_t2_ms"] >= rep["t0_to_t1_ms"]
+    assert rep["t0_to_t1_ms"] >= 0.0 and rep["simulated_settling_ms"] >= rep["t0_to_t1_ms"]
+    if rep.get("scenarios"):
+        adv = rep["scenarios"]["adversarial_joint_spike"]
+        assert adv["guarded_mean_violations"] < adv["baseline_mean_violations"]
+        assert adv["guarded_mean_violations"] == 0.0
 
 
 def test_ros2_lifecycle_node_transitions_and_safe_stop():

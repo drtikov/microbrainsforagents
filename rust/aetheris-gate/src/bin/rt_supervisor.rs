@@ -11,7 +11,7 @@ use std::io::{Read, Seek, SeekFrom, Write};
 use std::net::UdpSocket;
 use std::path::PathBuf;
 use std::thread;
-use std::time::{Duration, SystemTime, UNIX_EPOCH};
+use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use aetheris_gate::rt_cbf::watchdog_authority_scale;
 
@@ -69,30 +69,17 @@ pub struct SupervisorVerdict {
     pub scale: f64,
 }
 
-pub fn evaluate_heartbeat(frame: &HeartbeatFrame, now_ns: u64) -> SupervisorVerdict {
-    let age_ns = now_ns.saturating_sub(frame.last_beat_ns);
-    let age_ms = (age_ns as f64) / 1_000_000.0;
-    let ttl = if frame.timeout_ms.is_finite() && frame.timeout_ms > 0.0 {
-        frame.timeout_ms
-    } else {
-        50.0
-    };
-    let scale = watchdog_authority_scale(age_ms, ttl * 0.5, ttl * 0.5);
-    SupervisorVerdict {
-        damping_stop: age_ms >= ttl || scale <= 0.0,
-        age_ms,
-        scale,
-    }
-}
-
-pub fn evaluate_unreadable(last_valid_ns: u64, now_ns: u64, timeout_ms: f64) -> SupervisorVerdict {
-    let age_ns = now_ns.saturating_sub(last_valid_ns);
-    let age_ms = (age_ns as f64) / 1_000_000.0;
+pub fn evaluate_monotonic_elapsed(elapsed_ms: f64, timeout_ms: f64) -> SupervisorVerdict {
     let ttl = if timeout_ms.is_finite() && timeout_ms > 0.0 {
         timeout_ms
     } else {
         50.0
     };
+    let age_ms = if elapsed_ms.is_finite() && elapsed_ms >= 0.0 {
+        elapsed_ms
+    } else {
+        ttl
+    };
     let scale = watchdog_authority_scale(age_ms, ttl * 0.5, ttl * 0.5);
     SupervisorVerdict {
         damping_stop: age_ms >= ttl || scale <= 0.0,
@@ -101,18 +88,63 @@ pub fn evaluate_unreadable(last_valid_ns: u64, now_ns: u64, timeout_ms: f64) -> 
     }
 }
 
-fn read_heartbeat_file(path: &PathBuf) -> Option<HeartbeatFrame> {
+pub fn evaluate_heartbeat(frame: &HeartbeatFrame, now_ns: u64) -> SupervisorVerdict {
+    let age_ns = now_ns.saturating_sub(frame.last_beat_ns);
+    let age_ms = (age_ns as f64) / 1_000_000.0;
+    evaluate_monotonic_elapsed(age_ms, frame.timeout_ms)
+}
+
+pub fn evaluate_unreadable(last_valid_ns: u64, now_ns: u64, timeout_ms: f64) -> SupervisorVerdict {
+    let age_ns = now_ns.saturating_sub(last_valid_ns);
+    let age_ms = (age_ns as f64) / 1_000_000.0;
+    evaluate_monotonic_elapsed(age_ms, timeout_ms)
+}
+
+fn read_raw_frame(path: &PathBuf) -> Option<[u8; FRAME_BYTES]> {
     let mut file = File::open(path).ok()?;
     let mut buf = [0u8; FRAME_BYTES];
     file.seek(SeekFrom::Start(0)).ok()?;
     file.read_exact(&mut buf).ok()?;
-    decode_frame(&buf)
+    Some(buf)
 }
 
-fn write_stop_marker(stop_file: &Option<PathBuf>, age_ms: f64, reason: &str) {
+/// Race-safe double-read Seqlock reader: accepts a frame only when two consecutive
+/// reads produce identical bytes with an even Seqlock sequence counter.
+pub fn read_heartbeat_file_consistent(path: &PathBuf, max_retries: usize) -> Option<HeartbeatFrame> {
+    for _ in 0..max_retries.max(1) {
+        let b1 = read_raw_frame(path)?;
+        let f1 = decode_frame(&b1);
+        if f1.is_none() {
+            continue;
+        }
+        let b2 = read_raw_frame(path)?;
+        if b1 == b2 {
+            return f1;
+        }
+    }
+    None
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct UdpDeliveryReport {
+    pub packets_sent: usize,
+    pub ack_received: bool,
+    pub delivery_ok: bool,
+}
+
+fn write_stop_marker(
+    stop_file: &Option<PathBuf>,
+    age_ms: f64,
+    reason: &str,
+    udp: Option<UdpDeliveryReport>,
+) {
+    let (sent, ack, ok) = match udp {
+        Some(r) => (r.packets_sent, r.ack_received, r.delivery_ok),
+        None => (0, false, true),
+    };
     let payload = format!(
-        "{{\"action\":\"DAMPING_STOP\",\"mode\":0,\"kp\":0,\"tau\":0,\"age_ms\":{:.3},\"reason\":\"{}\"}}\n",
-        age_ms, reason
+        "{{\"action\":\"DAMPING_STOP\",\"mode\":0,\"kp\":0,\"tau\":0,\"age_ms\":{:.3},\"reason\":\"{}\",\"udp_packets_sent\":{},\"udp_ack_received\":{},\"udp_delivery_ok\":{}}}\n",
+        age_ms, reason, sent, ack, ok
     );
     print!("{}", payload);
     if let Some(p) = stop_file {
@@ -178,19 +210,46 @@ pub fn pack_hg_damping_lowcmd(n_slots: usize, kd: f32) -> Vec<u8> {
     buf
 }
 
-fn send_udp_damping_burst(target: Option<&str>, n_slots: usize, kd: f32, burst: usize) {
-    let Some(addr) = target else {
-        return;
-    };
+fn send_udp_damping_burst(
+    target: Option<&str>,
+    n_slots: usize,
+    kd: f32,
+    burst: usize,
+    require_ack: bool,
+    ack_timeout_ms: u64,
+) -> Option<UdpDeliveryReport> {
+    let addr = target?;
     let pkt = pack_hg_damping_lowcmd(n_slots, kd);
-    if let Ok(sock) = UdpSocket::bind("0.0.0.0:0") {
-        for i in 0..burst.max(1) {
-            let _ = sock.send_to(&pkt, addr);
-            if i + 1 < burst {
-                thread::sleep(Duration::from_millis(1));
-            }
+    let Ok(sock) = UdpSocket::bind("0.0.0.0:0") else {
+        return Some(UdpDeliveryReport {
+            packets_sent: 0,
+            ack_received: false,
+            delivery_ok: false,
+        });
+    };
+    let mut sent = 0usize;
+    for i in 0..burst.max(1) {
+        if sock.send_to(&pkt, addr).is_ok() {
+            sent += 1;
+        }
+        if i + 1 < burst {
+            thread::sleep(Duration::from_millis(1));
         }
     }
+    let mut ack_received = false;
+    if require_ack && sent > 0 {
+        let _ = sock.set_read_timeout(Some(Duration::from_millis(ack_timeout_ms.max(1))));
+        let mut ack_buf = [0u8; 64];
+        if let Ok((n, _)) = sock.recv_from(&mut ack_buf) {
+            ack_received = n > 0;
+        }
+    }
+    let delivery_ok = sent > 0 && (!require_ack || ack_received);
+    Some(UdpDeliveryReport {
+        packets_sent: sent,
+        ack_received,
+        delivery_ok,
+    })
 }
 
 fn main() {
@@ -204,6 +263,8 @@ fn main() {
     let mut udp_slots: usize = 12;
     let mut udp_kd: f32 = 3.0;
     let mut udp_burst: usize = 3;
+    let mut require_udp_ack: bool = false;
+    let mut ack_timeout_ms: u64 = 100;
 
     let mut i = 1;
     while i < args.len() {
@@ -252,38 +313,67 @@ fn main() {
                 udp_burst = args[i + 1].parse().unwrap_or(3).max(1);
                 i += 2;
             }
+            "--require-udp-ack" => {
+                require_udp_ack = true;
+                i += 1;
+            }
+            "--ack-timeout-ms" if i + 1 < args.len() => {
+                ack_timeout_ms = args[i + 1].parse().unwrap_or(100).max(1);
+                i += 2;
+            }
             _ => i += 1,
         }
     }
 
     let Some(hb) = hb_path else {
-        eprintln!("usage: aetheris-rt-supervisor --heartbeat-file <path> [--stop-file <path>] [--interval-ms 5] [--max-ticks 0] [--timeout-ms 50] [--udp-target host:port]");
+        eprintln!("usage: aetheris-rt-supervisor --heartbeat-file <path> [--stop-file <path>] [--interval-ms 5] [--max-ticks 0] [--timeout-ms 50] [--udp-target host:port] [--require-udp-ack]");
         std::process::exit(2);
     };
 
     let mut ticks: u64 = 0;
-    let mut last_valid_ns: u64 = now_unix_ns();
+    let mut last_progress = Instant::now();
+    let mut last_seen_seq: Option<u64> = None;
     let mut active_timeout_ms: f64 = default_timeout_ms;
     loop {
         ticks += 1;
-        let now_ns = now_unix_ns();
-        if let Some(frame) = read_heartbeat_file(&hb) {
-            last_valid_ns = now_ns;
+        if let Some(frame) = read_heartbeat_file_consistent(&hb, 4) {
             if frame.timeout_ms.is_finite() && frame.timeout_ms > 0.0 {
                 active_timeout_ms = frame.timeout_ms;
             }
-            let v = evaluate_heartbeat(&frame, now_ns);
+            let seq_advanced = match last_seen_seq {
+                None => true,
+                Some(prev) => frame.seq > prev,
+            };
+            if seq_advanced {
+                last_seen_seq = Some(frame.seq);
+                last_progress = Instant::now();
+            }
+            let elapsed_ms = last_progress.elapsed().as_secs_f64() * 1000.0;
+            let v = evaluate_monotonic_elapsed(elapsed_ms, active_timeout_ms);
             if v.damping_stop {
-                send_udp_damping_burst(udp_target.as_deref(), udp_slots, udp_kd, udp_burst);
-                write_stop_marker(&stop_path, v.age_ms, "heartbeat_timeout");
-                std::process::exit(0);
+                let udp_rep = send_udp_damping_burst(
+                    udp_target.as_deref(), udp_slots, udp_kd, udp_burst, require_udp_ack, ack_timeout_ms,
+                );
+                write_stop_marker(&stop_path, v.age_ms, "heartbeat_timeout", udp_rep);
+                let rc = match udp_rep {
+                    Some(r) if !r.delivery_ok => 3,
+                    _ => 0,
+                };
+                std::process::exit(rc);
             }
         } else {
-            let v = evaluate_unreadable(last_valid_ns, now_ns, active_timeout_ms);
+            let elapsed_ms = last_progress.elapsed().as_secs_f64() * 1000.0;
+            let v = evaluate_monotonic_elapsed(elapsed_ms, active_timeout_ms);
             if v.damping_stop {
-                send_udp_damping_burst(udp_target.as_deref(), udp_slots, udp_kd, udp_burst);
-                write_stop_marker(&stop_path, v.age_ms, "unreadable_or_torn_frame_timeout");
-                std::process::exit(0);
+                let udp_rep = send_udp_damping_burst(
+                    udp_target.as_deref(), udp_slots, udp_kd, udp_burst, require_udp_ack, ack_timeout_ms,
+                );
+                write_stop_marker(&stop_path, v.age_ms, "unreadable_or_torn_frame_timeout", udp_rep);
+                let rc = match udp_rep {
+                    Some(r) if !r.delivery_ok => 3,
+                    _ => 0,
+                };
+                std::process::exit(rc);
             }
         }
         if max_ticks > 0 && ticks >= max_ticks {
@@ -348,5 +438,61 @@ mod tests {
         let expected_crc = unitree_crc32(&pre_words);
         let got_crc = u32::from_le_bytes(pkt[pkt.len() - 4..].try_into().unwrap());
         assert_eq!(got_crc, expected_crc);
+    }
+
+    #[test]
+    fn monotonic_elapsed_triggers_damping_stop_without_wall_clock() {
+        let fresh = evaluate_monotonic_elapsed(10.0, 40.0);
+        assert!(!fresh.damping_stop && fresh.scale == 1.0);
+        let expired = evaluate_monotonic_elapsed(45.0, 40.0);
+        assert!(expired.damping_stop && expired.scale == 0.0);
+    }
+
+    #[test]
+    fn concurrent_seqlock_writer_reader_stress() {
+        let path = std::env::temp_dir().join(format!("asup_stress_{}.bin", std::process::id()));
+        let init = encode_frame(&HeartbeatFrame {
+            seq: 0,
+            last_beat_ns: 0,
+            status: 0,
+            timeout_ms: 50.0,
+        });
+        std::fs::write(&path, init).unwrap();
+
+        let w_path = path.clone();
+        let writer = thread::spawn(move || {
+            let mut fh = OpenOptions::new().read(true).write(true).open(&w_path).unwrap();
+            for step in 0..200u64 {
+                let odd = encode_frame(&HeartbeatFrame {
+                    seq: step * 2 + 1,
+                    last_beat_ns: step,
+                    status: 0,
+                    timeout_ms: 50.0,
+                });
+                let _ = fh.seek(SeekFrom::Start(0));
+                let _ = fh.write_all(&odd);
+                let _ = fh.flush();
+                let even = encode_frame(&HeartbeatFrame {
+                    seq: step * 2 + 2,
+                    last_beat_ns: step,
+                    status: 0,
+                    timeout_ms: 50.0,
+                });
+                let _ = fh.seek(SeekFrom::Start(0));
+                let _ = fh.write_all(&even);
+                let _ = fh.flush();
+            }
+        });
+
+        let mut valid_reads = 0usize;
+        for _ in 0..400 {
+            if let Some(f) = read_heartbeat_file_consistent(&path, 4) {
+                assert_eq!(f.seq & 1, 0);
+                valid_reads += 1;
+            }
+        }
+        writer.join().unwrap();
+        let _ = std::fs::remove_file(&path);
+        assert!(valid_reads > 0);
     }
 }

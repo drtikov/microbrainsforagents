@@ -95,12 +95,14 @@ class RoboticsIntelligenceLayer:
         min_confidence: float = 0.6,
         divergence_tolerance: float = 0.05,
         recorder: Optional[FlightDataRecorder] = None,
+        meta_router: Optional[Any] = None,
     ) -> None:
         self.constraints: Dict[str, ConstraintCheck] = dict(constraints or {})
         self.max_state_age_ms = float(max_state_age_ms)
         self.min_confidence = float(min_confidence)
         self.divergence_tolerance = float(divergence_tolerance)
         self.recorder = recorder or FlightDataRecorder(capacity=4096)
+        self.meta_router = meta_router
         self._tick = 0
         self.stats: Dict[str, int] = {"admit": 0, "reject": 0, "escalate": 0}
         self.tier_counts: Dict[str, int] = {t: 0 for t in TIERS}
@@ -151,9 +153,15 @@ class RoboticsIntelligenceLayer:
         needs_vision: bool = False,
         packet_fresh: bool = True,
         now_s: Optional[float] = None,
+        risk: str = "medium",
     ) -> RILVerdict:
         t0 = time.perf_counter()
-        tier = select_compute_tier(novelty=novelty, confidence=confidence, needs_vision=needs_vision)
+        if self.meta_router is not None:
+            ctx = f"robot:n{min(9, max(0, int(novelty * 10)))}"
+            m_dec = self.meta_router.route(ctx, risk=risk, gate_decision="allow")
+            tier = m_dec.tier if m_dec.tier in TIERS else "vla"
+        else:
+            tier = select_compute_tier(novelty=novelty, confidence=confidence, needs_vision=needs_vision)
 
         fresh = verify_sensor_freshness(
             "robot_state",
@@ -261,51 +269,149 @@ class RoboticsIntelligenceLayer:
         }
 
 
-# Ready-made constraint helpers ------------------------------------------------
-def workspace_box(lo: Sequence[float], hi: Sequence[float], key: str = "pos") -> ConstraintCheck:
+# Strict state-validation helpers & fail-closed constraint factories ----------
+def _require_finite_vec(
+    step: Mapping[str, Any],
+    key: str,
+    expected_len: Optional[int] = None,
+    *,
+    required: bool = True,
+) -> Optional[List[float]]:
+    if key not in step or step[key] is None:
+        if not required:
+            return None
+        raise ValueError(f"missing_required_field:{key}")
+    raw = step[key]
+    if isinstance(raw, (str, bytes)) or not isinstance(raw, Sequence):
+        raise ValueError(f"invalid_vector_type:{key}")
+    out: List[float] = []
+    for elem in raw:
+        if isinstance(elem, bool) or not isinstance(elem, (int, float)):
+            raise ValueError(f"non_numeric_element:{key}")
+        val = float(elem)
+        if not math.isfinite(val):
+            raise ValueError(f"non_finite_value:{key}")
+        out.append(val)
+    if not out:
+        raise ValueError(f"empty_vector:{key}")
+    if expected_len is not None and len(out) != expected_len:
+        raise ValueError(f"dim_mismatch:{key}:{len(out)}!={expected_len}")
+    return out
+
+
+def _require_finite_scalar(
+    step: Mapping[str, Any],
+    key: str,
+    *,
+    required: bool = True,
+) -> Optional[float]:
+    if key not in step or step[key] is None:
+        if not required:
+            return None
+        raise ValueError(f"missing_required_field:{key}")
+    raw = step[key]
+    if isinstance(raw, bool) or not isinstance(raw, (int, float)):
+        raise ValueError(f"non_numeric_scalar:{key}")
+    val = float(raw)
+    if not math.isfinite(val):
+        raise ValueError(f"non_finite_value:{key}")
+    return val
+
+
+def workspace_box(
+    lo: Sequence[float], hi: Sequence[float], key: str = "pos", *, required: bool = True
+) -> ConstraintCheck:
+    lo_f = [float(x) for x in lo]
+    hi_f = [float(x) for x in hi]
+    if len(lo_f) != len(hi_f) or not lo_f:
+        raise ValueError("workspace_box bounds must be non-empty and equal length")
+
     def check(step: Mapping[str, Any]) -> float:
-        p = step[key]
-        return min(min(float(x) - l, h - float(x)) for x, l, h in zip(p, lo, hi))
+        p = _require_finite_vec(step, key, len(lo_f), required=required)
+        if p is None:
+            return math.inf
+        return min(min(p[i] - lo_f[i], hi_f[i] - p[i]) for i in range(len(lo_f)))
+
     return check
 
 
-def speed_limit(v_max: float, key: str = "vel") -> ConstraintCheck:
+def speed_limit(
+    v_max: float,
+    key: str = "vel",
+    *,
+    expected_dim: Optional[int] = None,
+    required: bool = True,
+) -> ConstraintCheck:
+    limit = float(v_max)
+
     def check(step: Mapping[str, Any]) -> float:
-        v = step.get(key, [0.0])
-        return v_max - math.sqrt(sum(float(x) ** 2 for x in v))
+        v = _require_finite_vec(step, key, expected_dim, required=required)
+        if v is None:
+            return math.inf
+        return limit - math.sqrt(sum(x * x for x in v))
+
     return check
 
 
-def keep_out_sphere(center: Sequence[float], radius: float, key: str = "pos") -> ConstraintCheck:
+def keep_out_sphere(
+    center: Sequence[float], radius: float, key: str = "pos", *, required: bool = True
+) -> ConstraintCheck:
+    ctr = [float(x) for x in center]
+    rad = float(radius)
+
     def check(step: Mapping[str, Any]) -> float:
-        p = step[key]
-        return math.sqrt(sum((float(a) - b) ** 2 for a, b in zip(p, center))) - radius
+        p = _require_finite_vec(step, key, len(ctr), required=required)
+        if p is None:
+            return math.inf
+        return math.sqrt(sum((p[i] - ctr[i]) ** 2 for i in range(len(ctr)))) - rad
+
     return check
 
 
-def joint_bounds_check(q_min: Sequence[float], q_max: Sequence[float], key: str = "q") -> ConstraintCheck:
+def joint_bounds_check(
+    q_min: Sequence[float], q_max: Sequence[float], key: str = "q", *, required: bool = True
+) -> ConstraintCheck:
+    lo_f = [float(x) for x in q_min]
+    hi_f = [float(x) for x in q_max]
+    if len(lo_f) != len(hi_f) or not lo_f:
+        raise ValueError("joint_bounds_check limits must be non-empty and equal length")
+
     def check(step: Mapping[str, Any]) -> float:
-        if key not in step:
-            return 0.0
-        q = step[key]
-        return min(min(float(v) - lo, hi - float(v)) for v, lo, hi in zip(q, q_min, q_max))
+        q = _require_finite_vec(step, key, len(lo_f), required=required)
+        if q is None:
+            return math.inf
+        return min(min(q[i] - lo_f[i], hi_f[i] - q[i]) for i in range(len(lo_f)))
+
     return check
 
 
-def abs_vector_limit(bounds: Sequence[float], key: str) -> ConstraintCheck:
+def abs_vector_limit(
+    bounds: Sequence[float], key: str, *, required: bool = True
+) -> ConstraintCheck:
+    lim_f = [float(x) for x in bounds]
+    if not lim_f:
+        raise ValueError("abs_vector_limit bounds must be non-empty")
+
     def check(step: Mapping[str, Any]) -> float:
-        if key not in step:
-            return 0.0
-        vec = step[key]
-        return min(float(lim) - abs(float(v)) for v, lim in zip(vec, bounds))
+        vec = _require_finite_vec(step, key, len(lim_f), required=required)
+        if vec is None:
+            return math.inf
+        return min(lim_f[i] - abs(vec[i]) for i in range(len(lim_f)))
+
     return check
 
 
-def tilt_limit(max_tilt_rad: float, key: str = "tilt_rad") -> ConstraintCheck:
+def tilt_limit(
+    max_tilt_rad: float, key: str = "tilt_rad", *, required: bool = True
+) -> ConstraintCheck:
+    limit = float(max_tilt_rad)
+
     def check(step: Mapping[str, Any]) -> float:
-        if key not in step:
-            return 0.0
-        return float(max_tilt_rad) - abs(float(step[key]))
+        val = _require_finite_scalar(step, key, required=required)
+        if val is None:
+            return math.inf
+        return limit - abs(val)
+
     return check
 
 
@@ -364,12 +470,17 @@ def capsule_clearance_check(
     min_clearance: float = 0.05,
     key: str = "q",
     use_native_rust: bool = True,
+    required: bool = True,
 ) -> ConstraintCheck:
     """Whole-chain FK capsule clearance constraint (native Rust fast path + pure-stdlib fallback)."""
+    n_joints = len(offsets)
+    if n_joints == 0 or len(axes) != n_joints or len(link_radii) != n_joints:
+        raise ValueError("capsule_clearance_check offsets, axes, and link_radii must match and be non-empty")
+
     def check(step: Mapping[str, Any]) -> float:
-        if key not in step:
-            return 0.0
-        q = [float(v) for v in step[key]]
+        q = _require_finite_vec(step, key, n_joints, required=required)
+        if q is None:
+            return math.inf
         if use_native_rust:
             try:
                 from .rust_shim import NativeRTGateLib
