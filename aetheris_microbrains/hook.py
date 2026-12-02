@@ -364,7 +364,12 @@ def _extract_tool_and_input(payload: Dict[str, Any]) -> tuple[str, Dict[str, Any
     ).strip()
     tool_input = payload.get("tool_input")
     if not isinstance(tool_input, dict):
-        if isinstance(payload.get("params"), dict):
+        if isinstance(payload.get("args"), dict):
+            # Some hosts (and hand-piped probes) put tool arguments under "args"
+            # instead of tool_input/params; without this the call degrades to
+            # layer1_uninspected_tool and is escalated unseen.
+            tool_input = payload["args"]
+        elif isinstance(payload.get("params"), dict):
             tool_input = payload["params"]
         elif isinstance(payload.get("input"), dict):
             tool_input = payload["input"]
