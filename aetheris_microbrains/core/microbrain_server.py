@@ -10,6 +10,7 @@ import asyncio
 import hmac
 import html
 import ipaddress
+import json
 import logging
 import os
 import re
@@ -489,6 +490,29 @@ class _SecurityAndSizeASGIMiddleware:
             more_body = bool(message.get("more_body", False))
 
         full_body = b"".join(chunks)
+        if full_body:
+            ct = headers.get("content-type", "").lower()
+            stripped = full_body.lstrip()
+            if "json" in ct or stripped.startswith((b"{", b"[")):
+                class _NonFiniteJsonError(ValueError):
+                    pass
+
+                def _reject_non_finite(_token: str) -> Any:
+                    raise _NonFiniteJsonError(_token)
+
+                try:
+                    json.loads(full_body.decode("utf-8"), parse_constant=_reject_non_finite)
+                except (RecursionError, _NonFiniteJsonError):
+                    resp = JSONResponse(
+                        {"detail": "Invalid JSON: nesting depth exceeded or non-finite constant (NaN/Infinity)"},
+                        status_code=400,
+                    )
+                    await resp(scope, receive, send)
+                    return
+                except (json.JSONDecodeError, UnicodeDecodeError):
+                    # Preserve FastAPI's structured 422 response on ordinary malformed JSON.
+                    pass
+
         body_sent = False
 
         async def _replay_receive() -> Dict[str, Any]:
@@ -1029,12 +1053,21 @@ async def list_brains():
 
 @app.post("/microbrain/load/{brain_name}")
 async def load_brain_endpoint(brain_name: str):
-    """Explicitly load a brain into cache."""
+    """Explicitly load a known brain into a capacity-bounded cache."""
     if not re.fullmatch(r"[A-Za-z0-9_\-]{1,80}", brain_name):
         raise HTTPException(status_code=400, detail="Invalid brain name")
+    if brain_name not in _brain_cache:
+        allow_dynamic = os.getenv("AETHERIS_ALLOW_DYNAMIC_BRAIN_CREATE") == "1"
+        if not allow_dynamic and brain_name not in _available_brains:
+            raise HTTPException(status_code=404, detail=f"Brain not found: {brain_name}")
+        max_cached = max(1, int(os.getenv("AETHERIS_MAX_CACHED_BRAINS", "64")))
+        if len(_brain_cache) >= max_cached:
+            raise HTTPException(status_code=429, detail="Brain cache capacity limit reached")
     try:
         await asyncio.to_thread(_load_brain, brain_name)
         return {"success": True, "brain": brain_name, "cached": brain_name in _brain_cache}
+    except HTTPException:
+        raise
     except Exception as e:
         raise HTTPException(status_code=404, detail=f"Brain not found: {e}")
 

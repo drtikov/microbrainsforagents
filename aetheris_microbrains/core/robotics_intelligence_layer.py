@@ -96,6 +96,8 @@ class RoboticsIntelligenceLayer:
         divergence_tolerance: float = 0.05,
         recorder: Optional[FlightDataRecorder] = None,
         meta_router: Optional[Any] = None,
+        recovery_hysteresis_steps: int = 1,
+        latch_on_fault: bool = False,
     ) -> None:
         self.constraints: Dict[str, ConstraintCheck] = dict(constraints or {})
         self.max_state_age_ms = float(max_state_age_ms)
@@ -103,9 +105,22 @@ class RoboticsIntelligenceLayer:
         self.divergence_tolerance = float(divergence_tolerance)
         self.recorder = recorder or FlightDataRecorder(capacity=4096)
         self.meta_router = meta_router
+        self.recovery_hysteresis_steps = max(1, int(recovery_hysteresis_steps))
+        self.latch_on_fault = bool(latch_on_fault)
+        self._fault_latched = False
+        self._clean_streak = 0
         self._tick = 0
         self.stats: Dict[str, int] = {"admit": 0, "reject": 0, "escalate": 0}
         self.tier_counts: Dict[str, int] = {t: 0 for t in TIERS}
+
+    @property
+    def fault_latched(self) -> bool:
+        return self._fault_latched
+
+    def reset_fault_latch(self) -> None:
+        """Clear any active fault latch and recovery hysteresis counter."""
+        self._fault_latched = False
+        self._clean_streak = 0
 
     def add_constraint(self, name: str, check: ConstraintCheck) -> None:
         self.constraints[name] = check
@@ -119,6 +134,8 @@ class RoboticsIntelligenceLayer:
         min_confidence: float = 0.6,
         divergence_tolerance: float = 0.05,
         extra_constraints: Optional[Mapping[str, ConstraintCheck]] = None,
+        recovery_hysteresis_steps: int = 1,
+        latch_on_fault: bool = False,
     ) -> "RoboticsIntelligenceLayer":
         """Build an RIL pre-loaded with Unitree joint, velocity, torque, and tilt limits."""
         from .unitree_safety_bridge import UNITREE_ROBOT_SPECS
@@ -140,6 +157,8 @@ class RoboticsIntelligenceLayer:
             max_state_age_ms=max_state_age_ms,
             min_confidence=min_confidence,
             divergence_tolerance=divergence_tolerance,
+            recovery_hysteresis_steps=recovery_hysteresis_steps,
+            latch_on_fault=latch_on_fault,
         )
 
     # ---------------------------------------------------------------- review
@@ -199,8 +218,30 @@ class RoboticsIntelligenceLayer:
             if violated:
                 verdict = RILVerdict(False, "reject", "constraint_violation", tier, min_slack,
                                      sorted(set(violated)), violated_step, fresh.to_dict())
+            elif self._fault_latched:
+                if self.latch_on_fault:
+                    verdict = RILVerdict(False, "escalate", "fault_latched_reset_required", tier, min_slack,
+                                         freshness=fresh.to_dict())
+                elif self.recovery_hysteresis_steps > 1:
+                    self._clean_streak += 1
+                    if self._clean_streak < self.recovery_hysteresis_steps:
+                        verdict = RILVerdict(
+                            False, "escalate",
+                            f"recovery_hysteresis:{self._clean_streak}/{self.recovery_hysteresis_steps}",
+                            tier, min_slack, freshness=fresh.to_dict(),
+                        )
+                    else:
+                        self._fault_latched = False
+                        verdict = RILVerdict(True, "admit", "ok", tier, min_slack, freshness=fresh.to_dict())
+                else:
+                    self._fault_latched = False
+                    verdict = RILVerdict(True, "admit", "ok", tier, min_slack, freshness=fresh.to_dict())
             else:
                 verdict = RILVerdict(True, "admit", "ok", tier, min_slack, freshness=fresh.to_dict())
+
+        if not verdict.admitted and not verdict.reason.startswith("recovery_hysteresis:"):
+            self._fault_latched = True
+            self._clean_streak = 0
 
         verdict.latency_ms = (time.perf_counter() - t0) * 1000.0
         self.stats[verdict.action] += 1

@@ -262,3 +262,21 @@ def test_all_six_cross_domain_envelopes():
     assert hypo.filtered == [0.0, 0.0]
     stale = aid.evaluate(proposed_basal_u_hr=1.0, proposed_bolus_u=2.0, glucose_mgdl=130.0, iob_u=1.0, observed_at_s=now - 600.0, now_s=now)
     assert stale.action == "escalate" and stale.filtered == [0.5, 0.0]
+
+
+def test_microbrain_server_rejects_deep_json_nan_and_unbounded_dynamic_brain_load():
+    from fastapi.testclient import TestClient
+    from aetheris_microbrains.core import microbrain_server
+
+    with TestClient(microbrain_server.app) as client:
+        deep_body = "[" * 5000 + "]" * 5000
+        r_deep = client.post("/microbrain/gate", content=deep_body, headers={"content-type": "application/json"})
+        assert r_deep.status_code == 400
+
+        r_nan = client.post("/microbrain/gate", content='{"state": [NaN], "scene": []}', headers={"content-type": "application/json"})
+        assert r_nan.status_code == 400
+
+        before = len(microbrain_server._brain_cache)
+        r_unknown = client.post("/microbrain/load/nonexistent_random_brain_xyz")
+        assert r_unknown.status_code == 404
+        assert len(microbrain_server._brain_cache) == before

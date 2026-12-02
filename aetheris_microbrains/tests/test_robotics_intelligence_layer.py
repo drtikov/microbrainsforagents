@@ -226,3 +226,34 @@ def test_ril_with_meta_compute_router():
     ril = RoboticsIntelligenceLayer({"speed": speed_limit(1.0)}, meta_router=router)
     v = ril.review([{"vel": [0.1, 0.0, 0.0]}], state_observed_at_s=10.0, confidence=0.9, novelty=0.1, now_s=10.0, risk="low")
     assert v.admitted and v.tier in ("local", "specialist", "ensemble", "frontier")
+
+
+def test_ril_recovery_hysteresis_and_fault_latch():
+    ril = RoboticsIntelligenceLayer({"speed": speed_limit(1.0)}, recovery_hysteresis_steps=3)
+    good = [{"vel": [0.2, 0.0, 0.0]}]
+    bad = [{"vel": [2.0, 0.0, 0.0]}]
+
+    assert ril.review(good, state_observed_at_s=10.0, confidence=0.9, now_s=10.0).admitted
+    assert ril.review(bad, state_observed_at_s=10.0, confidence=0.9, now_s=10.0).action == "reject"
+    assert ril.fault_latched
+
+    # Two clean steps are held back while hysteresis streak < 3
+    h1 = ril.review(good, state_observed_at_s=10.0, confidence=0.9, now_s=10.0)
+    h2 = ril.review(good, state_observed_at_s=10.0, confidence=0.9, now_s=10.0)
+    assert not h1.admitted and h1.reason == "recovery_hysteresis:1/3"
+    assert not h2.admitted and h2.reason == "recovery_hysteresis:2/3"
+
+    # A new fault resets the streak
+    assert ril.review(bad, state_observed_at_s=10.0, confidence=0.9, now_s=10.0).action == "reject"
+    assert ril.review(good, state_observed_at_s=10.0, confidence=0.9, now_s=10.0).reason == "recovery_hysteresis:1/3"
+    assert ril.review(good, state_observed_at_s=10.0, confidence=0.9, now_s=10.0).reason == "recovery_hysteresis:2/3"
+    assert ril.review(good, state_observed_at_s=10.0, confidence=0.9, now_s=10.0).admitted
+    assert not ril.fault_latched
+
+    # latch_on_fault stays escalated until explicit reset_fault_latch()
+    latched = RoboticsIntelligenceLayer({"speed": speed_limit(1.0)}, latch_on_fault=True)
+    assert latched.review(bad, state_observed_at_s=10.0, confidence=0.9, now_s=10.0).action == "reject"
+    v_latched = latched.review(good, state_observed_at_s=10.0, confidence=0.9, now_s=10.0)
+    assert not v_latched.admitted and v_latched.reason == "fault_latched_reset_required"
+    latched.reset_fault_latch()
+    assert latched.review(good, state_observed_at_s=10.0, confidence=0.9, now_s=10.0).admitted
