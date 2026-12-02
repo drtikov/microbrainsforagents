@@ -309,6 +309,19 @@ def _configure_cdll_signatures(lib: ctypes.CDLL) -> ctypes.CDLL:
     ]
     lib.aetheris_rt_ternary_matvec_i8.restype = ctypes.c_int32
 
+    if hasattr(lib, "aetheris_rt_fk_min_clearance"):
+        lib.aetheris_rt_fk_min_clearance.argtypes = [
+            _F64_PTR,
+            _F64_PTR,
+            _F64_PTR,
+            _F64_PTR,
+            ctypes.c_size_t,
+            _F64_PTR,
+            _F64_PTR,
+            ctypes.c_double,
+        ]
+        lib.aetheris_rt_fk_min_clearance.restype = ctypes.c_double
+
     return lib
 
 
@@ -694,6 +707,44 @@ class NativeRTGateLib:
                 f"aetheris_rt_ternary_matvec_i8 failed (rc={rc}) for shape=({out_f}, {in_f}), packed_len={p_len}"
             )
         return [int(out_buf[i]) for i in range(out_f)]
+
+    def fk_min_clearance(
+        self,
+        offsets: Any,
+        axes: Any,
+        q: Any,
+        link_radii: Any,
+        obs_p0: Any,
+        obs_p1: Any,
+        obs_r: float,
+    ) -> float:
+        """Compute exact serial-chain FK + minimum capsule clearance via native Rust C-ABI."""
+        if not hasattr(self._lib, "aetheris_rt_fk_min_clearance"):
+            raise AttributeError("cdylib missing aetheris_rt_fk_min_clearance; rebuild release cdylib")
+        q_ptr, n_joints, q_keep = _as_f64_vec(q)
+        r_ptr, r_len, r_keep = _as_f64_vec(link_radii)
+        if n_joints == 0 or r_len != n_joints:
+            return float("nan")
+        off_ptr, off_rows, off_ok, off_keep = _as_f64_matrix(offsets, expected_dim=3, expected_m=n_joints)
+        ax_ptr, ax_rows, ax_ok, ax_keep = _as_f64_matrix(axes, expected_dim=3, expected_m=n_joints)
+        op0_ptr, op0_len, op0_keep = _as_f64_vec(obs_p0)
+        op1_ptr, op1_len, op1_keep = _as_f64_vec(obs_p1)
+        if not (off_ok and ax_ok and off_rows == n_joints and ax_rows == n_joints and op0_len == 3 and op1_len == 3):
+            return float("nan")
+        res = float(
+            self._lib.aetheris_rt_fk_min_clearance(
+                off_ptr,
+                ax_ptr,
+                q_ptr,
+                r_ptr,
+                ctypes.c_size_t(n_joints),
+                op0_ptr,
+                op1_ptr,
+                ctypes.c_double(float(obs_r)),
+            )
+        )
+        _ = (q_keep, r_keep, off_keep, ax_keep, op0_keep, op1_keep)
+        return res
 
 
 def get_native_rt_gate_lib(repo_root: Optional[Path] = None) -> Optional[NativeRTGateLib]:

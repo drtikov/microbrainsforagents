@@ -31,7 +31,7 @@ from __future__ import annotations
 import math
 import time
 from dataclasses import asdict, dataclass, field
-from typing import Any, Callable, Dict, List, Mapping, Optional, Sequence
+from typing import Any, Callable, Dict, List, Mapping, Optional, Sequence, Tuple
 
 from .flight_recorder import FlightDataRecorder
 from .state_freshness import verify_sensor_freshness
@@ -306,6 +306,102 @@ def tilt_limit(max_tilt_rad: float, key: str = "tilt_rad") -> ConstraintCheck:
         if key not in step:
             return 0.0
         return float(max_tilt_rad) - abs(float(step[key]))
+    return check
+
+
+def _rodrigues_stdlib(v: Sequence[float], axis: Sequence[float], angle: float) -> Tuple[float, float, float]:
+    n = math.sqrt(sum(float(a) * float(a) for a in axis))
+    if n <= 1e-12 or abs(angle) <= 1e-15:
+        return (float(v[0]), float(v[1]), float(v[2]))
+    kx, ky, kz = axis[0] / n, axis[1] / n, axis[2] / n
+    vx, vy, vz = float(v[0]), float(v[1]), float(v[2])
+    c, s = math.cos(angle), math.sin(angle)
+    cx, cy, cz = ky * vz - kz * vy, kz * vx - kx * vz, kx * vy - ky * vx
+    kd = kx * vx + ky * vy + kz * vz
+    f = kd * (1.0 - c)
+    return (vx * c + cx * s + kx * f, vy * c + cy * s + ky * f, vz * c + cz * s + kz * f)
+
+
+def _segment_distance_stdlib(
+    p0: Sequence[float], p1: Sequence[float], q0: Sequence[float], q1: Sequence[float]
+) -> float:
+    d1 = [p1[i] - p0[i] for i in range(3)]
+    d2 = [q1[i] - q0[i] for i in range(3)]
+    r = [p0[i] - q0[i] for i in range(3)]
+    a = sum(x * x for x in d1)
+    e = sum(x * x for x in d2)
+    f = sum(d2[i] * r[i] for i in range(3))
+    eps = 1e-12
+    if a <= eps and e <= eps:
+        s, t = 0.0, 0.0
+    elif a <= eps:
+        s, t = 0.0, min(1.0, max(0.0, f / e))
+    else:
+        c = sum(d1[i] * r[i] for i in range(3))
+        if e <= eps:
+            t, s = 0.0, min(1.0, max(0.0, -c / a))
+        else:
+            b = sum(d1[i] * d2[i] for i in range(3))
+            denom = a * e - b * b
+            s = min(1.0, max(0.0, (b * f - c * e) / denom)) if denom != 0.0 else 0.0
+            t = (b * s + f) / e
+            if t < 0.0:
+                t, s = 0.0, min(1.0, max(0.0, -c / a))
+            elif t > 1.0:
+                t, s = 1.0, min(1.0, max(0.0, (b - c) / a))
+    diff = [(p0[i] + d1[i] * s) - (q0[i] + d2[i] * t) for i in range(3)]
+    return math.sqrt(sum(x * x for x in diff))
+
+
+def capsule_clearance_check(
+    offsets: Sequence[Sequence[float]],
+    axes: Sequence[Sequence[float]],
+    link_radii: Sequence[float],
+    obs_p0: Sequence[float],
+    obs_p1: Sequence[float],
+    obs_r: float,
+    *,
+    min_clearance: float = 0.05,
+    key: str = "q",
+    use_native_rust: bool = True,
+) -> ConstraintCheck:
+    """Whole-chain FK capsule clearance constraint (native Rust fast path + pure-stdlib fallback)."""
+    def check(step: Mapping[str, Any]) -> float:
+        if key not in step:
+            return 0.0
+        q = [float(v) for v in step[key]]
+        if use_native_rust:
+            try:
+                from .rust_shim import NativeRTGateLib
+                lib = NativeRTGateLib.get()
+                if lib is not None and hasattr(lib._lib, "aetheris_rt_fk_min_clearance"):
+                    clr = lib.fk_min_clearance(offsets, axes, q, link_radii, obs_p0, obs_p1, obs_r)
+                    if math.isfinite(clr):
+                        return clr - float(min_clearance)
+            except Exception:
+                pass
+        # Exact pure-stdlib Rodrigues FK + capsule clearance fallback
+        rot = ([1.0, 0.0, 0.0], [0.0, 1.0, 0.0], [0.0, 0.0, 1.0])
+        pos = (0.0, 0.0, 0.0)
+        pts = [pos]
+        for off, ax, qi in zip(offsets, axes, q):
+            c0 = _rodrigues_stdlib((1.0, 0.0, 0.0), ax, qi)
+            c1 = _rodrigues_stdlib((0.0, 1.0, 0.0), ax, qi)
+            c2 = _rodrigues_stdlib((0.0, 0.0, 1.0), ax, qi)
+            r_j = ((c0[0], c1[0], c2[0]), (c0[1], c1[1], c2[1]), (c0[2], c1[2], c2[2]))
+            rot = tuple(
+                [sum(rot[r][k] * r_j[k][c] for k in range(3)) for c in range(3)]
+                for r in range(3)
+            )
+            step_xyz = [sum(rot[r][k] * float(off[k]) for k in range(3)) for r in range(3)]
+            pos = (pos[0] + step_xyz[0], pos[1] + step_xyz[1], pos[2] + step_xyz[2])
+            pts.append(pos)
+        min_clr = math.inf
+        for i, rl in enumerate(link_radii):
+            d = _segment_distance_stdlib(pts[i], pts[i + 1], obs_p0, obs_p1)
+            min_clr = min(min_clr, d - (float(rl) + float(obs_r)))
+        return min_clr - float(min_clearance)
+
     return check
 
 

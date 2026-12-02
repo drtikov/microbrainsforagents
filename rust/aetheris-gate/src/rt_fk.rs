@@ -1,0 +1,271 @@
+//! Zero-heap real-time SO(3)/SE(3) serial-chain forward kinematics and capsule clearance.
+//!
+//! Pure `core` math: safe on native targets, embedded `no_std`, and `wasm32`.
+
+pub const MAX_JOINTS: usize = 32;
+
+#[inline]
+fn dot3(a: [f64; 3], b: [f64; 3]) -> f64 {
+    a[0] * b[0] + a[1] * b[1] + a[2] * b[2]
+}
+
+#[inline]
+fn sub3(a: [f64; 3], b: [f64; 3]) -> [f64; 3] {
+    [a[0] - b[0], a[1] - b[1], a[2] - b[2]]
+}
+
+#[inline]
+fn add3(a: [f64; 3], b: [f64; 3]) -> [f64; 3] {
+    [a[0] + b[0], a[1] + b[1], a[2] + b[2]]
+}
+
+#[inline]
+fn scale3(a: [f64; 3], s: f64) -> [f64; 3] {
+    [a[0] * s, a[1] * s, a[2] * s]
+}
+
+#[inline]
+fn cross3(a: [f64; 3], b: [f64; 3]) -> [f64; 3] {
+    [
+        a[1] * b[2] - a[2] * b[1],
+        a[2] * b[0] - a[0] * b[2],
+        a[0] * b[1] - a[1] * b[0],
+    ]
+}
+
+#[inline]
+fn norm3(a: [f64; 3]) -> f64 {
+    dot3(a, a).sqrt()
+}
+
+/// Rotate 3-vector `v` around unit `axis` by `angle` (Rodrigues' formula).
+#[inline]
+pub fn rodrigues_rotate(v: [f64; 3], axis: [f64; 3], angle: f64) -> [f64; 3] {
+    let n = norm3(axis);
+    if n <= 1e-12 || angle.abs() <= 1e-15 {
+        return v;
+    }
+    let k = [axis[0] / n, axis[1] / n, axis[2] / n];
+    let c = angle.cos();
+    let s = angle.sin();
+    let k_cross_v = cross3(k, v);
+    let k_dot_v = dot3(k, v);
+    let term1 = scale3(v, c);
+    let term2 = scale3(k_cross_v, s);
+    let term3 = scale3(k, k_dot_v * (1.0 - c));
+    add3(add3(term1, term2), term3)
+}
+
+#[inline]
+fn mat3_mul(a: [[f64; 3]; 3], b: [[f64; 3]; 3]) -> [[f64; 3]; 3] {
+    let mut out = [[0.0_f64; 3]; 3];
+    for r in 0..3 {
+        for c in 0..3 {
+            out[r][c] = a[r][0] * b[0][c] + a[r][1] * b[1][c] + a[r][2] * b[2][c];
+        }
+    }
+    out
+}
+
+#[inline]
+fn mat3_vec(m: [[f64; 3]; 3], v: [f64; 3]) -> [f64; 3] {
+    [
+        dot3(m[0], v),
+        dot3(m[1], v),
+        dot3(m[2], v),
+    ]
+}
+
+#[inline]
+fn rot_axis_angle(axis: [f64; 3], angle: f64) -> [[f64; 3]; 3] {
+    let c0 = rodrigues_rotate([1.0, 0.0, 0.0], axis, angle);
+    let c1 = rodrigues_rotate([0.0, 1.0, 0.0], axis, angle);
+    let c2 = rodrigues_rotate([0.0, 0.0, 1.0], axis, angle);
+    [
+        [c0[0], c1[0], c2[0]],
+        [c0[1], c1[1], c2[1]],
+        [c0[2], c1[2], c2[2]],
+    ]
+}
+
+/// Exact closest distance between 3D line segments `[p0, p1]` and `[q0, q1]`
+/// plus a unit separation direction from segment `q` to segment `p`.
+pub fn segment_distance(
+    p0: [f64; 3],
+    p1: [f64; 3],
+    q0: [f64; 3],
+    q1: [f64; 3],
+) -> (f64, [f64; 3]) {
+    let d1 = sub3(p1, p0);
+    let d2 = sub3(q1, q0);
+    let r = sub3(p0, q0);
+    let a = dot3(d1, d1);
+    let e = dot3(d2, d2);
+    let f = dot3(d2, r);
+    let eps = 1e-12;
+
+    let (mut s, mut t): (f64, f64);
+    if a <= eps && e <= eps {
+        s = 0.0;
+        t = 0.0;
+    } else if a <= eps {
+        s = 0.0;
+        t = (f / e).clamp(0.0, 1.0);
+    } else {
+        let c = dot3(d1, r);
+        if e <= eps {
+            t = 0.0;
+            s = (-c / a).clamp(0.0, 1.0);
+        } else {
+            let b = dot3(d1, d2);
+            let denom = a * e - b * b;
+            s = if denom != 0.0 {
+                ((b * f - c * e) / denom).clamp(0.0, 1.0)
+            } else {
+                0.0
+            };
+            t = (b * s + f) / e;
+            if t < 0.0 {
+                t = 0.0;
+                s = (-c / a).clamp(0.0, 1.0);
+            } else if t > 1.0 {
+                t = 1.0;
+                s = ((b - c) / a).clamp(0.0, 1.0);
+            }
+        }
+    }
+
+    let c1 = add3(p0, scale3(d1, s));
+    let c2 = add3(q0, scale3(d2, t));
+    let diff = sub3(c1, c2);
+    let dist = norm3(diff);
+    let dir = if dist > 1e-12 {
+        scale3(diff, 1.0 / dist)
+    } else {
+        [0.0, 0.0, 1.0]
+    };
+    (dist, dir)
+}
+
+#[inline]
+pub fn capsule_pair_clearance(
+    p0: [f64; 3],
+    p1: [f64; 3],
+    r1: f64,
+    q0: [f64; 3],
+    q1: [f64; 3],
+    r2: f64,
+) -> f64 {
+    let (dist, _) = segment_distance(p0, p1, q0, q1);
+    dist - (r1 + r2)
+}
+
+/// Propagate serial-chain forward kinematics.
+/// Writes `n + 1` joint/tip positions into `out_pts` (`out_pts[0] = [0, 0, 0]`).
+pub fn serial_chain_fk_points(
+    offsets: &[[f64; 3]],
+    axes: &[[f64; 3]],
+    q: &[f64],
+    out_pts: &mut [[f64; 3]],
+) -> usize {
+    let n = offsets.len().min(axes.len()).min(q.len()).min(MAX_JOINTS);
+    if out_pts.len() < n + 1 {
+        return 0;
+    }
+    let mut pos = [0.0_f64; 3];
+    let mut rot = [[1.0, 0.0, 0.0], [0.0, 1.0, 0.0], [0.0, 0.0, 1.0]];
+    out_pts[0] = pos;
+    for i in 0..n {
+        if !q[i].is_finite() {
+            return 0;
+        }
+        let r_joint = rot_axis_angle(axes[i], q[i]);
+        rot = mat3_mul(rot, r_joint);
+        pos = add3(pos, mat3_vec(rot, offsets[i]));
+        out_pts[i + 1] = pos;
+    }
+    n
+}
+
+/// Minimum signed clearance across all link capsules `[pt[i], pt[i+1]]` against
+/// an obstacle capsule `[obs_p0, obs_p1]` of radius `obs_r`.
+pub fn chain_min_capsule_clearance(
+    offsets: &[[f64; 3]],
+    axes: &[[f64; 3]],
+    q: &[f64],
+    link_radii: &[f64],
+    obs_p0: [f64; 3],
+    obs_p1: [f64; 3],
+    obs_r: f64,
+) -> f64 {
+    if offsets.is_empty()
+        || offsets.len() != axes.len()
+        || offsets.len() != q.len()
+        || offsets.len() != link_radii.len()
+        || offsets.len() > MAX_JOINTS
+        || !obs_r.is_finite()
+        || obs_r < 0.0
+    {
+        return f64::NAN;
+    }
+    let mut pts = [[0.0_f64; 3]; MAX_JOINTS + 1];
+    let n = serial_chain_fk_points(offsets, axes, q, &mut pts);
+    if n != offsets.len() {
+        return f64::NAN;
+    }
+    let mut min_clr = f64::INFINITY;
+    for i in 0..n {
+        let r_link = link_radii[i];
+        if !r_link.is_finite() || r_link < 0.0 {
+            return f64::NAN;
+        }
+        let clr = capsule_pair_clearance(pts[i], pts[i + 1], r_link, obs_p0, obs_p1, obs_r);
+        if clr < min_clr {
+            min_clr = clr;
+        }
+    }
+    min_clr
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn two_link_planar_fk_and_capsule_clearance() {
+        let offsets = [[1.0, 0.0, 0.0], [1.0, 0.0, 0.0]];
+        let axes = [[0.0, 0.0, 1.0], [0.0, 0.0, 1.0]];
+        let radii = [0.05, 0.05];
+        let mut pts = [[0.0; 3]; MAX_JOINTS + 1];
+
+        let q = [core::f64::consts::FRAC_PI_2, 0.0];
+        let n = serial_chain_fk_points(&offsets, &axes, &q, &mut pts);
+        assert_eq!(n, 2);
+        assert!(pts[2][0].abs() < 1e-12);
+        assert!((pts[2][1] - 2.0).abs() < 1e-12);
+
+        // Obstacle far away -> positive clearance
+        let clr_safe = chain_min_capsule_clearance(
+            &offsets,
+            &axes,
+            &q,
+            &radii,
+            [2.0, 2.0, 0.0],
+            [2.0, 2.0, 1.0],
+            0.1,
+        );
+        assert!(clr_safe > 1.8);
+
+        // Obstacle touching tip -> negative clearance (penetration)
+        let clr_hit = chain_min_capsule_clearance(
+            &offsets,
+            &axes,
+            &q,
+            &radii,
+            [0.0, 2.0, -0.5],
+            [0.0, 2.0, 0.5],
+            0.1,
+        );
+        assert!((clr_hit - (-0.15)).abs() < 1e-12);
+    }
+}

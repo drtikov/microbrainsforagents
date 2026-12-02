@@ -8,6 +8,7 @@
 
 use std::fs::{File, OpenOptions};
 use std::io::{Read, Seek, SeekFrom, Write};
+use std::net::UdpSocket;
 use std::path::PathBuf;
 use std::thread;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
@@ -122,6 +123,76 @@ fn write_stop_marker(stop_file: &Option<PathBuf>, age_ms: f64, reason: &str) {
     }
 }
 
+/// Unitree SDK2 32-bit word CRC32 (polynomial `0x04C11DB7`), bit-for-bit identical
+/// to `aetheris_microbrains.core.unitree_safety_bridge.unitree_crc32`.
+pub fn unitree_crc32(words: &[u32]) -> u32 {
+    let mut crc: u32 = 0xFFFF_FFFF;
+    let poly: u32 = 0x04C1_1DB7;
+    for &w in words {
+        let mut xbit: u32 = 1 << 31;
+        for _ in 0..32 {
+            if (crc & 0x8000_0000) != 0 {
+                crc = (crc << 1) ^ poly;
+            } else {
+                crc <<= 1;
+            }
+            if (w & xbit) != 0 {
+                crc ^= poly;
+            }
+            xbit >>= 1;
+        }
+    }
+    crc
+}
+
+/// Pack a `unitree_hg::msg::dds_::LowCmd_` damping-stop payload (`mode=0, kp=0, kd=kd, tau=0`)
+/// plus trailing 4-byte `unitree_crc32`: `4 + n_slots * 28 + 16 + 4` bytes.
+pub fn pack_hg_damping_lowcmd(n_slots: usize, kd: f32) -> Vec<u8> {
+    let total_pre_crc = 4 + n_slots * 28 + 16;
+    let mut buf = Vec::with_capacity(total_pre_crc + 4);
+    // <2B2x: mode_pr=0, mode_machine=0, 2 padding bytes
+    buf.extend_from_slice(&[0u8, 0u8, 0u8, 0u8]);
+    let kd_safe = if kd.is_finite() && kd >= 0.0 { kd } else { 3.0 };
+    let kd_bytes = kd_safe.to_le_bytes();
+    let zero_f = 0.0_f32.to_le_bytes();
+    for _ in 0..n_slots {
+        // <B3x5fI: mode=0, 3 pad, q=0, dq=0, tau=0, kp=0, kd=kd_safe, reserve=0
+        buf.extend_from_slice(&[0u8, 0u8, 0u8, 0u8]);
+        buf.extend_from_slice(&zero_f);
+        buf.extend_from_slice(&zero_f);
+        buf.extend_from_slice(&zero_f);
+        buf.extend_from_slice(&zero_f);
+        buf.extend_from_slice(&kd_bytes);
+        buf.extend_from_slice(&0u32.to_le_bytes());
+    }
+    // <4I reserve
+    for _ in 0..4 {
+        buf.extend_from_slice(&0u32.to_le_bytes());
+    }
+    let words: Vec<u32> = buf
+        .chunks_exact(4)
+        .map(|c| u32::from_le_bytes([c[0], c[1], c[2], c[3]]))
+        .collect();
+    let crc = unitree_crc32(&words);
+    buf.extend_from_slice(&crc.to_le_bytes());
+    buf
+}
+
+fn send_udp_damping_burst(target: Option<&str>, n_slots: usize, kd: f32, burst: usize) {
+    let Some(addr) = target else {
+        return;
+    };
+    let pkt = pack_hg_damping_lowcmd(n_slots, kd);
+    if let Ok(sock) = UdpSocket::bind("0.0.0.0:0") {
+        for i in 0..burst.max(1) {
+            let _ = sock.send_to(&pkt, addr);
+            if i + 1 < burst {
+                thread::sleep(Duration::from_millis(1));
+            }
+        }
+    }
+}
+
 fn main() {
     let args: Vec<String> = std::env::args().collect();
     let mut hb_path: Option<PathBuf> = None;
@@ -129,6 +200,10 @@ fn main() {
     let mut interval_ms: u64 = 5;
     let mut max_ticks: u64 = 0;
     let mut default_timeout_ms: f64 = 50.0;
+    let mut udp_target: Option<String> = None;
+    let mut udp_slots: usize = 12;
+    let mut udp_kd: f32 = 3.0;
+    let mut udp_burst: usize = 3;
 
     let mut i = 1;
     while i < args.len() {
@@ -157,12 +232,32 @@ fn main() {
                 }
                 i += 2;
             }
+            "--udp-target" if i + 1 < args.len() => {
+                udp_target = Some(args[i + 1].clone());
+                i += 2;
+            }
+            "--udp-slots" if i + 1 < args.len() => {
+                udp_slots = args[i + 1].parse().unwrap_or(12).clamp(1, 35);
+                i += 2;
+            }
+            "--udp-kd" if i + 1 < args.len() => {
+                if let Ok(v) = args[i + 1].parse::<f32>() {
+                    if v.is_finite() && v >= 0.0 {
+                        udp_kd = v;
+                    }
+                }
+                i += 2;
+            }
+            "--udp-burst" if i + 1 < args.len() => {
+                udp_burst = args[i + 1].parse().unwrap_or(3).max(1);
+                i += 2;
+            }
             _ => i += 1,
         }
     }
 
     let Some(hb) = hb_path else {
-        eprintln!("usage: aetheris-rt-supervisor --heartbeat-file <path> [--stop-file <path>] [--interval-ms 5] [--max-ticks 0] [--timeout-ms 50]");
+        eprintln!("usage: aetheris-rt-supervisor --heartbeat-file <path> [--stop-file <path>] [--interval-ms 5] [--max-ticks 0] [--timeout-ms 50] [--udp-target host:port]");
         std::process::exit(2);
     };
 
@@ -179,12 +274,14 @@ fn main() {
             }
             let v = evaluate_heartbeat(&frame, now_ns);
             if v.damping_stop {
+                send_udp_damping_burst(udp_target.as_deref(), udp_slots, udp_kd, udp_burst);
                 write_stop_marker(&stop_path, v.age_ms, "heartbeat_timeout");
                 std::process::exit(0);
             }
         } else {
             let v = evaluate_unreadable(last_valid_ns, now_ns, active_timeout_ms);
             if v.damping_stop {
+                send_udp_damping_burst(udp_target.as_deref(), udp_slots, udp_kd, udp_burst);
                 write_stop_marker(&stop_path, v.age_ms, "unreadable_or_torn_frame_timeout");
                 std::process::exit(0);
             }
@@ -237,5 +334,19 @@ mod tests {
 
         let expired = evaluate_unreadable(1_000_000_000, 1_050_000_000, 40.0);
         assert!(expired.damping_stop && expired.scale == 0.0);
+    }
+
+    #[test]
+    fn unitree_crc32_and_lowcmd_damping_packet_layout() {
+        assert_eq!(unitree_crc32(&[0x1234_5678, 0x9ABC_DEF0]), unitree_crc32(&[0x1234_5678, 0x9ABC_DEF0]));
+        let pkt = pack_hg_damping_lowcmd(12, 3.0);
+        assert_eq!(pkt.len(), 4 + 12 * 28 + 16 + 4);
+        let pre_words: Vec<u32> = pkt[..pkt.len() - 4]
+            .chunks_exact(4)
+            .map(|c| u32::from_le_bytes([c[0], c[1], c[2], c[3]]))
+            .collect();
+        let expected_crc = unitree_crc32(&pre_words);
+        let got_crc = u32::from_le_bytes(pkt[pkt.len() - 4..].try_into().unwrap());
+        assert_eq!(got_crc, expected_crc);
     }
 }

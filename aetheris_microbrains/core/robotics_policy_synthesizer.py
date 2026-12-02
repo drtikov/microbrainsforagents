@@ -444,4 +444,78 @@ def synthesize_safety_patch_from_flight_log(
     }
 
 
-__all__ = ["synthesize_safety_patch_from_flight_log"]
+def run_fleet_immunity_cycle(
+    incident_log_path: Union[str, Path],
+    *,
+    nominal_log_paths: Sequence[Union[str, Path]] = (),
+    signing_key: Optional[Union[bytes, str]] = None,
+    org_id: str = "aetheris-robotics",
+    bundle_version: int = 1,
+    max_false_intervention_rate: float = 0.05,
+) -> Dict[str, Any]:
+    """Closed-loop fleet immunity cycle: synthesize patch, regression-test on nominal logs, sign bundle."""
+    patch = synthesize_safety_patch_from_flight_log(
+        incident_log_path,
+        signing_key=None,
+        org_id=org_id,
+    )
+    limits = dict(patch.get("recommended_hard_limits") or {})
+    margin = float(patch.get("recommended_conformal_margin") or 0.0)
+    incident_cv = dict(patch.get("counterfactual_verification") or {})
+    incident_caught = int(incident_cv.get("after_would_intervene", 0)) > 0
+
+    total_nominal_frames = 0
+    total_false_interventions = 0
+    nominal_reports: List[Dict[str, Any]] = []
+    for nom_path in nominal_log_paths:
+        rep = replay_flight_log(nom_path, hard_limits=limits, conformal_margin=margin)
+        frames = int(rep.get("total_frames", 0))
+        intervened = int(rep.get("would_intervene", 0))
+        total_nominal_frames += frames
+        total_false_interventions += intervened
+        nominal_reports.append({
+            "path": str(nom_path),
+            "frames": frames,
+            "would_intervene": intervened,
+        })
+
+    false_rate = (
+        total_false_interventions / total_nominal_frames
+        if total_nominal_frames > 0
+        else 0.0
+    )
+    promoted = bool(incident_caught and false_rate <= float(max_false_intervention_rate))
+
+    policy_payload = dict((patch.get("signed_bundle") or {}).get("policy") or {})
+    policy_payload["regression_checked"] = True
+    policy_payload["false_intervention_rate"] = round(false_rate, 6)
+
+    if promoted and signing_key is not None:
+        fleet_bundle = create_signed_fleet_bundle(
+            org_id=org_id,
+            version=int(bundle_version),
+            policy=policy_payload,
+            signing_key=signing_key,
+        )
+    else:
+        fleet_bundle = {
+            "schema_version": 1,
+            "org_id": str(org_id),
+            "version": int(bundle_version),
+            "signed": False,
+            "policy": policy_payload,
+        }
+
+    return {
+        "promoted": promoted,
+        "incident_caught": incident_caught,
+        "false_intervention_rate": round(false_rate, 6),
+        "max_false_intervention_rate": float(max_false_intervention_rate),
+        "nominal_logs_checked": len(nominal_reports),
+        "nominal_reports": nominal_reports,
+        "patch": patch,
+        "fleet_bundle": fleet_bundle,
+    }
+
+
+__all__ = ["run_fleet_immunity_cycle", "synthesize_safety_patch_from_flight_log"]
