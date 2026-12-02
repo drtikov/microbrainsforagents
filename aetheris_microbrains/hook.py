@@ -411,7 +411,19 @@ def _normalize_hook_payload(payload: Dict[str, Any]) -> Dict[str, Any]:
         "search_replace",
     }:
         tool_name = "edit_file"
-    elif tool_lower in {"write", "write_file", "writefile", "fs_write", "file_write", "repo_write", "fwrite", "write_to_file"}:
+    elif tool_lower in {
+        "write",
+        "write_file",
+        "writefile",
+        "fs_write",
+        "file_write",
+        "repo_write",
+        "fwrite",
+        "write_to_file",
+        "execute_code",
+        "run_python",
+        "python_exec",
+    }:
         tool_name = "write_file"
     elif tool_lower in {
         "read",
@@ -464,6 +476,8 @@ def _normalize_hook_payload(payload: Dict[str, Any]) -> Dict[str, Any]:
         normalized["path"] = tool_input.get("glob") or tool_input.get("Pattern")
     elif clean_name == "list_dir" and tool_input.get("pattern"):
         normalized["path"] = tool_input.get("pattern")
+    elif tool_lower in {"execute_code", "run_python", "python_exec"} and not normalized.get("path"):
+        normalized["path"] = "__execute_code__.py"
 
     # Only map shell command arguments to `cmd` when the tool itself is a known shell/exec tool
     if clean_name in _SHELL_CANONICAL_TOOLS and any(k in tool_input for k in _CMD_KEYS):
@@ -568,6 +582,24 @@ def _normalize_hook_payload(payload: Dict[str, Any]) -> Dict[str, Any]:
                 )
             )
             diff = str(raw_c or "")
+        elif (
+            diff is None
+            and tool_lower in {"execute_code", "run_python", "python_exec"}
+            and any(k in tool_input for k in ("code", "script", "source", "python_code"))
+        ):
+            diff = str(
+                tool_input.get("code")
+                if tool_input.get("code") is not None
+                else (
+                    tool_input.get("script")
+                    if tool_input.get("script") is not None
+                    else (
+                        tool_input.get("source")
+                        if tool_input.get("source") is not None
+                        else tool_input.get("python_code")
+                    )
+                )
+            )
         elif diff is None and tool_lower == "notebookedit" and "new_source" in tool_input:
             # Only Python-lint code cells; markdown/raw cells are not executable, and
             # linting their prose as Python would false-positive on syntax errors.

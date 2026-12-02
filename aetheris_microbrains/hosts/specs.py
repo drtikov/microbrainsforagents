@@ -37,7 +37,8 @@ _ANTIGRAVITY_TOOL_MATCHER = (
 _HERMES_TOOL_MATCHER = (
     "terminal|execute_code|patch|write_file|read_file|search_files|"
     "browser_exec|web_search|web_extract|delegate_task|image_generate|"
-    "video_generate|skill_manage|mcp_.*"
+    "video_generate|skill_manage|computer_use|browser_vault|"
+    "process_manage|cronjob_manage|tool_call|mcp_.*"
 )
 
 

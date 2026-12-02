@@ -78,6 +78,37 @@ def test_hook_args_only_payload_is_inspected():
     assert benign["exit_code"] == 0
 
 
+def test_hermes_execute_code_python_ast_and_matcher():
+    """Hermes execute_code undergoes Python AST inspection and matcher covers high-risk tools."""
+    from aetheris_microbrains.hosts.specs import get_host_spec
+
+    eval_res = evaluate_hook_payload(
+        {"hook_event_name": "pre_tool_call", "tool_name": "execute_code", "tool_input": {"code": "eval('1+1')"}},
+        host="hermes",
+    )
+    assert eval_res["decision"] == "deny"
+    assert eval_res["exit_code"] == 2
+    assert (eval_res.get("hookSpecificOutput") or {}).get("decision") == "block"
+
+    syn_res = evaluate_hook_payload(
+        {"hook_event_name": "pre_tool_call", "tool_name": "execute_code", "tool_input": {"code": "def f(:\n  pass"}},
+        host="hermes",
+    )
+    assert syn_res["decision"] == "deny"
+    assert syn_res["exit_code"] == 2
+
+    ok_res = evaluate_hook_payload(
+        {"hook_event_name": "pre_tool_call", "tool_name": "execute_code", "tool_input": {"code": "x = 1 + 2\nprint(x)\n"}},
+        host="hermes",
+    )
+    assert ok_res["decision"] == "allow"
+    assert ok_res["exit_code"] == 0
+
+    spec = get_host_spec("hermes")
+    for tool_name in ("execute_code", "computer_use", "browser_vault", "process_manage", "cronjob_manage", "tool_call"):
+        assert tool_name in spec.tool_matcher
+
+
 def test_mcp_server_stdio_handshake_and_tools():
     """Real MCP stdio handshake (`initialize`, `list_tools`, `call_tool`) works end-to-end."""
     try:
