@@ -76,7 +76,8 @@ It sits directly in front of tool execution and shell invocation. By analyzing d
 - [🤖 Embodied AI & Robotics Safety Kernel (VLA, ROS 2, Humanoids & Unitree)](#-embodied-ai--robotics-safety-kernel-vla-ros-2-humanoids--unitree)
   - [🧠 Robotics Intelligence Layer (RIL)](#-robotics-intelligence-layer-ril-independent-plan-review-between-vla-and-controller)
   - [🧮 Cost-Aware Metareasoning (H1)](#-cost-aware-metareasoning-on-top-of-the-deterministic-core-h1)
-  - [🌐 Cross-Domain Safety Envelopes (6 High-Consequence Domains)](#-cross-domain-safety-envelopes-6-high-consequence-domains)
+  - [🤖 Robotics R1–R5 Runtime Upgrades](#-robotics-r1r5-runtime-upgrades)
+  - [🌐 Cross-Domain Safety Envelopes (9 High-Consequence Domains & Live Gateway)](#-cross-domain-safety-envelopes-9-high-consequence-domains--live-gateway)
 - [🔬 Experimental & Research Extensions (Optional Modules)](#-experimental--research-extensions-optional-modules)
 - [🎯 Scope, Where It Fits & Alternatives](#-scope-where-it-fits--alternatives)
 - [🧪 Testing & Reproducible Benchmarks](#-testing--reproducible-benchmarks)
@@ -125,7 +126,7 @@ cd microbrainsforagents
 pip install -e .
 ```
 
-Importing `aetheris_microbrains` is side-effect clean: it does **not** mutate `sys.path` or shadow top-level project modules (`core`, `tools`, `memory`, `evolution`). Base installation (`pip install aetheris-microbrains`) has **zero third-party runtime dependencies**: all **85 security modules** use pure Python stdlib (`aetheris verify-core --strict`).
+Importing `aetheris_microbrains` is side-effect clean: it does **not** mutate `sys.path` or shadow top-level project modules (`core`, `tools`, `memory`, `evolution`). Base installation (`pip install aetheris-microbrains`) has **zero third-party runtime dependencies**: all **86 security modules** use pure Python stdlib (`aetheris verify-core --strict`).
 
 * **Naming clarity:** Repository name is `microbrainsforagents`, `pip` package name is `aetheris-microbrains`, and the Python import package is `aetheris_microbrains`.
 
@@ -138,7 +139,7 @@ aetheris policy-ir-check                                             # Verify si
 aetheris replay --journal decision_journal.jsonl --profile strict --synthesize-policy
 aetheris audit --ui --port 8767                                      # Launch real-time Audit Web UI
 aetheris doctor --scan-mcp                                           # Check health & audit MCP tools
-aetheris mcp-proxy --stdio --downstream srv=cmd                      # Run MCP gateway + secret broker (add --embodied-ros2 for physical MCP)
+aetheris mcp-proxy --stdio --downstream srv=cmd                      # Run MCP gateway + secret broker (add --domain auto or --embodied-ros2)
 aetheris meta-proxy --port 8769 --upstream-url https://...           # Live OpenAI/Anthropic metareasoning compute router proxy
 aetheris pr-gate --base main --format sarif                          # Run CI/CD pre-merge diff gate
 aetheris benchmark --trials 10                                       # Cross-harness Stage 1-4 A/B trace benchmark
@@ -1189,6 +1190,18 @@ report = ril.reconcile(expected_states, observed_states, preconditions={"box_gra
 > [!WARNING]
 > These numbers are **synthetic**: the harness generates its own fault distribution, so they only show that the pipeline and metrics work. They are not a hardware result. RIL trades fewer unsafe executions for some false abstentions. It does **not** replace motor limits, the external watchdog, firmware timeouts or the hardware E-stop, which must run in parallel. An admitted plan is *consistent with the modelled state*, not *proven safe*. Next step: run the same harness on a real Unitree with live VLA plans and `LowState`.
 
+### 🤖 Robotics R1–R5 Runtime Upgrades
+
+Five production-hardening layers extend the embodied robotics core across Unitree hardware, real-time kinematics, VLA action chunking, multi-morphology whole-body control, and simulation benchmarking:
+
+| Layer | Capabilities & Key Entrypoints |
+| :--- | :--- |
+| **R1 — Multi-Morphology DDS & SHM** | `rt_supervisor` adds `--idl-family go\|hg` (`pack_go_damping_lowcmd` for Go2 quadrupeds; `pack_hg_damping_lowcmd_with_mode` with `mode_machine` & `mode_pr` for G1/H1 humanoids) plus pure-stdlib `ASMB` shared-memory Seqlock reader (`decode_asmb_latest_frame`). |
+| **R2 — Braking Tubes & Continuous Self-Collision** | Pure-stdlib `braking_tube_obstacle_check`, `self_collision_clearance_check`, and inter-step kinematic checks (`step_dt_s`, `max_joint_vel_rps`) in `core/embodied_firewall.py`; native Rust C-ABI exports `aetheris_rt_fk_self_collision_clearance` & `aetheris_rt_fk_floor_clearance` in `native/aetheris_rt`. |
+| **R3 — VLA Chunk Latency Compensation & MCAP** | `LeRobotPolicyWrapper` supports `inference_latency_s`, `control_dt_s`, `max_step_delta` smoothing, and safe `hold_action`; `FlightDataRecorder.export_mcap` writes standard binary MCAP v0 (Foxglove-compatible) logs using pure Python stdlib. |
+| **R4 — Composed Whole-Body Pipeline** | `WholeBodySafetyPipeline` (`core/whole_body_safety_pipeline.py`) offers `for_quadruped`, `for_humanoid`, and `for_bimanual_arm` presets composing `PhysicalPayloadIdentifier`, `SupportPolygonBalanceCBF`, `CooperativeWrenchCBF`, `EnergyTankPassivityFilter`, and `RIL`. |
+| **R5 — Multi-Morphology Benchmark Harness** | `examples/15_mujoco_unitree_benchmark.py --morphology all` validates Go2, G1, and bimanual topologies across fault modes (pure-stdlib or live MuJoCo/Unitree backends). |
+
 ### 🧮 Cost-Aware Metareasoning on Top of the Deterministic Core (H1)
 
 `core/meta_compute_router.py` (pure stdlib) decides **how much computation to spend** on each task (`local` → `specialist` → `ensemble` → `frontier`). It picks the tier that maximises expected utility, `P(success | context, tier) · value − cost`, using Beta posteriors and Thompson sampling (rational metareasoning, Russell & Wefald; Lieder & Griffiths). The **same router code** runs for coding agents and robots.
@@ -1220,18 +1233,23 @@ Reading the table:
 > [!WARNING]
 > Only the **safety columns come from real gates**. Task success is **simulated** (`sigmoid(skill[tier] − difficulty)`), so the quality/cost numbers depend on that assumed skill curve. H1 is **not confirmed** until the same harness is fed with real per-model outcomes from `economics_ledger.record_router_outcome()` (agents) and real robot trials. (`MetaComputeRouter.sync_from_ledger()` / `record_outcome()` now wire directly to `economics_ledger.jsonl`.)
 
-### 🌐 Cross-Domain Safety Envelopes (6 High-Consequence Domains)
+### 🌐 Cross-Domain Safety Envelopes (9 High-Consequence Domains & Live Gateway)
 
-`core/domain_envelopes.py` (pure stdlib, verified via `aetheris verify-core --strict`) generalizes Microbrains' deterministic core sandwich—`StateFreshnessContract` (AoI/OCC) → Dykstra Polytope / AST Gate → Conformal Abstention → `FlightDataRecorder`—across six non-robotics domains (`python examples/16_cross_domain_envelopes.py`):
+`core/domain_envelopes.py` and `core/domain_gateway.py` (pure stdlib, verified via `aetheris verify-core --strict`) generalize Microbrains' deterministic core sandwich—`StateFreshnessContract` (AoI/OCC) → Dykstra Polytope / AST Gate → Conformal Abstention → `FlightDataRecorder`—across nine non-robotics domains (`python examples/16_cross_domain_envelopes.py`):
 
 | Domain Class | Guarded Variables & Deterministic Guarantees |
 | :--- | :--- |
-| **`EnergyGridBessEnvelope`** | Projects `(power_kw, chiller_kw)` onto SoC, ramp-rate, thermal derating (`temp_trip_c`), and Modbus/OPC-UA AoI freshness. |
-| **`CloudSreEnvelope`** | Enforces cluster snapshot OCC (`expected_state_sha256`), metric AoI, Macaroon `CapabilityToken`s, protected namespaces, and `max_replica_delta`. |
-| **`QuantExecutionEnvelope`** | Projects weight/order vectors onto gross leverage and concentration polytopes, checks quote AoI, and abstains on volatility regime shift (`ChunkDriftMonitor`). |
-| **`BrowserDomFirewall`** | Prevents TOCTOU UI races via `expected_dom_sha256`, blocks DOM prompt injection (`detect_prompt_injection`), scrubs secret exfiltration, and escalates checkout/auth clicks. |
-| **`WetLabProtocolEnvelope`** | Runs static Python AST vetting (blocking `os`/`subprocess`/`eval`), checks incompatible reagent pairs (e.g. `bleach`+`ammonia`), and bounds dispense/temperature limits. |
-| **`PhysiologicalControlEnvelope`** | Enforces asymmetric hypoglycemia suspension floor, IOB bolus caps, and CGM sensor AoI safe-basal fallback with hash-chained flight logging. |
+| **`EnergyGridBessEnvelope`** | Projects `(power_kw, chiller_kw)` onto SoC (with `horizon_s` trajectory projection), grid frequency droop, IT liquid-cooling load bounds, ramp-rate, and Modbus/OPC-UA AoI freshness. |
+| **`CloudSreEnvelope`** | Enforces cluster snapshot OCC (`expected_state_sha256`), metric AoI, Macaroon `CapabilityToken`s, SQL DDL / missing-`WHERE` inspection, canary step caps, SLO-breach auto-rollback, and `max_replica_delta`. |
+| **`QuantExecutionEnvelope`** | Projects order vectors onto leverage, concentration, ADV liquidity, and max-drawdown CBF polytopes, vetoes unsafe EVM `approve` calls, checks quote AoI, and abstains on regime shift (`ChunkDriftMonitor`). |
+| **`BrowserDomFirewall`** | Prevents TOCTOU UI races via `expected_dom_sha256` and element-ID OCC, blocks cross-origin taint and DOM prompt injection (`detect_prompt_injection`), defends clickjacking bounding boxes, and scrubs secret exfiltration. |
+| **`WetLabProtocolEnvelope`** | Runs static Python AST vetting, checks GHS chemical reactivity matrix & incompatible reagent pairs, guards pipette tip cross-contamination, clamps well overflow, and enforces centrifuge rotor imbalance tolerances. |
+| **`PhysiologicalControlEnvelope`** | Enforces asymmetric hypoglycemia suspension floor, predictive glucose velocity barrier, CGM jump outlier filtering, IOB bolus caps, and sensor AoI safe-basal fallback with hash-chained logging. |
+| **`AerialUtmEnvelope`** *(D3)* | Enforces UAS UTM telemetry AoI, 3D geofence corridors & no-fly zones, altitude ceilings, battery Return-to-Home (RTH) reserve clamping, and multi-agent separation cones. |
+| **`IndustrialPlcEnvelope`** *(D3)* | Guards PLC/SCADA coil/register writes against HMI snapshot OCC, E-stop / interlock state locks, step-change rate clamping, and actuator overpressure/thermal bounds. |
+| **`GpuTrainingClusterEnvelope`** *(D3)* | Enforces GPU/NVLink thermal throttling, TDP power budget projection, ECC/XID hardware-fault job abstention, and checkpoint-freshness gates before destructive cluster preemption. |
+
+**Live MCP & Hypervisor Wiring (D1):** `DomainEnvelopeGateway` (`core/domain_gateway.py`) is wired directly into both `aetheris mcp-proxy` (`--domain none|auto|energy|sre|quant|browser|wetlab|physio|aerial|plc|gpu`) and `AgentHypervisor.pre_tool` (`domain_mode`), translating `rewrite_params` into live in-place `updated_args` polytope projections before downstream tool execution.
 
 ---
 
@@ -1250,7 +1268,7 @@ The repository also includes standalone research modules (including the 18 neuro
 
 ## 🎯 Scope, Where It Fits & Alternatives
 
-* **Where Microbrains Fits:** A **pure-stdlib security core (83 modules with zero runtime NumPy imports via `aetheris verify-core --strict`, paired with `numpy>=1.22.0` in base install for out-of-the-box Layer-2 routing)** for custom/local agents or harnesses that want polyglot AST diff checks, deferred-execution guards, secret brokering, allowlist-first `shlex` shell gating, and Top-K tool narrowing without wiring separate cloud services.
+* **Where Microbrains Fits:** A **pure-stdlib security core (86 modules with zero third-party runtime dependencies via `aetheris verify-core --strict`; optional `.[router]` adds `numpy` for Layer-2 routing)** for custom/local agents or harnesses that want polyglot AST diff checks, deferred-execution guards, secret brokering, allowlist-first `shlex` shell gating, Top-K tool narrowing, and robotics/cross-domain runtime envelopes without wiring separate cloud services.
 * **Established Alternatives by Component:**
 
 | Capability | Microbrains Approach | Established Specialized Alternatives |
