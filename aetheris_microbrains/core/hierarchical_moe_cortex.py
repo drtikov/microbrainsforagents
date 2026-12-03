@@ -67,7 +67,7 @@ class HierarchicalMoECortex:
         for tok in tokens:
             if len(tok) <= 2:
                 continue
-            h = int(hashlib.md5(tok.encode()).hexdigest(), 16)
+            h = int(hashlib.md5(tok.encode(), usedforsecurity=False).hexdigest(), 16)
             pos = h % self.latent_dim
             weight = 1.0 + (len(tok) * 0.2)
             vec[pos] += weight

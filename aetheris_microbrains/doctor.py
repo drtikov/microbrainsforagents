@@ -396,6 +396,26 @@ def _check_rust_shim(rep: _Report) -> None:
         rep.warn("rust-shim", f"not built ({repo_bin}); Python hook active")
 
 
+def _check_secret_vault(rep: _Report, state_dir: Optional[Path] = None) -> None:
+    from .core.secret_broker import SecretBroker
+
+    base = Path(state_dir) if state_dir else get_state_dir()
+    vault_file = base / "secret_vault.json"
+    if not vault_file.is_file():
+        return
+    broker = SecretBroker(vault_path=vault_file)
+    unscoped = broker.list_unscoped_secrets()
+    if broker.schema_warnings or unscoped:
+        parts = []
+        if broker.schema_warnings:
+            parts.append(f"schema warnings={', '.join(broker.schema_warnings)}")
+        if unscoped:
+            parts.append(f"unscoped secrets={', '.join(unscoped)} (fail closed until allowed_servers/allowed_tools set)")
+        rep.warn("secret-vault", "; ".join(parts))
+    else:
+        rep.ok("secret-vault", f"vault healthy ({vault_file})")
+
+
 def run_doctor(
     project_dir: Optional[Path] = None,
     policy_path: Optional[str] = None,
@@ -410,6 +430,7 @@ def run_doctor(
     _check_journal(rep, state_dir=state_dir)
     _check_mcp_pins(rep, root, state_dir=state_dir)
     _check_daemon(rep, state_dir=state_dir)
+    _check_secret_vault(rep, state_dir=state_dir)
     _check_rust_shim(rep)
     return rep.to_dict()
 

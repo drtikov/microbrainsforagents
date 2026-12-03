@@ -18,7 +18,7 @@ import urllib.request
 from pathlib import Path
 from typing import Any, Dict, List, Optional, Sequence
 
-from .mcp_security import validate_outbound_http_url
+from .mcp_security import safe_urlopen, validate_outbound_http_url
 
 
 def _hex_id(seed: str, length_chars: int) -> str:
@@ -224,7 +224,7 @@ def push_otlp_http(
 
     req = urllib.request.Request(target_url, data=body, headers=req_headers, method="POST")
     try:
-        with urllib.request.urlopen(req, timeout=float(timeout)) as resp:
+        with safe_urlopen(req, timeout=float(timeout)) as resp:
             return {
                 "ok": 200 <= int(resp.status) < 300,
                 "status": int(resp.status),

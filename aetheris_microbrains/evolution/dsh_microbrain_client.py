@@ -75,7 +75,7 @@ class DSHMicrobrainClient:
     
     def _request(self, method: str, path: str, body: Optional[Dict] = None) -> Dict[str, Any]:
         """Make HTTP request to microbrain server."""
-        from ..core.mcp_security import validate_outbound_http_url
+        from ..core.mcp_security import safe_urlopen, validate_outbound_http_url
 
         url = f"{self.config.endpoint.rstrip('/')}{path}"
         url_ok, url_res = validate_outbound_http_url(url)
@@ -99,7 +99,7 @@ class DSHMicrobrainClient:
         )
         
         try:
-            with urllib.request.urlopen(req, timeout=self.config.timeout_s) as resp:
+            with safe_urlopen(req, timeout=self.config.timeout_s) as resp:
                 response_data = resp.read().decode("utf-8")
                 return json.loads(response_data)
         except urllib.error.HTTPError as e:

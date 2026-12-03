@@ -437,7 +437,7 @@ class WSPEngine:
         """
         # Convert string representations to deterministic semantic dense feature vectors if needed
         if isinstance(key_concept, str):
-            k_hash = int(hashlib.md5(key_concept.encode("utf-8")).hexdigest()[:8], 16)
+            k_hash = int(hashlib.md5(key_concept.encode("utf-8"), usedforsecurity=False).hexdigest()[:8], 16)
             rng_k = np.random.default_rng(k_hash)
             k_vec = rng_k.standard_normal(self.assoc_mem.d_key).astype(np.float32)
             k_vec /= (np.linalg.norm(k_vec) + 1e-12)
@@ -447,7 +447,7 @@ class WSPEngine:
                 k_vec = np.pad(k_vec, (0, max(0, self.assoc_mem.d_key - len(k_vec))))[:self.assoc_mem.d_key]
 
         if isinstance(target_response, str):
-            v_hash = int(hashlib.md5(target_response.encode("utf-8")).hexdigest()[:8], 16)
+            v_hash = int(hashlib.md5(target_response.encode("utf-8"), usedforsecurity=False).hexdigest()[:8], 16)
             rng_v = np.random.default_rng(v_hash)
             v_vec = rng_v.standard_normal(self.assoc_mem.d_val).astype(np.float32)
             v_vec /= (np.linalg.norm(v_vec) + 1e-12)

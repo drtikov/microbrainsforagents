@@ -20,8 +20,10 @@ jobs:
         run: pip install ruff
       - name: Check critical lint rules (syntax & undefined names)
         run: ruff check --select E9,F63,F7,F82 aetheris_microbrains examples .claude/skills/microbrains/install_hook.py
-      - name: Verify stdlib-only core isolation (strict)
-        run: python aetheris_microbrains/cli.py verify-core --strict
+      - name: Verify stdlib-only core isolation (strict) and CLI help formatting
+        run: |
+          python aetheris_microbrains/cli.py verify-core --strict
+          python -m aetheris_microbrains.cli --help > /dev/null
 
   test:
     runs-on: ubuntu-latest
@@ -79,6 +81,7 @@ jobs:
           python -m venv /tmp/wheel_venv
           /tmp/wheel_venv/bin/pip install /tmp/wheelhouse/*.whl
           (cd /tmp && /tmp/wheel_venv/bin/python -c "import aetheris_microbrains as mb; assert mb.decide({'tool':'read_file','path':'README.md'})['decision'] == 'allow'; assert mb.evaluate_hook_payload({'tool_name':'Bash','tool_input':{'command':'rm -rf /'}})['exit_code'] == 2")
+          /tmp/wheel_venv/bin/python -m aetheris_microbrains.cli --help > /dev/null
 
   dependency-audit:
     runs-on: ubuntu-latest

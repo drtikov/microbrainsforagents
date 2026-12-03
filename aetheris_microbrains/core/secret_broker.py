@@ -26,7 +26,8 @@ from urllib.parse import quote as _url_quote
 from .atomic import atomic_replace
 from .runtime_paths import file_lock, get_state_dir
 
-_VAULT_ENVELOPE_VERSION = 1
+_VAULT_ENVELOPE_VERSION = 2
+_VAULT_PBKDF2_ITERATIONS = 200_000
 
 
 def _vault_keystream_xor(key: bytes, nonce: bytes, data: bytes) -> bytes:
@@ -98,6 +99,9 @@ class SecretBroker:
     ) -> None:
         self.vault_path = Path(vault_path) if vault_path is not None else (get_state_dir() / "secret_vault.json")
         self._specs: Dict[str, SecretSpec] = {}
+        self._vault_salt: Optional[bytes] = None
+        self._kdf_cache: Optional[Tuple[str, bytes, bytes]] = None
+        self.schema_warnings: List[str] = []
         self._load_vault()
         if bindings:
             for k, cfg in bindings.items():
@@ -110,9 +114,38 @@ class SecretBroker:
                         allowed_tools=cfg.get("allowed_tools") or (),
                     )
 
-    def _get_or_create_vault_key(self) -> bytes:
+    def _get_or_create_vault_salt(self) -> bytes:
+        if self._vault_salt is not None and len(self._vault_salt) >= 16:
+            return self._vault_salt
+        if self.vault_path.is_file():
+            try:
+                raw = json.loads(self.vault_path.read_text(encoding="utf-8"))
+                if isinstance(raw, dict) and isinstance(raw.get("vault_salt"), str):
+                    salt_b = bytes.fromhex(raw["vault_salt"].strip())
+                    if len(salt_b) >= 16:
+                        self._vault_salt = salt_b
+                        return salt_b
+            except Exception:
+                pass
+        self._vault_salt = secrets.token_bytes(16)
+        return self._vault_salt
+
+    def _get_or_create_vault_key(self, *, envelope_version: int = _VAULT_ENVELOPE_VERSION) -> bytes:
         env_key = str(os.environ.get("AETHERIS_VAULT_KEY") or "").strip()
         if env_key:
+            if int(envelope_version) >= 2:
+                salt = self._get_or_create_vault_salt()
+                cache = self._kdf_cache
+                if cache is not None and cache[0] == env_key and cache[1] == salt:
+                    return cache[2]
+                derived = hashlib.pbkdf2_hmac(
+                    "sha256",
+                    env_key.encode("utf-8"),
+                    salt,
+                    _VAULT_PBKDF2_ITERATIONS,
+                )
+                self._kdf_cache = (env_key, salt, derived)
+                return derived
             return hashlib.sha256(env_key.encode("utf-8")).digest()
         key_path = self.vault_path.parent / ".vault_master.key"
         with file_lock(key_path):
@@ -148,12 +181,13 @@ class SecretBroker:
             return raw_key
 
     def _encrypt_value(self, plaintext: str) -> Dict[str, Any]:
-        key = self._get_or_create_vault_key()
+        key = self._get_or_create_vault_key(envelope_version=_VAULT_ENVELOPE_VERSION)
         nonce = secrets.token_bytes(16)
         ct = _vault_keystream_xor(key, nonce, plaintext.encode("utf-8"))
         tag = hmac.new(key, nonce + ct, hashlib.sha256).hexdigest()
         return {
             "v": _VAULT_ENVELOPE_VERSION,
+            "kdf": "pbkdf2-sha256" if os.environ.get("AETHERIS_VAULT_KEY") else "master-key",
             "nonce": nonce.hex(),
             "ct": ct.hex(),
             "tag": tag,
@@ -161,7 +195,8 @@ class SecretBroker:
 
     def _decrypt_value(self, env: Dict[str, Any]) -> Optional[str]:
         try:
-            key = self._get_or_create_vault_key()
+            env_ver = int(env.get("v") or 1)
+            key = self._get_or_create_vault_key(envelope_version=env_ver)
             nonce = bytes.fromhex(str(env.get("nonce") or ""))
             ct = bytes.fromhex(str(env.get("ct") or ""))
             tag = str(env.get("tag") or "")
@@ -177,23 +212,48 @@ class SecretBroker:
             return
         try:
             raw = json.loads(self.vault_path.read_text(encoding="utf-8"))
-        except Exception:
+        except Exception as exc:
+            self.schema_warnings.append(f"vault_json_parse_error:{type(exc).__name__}")
             return
-        entries = raw.get("secrets") if isinstance(raw, dict) and isinstance(raw.get("secrets"), dict) else raw
-        if not isinstance(entries, dict):
+        if not isinstance(raw, dict):
+            self.schema_warnings.append("vault_schema_not_object")
             return
+        if isinstance(raw.get("vault_salt"), str):
+            try:
+                sb = bytes.fromhex(raw["vault_salt"].strip())
+                if len(sb) >= 16:
+                    self._vault_salt = sb
+            except ValueError:
+                self.schema_warnings.append("vault_invalid_salt_hex")
+        if "secrets" in raw:
+            entries = raw.get("secrets")
+            if not isinstance(entries, dict):
+                self.schema_warnings.append("vault_secrets_field_not_object")
+                return
+        elif any(k in raw for k in ("version", "vault_salt")):
+            self.schema_warnings.append("vault_envelope_missing_secrets_object")
+            return
+        else:
+            entries = {
+                k: v
+                for k, v in raw.items()
+                if isinstance(v, dict)
+                and any(f in v for f in ("value", "value_enc", "env_var", "allowed_servers", "allowed_tools"))
+            }
         for k, cfg in entries.items():
-            if isinstance(cfg, dict):
-                val = cfg.get("value")
-                if val is None and isinstance(cfg.get("value_enc"), dict):
-                    val = self._decrypt_value(cfg["value_enc"])
-                self.register_spec(
-                    k,
-                    value=val,
-                    env_var=cfg.get("env_var"),
-                    allowed_servers=cfg.get("allowed_servers") or (),
-                    allowed_tools=cfg.get("allowed_tools") or (),
-                )
+            if not isinstance(cfg, dict):
+                self.schema_warnings.append(f"vault_invalid_entry:{k}")
+                continue
+            val = cfg.get("value")
+            if val is None and isinstance(cfg.get("value_enc"), dict):
+                val = self._decrypt_value(cfg["value_enc"])
+            self.register_spec(
+                k,
+                value=val,
+                env_var=cfg.get("env_var"),
+                allowed_servers=cfg.get("allowed_servers") or (),
+                allowed_tools=cfg.get("allowed_tools") or (),
+            )
 
     def register_spec(
         self,
@@ -233,7 +293,8 @@ class SecretBroker:
             allowed_tools=allowed_tools,
         )
         with file_lock(self.vault_path):
-            payload: Dict[str, Any] = {"version": 1, "secrets": {}}
+            salt_hex = self._get_or_create_vault_salt().hex()
+            payload: Dict[str, Any] = {"version": 2, "vault_salt": salt_hex, "secrets": {}}
             if self.vault_path.is_file():
                 try:
                     cur = json.loads(self.vault_path.read_text(encoding="utf-8"))
@@ -252,6 +313,14 @@ class SecretBroker:
                 rec["env_var"] = spec.env_var
             payload["secrets"][spec.name] = rec
             _atomic_write_json(self.vault_path, payload)
+
+    def list_unscoped_secrets(self) -> List[str]:
+        """Return secret handle names registered without both server and tool scopes."""
+        return sorted(
+            spec.name
+            for spec in self._specs.values()
+            if not spec.allowed_servers or not spec.allowed_tools
+        )
 
     @classmethod
     def find_handles(cls, obj: Any) -> List[str]:
@@ -299,17 +368,25 @@ class SecretBroker:
                     "reason_code": "mcp_proxy_unknown_secret_handle",
                     "label": f"Unknown secret handle: {hname}",
                 }
-            if spec.allowed_servers and srv_low not in spec.allowed_servers:
+            if not spec.allowed_servers or ("*" not in spec.allowed_servers and srv_low not in spec.allowed_servers):
                 return {
                     "ok": False,
                     "reason_code": "mcp_proxy_secret_scope_violation",
-                    "label": f"Secret handle {hname} is not authorized for server '{server_name}'",
+                    "label": (
+                        f"Secret handle {hname} has no allowed_servers scope configured (pass '*' explicitly to allow all)"
+                        if not spec.allowed_servers
+                        else f"Secret handle {hname} is not authorized for server '{server_name}'"
+                    ),
                 }
-            if spec.allowed_tools and tool_low not in spec.allowed_tools:
+            if not spec.allowed_tools or ("*" not in spec.allowed_tools and tool_low not in spec.allowed_tools):
                 return {
                     "ok": False,
                     "reason_code": "mcp_proxy_secret_scope_violation",
-                    "label": f"Secret handle {hname} is not authorized for tool '{server_name}:{tool_name}'",
+                    "label": (
+                        f"Secret handle {hname} has no allowed_tools scope configured (pass '*' explicitly to allow all)"
+                        if not spec.allowed_tools
+                        else f"Secret handle {hname} is not authorized for tool '{server_name}:{tool_name}'"
+                    ),
                 }
             secret_val = spec.resolve_value()
             if secret_val is None:

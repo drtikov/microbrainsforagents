@@ -849,3 +849,141 @@ def validate_outbound_http_url(
             pass
 
     return True, parsed.geturl()
+
+
+def safe_urlopen(
+    url_or_req: Any,
+    *,
+    timeout: float = 10.0,
+    allow_loopback: bool = True,
+    allow_private: Optional[bool] = None,
+) -> Any:
+    """Open an HTTP(S) URL with per-hop redirect SSRF validation and DNS-pinned socket connections."""
+    import http.client
+    import ipaddress
+    import socket
+    import urllib.error
+    import urllib.parse
+    import urllib.request
+
+    eff_allow_private = (
+        bool(allow_private)
+        if allow_private is not None
+        else (os.getenv("AETHERIS_ALLOW_PRIVATE_EGRESS", "").strip() == "1")
+    )
+    target_str = url_or_req.full_url if isinstance(url_or_req, urllib.request.Request) else str(url_or_req)
+    ok, res = validate_outbound_http_url(
+        target_str,
+        allow_loopback=allow_loopback,
+        allow_private=eff_allow_private,
+        resolve_dns=True,
+    )
+    if not ok:
+        raise urllib.error.URLError(f"Blocked unsafe outbound URL ({res})")
+
+    def _connect_pinned(host: str, port: int, sock_timeout: Any, source_address: Any) -> socket.socket:
+        clean_host = str(host or "").strip().strip("[]").lower()
+        if clean_host in _BLOCKED_METADATA_HOSTS or (
+            clean_host.endswith(".internal") and clean_host.startswith("metadata.")
+        ):
+            raise urllib.error.URLError(f"Blocked metadata host at connect: {clean_host}")
+        infos = socket.getaddrinfo(clean_host, port, 0, socket.SOCK_STREAM)
+        validated_entries = []
+        for af, socktype, proto, _canon, sockaddr in infos:
+            addr_ip = str(sockaddr[0]).split("%", 1)[0]
+            try:
+                ip_obj = ipaddress.ip_address(addr_ip)
+            except ValueError as exc:
+                raise urllib.error.URLError(f"Invalid resolved IP {addr_ip!r}") from exc
+            err = _check_ip_egress_allowed(
+                ip_obj,
+                allow_loopback=allow_loopback,
+                allow_private=eff_allow_private,
+            )
+            if err is not None:
+                raise urllib.error.URLError(f"Blocked unsafe resolved IP ({err})")
+            validated_entries.append((af, socktype, proto, sockaddr))
+        if not validated_entries:
+            raise urllib.error.URLError(f"No validated IP addresses resolved for {clean_host!r}")
+        last_exc: Optional[OSError] = None
+        for af, socktype, proto, sockaddr in validated_entries:
+            sock: Optional[socket.socket] = None
+            try:
+                sock = socket.socket(af, socktype, proto)
+                if sock_timeout is not socket._GLOBAL_DEFAULT_TIMEOUT and sock_timeout is not None:  # type: ignore[attr-defined]
+                    sock.settimeout(sock_timeout)
+                if source_address is not None:
+                    sock.bind(source_address)
+                sock.connect(sockaddr)
+                return sock
+            except OSError as exc:
+                last_exc = exc
+                if sock is not None:
+                    try:
+                        sock.close()
+                    except OSError:
+                        pass
+        assert last_exc is not None
+        raise last_exc
+
+    class _PinnedHTTPConnection(http.client.HTTPConnection):
+        def connect(self) -> None:
+            self.sock = _connect_pinned(self.host, self.port, self.timeout, self.source_address)
+
+    class _PinnedHTTPSConnection(http.client.HTTPSConnection):
+        def connect(self) -> None:
+            import ssl
+
+            raw_sock = _connect_pinned(self.host, self.port, self.timeout, self.source_address)
+            self.sock = raw_sock
+            if getattr(self, "_tunnel_host", None):
+                self._tunnel()
+                server_hostname = self._tunnel_host
+            else:
+                server_hostname = self.host
+            ssl_ctx = getattr(self, "_context", None) or ssl.create_default_context()
+            self.sock = ssl_ctx.wrap_socket(self.sock, server_hostname=server_hostname)
+
+    class _PinnedHTTPHandler(urllib.request.HTTPHandler):
+        def http_open(self, req: urllib.request.Request) -> Any:
+            return self.do_open(_PinnedHTTPConnection, req)
+
+    class _PinnedHTTPSHandler(urllib.request.HTTPSHandler):
+        def https_open(self, req: urllib.request.Request) -> Any:
+            ctx = getattr(self, "_context", None)
+            if ctx is not None:
+                return self.do_open(_PinnedHTTPSConnection, req, context=ctx)
+            return self.do_open(_PinnedHTTPSConnection, req)
+
+    class _ValidatedRedirectHandler(urllib.request.HTTPRedirectHandler):
+        def redirect_request(
+            self,
+            req: urllib.request.Request,
+            fp: Any,
+            code: int,
+            msg: str,
+            headers: Any,
+            newurl: str,
+        ) -> Optional[urllib.request.Request]:
+            resolved_url = urllib.parse.urljoin(req.full_url, str(newurl or ""))
+            hop_ok, hop_res = validate_outbound_http_url(
+                resolved_url,
+                allow_loopback=allow_loopback,
+                allow_private=eff_allow_private,
+                resolve_dns=True,
+            )
+            if not hop_ok:
+                raise urllib.error.URLError(f"Blocked unsafe HTTP redirect ({hop_res})")
+            return super().redirect_request(req, fp, code, msg, headers, hop_res)
+
+    opener = urllib.request.build_opener(
+        _ValidatedRedirectHandler(),
+        _PinnedHTTPHandler(),
+        _PinnedHTTPSHandler(),
+    )
+    req_obj = (
+        url_or_req
+        if isinstance(url_or_req, urllib.request.Request)
+        else urllib.request.Request(res)
+    )
+    return opener.open(req_obj, timeout=timeout)

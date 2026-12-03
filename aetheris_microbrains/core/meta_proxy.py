@@ -35,7 +35,7 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from typing import Any, Callable, Dict, Iterable, Iterator, Mapping, Optional, Tuple, Union
 import uuid
 
-from .mcp_security import detect_prompt_injection, validate_outbound_http_url
+from .mcp_security import detect_prompt_injection, safe_urlopen, validate_outbound_http_url
 from .meta_compute_router import DEFAULT_TIERS, MetaComputeRouter
 from .secrets import scrub_tool_output
 
@@ -802,7 +802,7 @@ def _forward_upstream_http(
         assert err is not None
         return err
     try:
-        with urllib.request.urlopen(req, timeout=config.timeout_sec) as resp:
+        with safe_urlopen(req, timeout=config.timeout_sec) as resp:
             raw = resp.read().decode("utf-8", errors="replace")
             parsed = json.loads(raw) if raw.strip() else {}
             return int(resp.status), parsed if isinstance(parsed, dict) else {"raw": raw}
@@ -842,7 +842,7 @@ def _forward_upstream_stream(
         code, err_payload = err
         return int(code), iter([json.dumps(err_payload, ensure_ascii=False).encode("utf-8")])
     try:
-        resp = urllib.request.urlopen(req, timeout=config.timeout_sec)
+        resp = safe_urlopen(req, timeout=config.timeout_sec)
         status = int(resp.status)
 
         def _iter_lines() -> Iterator[bytes]:

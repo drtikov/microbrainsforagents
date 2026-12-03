@@ -197,7 +197,7 @@ class AutotelicVoidExplorer:
                     )
                     if not has_filler:
                         triad_names = [names[i], names[j], names[k]]
-                        v_id = f"simplex_{hashlib.md5(''.join(sorted(triad_names)).encode()).hexdigest()[:8]}"
+                        v_id = f"simplex_{hashlib.md5(''.join(sorted(triad_names)).encode(), usedforsecurity=False).hexdigest()[:8]}"
                         curiosity = round((1.0 - mean_sim) * 3.5, 3)
                         results.append(TopologicalVoid(
                             void_id=v_id,
@@ -230,7 +230,7 @@ class AutotelicVoidExplorer:
                     # Found potential cycle: check chordlessness
                     cycle_nodes = list(path)
                     if self._is_chordless(cycle_nodes, adj):
-                        v_id = f"void_{hashlib.md5(''.join(sorted(names[x] for x in cycle_nodes)).encode()).hexdigest()[:8]}"
+                        v_id = f"void_{hashlib.md5(''.join(sorted(names[x] for x in cycle_nodes)).encode(), usedforsecurity=False).hexdigest()[:8]}"
                         ep1 = names[cycle_nodes[0]]
                         ep2 = names[cycle_nodes[len(cycle_nodes) // 2]]
                         # Compute radius as avg distance

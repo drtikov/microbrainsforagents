@@ -4657,6 +4657,20 @@ def analyze_shell_command(cmd_str: Optional[str], policy: Optional[PolicyConfig]
             # Only trigger when the command ITSELF is `format`, never `git log --format` or `clang-format`
             findings.append("destructive_disk_format_cmd")
 
+        elif exe in {"nc", "ncat", "netcat"}:
+            if any(
+                a in {"-e", "--exec", "--sh-exec", "--lua-exec"}
+                or (a.startswith("--exec="))
+                or (a.startswith("--sh-exec="))
+                or (a.startswith("-") and not a.startswith("--") and ("e" in a[1:] or "c" in a[1:]))
+                for a in args_lower
+            ):
+                findings.append("shell_reverse_shell_netcat")
+
+        elif exe == "socat":
+            if any("exec:" in a or "system:" in a for a in args_lower):
+                findings.append("shell_reverse_shell_netcat")
+
         elif exe in {"del", "erase", "rmdir", "rd"}:
             has_force_rec = any(a in {"/s", "/q", "/f"} for a in args_lower)
             has_root = any(a.startswith(("c:\\", "c:/", "/")) for a in args_lower)

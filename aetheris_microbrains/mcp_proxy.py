@@ -33,7 +33,7 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from typing import Any, Callable, Dict, List, Mapping, Optional, Sequence, Set, Tuple
 
-from .core.mcp_security import MCPManifestPinner, detect_prompt_injection, validate_outbound_http_url
+from .core.mcp_security import MCPManifestPinner, detect_prompt_injection, safe_urlopen, validate_outbound_http_url
 from .core.runtime_paths import get_state_dir
 from .core.secret_broker import SecretBroker
 from .core.secrets import scrub_tool_output
@@ -509,7 +509,7 @@ class StreamableHTTPMCPDownstreamClient:
         body = json.dumps(req, ensure_ascii=False).encode("utf-8")
         http_req = urllib.request.Request(self.url, data=body, headers=req_headers, method="POST")
         try:
-            with urllib.request.urlopen(http_req, timeout=self.timeout) as resp:
+            with safe_urlopen(http_req, timeout=self.timeout) as resp:
                 resp_headers = {str(k): str(v) for k, v in resp.headers.items()}
                 hchk = validate_mcp_headers(resp_headers)
                 if not hchk["safe"]:

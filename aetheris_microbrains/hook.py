@@ -1945,7 +1945,7 @@ def evaluate_post_tool_use_payload(
     if meta_proxy_url and meta_turn_id and not shadow_mode:
         try:
             import urllib.request as _urllib_req
-            from .core.mcp_security import validate_outbound_http_url
+            from .core.mcp_security import safe_urlopen, validate_outbound_http_url
             from .core.runtime_paths import get_state_dir
 
             target_fb = f"{meta_proxy_url}/v1/outcomes"
@@ -1976,7 +1976,7 @@ def evaluate_post_tool_use_payload(
                     headers=fb_headers,
                     method="POST",
                 )
-                with _urllib_req.urlopen(fb_req, timeout=0.5):
+                with safe_urlopen(fb_req, timeout=0.5):
                     pass
         except Exception:
             pass

@@ -1000,7 +1000,7 @@ def main(argv: Optional[List[str]] = None) -> int:
     p_bm.add_argument("--profile", choices=["strict", "dev", "guardrails"], default="dev", help="Policy profile")
     p_bm.add_argument("--json", action="store_true", help="Output full benchmark report as JSON")
 
-    p_ab = sub.add_parser("ab-bench", help="Run isolated two-arm git worktree A/B benchmark with bootstrap 95% CIs")
+    p_ab = sub.add_parser("ab-bench", help="Run isolated two-arm git worktree A/B benchmark with bootstrap 95%% CIs")
     p_ab.add_argument("--repo", default=".", help="Target repository directory (default .)")
     p_ab.add_argument("--trials", type=int, default=3, help="Trials per task")
     p_ab.add_argument("--json", action="store_true", help="Output full A/B report as JSON")
