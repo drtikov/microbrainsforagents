@@ -96,8 +96,13 @@ def replay_trace_entries(
             other_count += 1
 
         rc = str(res.get("reason_code") or "").lower()
-        hook_out = res.get("hookSpecificOutput")
-        if (isinstance(hook_out, Mapping) and "updatedInput" in hook_out) or rc.endswith("_project"):
+        hv_dv = (res.get("hypervisor") or {}).get("domain_verdict") if isinstance(res.get("hypervisor"), Mapping) else None
+        top_dv = res.get("domain_verdict") if isinstance(res.get("domain_verdict"), Mapping) else None
+        if (
+            rc.startswith("domain_")
+            or (isinstance(hv_dv, Mapping) and hv_dv.get("action") == "project")
+            or (isinstance(top_dv, Mapping) and top_dv.get("action") == "project")
+        ):
             domain_projections += 1
 
         if dec in {"deny", "escalate"} and any(

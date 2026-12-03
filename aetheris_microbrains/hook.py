@@ -826,6 +826,22 @@ def evaluate_hook_payload(
     hv_pre: Optional[Dict[str, Any]] = None
     hv_updated_cmd: Optional[str] = None
     hv_updated_domain_args: Optional[Dict[str, Any]] = None
+    domain_verdict: Optional[Dict[str, Any]] = None
+    eff_domain = str(
+        domain
+        or (payload.get("domain_mode") if isinstance(payload, dict) else "")
+        or os.getenv("AETHERIS_DOMAIN")
+        or ""
+    ).strip() or None
+    if eff_domain and eff_domain.lower() == "none":
+        eff_domain = None
+    eff_domain_cfg: Optional[Dict[str, Any]] = None
+    eff_dpolicy = str(domain_policy_path or os.getenv("AETHERIS_DOMAIN_POLICY") or "").strip()
+    if eff_dpolicy:
+        try:
+            eff_domain_cfg = json.loads(Path(eff_dpolicy).expanduser().read_text(encoding="utf-8"))
+        except Exception:
+            eff_domain_cfg = None
     has_cap_token = bool(
         (isinstance(payload, dict) and payload.get("capability_token"))
         or str(os.getenv("AETHERIS_CAPABILITY_TOKEN") or "").strip()
@@ -835,19 +851,6 @@ def evaluate_hook_payload(
 
         t_raw, r_inp = _extract_tool_and_input(payload if isinstance(payload, dict) else {})
         hv_sess = _extract_session_id(payload) or "default"
-        eff_domain = str(
-            domain
-            or (payload.get("domain_mode") if isinstance(payload, dict) else "")
-            or os.getenv("AETHERIS_DOMAIN")
-            or ""
-        ).strip() or None
-        eff_domain_cfg: Optional[Dict[str, Any]] = None
-        eff_dpolicy = str(domain_policy_path or os.getenv("AETHERIS_DOMAIN_POLICY") or "").strip()
-        if eff_dpolicy:
-            try:
-                eff_domain_cfg = json.loads(Path(eff_dpolicy).expanduser().read_text(encoding="utf-8"))
-            except Exception:
-                eff_domain_cfg = None
         hv_pre = AgentHypervisor(hv_sess, ledger_path=economics_ledger_path).pre_tool(
             payload=payload if isinstance(payload, dict) else {},
             tool_raw=t_raw or str(norm.get("tool") or ""),
@@ -864,6 +867,8 @@ def evaluate_hook_payload(
         )
         ov_dec = hv_pre.get("override_decision")
         dv = hv_pre.get("domain_verdict")
+        if isinstance(dv, dict):
+            domain_verdict = dv
         if ov_dec in {"deny", "escalate"} and (dec == "allow" or ov_dec == "deny"):
             dec = str(ov_dec)
             verdict["decision"] = dec
@@ -886,7 +891,34 @@ def evaluate_hook_payload(
         hv_updated_cmd = hv_pre.get("updated_cmd")
         if isinstance(hv_pre.get("updated_domain_args"), dict):
             hv_updated_domain_args = dict(hv_pre["updated_domain_args"])
-    elif has_cap_token and not shadow_mode:
+    elif (eff_domain or eff_domain_cfg is not None) and not shadow_mode:
+        from .core.domain_gateway import DomainEnvelopeGateway
+
+        t_raw_dom, r_inp_dom = _extract_tool_and_input(payload if isinstance(payload, dict) else {})
+        gw = DomainEnvelopeGateway(domain_mode=eff_domain or "auto", domain_config=eff_domain_cfg)
+        dv = gw.evaluate_tool_call(
+            t_raw_dom or str(norm.get("tool") or ""),
+            r_inp_dom if isinstance(r_inp_dom, dict) else {},
+        )
+        if isinstance(dv, dict) and dv.get("matched"):
+            domain_verdict = dv
+            if not dv.get("allowed"):
+                dv_dec = str(dv.get("decision") or "deny").lower()
+                if dv_dec in {"deny", "escalate"} and (dec == "allow" or dv_dec == "deny"):
+                    dec = dv_dec
+                    verdict["decision"] = dv_dec
+                    verdict["reason_code"] = f"domain_{dv['domain']}_{dv.get('reason_code') or dv['action']}"
+                    verdict["label"] = str(dv.get("reason") or verdict["label"])
+                    verdict["layer"] = 1
+            elif dec == "escalate" and verdict.get("reason_code") == "layer1_uninspected_tool":
+                dec = "allow"
+                verdict["decision"] = "allow"
+                verdict["reason_code"] = f"domain_{dv['domain']}_{dv['action']}"
+                verdict["label"] = f"Cross-domain {dv['domain']} envelope verified ({dv['action']})."
+                verdict["layer"] = 1
+            if isinstance(dv.get("updated_args"), dict):
+                hv_updated_domain_args = dict(dv["updated_args"])
+    if not use_hypervisor and has_cap_token and not shadow_mode:
         from .core.capability_enforcer import enforce_capability_for_hook
 
         t_raw, r_inp = _extract_tool_and_input(payload if isinstance(payload, dict) else {})
@@ -1293,10 +1325,52 @@ def evaluate_hook_payload(
             "checkpoint": hv_pre.get("checkpoint"),
             "meta_decision": hv_pre.get("meta_decision"),
             "trajectory": hv_pre.get("trajectory"),
+            "domain_verdict": hv_pre.get("domain_verdict"),
             "sandbox_rewritten": bool(hv_updated_cmd),
         }
         if hv_pre.get("repair_hint") and "repair_hint" not in out:
             out["repair_hint"] = hv_pre["repair_hint"]
+    if domain_verdict is not None:
+        out["domain_verdict"] = domain_verdict
+
+    if (log_decisions or shadow_mode) and (domain_verdict is not None or hv_pre is not None or rc_str != verdict.get("reason_code")):
+        from .core.layered_decision_engine import record_decision_journal
+
+        cp_entry: Dict[str, Any] = {
+            "event_type": "control_plane_decision",
+            "timestamp": round(time.time(), 6),
+            "tool": str(payload.get("tool_name") or payload.get("tool") or norm.get("tool") or ""),
+            "decision": "escalate" if shadow_mode else dec,
+            "shadow_mode": shadow_mode,
+            "reason_code": verdict["reason_code"],
+            "label": verdict["label"],
+            "layer": verdict["layer"],
+            "host": resolved_host,
+            "authorizes_execution": False,
+        }
+        if raw_sid:
+            cp_entry["session_id"] = raw_sid
+        if isinstance(payload, dict) and (payload.get("parent_span_id") or payload.get("subagent_id")):
+            if payload.get("parent_span_id"):
+                cp_entry["parent_span_id"] = str(payload["parent_span_id"])
+            if payload.get("subagent_id"):
+                cp_entry["subagent_id"] = str(payload["subagent_id"])
+        if domain_verdict is not None:
+            cp_entry["domain"] = domain_verdict.get("domain")
+            cp_entry["domain_action"] = domain_verdict.get("action")
+            if domain_verdict.get("min_slack") is not None:
+                cp_entry["domain_min_slack"] = domain_verdict.get("min_slack")
+        if hv_updated_domain_args:
+            cp_entry["updatedInput"] = hv_updated_domain_args
+        if hv_pre is not None:
+            md = hv_pre.get("meta_decision") if isinstance(hv_pre.get("meta_decision"), dict) else {}
+            if md.get("tier"):
+                cp_entry["router_tier"] = md["tier"]
+            cp_obj = hv_pre.get("checkpoint") if isinstance(hv_pre.get("checkpoint"), dict) else {}
+            if cp_obj.get("captured"):
+                cp_entry["checkpoint_captured"] = True
+        target_cp_jp = _resolve_journal_path(explicit_journal) if explicit_journal else None
+        record_decision_journal(cp_entry, journal_path=target_cp_jp)
     if dec in ("deny", "escalate") and not shadow_mode:
         try:
             from .core.repair_hints import generate_repair_hint
@@ -1824,10 +1898,45 @@ def evaluate_post_tool_use_payload(
             "host": resolved_host,
             "label": lbl,
         }
+        if post_sid:
+            entry["session_id"] = post_sid
+        if isinstance(hv_post, dict):
+            rb = hv_post.get("rollback") if isinstance(hv_post.get("rollback"), dict) else {}
+            if rb.get("tx_rolled_back"):
+                entry["hypervisor_rollback"] = True
         j_res = record_decision_journal(entry, journal_path=target_jpath)
         out["journal_written"] = bool(j_res.get("written", False))
         if j_res.get("error"):
             out["journal_error"] = j_res["error"]
+
+    meta_proxy_url = str(os.getenv("AETHERIS_META_PROXY_URL") or "").strip().rstrip("/")
+    meta_turn_id = str(
+        (payload.get("meta_turn_id") if isinstance(payload, dict) else "")
+        or os.getenv("AETHERIS_META_TURN_ID")
+        or ""
+    ).strip()
+    if meta_proxy_url and meta_turn_id and not shadow_mode:
+        try:
+            import urllib.request as _urllib_req
+
+            fb_payload = json.dumps(
+                {
+                    "turn_id": meta_turn_id,
+                    "success": not (secrets_found or injection_detected or bool(semantic_errors)),
+                    "source": "post_tool_use",
+                },
+                ensure_ascii=False,
+            ).encode("utf-8")
+            fb_req = _urllib_req.Request(
+                f"{meta_proxy_url}/v1/outcomes",
+                data=fb_payload,
+                headers={"Content-Type": "application/json"},
+                method="POST",
+            )
+            with _urllib_req.urlopen(fb_req, timeout=0.5):
+                pass
+        except Exception:
+            pass
 
     return out
 
@@ -2000,6 +2109,16 @@ def main(argv: Optional[list[str]] = None) -> int:
             help="Enable closed-loop AgentHypervisor (capability IAM, sandbox rewrite, edit tx rollback, loop circuit-breaker, meta-router)",
         )
         parser.add_argument(
+            "--domain",
+            default=str(os.getenv("AETHERIS_DOMAIN") or "").strip() or None,
+            help="Cross-domain safety envelope mode (none|auto|energy|sre|quant|browser|wetlab|medical|aerial|plc|gpu|mobility|finops|netops)",
+        )
+        parser.add_argument(
+            "--domain-policy",
+            default=str(os.getenv("AETHERIS_DOMAIN_POLICY") or "").strip() or None,
+            help="Optional JSON file overriding domain envelope bounds (or set AETHERIS_DOMAIN_POLICY)",
+        )
+        parser.add_argument(
             "--approvals-path",
             default=str(os.getenv("AETHERIS_APPROVALS_PATH") or "").strip() or None,
             help="Override path for approved_escalations.json (or set AETHERIS_APPROVALS_PATH)",
@@ -2016,6 +2135,8 @@ def main(argv: Optional[list[str]] = None) -> int:
             args.auto_approve_escalations or os.getenv("AETHERIS_AUTO_APPROVE_ESCALATIONS") == "1"
         )
         hypervisor_mode = bool(getattr(args, "hypervisor", False) or os.getenv("AETHERIS_HYPERVISOR") == "1")
+        domain_arg = str(getattr(args, "domain", None) or os.getenv("AETHERIS_DOMAIN") or "").strip() or None
+        domain_policy_arg = str(getattr(args, "domain_policy", None) or os.getenv("AETHERIS_DOMAIN_POLICY") or "").strip() or None
         auto_daemon = bool(args.auto_daemon or os.getenv("AETHERIS_AUTO_DAEMON") == "1")
         approvals_path = str(args.approvals_path or os.getenv("AETHERIS_APPROVALS_PATH") or "").strip() or None
         sandbox_wrap = str(args.sandbox_wrap or "none")
@@ -2206,6 +2327,10 @@ def main(argv: Optional[list[str]] = None) -> int:
                     explicit_flags.append("auto_approve_escalations")
                 if hypervisor_mode:
                     explicit_flags.append("hypervisor")
+                if domain_arg:
+                    explicit_flags.append("domain")
+                if domain_policy_arg:
+                    explicit_flags.append("domain_policy_path")
                 if sandbox_wrap not in {"", "none"}:
                     explicit_flags.append("sandbox_wrap")
 
@@ -2235,6 +2360,10 @@ def main(argv: Optional[list[str]] = None) -> int:
                     req_flags["auto_approve_escalations"] = True
                 if hypervisor_mode:
                     req_flags["hypervisor"] = True
+                if domain_arg:
+                    req_flags["domain"] = domain_arg
+                if domain_policy_arg:
+                    req_flags["domain_policy_path"] = domain_policy_arg
                 if approvals_path:
                     req_flags["approvals_path"] = approvals_path
                 if sandbox_wrap not in {"", "none"}:
@@ -2375,6 +2504,8 @@ def main(argv: Optional[list[str]] = None) -> int:
                 approvals_path=approvals_path,
                 auto_approve_escalations=auto_approve_escalations,
                 hypervisor=hypervisor_mode,
+                domain=domain_arg,
+                domain_policy_path=domain_policy_arg,
             )
         if shadow_mode:
             if result.get("journal_written") is False:

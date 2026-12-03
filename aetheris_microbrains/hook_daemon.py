@@ -306,6 +306,8 @@ def evaluate_request(
         and not flags.get("approve_once")
         and not flags.get("auto_approve_escalations")
         and not flags.get("hypervisor")
+        and not flags.get("domain")
+        and not flags.get("domain_policy_path")
         and not _payload_is_editish(payload)
     )
     key = (
@@ -946,6 +948,9 @@ def main(argv: Optional[list] = None) -> int:
     parser.add_argument("--idle-timeout", type=float, default=0.0, help="Auto-shutdown after N idle seconds (0 = unlimited)")
     parser.add_argument("--uds", action="store_true", help="Bind Unix domain socket (<state_dir>/hook_daemon.sock) on POSIX hosts")
     parser.add_argument("--context-guard", action="store_true", help="Enable context-hygiene gating passthrough")
+    parser.add_argument("--hypervisor", action="store_true", help="Enable closed-loop AgentHypervisor passthrough")
+    parser.add_argument("--domain", default=None, help="Cross-domain safety envelope mode passthrough")
+    parser.add_argument("--domain-policy", default=None, help="Cross-domain JSON policy path passthrough")
     parser.add_argument(
         "--no-session-state",
         dest="no_session_state",
@@ -971,6 +976,9 @@ def main(argv: Optional[list] = None) -> int:
         "semantic_guard": bool(args.semantic_guard),
         "sandbox_wrap": str(args.sandbox_wrap or "none"),
         "context_guard": bool(args.context_guard),
+        "hypervisor": bool(args.hypervisor),
+        "domain": args.domain,
+        "domain_policy_path": args.domain_policy,
         "profile": args.profile,
         "policy_path": args.policy,
         "journal_path": args.journal_path,

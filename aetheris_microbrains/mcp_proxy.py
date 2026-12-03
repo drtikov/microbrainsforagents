@@ -26,6 +26,7 @@ import time
 import urllib.error
 import urllib.parse
 import urllib.request
+from collections import OrderedDict
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from typing import Any, Callable, Dict, List, Mapping, Optional, Sequence, Set, Tuple
@@ -38,6 +39,7 @@ from .core.trajectory_engine import fold_untrusted_output
 
 MCP_PROTOCOL_VERSION = "2026-07-28"
 _MAX_HEADER_LEN = 4096
+_MAX_HTTP_BODY_BYTES = 8 * 1024 * 1024
 _CRLF_RE = re.compile(r"[\r\n]")
 _SSRF_RE = re.compile(
     r"(?i)(?:169\.254\.169\.254|metadata\.google\.internal|\b127\.0\.0\.1\b|\blocalhost\b|"
@@ -1050,6 +1052,9 @@ class MCPStreamableHTTPServer:
         host: str = "127.0.0.1",
         port: int = 8765,
         allowed_origins: Optional[Sequence[str]] = None,
+        require_session: bool = False,
+        max_sessions: int = 1024,
+        session_ttl_sec: float = 3600.0,
     ) -> None:
         self.gateway = gateway
         self.host = str(host or "127.0.0.1").strip() or "127.0.0.1"
@@ -1059,10 +1064,51 @@ class MCPStreamableHTTPServer:
             if allowed_origins is not None
             else None
         )
-        self._sessions: Set[str] = set()
+        self.require_session = bool(require_session)
+        self.max_sessions = max(1, int(max_sessions))
+        self.session_ttl_sec = max(1.0, float(session_ttl_sec))
+        self._sessions: "OrderedDict[str, float]" = OrderedDict()
         self._session_lock = threading.Lock()
         self._httpd: Optional[ThreadingHTTPServer] = None
         self._thread: Optional[threading.Thread] = None
+
+    def _purge_and_touch_session(self, sid: str) -> bool:
+        now = time.monotonic()
+        with self._session_lock:
+            expired = [k for k, ts in self._sessions.items() if now - ts > self.session_ttl_sec]
+            for k in expired:
+                self._sessions.pop(k, None)
+            if sid not in self._sessions:
+                return False
+            self._sessions[sid] = now
+            self._sessions.move_to_end(sid)
+            return True
+
+    def _register_session(self, sid: str) -> None:
+        now = time.monotonic()
+        with self._session_lock:
+            expired = [k for k, ts in self._sessions.items() if now - ts > self.session_ttl_sec]
+            for k in expired:
+                self._sessions.pop(k, None)
+            self._sessions[sid] = now
+            self._sessions.move_to_end(sid)
+            while len(self._sessions) > self.max_sessions:
+                self._sessions.popitem(last=False)
+
+    def _delete_session(self, sid: str) -> bool:
+        with self._session_lock:
+            return self._sessions.pop(sid, None) is not None
+
+    def is_host_allowed(self, host_header: Optional[str]) -> bool:
+        """Defend loopback binds against DNS-rebinding Host headers."""
+        if self.host not in self._LOOPBACK_HOSTS:
+            return True
+        if not host_header or not str(host_header).strip():
+            return False
+        raw = str(host_header).strip().lower()
+        parsed = urllib.parse.urlparse(f"http://{raw}")
+        hostname = (parsed.hostname or "").strip("[]").lower()
+        return hostname in self._LOOPBACK_HOSTS
 
     def is_origin_allowed(self, origin: Optional[str]) -> bool:
         """Validate `Origin` header against loopback/explicit allowlist to prevent DNS rebinding."""
@@ -1125,6 +1171,9 @@ class MCPStreamableHTTPServer:
 
             def do_GET(self) -> None:  # noqa: N802
                 path = urllib.parse.urlparse(self.path).path
+                if not parent.is_host_allowed(self.headers.get("Host")):
+                    self._send_json(403, {"error": "host_not_allowed"})
+                    return
                 if not parent.is_origin_allowed(self.headers.get("Origin")):
                     self._send_json(403, {"error": "origin_not_allowed"})
                     return
@@ -1141,10 +1190,27 @@ class MCPStreamableHTTPServer:
                     return
                 self._send_json(404, {"error": "not_found"})
 
+            def do_DELETE(self) -> None:  # noqa: N802
+                path = urllib.parse.urlparse(self.path).path
+                if path != "/mcp":
+                    self._send_json(404, {"error": "not_found"})
+                    return
+                if not parent.is_host_allowed(self.headers.get("Host")) or not parent.is_origin_allowed(self.headers.get("Origin")):
+                    self._send_json(403, {"error": "origin_or_host_not_allowed"})
+                    return
+                sid = str(self.headers.get("Mcp-Session-Id") or "").strip()
+                if not sid or not parent._delete_session(sid):
+                    self._send_json(404, {"error": "session_not_found"})
+                    return
+                self._send_json(200, {"terminated": True, "session_id": sid})
+
             def do_POST(self) -> None:  # noqa: N802
                 path = urllib.parse.urlparse(self.path).path
                 if path != "/mcp":
                     self._send_json(404, {"error": "not_found"})
+                    return
+                if not parent.is_host_allowed(self.headers.get("Host")):
+                    self._send_json(403, {"error": "host_not_allowed"})
                     return
                 if not parent.is_origin_allowed(self.headers.get("Origin")):
                     self._send_json(403, {"error": "origin_not_allowed"})
@@ -1155,7 +1221,13 @@ class MCPStreamableHTTPServer:
                 except ValueError:
                     self._send_json(400, {"jsonrpc": "2.0", "id": None, "error": {"code": -32700, "message": "Invalid Content-Length"}})
                     return
-                raw_body = self.rfile.read(max(0, length))
+                if length < 0:
+                    self._send_json(400, {"jsonrpc": "2.0", "id": None, "error": {"code": -32700, "message": "Invalid Content-Length"}})
+                    return
+                if length > _MAX_HTTP_BODY_BYTES:
+                    self._send_json(413, {"jsonrpc": "2.0", "id": None, "error": {"code": -32600, "message": "Payload too large"}})
+                    return
+                raw_body = self.rfile.read(length)
                 try:
                     msg = json.loads(raw_body.decode("utf-8"))
                 except Exception:
@@ -1171,13 +1243,10 @@ class MCPStreamableHTTPServer:
 
                 if method == "initialize":
                     new_sid = secrets.token_hex(16)
-                    with parent._session_lock:
-                        parent._sessions.add(new_sid)
+                    parent._register_session(new_sid)
                     extra_headers["Mcp-Session-Id"] = new_sid
                 elif incoming_sid:
-                    with parent._session_lock:
-                        valid = incoming_sid in parent._sessions
-                    if not valid:
+                    if not parent._purge_and_touch_session(incoming_sid):
                         self._send_json(
                             404,
                             {
@@ -1188,6 +1257,16 @@ class MCPStreamableHTTPServer:
                         )
                         return
                     extra_headers["Mcp-Session-Id"] = incoming_sid
+                elif parent.require_session:
+                    self._send_json(
+                        400,
+                        {
+                            "jsonrpc": "2.0",
+                            "id": msg.get("id"),
+                            "error": {"code": -32000, "message": "Missing required Mcp-Session-Id header"},
+                        },
+                    )
+                    return
 
                 resp = parent.gateway.handle_jsonrpc_message(msg)
                 accept = str(self.headers.get("Accept") or "").lower()
@@ -1287,6 +1366,7 @@ def main(argv: Optional[List[str]] = None) -> int:
     parser.add_argument("--http", action="store_true", help="Serve Streamable HTTP 2026-07-28 (`POST /mcp`, `GET /health`)")
     parser.add_argument("--host", default="127.0.0.1", help="Bind host for Streamable HTTP server (default: 127.0.0.1)")
     parser.add_argument("--port", type=int, default=8765, help="Bind port for Streamable HTTP server (default: 8765)")
+    parser.add_argument("--require-session", action="store_true", help="Require initialized Mcp-Session-Id on non-initialize HTTP /mcp calls")
     parser.add_argument(
         "--downstream",
         action="append",
@@ -1343,7 +1423,12 @@ def main(argv: Optional[List[str]] = None) -> int:
             except Exception:
                 pass
         if args.http:
-            srv = MCPStreamableHTTPServer(gw, host=args.host, port=args.port)
+            srv = MCPStreamableHTTPServer(
+                gw,
+                host=args.host,
+                port=args.port,
+                require_session=bool(getattr(args, "require_session", False)),
+            )
             try:
                 srv.serve_forever()
             except KeyboardInterrupt:

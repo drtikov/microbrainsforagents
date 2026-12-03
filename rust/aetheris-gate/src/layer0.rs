@@ -501,6 +501,9 @@ pub fn fast_layer0_veto(payload: &JsonValue, flags: &CliFlags) -> Option<FastVet
     if flags.event != "pre-tool-use" || flags.shadow {
         return None;
     }
+    if flags.log_decisions && env::var("AETHERIS_JOURNAL_HASH_CHAIN").as_deref() == Ok("1") {
+        return None;
+    }
     let (raw_tool, inp) = extract_tool_and_input(payload);
     let raw_low = raw_tool.to_ascii_lowercase();
     let tool = resolved_tool_name(&raw_tool, inp);
@@ -594,7 +597,13 @@ pub fn append_layer0_journal_rust(veto: &FastVeto, payload: &JsonValue, flags: &
         .unwrap_or(0.0);
     let (raw_tool, inp) = extract_tool_and_input(payload);
     let tool = resolved_tool_name(&raw_tool, inp);
-    let entry = obj(vec![
+    let session_id = payload
+        .get("session_id")
+        .or_else(|| payload.get("sessionId"))
+        .and_then(|v| v.as_str())
+        .map(str::trim)
+        .filter(|s| !s.is_empty());
+    let mut fields = vec![
         ("timestamp", JsonValue::Number(ts)),
         ("event", JsonValue::Str(flags.event.clone())),
         ("host", JsonValue::Str(flags.host.clone())),
@@ -606,10 +615,15 @@ pub fn append_layer0_journal_rust(veto: &FastVeto, payload: &JsonValue, flags: &
         ("shadow_mode", JsonValue::Bool(false)),
         ("authorizes_execution", JsonValue::Bool(false)),
         ("source", JsonValue::Str("rust_layer0".to_string())),
-    ]);
-    let line = to_json_string(&entry);
+    ];
+    if let Some(sid) = session_id {
+        fields.push(("session_id", JsonValue::Str(sid.to_string())));
+    }
+    let entry = obj(fields);
+    let mut line = to_json_string(&entry);
+    line.push('\n');
     if let Ok(mut fh) = OpenOptions::new().create(true).append(true).open(&target) {
-        let _ = writeln!(fh, "{line}");
+        let _ = fh.write_all(line.as_bytes());
     }
 }
 

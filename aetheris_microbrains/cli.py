@@ -1051,6 +1051,13 @@ def main(argv: Optional[List[str]] = None) -> int:
     p_rpb.add_argument("--profile", default=None, help="Policy profile (strict|dev|guardrails)")
     p_rpb.add_argument("--json", action="store_true", help="Output scorecard as JSON")
 
+    p_ifc = sub.add_parser("ifc-declassify", help="Clear Dynamic IFC session taint labels after operator review")
+    p_ifc.add_argument("--session", required=True, help="Session ID to declassify")
+    p_ifc.add_argument("--labels", default="", help="Comma-separated taint labels to clear (default: all)")
+    p_ifc.add_argument("--reason", default="operator_cli", help="Declassification audit reason")
+    p_ifc.add_argument("--state-dir", default=None, help="Override Aetheris state directory")
+    p_ifc.add_argument("--json", action="store_true", help="Output JSON result")
+
     for passthrough in ("audit", "doctor", "mcp-proxy", "meta-proxy", "pr-gate"):
         sub.add_parser(passthrough, add_help=False, help=f"Forward arguments to {passthrough}")
 
@@ -1306,6 +1313,21 @@ def main(argv: Optional[List[str]] = None) -> int:
             print(json.dumps(rep, indent=2, ensure_ascii=False))
         else:
             print(format_replay_report(rep))
+        return 0
+
+    if known.command == "ifc-declassify":
+        from .core.ifc_journal import IFCTaintLattice
+
+        lbls = [s.strip() for s in str(known.labels or "").split(",") if s.strip()] or None
+        rep = IFCTaintLattice(state_dir=known.state_dir).declassify(
+            known.session,
+            labels=lbls,
+            reason=known.reason,
+        )
+        if known.json:
+            print(json.dumps(rep, indent=2, ensure_ascii=False))
+        else:
+            print(f"declassified session={known.session} | remaining={rep.get('taints', [])}")
         return 0
 
     if known.command == "install":

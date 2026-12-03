@@ -308,3 +308,55 @@ def test_example_16_cross_domain_envelopes_runs():
     ):
         assert dom in proc.stdout
     assert "Gateway projection: domain=energy action=project updatedInput=" in proc.stdout
+
+
+def test_audit_ui_ifc_declassify_and_replay_bench_no_sandbox_confusion(tmp_path, monkeypatch):
+    from aetheris_microbrains.core.ifc_journal import IFCTaintLattice
+
+    state_dir = tmp_path / "state"
+    monkeypatch.setenv("AETHERIS_STATE_DIR", str(state_dir))
+    IFCTaintLattice(state_dir=state_dir).observe_post_tool(
+        "ui-sess-1",
+        "web_fetch",
+        {"url": "https://untrusted.example"},
+        "raw page",
+    )
+
+    # Default state_dir=None falls back to get_state_dir()
+    snap = build_dashboard_snapshot(
+        journal_path=tmp_path / "missing_j.jsonl",
+        economics_path=tmp_path / "missing_e.jsonl",
+        pending_path=tmp_path / "missing_p.json",
+        directives_path=tmp_path / "missing_d.json",
+        state_dir=None,
+    )
+    assert len(snap["ifc_taints"]) == 1
+    assert snap["ifc_taints"][0]["session_id"] == "ui-sess-1"
+
+    with AuditUIServer(
+        port=0,
+        journal_path=tmp_path / "missing_j.jsonl",
+        economics_path=tmp_path / "missing_e.jsonl",
+        pending_path=tmp_path / "missing_p.json",
+        directives_path=tmp_path / "missing_d.json",
+        state_dir=None,
+    ) as ui:
+        req = urllib.request.Request(
+            ui.url + "/api/ifc/declassify",
+            data=json.dumps({"session_id": "ui-sess-1"}).encode("utf-8"),
+            headers={"Content-Type": "application/json", "X-Aetheris-Token": ui.api_token},
+            method="POST",
+        )
+        with urllib.request.urlopen(req, timeout=3.0) as resp:
+            out = json.loads(resp.read().decode("utf-8"))
+            assert out["ok"] is True
+        assert IFCTaintLattice(state_dir=state_dir).get_taints("ui-sess-1") == []
+
+    # Benign command without domain action must not count as a domain projection
+    sc = replay_trace_entries(
+        [{"tool_name": "Bash", "tool_input": {"command": "pytest -q"}}],
+        host="claude",
+        domain="none",
+        hypervisor=False,
+    )
+    assert sc["domain_projections"] == 0

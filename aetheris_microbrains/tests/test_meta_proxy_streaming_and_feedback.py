@@ -328,3 +328,70 @@ def test_closed_loop_outcomes_endpoint_and_bounded_cache(tmp_path):
         assert feedback_events[0]["latency_ms"] == 42.5
     finally:
         srv.stop()
+
+
+def test_outcomes_no_double_counting_and_tool_calling_translation(tmp_path):
+    from aetheris_microbrains.core.meta_proxy import (
+        _translate_sse_event,
+        load_tier_config,
+        translate_request_payload,
+        translate_response_payload,
+    )
+
+    router = MetaComputeRouter(seed=0)
+    base_alpha, base_beta = list(router._cell("single_turn", "local"))
+
+    def ok_handler(tier: str, payload: dict, path: str) -> tuple[int, dict]:
+        return 200, {"id": "1", "choices": [{"message": {"role": "assistant", "content": "ok"}}]}
+
+    srv = MetaRoutingProxyServer(
+        MetaRoutingProxyConfig(port=0),
+        router=router,
+        upstream_handler=ok_handler,
+    )
+    _, _, hdrs = srv.handle_inference_request(
+        "/v1/chat/completions",
+        {"aetheris_meta": {"context": "single_turn", "risk": "low", "explore": False}, "messages": [{"role": "user", "content": "hi"}]},
+    )
+    turn_id = hdrs["X-Aetheris-Turn-Id"]
+    # Before feedback: optimistic HTTP 200 added +1 alpha
+    assert router._post[("single_turn", "local")][0] == base_alpha + 1.0
+    # Empirical failure retracts the optimistic +1 alpha and adds +1 beta cleanly
+    srv.record_turn_outcome(turn_id, False, source="test_fail")
+    after_alpha, after_beta = router._post[("single_turn", "local")]
+    assert after_alpha == base_alpha
+    assert after_beta == base_beta + 1.0
+
+    # Tool-calling translation OpenAI -> Anthropic and response/SSE back
+    oai_req = {
+        "model": "gpt-4",
+        "messages": [
+            {"role": "assistant", "content": "", "tool_calls": [{"id": "c1", "type": "function", "function": {"name": "read_file", "arguments": '{"path":"a.py"}'}}]},
+            {"role": "tool", "tool_call_id": "c1", "content": "x = 1"},
+        ],
+        "tools": [{"type": "function", "function": {"name": "read_file", "description": "Read", "parameters": {"type": "object"}}}],
+        "tool_choice": "auto",
+    }
+    ant_req = translate_request_payload(oai_req, "openai", "anthropic")
+    assert ant_req["tools"][0]["name"] == "read_file"
+    assert ant_req["tool_choice"] == {"type": "auto"}
+    assert ant_req["messages"][0]["content"][0]["type"] == "tool_use"
+    assert ant_req["messages"][1]["content"][0]["type"] == "tool_result"
+
+    oai_resp = translate_response_payload(
+        {"id": "m1", "content": [{"type": "tool_use", "id": "tu1", "name": "read_file", "input": {"path": "a.py"}}], "stop_reason": "tool_use", "usage": {"input_tokens": 5, "output_tokens": 2}},
+        "anthropic",
+        "openai",
+    )
+    assert oai_resp["choices"][0]["finish_reason"] == "tool_calls"
+    assert oai_resp["choices"][0]["message"]["tool_calls"][0]["function"]["name"] == "read_file"
+
+    sse_state: dict = {}
+    sse_out = _translate_sse_event("content_block_start", json.dumps({"type": "content_block_start", "index": 0, "content_block": {"type": "tool_use", "id": "tu1", "name": "read_file"}}), "anthropic", "openai", sse_state)
+    assert sse_out and "tool_calls" in sse_out[0].decode("utf-8")
+
+    cfg_path = tmp_path / "tiers.json"
+    cfg_path.write_text(json.dumps({"local": {"base_url": "http://127.0.0.1:11434", "dialect": "openai", "model": "qwen2.5-coder"}}), encoding="utf-8")
+    ups, mods = load_tier_config(str(cfg_path))
+    assert ups["local"].base_url == "http://127.0.0.1:11434"
+    assert mods["local"] == "qwen2.5-coder"

@@ -214,6 +214,9 @@ def find_aetheris_gate_binary() -> Optional[str]:
     if on_path:
         return on_path
     exe_name = "aetheris-gate.exe" if os.name == "nt" else "aetheris-gate"
+    pkg_bin = Path(__file__).resolve().parents[1] / "_bin" / exe_name
+    if pkg_bin.is_file():
+        return str(pkg_bin)
     repo_bin = Path(__file__).resolve().parents[2] / "rust" / "aetheris-gate" / "target" / "release" / exe_name
     if repo_bin.is_file():
         return str(repo_bin)

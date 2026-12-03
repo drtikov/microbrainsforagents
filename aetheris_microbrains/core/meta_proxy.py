@@ -84,6 +84,7 @@ class _PendingTurn:
     model_id: str
     latency_ms: float
     session_id: str
+    initial_success: bool = True
 
 
 def _extract_prompt_text(body: Mapping[str, Any]) -> str:
@@ -179,7 +180,7 @@ def translate_request_payload(
     src_dialect: str,
     dst_dialect: str,
 ) -> Dict[str, Any]:
-    """Translate an LLM request body between OpenAI Chat Completions and Anthropic Messages."""
+    """Translate an LLM request body (including tool definitions/history) between OpenAI and Anthropic."""
     if dst_dialect == "auto" or src_dialect == dst_dialect:
         return dict(payload)
 
@@ -205,6 +206,45 @@ def translate_request_payload(
                 if txt:
                     sys_parts.append(txt)
                 continue
+            if role == "tool":
+                tool_block = {
+                    "type": "tool_result",
+                    "tool_use_id": str(msg.get("tool_call_id") or ""),
+                    "content": _content_to_text(content),
+                }
+                if msgs and msgs[-1].get("role") == "user" and isinstance(msgs[-1].get("content"), list):
+                    msgs[-1]["content"].append(tool_block)
+                else:
+                    msgs.append({"role": "user", "content": [tool_block]})
+                continue
+            if role == "assistant" and isinstance(msg.get("tool_calls"), list):
+                blocks: list[Dict[str, Any]] = []
+                txt = _content_to_text(content)
+                if txt:
+                    blocks.append({"type": "text", "text": txt})
+                for tc in msg["tool_calls"]:
+                    if not isinstance(tc, Mapping):
+                        continue
+                    fn = tc.get("function") if isinstance(tc.get("function"), Mapping) else {}
+                    raw_args = fn.get("arguments")
+                    parsed_args: Any = {}
+                    if isinstance(raw_args, Mapping):
+                        parsed_args = dict(raw_args)
+                    elif isinstance(raw_args, str) and raw_args.strip():
+                        try:
+                            parsed_args = json.loads(raw_args)
+                        except Exception:
+                            parsed_args = {"raw": raw_args}
+                    blocks.append(
+                        {
+                            "type": "tool_use",
+                            "id": str(tc.get("id") or ""),
+                            "name": str(fn.get("name") or tc.get("name") or ""),
+                            "input": parsed_args if isinstance(parsed_args, Mapping) else {"value": parsed_args},
+                        }
+                    )
+                msgs.append({"role": "assistant", "content": blocks or ""})
+                continue
             if isinstance(content, list):
                 blocks = [
                     {"type": "text", "text": b["text"]}
@@ -221,6 +261,34 @@ def translate_request_payload(
         if "stop" in payload:
             stop = payload["stop"]
             out["stop_sequences"] = [stop] if isinstance(stop, str) else list(stop)
+        if isinstance(payload.get("tools"), list):
+            ant_tools: list[Dict[str, Any]] = []
+            for t in payload["tools"]:
+                if not isinstance(t, Mapping):
+                    continue
+                fn = t.get("function") if isinstance(t.get("function"), Mapping) else t
+                name = str(fn.get("name") or "").strip()
+                if not name:
+                    continue
+                ant_tools.append(
+                    {
+                        "name": name,
+                        "description": str(fn.get("description") or ""),
+                        "input_schema": dict(fn.get("parameters") or {"type": "object", "properties": {}}),
+                    }
+                )
+            if ant_tools:
+                out["tools"] = ant_tools
+        if "tool_choice" in payload:
+            tc_val = payload["tool_choice"]
+            if tc_val == "auto":
+                out["tool_choice"] = {"type": "auto"}
+            elif tc_val == "required":
+                out["tool_choice"] = {"type": "any"}
+            elif isinstance(tc_val, Mapping):
+                fn = tc_val.get("function") if isinstance(tc_val.get("function"), Mapping) else {}
+                if fn.get("name"):
+                    out["tool_choice"] = {"type": "tool", "name": str(fn["name"])}
         return out
 
     if src_dialect == "anthropic" and dst_dialect == "openai":
@@ -233,12 +301,79 @@ def translate_request_payload(
             if not isinstance(msg, Mapping):
                 continue
             role = str(msg.get("role") or "user")
-            msgs.append({"role": role, "content": _content_to_text(msg.get("content"))})
+            content = msg.get("content")
+            if isinstance(content, list):
+                text_parts: list[str] = []
+                tool_calls: list[Dict[str, Any]] = []
+                tool_results: list[Dict[str, Any]] = []
+                for blk in content:
+                    if not isinstance(blk, Mapping):
+                        continue
+                    btype = str(blk.get("type") or "")
+                    if btype == "text" and isinstance(blk.get("text"), str):
+                        text_parts.append(blk["text"])
+                    elif btype == "tool_use":
+                        tool_calls.append(
+                            {
+                                "id": str(blk.get("id") or ""),
+                                "type": "function",
+                                "function": {
+                                    "name": str(blk.get("name") or ""),
+                                    "arguments": json.dumps(blk.get("input") or {}, ensure_ascii=False),
+                                },
+                            }
+                        )
+                    elif btype == "tool_result":
+                        tool_results.append(
+                            {
+                                "role": "tool",
+                                "tool_call_id": str(blk.get("tool_use_id") or ""),
+                                "content": _content_to_text(blk.get("content")) if not isinstance(blk.get("content"), str) else blk["content"],
+                            }
+                        )
+                if role == "assistant" and tool_calls:
+                    m_obj: Dict[str, Any] = {"role": "assistant", "content": "\n".join(text_parts) if text_parts else None, "tool_calls": tool_calls}
+                    msgs.append(m_obj)
+                elif tool_results:
+                    if text_parts:
+                        msgs.append({"role": role, "content": "\n".join(text_parts)})
+                    msgs.extend(tool_results)
+                else:
+                    msgs.append({"role": role, "content": _content_to_text(content)})
+            else:
+                msgs.append({"role": role, "content": _content_to_text(content)})
         out["messages"] = msgs
         if "max_tokens" in payload:
             out["max_tokens"] = payload["max_tokens"]
         if "stop_sequences" in payload:
             out["stop"] = payload["stop_sequences"]
+        if isinstance(payload.get("tools"), list):
+            oai_tools: list[Dict[str, Any]] = []
+            for t in payload["tools"]:
+                if not isinstance(t, Mapping) or not t.get("name"):
+                    continue
+                oai_tools.append(
+                    {
+                        "type": "function",
+                        "function": {
+                            "name": str(t["name"]),
+                            "description": str(t.get("description") or ""),
+                            "parameters": dict(t.get("input_schema") or {"type": "object", "properties": {}}),
+                        },
+                    }
+                )
+            if oai_tools:
+                out["tools"] = oai_tools
+        if "tool_choice" in payload:
+            tc_val = payload["tool_choice"]
+            if isinstance(tc_val, Mapping):
+                tt = str(tc_val.get("type") or "")
+                if tt == "auto":
+                    out["tool_choice"] = "auto"
+                elif tt == "any":
+                    out["tool_choice"] = "required"
+                elif tt == "tool" and tc_val.get("name"):
+                    out["tool_choice"] = {"type": "function", "function": {"name": str(tc_val["name"])}}
         return out
 
     return dict(payload)
@@ -249,17 +384,34 @@ def translate_response_payload(
     src_dialect: str,
     dst_dialect: str,
 ) -> Dict[str, Any]:
-    """Translate a non-streaming LLM response body between Anthropic and OpenAI formats."""
+    """Translate a non-streaming LLM response body (including tool calls) between Anthropic and OpenAI formats."""
     if src_dialect == dst_dialect or "error" in payload:
         return dict(payload)
 
     if src_dialect == "anthropic" and dst_dialect == "openai":
         text = _content_to_text(payload.get("content"))
+        tool_calls: list[Dict[str, Any]] = []
+        if isinstance(payload.get("content"), list):
+            for blk in payload["content"]:
+                if isinstance(blk, Mapping) and blk.get("type") == "tool_use":
+                    tool_calls.append(
+                        {
+                            "id": str(blk.get("id") or ""),
+                            "type": "function",
+                            "function": {
+                                "name": str(blk.get("name") or ""),
+                                "arguments": json.dumps(blk.get("input") or {}, ensure_ascii=False),
+                            },
+                        }
+                    )
         stop_reason = str(payload.get("stop_reason") or "stop")
-        finish_reason = {"end_turn": "stop", "max_tokens": "length"}.get(stop_reason, stop_reason)
+        finish_reason = {"end_turn": "stop", "max_tokens": "length", "tool_use": "tool_calls"}.get(stop_reason, stop_reason)
         usage = payload.get("usage") if isinstance(payload.get("usage"), Mapping) else {}
         in_tok = int(usage.get("input_tokens") or 0)
         out_tok = int(usage.get("output_tokens") or 0)
+        msg_obj: Dict[str, Any] = {"role": "assistant", "content": text if (text or not tool_calls) else None}
+        if tool_calls:
+            msg_obj["tool_calls"] = tool_calls
         return {
             "id": payload.get("id") or "chatcmpl-proxy",
             "object": "chat.completion",
@@ -267,7 +419,7 @@ def translate_response_payload(
             "choices": [
                 {
                     "index": 0,
-                    "message": {"role": "assistant", "content": text},
+                    "message": msg_obj,
                     "finish_reason": finish_reason,
                 }
             ],
@@ -283,8 +435,35 @@ def translate_response_payload(
         first = choices[0] if choices and isinstance(choices[0], Mapping) else {}
         msg = first.get("message") if isinstance(first.get("message"), Mapping) else {}
         text = _content_to_text(msg.get("content"))
+        blocks: list[Dict[str, Any]] = []
+        if text:
+            blocks.append({"type": "text", "text": text})
+        if isinstance(msg.get("tool_calls"), list):
+            for tc in msg["tool_calls"]:
+                if not isinstance(tc, Mapping):
+                    continue
+                fn = tc.get("function") if isinstance(tc.get("function"), Mapping) else {}
+                raw_args = fn.get("arguments")
+                parsed_args: Any = {}
+                if isinstance(raw_args, Mapping):
+                    parsed_args = dict(raw_args)
+                elif isinstance(raw_args, str) and raw_args.strip():
+                    try:
+                        parsed_args = json.loads(raw_args)
+                    except Exception:
+                        parsed_args = {"raw": raw_args}
+                blocks.append(
+                    {
+                        "type": "tool_use",
+                        "id": str(tc.get("id") or ""),
+                        "name": str(fn.get("name") or ""),
+                        "input": parsed_args if isinstance(parsed_args, Mapping) else {"value": parsed_args},
+                    }
+                )
+        if not blocks:
+            blocks.append({"type": "text", "text": ""})
         finish = str(first.get("finish_reason") or "end_turn")
-        stop_reason = {"stop": "end_turn", "length": "max_tokens"}.get(finish, finish)
+        stop_reason = {"stop": "end_turn", "length": "max_tokens", "tool_calls": "tool_use"}.get(finish, finish)
         usage = payload.get("usage") if isinstance(payload.get("usage"), Mapping) else {}
         in_tok = int(usage.get("prompt_tokens") or 0)
         out_tok = int(usage.get("completion_tokens") or 0)
@@ -293,7 +472,7 @@ def translate_response_payload(
             "type": "message",
             "role": "assistant",
             "model": payload.get("model") or "",
-            "content": [{"type": "text", "text": text}],
+            "content": blocks,
             "stop_reason": stop_reason,
             "usage": {"input_tokens": in_tok, "output_tokens": out_tok},
         }
@@ -346,6 +525,36 @@ def _translate_sse_event(
                     }
                 )
             ]
+        if ev_type == "content_block_start":
+            blk = obj.get("content_block") if isinstance(obj.get("content_block"), Mapping) else {}
+            if blk.get("type") == "tool_use":
+                idx = int(obj.get("index") or 0)
+                return [
+                    _format_sse(
+                        {
+                            "id": state.get("id", "chatcmpl-proxy"),
+                            "object": "chat.completion.chunk",
+                            "model": state.get("model", ""),
+                            "choices": [
+                                {
+                                    "index": 0,
+                                    "delta": {
+                                        "tool_calls": [
+                                            {
+                                                "index": idx,
+                                                "id": str(blk.get("id") or ""),
+                                                "type": "function",
+                                                "function": {"name": str(blk.get("name") or ""), "arguments": ""},
+                                            }
+                                        ]
+                                    },
+                                    "finish_reason": None,
+                                }
+                            ],
+                        }
+                    )
+                ]
+            return []
         if ev_type == "content_block_delta":
             delta = obj.get("delta") if isinstance(obj.get("delta"), Mapping) else {}
             if delta.get("type") == "text_delta":
@@ -361,11 +570,33 @@ def _translate_sse_event(
                         }
                     )
                 ]
+            if delta.get("type") == "input_json_delta":
+                idx = int(obj.get("index") or 0)
+                return [
+                    _format_sse(
+                        {
+                            "id": state.get("id", "chatcmpl-proxy"),
+                            "object": "chat.completion.chunk",
+                            "model": state.get("model", ""),
+                            "choices": [
+                                {
+                                    "index": 0,
+                                    "delta": {
+                                        "tool_calls": [
+                                            {"index": idx, "function": {"arguments": str(delta.get("partial_json") or "")}}
+                                        ]
+                                    },
+                                    "finish_reason": None,
+                                }
+                            ],
+                        }
+                    )
+                ]
             return []
         if ev_type == "message_delta":
             delta = obj.get("delta") if isinstance(obj.get("delta"), Mapping) else {}
             stop_reason = str(delta.get("stop_reason") or "stop")
-            finish_reason = {"end_turn": "stop", "max_tokens": "length"}.get(stop_reason, stop_reason)
+            finish_reason = {"end_turn": "stop", "max_tokens": "length", "tool_use": "tool_calls"}.get(stop_reason, stop_reason)
             usage = obj.get("usage") if isinstance(obj.get("usage"), Mapping) else {}
             out_tok = int(usage.get("output_tokens") or 0)
             in_tok = int(state.get("input_tokens") or 0)
@@ -435,9 +666,45 @@ def _translate_sse_event(
                         event="content_block_delta",
                     )
                 )
+            if isinstance(delta.get("tool_calls"), list):
+                for tc in delta["tool_calls"]:
+                    if not isinstance(tc, Mapping):
+                        continue
+                    tc_idx = int(tc.get("index") or 0) + 1
+                    fn = tc.get("function") if isinstance(tc.get("function"), Mapping) else {}
+                    seen_tc = state.setdefault("tool_indices", set())
+                    if tc_idx not in seen_tc:
+                        seen_tc.add(tc_idx)
+                        out_events.append(
+                            _format_sse(
+                                {
+                                    "type": "content_block_start",
+                                    "index": tc_idx,
+                                    "content_block": {
+                                        "type": "tool_use",
+                                        "id": str(tc.get("id") or f"toolu_{tc_idx}"),
+                                        "name": str(fn.get("name") or ""),
+                                        "input": {},
+                                    },
+                                },
+                                event="content_block_start",
+                            )
+                        )
+                    partial = fn.get("arguments")
+                    if isinstance(partial, str) and partial:
+                        out_events.append(
+                            _format_sse(
+                                {
+                                    "type": "content_block_delta",
+                                    "index": tc_idx,
+                                    "delta": {"type": "input_json_delta", "partial_json": partial},
+                                },
+                                event="content_block_delta",
+                            )
+                        )
             finish = choices[0].get("finish_reason")
             if finish:
-                stop_reason = {"stop": "end_turn", "length": "max_tokens"}.get(str(finish), str(finish))
+                stop_reason = {"stop": "end_turn", "length": "max_tokens", "tool_calls": "tool_use"}.get(str(finish), str(finish))
                 usage = obj.get("usage") if isinstance(obj.get("usage"), Mapping) else {}
                 out_tok = int(usage.get("completion_tokens") or 0)
                 out_events.append(
@@ -629,11 +896,16 @@ class MetaRoutingProxyServer:
         source: str = "feedback",
         latency_ms: Optional[float] = None,
     ) -> Dict[str, Any]:
-        """Attribute empirical task success back to a previously routed turn."""
+        """Attribute empirical task success back to a previously routed turn without double-counting."""
         with self._lock:
             turn = self._pending_turns.pop(turn_id, None)
             if turn is None:
                 return {"ok": False, "error": "unknown_turn_id", "turn_id": turn_id}
+            # Retract the initial transport-level HTTP update so empirical feedback replaces it cleanly.
+            post_bucket = self.router._post.get((turn.context, turn.tier))
+            if isinstance(post_bucket, list) and len(post_bucket) == 2:
+                idx = 0 if turn.initial_success else 1
+                post_bucket[idx] = max(1.0, float(post_bucket[idx]) - 1.0)
         eff_latency = float(latency_ms) if latency_ms is not None else turn.latency_ms
         self._record_proxy_outcome(
             turn.context,
@@ -790,6 +1062,7 @@ class MetaRoutingProxyServer:
                 model_id=ctx["model_id"],
                 latency_ms=latency_ms,
                 session_id=ctx["session_id"],
+                initial_success=bool(success),
             ),
         )
         self._record_proxy_outcome(
@@ -846,6 +1119,7 @@ class MetaRoutingProxyServer:
                     model_id=ctx["model_id"],
                     latency_ms=latency_ms,
                     session_id=ctx["session_id"],
+                    initial_success=False,
                 ),
             )
             self._record_proxy_outcome(
@@ -927,6 +1201,7 @@ class MetaRoutingProxyServer:
                         model_id=ctx["model_id"],
                         latency_ms=latency_ms,
                         session_id=ctx["session_id"],
+                        initial_success=not had_error,
                     ),
                 )
                 self._record_proxy_outcome(
@@ -1074,6 +1349,28 @@ class MetaRoutingProxyServer:
             self._thread = None
 
 
+def load_tier_config(path: str) -> Tuple[Dict[str, TierUpstreamConfig], Dict[str, str]]:
+    """Load per-tier upstream endpoints and model overrides from a JSON file."""
+    with open(path, "r", encoding="utf-8") as fh:
+        raw = json.load(fh)
+    upstreams: Dict[str, TierUpstreamConfig] = {}
+    models: Dict[str, str] = {}
+    if isinstance(raw, Mapping):
+        for tier, spec in raw.items():
+            t_key = str(tier).strip().lower()
+            if not t_key or not isinstance(spec, Mapping):
+                continue
+            if spec.get("base_url") or spec.get("api_key") or spec.get("dialect"):
+                upstreams[t_key] = TierUpstreamConfig(
+                    base_url=str(spec.get("base_url") or ""),
+                    api_key=str(spec.get("api_key") or ""),
+                    dialect=str(spec.get("dialect") or "auto"),
+                )
+            if spec.get("model"):
+                models[t_key] = str(spec["model"])
+    return upstreams, models
+
+
 def main(argv: Optional[list[str]] = None) -> int:
     parser = argparse.ArgumentParser(
         prog="aetheris-meta-proxy",
@@ -1086,14 +1383,28 @@ def main(argv: Optional[list[str]] = None) -> int:
         default=os.getenv("AETHERIS_UPSTREAM_URL", ""),
         help="Upstream OpenAI/Anthropic base URL",
     )
+    parser.add_argument(
+        "--tier-config",
+        default=os.getenv("AETHERIS_TIER_CONFIG", ""),
+        help="Optional JSON file mapping tiers (`local|specialist|ensemble|frontier`) to `{base_url, api_key, dialect, model}`",
+    )
     parser.add_argument("--ledger", default=None, help="Optional economics_ledger JSONL path")
     args = parser.parse_args(argv)
+
+    tier_upstreams: Dict[str, TierUpstreamConfig] = {}
+    tier_models = dict(DEFAULT_TIER_MODELS)
+    if args.tier_config:
+        loaded_ups, loaded_models = load_tier_config(args.tier_config)
+        tier_upstreams.update(loaded_ups)
+        tier_models.update(loaded_models)
 
     cfg = MetaRoutingProxyConfig(
         host=args.host,
         port=args.port,
         upstream_base_url=args.upstream_url,
         upstream_api_key=os.getenv("AETHERIS_UPSTREAM_API_KEY", ""),
+        tier_models=tier_models,
+        tier_upstreams=tier_upstreams,
         ledger_path=args.ledger,
     )
     srv = MetaRoutingProxyServer(cfg)

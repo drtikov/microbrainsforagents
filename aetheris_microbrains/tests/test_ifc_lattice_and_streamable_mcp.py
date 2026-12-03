@@ -6,6 +6,7 @@ import json
 import subprocess
 import sys
 import threading
+import time
 import urllib.error
 import urllib.request
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
@@ -293,3 +294,78 @@ def test_stdlib_only_no_numpy_on_import():
     )
     proc = subprocess.run([sys.executable, "-c", code], capture_output=True, text=True, check=False)
     assert proc.returncode == 0, proc.stderr
+
+
+def test_mcp_http_hardening_and_standalone_domain_and_ifc_cli(tmp_path):
+    from aetheris_microbrains.cli import main as cli_main
+    from aetheris_microbrains.hook import evaluate_hook_payload
+    from aetheris_microbrains.mcp_proxy import MCPProxyGateway, MCPStreamableHTTPServer
+
+    # 1. MCPStreamableHTTPServer enforces require_session, Host check, 413 body cap, and DELETE /mcp
+    gw = MCPProxyGateway()
+    with MCPStreamableHTTPServer(gw, host="127.0.0.1", port=0, require_session=True) as srv:
+        base = f"http://127.0.0.1:{srv.port}/mcp"
+        # Missing Mcp-Session-Id on non-initialize rejected with 400
+        no_sid = urllib.request.Request(
+            base,
+            data=json.dumps({"jsonrpc": "2.0", "id": 1, "method": "tools/list", "params": {}}).encode("utf-8"),
+            headers={"Content-Type": "application/json"},
+            method="POST",
+        )
+        with pytest.raises(urllib.error.HTTPError) as exc_sid:
+            urllib.request.urlopen(no_sid, timeout=3.0)
+        assert exc_sid.value.code == 400
+
+        # Initialize gets a session id, then DELETE /mcp terminates it
+        init_req = urllib.request.Request(
+            base,
+            data=json.dumps({"jsonrpc": "2.0", "id": 2, "method": "initialize", "params": {}}).encode("utf-8"),
+            headers={"Content-Type": "application/json"},
+            method="POST",
+        )
+        with urllib.request.urlopen(init_req, timeout=3.0) as init_resp:
+            sid = init_resp.headers.get("Mcp-Session-Id")
+            assert sid
+        del_req = urllib.request.Request(base, headers={"Mcp-Session-Id": sid}, method="DELETE")
+        with urllib.request.urlopen(del_req, timeout=3.0) as del_resp:
+            assert json.loads(del_resp.read().decode("utf-8"))["terminated"] is True
+
+        # DNS rebinding Host header rejected with 403
+        rebind_req = urllib.request.Request(
+            base,
+            data=json.dumps({"jsonrpc": "2.0", "id": 3, "method": "initialize", "params": {}}).encode("utf-8"),
+            headers={"Content-Type": "application/json", "Host": "evil.rebind.example:8765"},
+            method="POST",
+        )
+        with pytest.raises(urllib.error.HTTPError) as exc_host:
+            urllib.request.urlopen(rebind_req, timeout=3.0)
+        assert exc_host.value.code == 403
+
+    # 2. Standalone --domain works in evaluate_hook_payload even with hypervisor=False
+    dom_res = evaluate_hook_payload(
+        {
+            "tool_name": "bess_dispatch",
+            "tool_input": {
+                "power_kw": 260.0,
+                "chiller_kw": 80.0,
+                "soc": 0.55,
+                "temp_c": 32.0,
+                "observed_at_s": time.time(),
+            },
+        },
+        host="claude",
+        hypervisor=False,
+        domain="energy",
+        log_decisions=False,
+    )
+    assert dom_res["decision"] == "allow"
+    assert dom_res["domain_verdict"]["domain"] == "energy"
+    assert "updatedInput" in (dom_res.get("hookSpecificOutput") or {})
+
+    # 3. `aetheris ifc-declassify` clears tainted session
+    lattice = IFCTaintLattice(state_dir=tmp_path)
+    lattice.observe_post_tool("cli-sid", "web_fetch", {"url": "https://a.test"}, "untrusted body")
+    assert "UNTRUSTED_WEB" in lattice.get_taints("cli-sid")
+    rc = cli_main(["ifc-declassify", "--session", "cli-sid", "--state-dir", str(tmp_path), "--json"])
+    assert rc == 0
+    assert lattice.get_taints("cli-sid") == []

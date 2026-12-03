@@ -23,9 +23,10 @@ from .economics_ledger import (
     summarize_capability_twins,
     summarize_savings,
 )
+from .ifc_journal import IFCTaintLattice
 from .otel_exporter import build_otlp_trace_payload
 from .policy_governance import PendingRuleQueue
-from .runtime_paths import file_lock
+from .runtime_paths import file_lock, get_state_dir
 
 
 def _collect_pending_directives(directives_path: Optional[str | Path]) -> List[Dict[str, Any]]:
@@ -202,6 +203,30 @@ def _collect_robotics_summary(state_dir: Optional[str | Path]) -> Dict[str, Any]
     return {"present": False, "frames": 0, "summary": None}
 
 
+def _collect_ifc_taints(state_dir: Path) -> List[Dict[str, Any]]:
+    taint_dir = Path(state_dir) / "ifc_taint"
+    if not taint_dir.is_dir():
+        return []
+    out: List[Dict[str, Any]] = []
+    for cand in sorted(taint_dir.glob("*.json")):
+        try:
+            data = json.loads(cand.read_text(encoding="utf-8"))
+        except Exception:
+            continue
+        if not isinstance(data, dict):
+            continue
+        taints = [str(t) for t in (data.get("taints") or []) if str(t).strip()]
+        if taints:
+            out.append(
+                {
+                    "session_id": str(data.get("session_id") or cand.stem),
+                    "taints": taints,
+                    "updated_at": data.get("updated_at"),
+                }
+            )
+    return out
+
+
 def build_dashboard_snapshot(
     *,
     journal_path: Optional[str | Path] = None,
@@ -214,6 +239,7 @@ def build_dashboard_snapshot(
     """Assemble live audit counts, friction hotspots, token ROI, staged rules, and control-plane state."""
     from ..audit import build_friction_digest, get_journal_entries
 
+    eff_state_dir = Path(state_dir) if state_dir is not None else get_state_dir()
     entries = get_journal_entries(journal_path=journal_path, limit=max(1, int(limit)))
     counts = {"allow": 0, "deny": 0, "escalate": 0, "other": 0}
     latencies = []
@@ -233,9 +259,10 @@ def build_dashboard_snapshot(
     pending = PendingRuleQueue(path=pending_path).list_pending()
     pending_directives = _collect_pending_directives(directives_path)
     domain_summary = _collect_domain_summary(entries)
-    hypervisor_summary = _collect_hypervisor_summary(entries, state_dir)
-    router_summary = _collect_router_summary(entries, economics_path, state_dir)
-    robotics_summary = _collect_robotics_summary(state_dir)
+    hypervisor_summary = _collect_hypervisor_summary(entries, eff_state_dir)
+    router_summary = _collect_router_summary(entries, economics_path, eff_state_dir)
+    robotics_summary = _collect_robotics_summary(eff_state_dir)
+    ifc_taints = _collect_ifc_taints(eff_state_dir)
 
     return {
         "generated_at": round(time.time(), 3),
@@ -250,6 +277,7 @@ def build_dashboard_snapshot(
         "hypervisor_summary": hypervisor_summary,
         "router_summary": router_summary,
         "robotics_summary": robotics_summary,
+        "ifc_taints": ifc_taints,
         "recent_entries": list(reversed(entries[-50:])),
     }
 
@@ -296,6 +324,8 @@ def render_dashboard_html(api_token: str) -> str:
     <div class="card"><div class="muted">Meta-Router</div><div class="kpi" id="k-rtr">-</div><div class="muted" id="k-rtr-sub">-</div></div>
     <div class="card"><div class="muted">Robotics / ASMB</div><div class="kpi" id="k-rob">-</div><div class="muted" id="k-rob-sub">-</div></div>
   </div>
+  <h3>IFC Tainted Sessions</h3>
+  <div id="ifc-box" class="card" style="margin-bottom:20px;">Loading...</div>
   <h3>Pending Directives</h3>
   <div id="directives-box" class="card" style="margin-bottom:20px;">Loading...</div>
   <h3>Pending Policy Rules</h3>
@@ -325,6 +355,30 @@ function applySnapshot(s) {{
   const rb = s.robotics_summary || {{}};
   document.getElementById("k-rob").textContent = rb.present ? ((rb.frames || 0) + " frames") : "idle";
   document.getElementById("k-rob-sub").textContent = rb.source || "no ASMB/flight log";
+
+  const ibox = document.getElementById("ifc-box");
+  ibox.textContent = "";
+  const ifcs = s.ifc_taints || [];
+  if (!ifcs.length) {{ ibox.textContent = "No active IFC session taints."; }}
+  ifcs.forEach((item) => {{
+    const row = document.createElement("div");
+    row.style.margin = "6px 0";
+    const span = document.createElement("span");
+    span.textContent = item.session_id + " [" + (item.taints || []).join(", ") + "] ";
+    const btnDec = document.createElement("button");
+    btnDec.textContent = "Declassify";
+    btnDec.onclick = async () => {{
+      await fetch("/api/ifc/declassify", {{
+        method: "POST",
+        headers: {{ "Content-Type": "application/json", "X-Aetheris-Token": API_TOKEN }},
+        body: JSON.stringify({{ session_id: item.session_id, reason: "audit_ui_operator" }})
+      }});
+      refresh();
+    }};
+    row.appendChild(span);
+    row.appendChild(btnDec);
+    ibox.appendChild(row);
+  }});
 
   const dbox = document.getElementById("directives-box");
   dbox.textContent = "";
@@ -522,7 +576,7 @@ class AuditUIServer:
                 route = urlsplit(self.path).path
                 length = int(self.headers.get("Content-Length") or "0")
                 raw_body = self.rfile.read(min(max(0, length), 65536)) if length > 0 else b""
-                if route not in {"/api/pending-rules/approve", "/api/directives/approve", "/api/directives/reject"}:
+                if route not in {"/api/pending-rules/approve", "/api/directives/approve", "/api/directives/reject", "/api/ifc/declassify"}:
                     self._send_json(404, {"error": "not_found"})
                     return
                 tok = str(self.headers.get("X-Aetheris-Token") or "").strip()
@@ -531,6 +585,20 @@ class AuditUIServer:
                     return
                 try:
                     body = json.loads(raw_body.decode("utf-8")) if raw_body else {}
+                    if route == "/api/ifc/declassify":
+                        sid = str(body.get("session_id") or "").strip()
+                        if not sid:
+                            raise ValueError("session_id is required")
+                        labels = body.get("labels")
+                        reason = str(body.get("reason") or "audit_ui_operator").strip()
+                        eff_sd = Path(parent.state_dir) if parent.state_dir is not None else get_state_dir()
+                        res = IFCTaintLattice(state_dir=eff_sd).declassify(
+                            sid,
+                            labels=labels if isinstance(labels, list) else None,
+                            reason=reason,
+                        )
+                        self._send_json(200, {"ok": True, **res})
+                        return
                     if route == "/api/pending-rules/approve":
                         rule_id = str(body.get("rule_id") or "").strip()
                         approver = str(body.get("approver") or "audit_ui_operator").strip()

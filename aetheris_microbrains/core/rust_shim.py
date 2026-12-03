@@ -45,6 +45,9 @@ def find_aetheris_gate(repo_root: Optional[Path] = None) -> Optional[str]:
 
     root = Path(repo_root) if repo_root is not None else Path(__file__).resolve().parents[2]
     exe_name = "aetheris-gate.exe" if os.name == "nt" else "aetheris-gate"
+    pkg_bin = Path(__file__).resolve().parents[1] / "_bin" / exe_name
+    if pkg_bin.is_file():
+        return str(pkg_bin)
     for profile_dir in ("release", "debug"):
         local_bin = root / "rust" / "aetheris-gate" / "target" / profile_dir / exe_name
         if local_bin.is_file():
@@ -68,6 +71,9 @@ def find_aetheris_gate_cdylib(repo_root: Optional[Path] = None) -> Optional[str]
         lib_name = "libaetheris_gate.so"
 
     root = Path(repo_root) if repo_root is not None else Path(__file__).resolve().parents[2]
+    pkg_lib = Path(__file__).resolve().parents[1] / "_bin" / lib_name
+    if pkg_lib.is_file():
+        return str(pkg_lib)
     for profile_dir in ("release", "debug"):
         local_lib = root / "rust" / "aetheris-gate" / "target" / profile_dir / lib_name
         if local_lib.is_file():
