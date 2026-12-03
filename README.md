@@ -1126,14 +1126,34 @@ Microbrains v0.8 adds six production platform layers on top of the zero-NumPy st
 
 ### 🛡️ Agent/Robot Mini-OS Architecture
 
-Microbrains pairs its pre-flight policy gate with a full **Mini-OS isolation, resource-governance, transactional VFS, and formal TCB stack** (`Mini-OS 1–10`):
+Microbrains pairs its pre-flight policy gate with a full **Mini-OS isolation, resource-governance, transactional VFS, and formal TCB stack** (`Mini-OS 1–10`), turning the gate from a stateless filter into a deterministic OS-style supervisor for both autonomous coding agents and embodied robots:
 
-- **`aetheris-kernel` Persistent WAL Microkernel & Auto-Spawn (`Mini-OS 1, 5`, `core/microkernel_client.py`):** Hash-chained `aetheris_kernel_wal.jsonl` replays revocations, IFC taint labels, session forks, and spent quotas across daemon restarts (`wal_status`), with optional detached auto-spawn (`auto_spawn=True` / `AETHERIS_KERNEL_AUTOSPAWN=1`) and `aetheris kernel-daemon`.
-- **Capability-to-Kernel OS Sandboxing & Process Table (`Mini-OS 2, 6`, `core/kernel_enforcer.py`, `sandbox.rs`):** Compiles `CapabilityCaveat` policies into `x86_64`/`aarch64` cBPF seccomp filters, Linux Landlock + `--unshare` user/net namespaces + `--allow-domain` + Windows Job Objects (`--max-mem-mb`, `--max-cpu-pct`), exportable `ebpf_lsm_manifest` specs (`enforcement_mode="export_spec"`), kernel-tracked `proc_spawn`/`proc_poll`/`proc_kill`, active process preemption on quota exhaustion, `ResourceGovernor.attach_pid_to_cgroup`, and sandboxed stdio MCP servers (`--sandbox-downstream`).
-- **Hierarchical Swarm Budgets, Cascading Revocation & Taint-Propagating IPC (`Mini-OS 7`):** `session_fork` rolls child token/USD/CPU spend up into parent ancestors (preventing subagent budget amplification), `revoke_capability` cascades across delegated Macaroon ancestor/chain IDs, and `ipc_send`/`ipc_recv` propagate IFC taint masks across inter-agent messages automatically.
-- **Kernel-Space Secret & Egress Broker (`Mini-OS 8`):** `secret_register`, `secret_scrub`, and `egress_check` keep scoped secrets inside `aetheris-kernel` while blocking raw IPs, loopback/metadata URLs, unapproved domains, and IFC lethal-trifecta exfiltration.
-- **Transactional Copy-on-Write / Worktree `WorkspaceVFS` (`Mini-OS 9`, `core/workspace_vfs.py`):** Isolates concurrent subagent edits into detached `git worktree` or clean overlay mounts (`mount` → `diff_files` → syntax/secret/OCC conflict gated `commit` or `abort`).
-- **Unified `#![no_std]` Security + RT TCB & CI Verification (`Mini-OS 4, 10`, `rust/aetheris-rt-core/`, `scripts/verify_tcb_formal.py`):** Zero-dependency `#![no_std]` crate housing CBF-QP, Seqlock, 3D GJK/ESDF, zero-heap `SHA-256`/`HMAC`, `IfcTaintMask` bitmask lattice, `QuotaAccumulator`, and `#[cfg(kani)]` harnesses audited on CI.
+| Layer | Component | What It Does | Where It Lives |
+| :--- | :--- | :--- | :--- |
+| **Mini-OS 1, 5** | **Persistent WAL Microkernel & Auto-Spawn** | Runs `aetheris-kernel` as a local JSON-RPC 2.0 daemon with a SHA-256 hash-chained write-ahead log (`aetheris_kernel_wal.jsonl`). On restart, `replay_wal` recomputes every `prev_hash` / `hash` link and stops **fail-closed** on tampering (`wal_status` exposes `integrity_ok` & `corrupted_entries`). Python clients support detached `auto_spawn=True` (`AETHERIS_KERNEL_AUTOSPAWN=1`). | [`microkernel.rs`](rust/aetheris-gate/src/microkernel.rs), [`aetheris_kernel.rs`](rust/aetheris-gate/src/bin/aetheris_kernel.rs), [`microkernel_client.py`](aetheris_microbrains/core/microkernel_client.py) |
+| **Mini-OS 2, 6** | **OS Sandboxing, Process Table & Preemption** | Compiles `CapabilityCaveat` policies into `x86_64`/`aarch64` cBPF seccomp filters, Linux Landlock + `--unshare` user/net namespaces + `--allow-domain`, and Windows Job Objects (`--max-mem-mb`, `--max-cpu-pct`). Tracks live child processes (`proc_spawn`/`proc_poll`/`proc_kill`) and actively kills them on quota exhaustion. `ResourceGovernor.attach_pid_to_cgroup` & `preempt_pids` plus `aetheris-mcp-proxy --sandbox-downstream` enforce limits on downstream MCP servers. | [`sandbox.rs`](rust/aetheris-gate/src/sandbox.rs), [`kernel_enforcer.py`](aetheris_microbrains/core/kernel_enforcer.py), [`resource_governor.py`](aetheris_microbrains/core/resource_governor.py), [`mcp_proxy.py`](aetheris_microbrains/mcp_proxy.py) |
+| **Mini-OS 3, 7** | **Swarm Hierarchy, Cascading Revocation & Taint IPC** | `session_fork` rolls child token/USD/CPU spend up into parent ancestors to block subagent budget amplification. `revoke_capability` cascades across delegated Macaroon `parent_token_id` / `chain_ids` / `subagent_id` trees. `ipc_send` / `ipc_recv` propagate IFC taint masks across inter-agent messages automatically. | [`microkernel.rs`](rust/aetheris-gate/src/microkernel.rs), [`hypervisor.py`](aetheris_microbrains/core/hypervisor.py) |
+| **Mini-OS 8** | **Kernel-Space Secret & Egress Broker** | `secret_register`, `secret_scrub`, and `egress_check` keep scoped secrets inside `aetheris-kernel` while blocking raw IPs, loopback/metadata SSRF (`169.254.169.254`), unapproved domains, and IFC lethal-trifecta exfiltration. Opt-in live enforcement in `mcp_proxy.py` and `hook.py` via `AETHERIS_KERNEL_ENABLE=1`. | [`microkernel.rs`](rust/aetheris-gate/src/microkernel.rs), [`mcp_proxy.py`](aetheris_microbrains/mcp_proxy.py), [`hook.py`](aetheris_microbrains/hook.py) |
+| **Mini-OS 9** | **Transactional Copy-on-Write / Worktree VFS** | Isolates concurrent subagent edits into detached `git worktree` or clean overlay mounts (`mount` → `diff_files` → `commit` / `abort`). On `commit`, verifies Python/JSON syntax, scans for secret leaks (`scrub_tool_output`), and checks base-file optimistic concurrency (OCC) hashes before atomic writeback. | [`workspace_vfs.py`](aetheris_microbrains/core/workspace_vfs.py), [`cli.py`](aetheris_microbrains/cli.py) |
+| **Mini-OS 4, 10** | **Unified `#![no_std]` Security + RT TCB** | Zero-dependency, zero-heap `#![no_std]` Rust crate housing CBF-QP, Seqlock, 3D GJK/ESDF, `Sha256` / `hmac_sha256_zero_heap`, `IfcTaintMask` bitmask lattice, `QuotaAccumulator`, and `#[cfg(kani)]` formal proof harnesses audited in CI. | [`security_tcb.rs`](rust/aetheris-rt-core/src/security_tcb.rs), [`formal_proofs.rs`](rust/aetheris-rt-core/src/formal_proofs.rs), [`verify_tcb_formal.py`](scripts/verify_tcb_formal.py) |
+
+#### Quick Mini-OS CLI & Runtime Examples
+
+```bash
+# 1. Inspect kernel daemon + WAL hash-chain integrity, fork a subagent, or check outbound URLs
+aetheris kernel-daemon --status --json
+aetheris kernel-daemon --fork root-sess:child-1
+aetheris kernel-daemon --egress-check root-sess https://api.openai.com/v1
+
+# 2. Isolate concurrent agent edits in a transactional WorkspaceVFS mount
+aetheris vfs mount --session agent-a --base . --strategy auto --json
+aetheris vfs diff --session agent-a --json
+aetheris vfs commit --session agent-a --json   # or: aetheris vfs abort --session agent-a
+
+# 3. Enable live kernel egress_check & secret_scrub in hooks / MCP proxy
+export AETHERIS_KERNEL_ENABLE=1
+aetheris-mcp-proxy --http --sandbox-downstream auto --sandbox-max-cpu-pct 50 --sandbox-allow-domain api.openai.com
+```
 
 ---
 
