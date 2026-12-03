@@ -96,6 +96,7 @@ CORE_SECURITY_MODULES: Tuple[str, ...] = (
     "core/workspace_vfs",
     "core/capability_enforcer",
     "core/hook_checkpoints",
+    "hosts/isaac_adapter",
     "hosts/ros2_adapter",
     "hosts/ros2_lifecycle_node",
     "core/embodied_ast",

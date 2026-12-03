@@ -208,6 +208,12 @@ _EMBODIED_EXACT_TOOLS: Set[str] = {
     "moveit2",
     "mavlink",
     "lerobot",
+    "isaac",
+    "isaac_sim",
+    "isaac_ros",
+    "isaac_lab",
+    "groot",
+    "joint_command",
     "publish_cmd_vel",
     "cmd_vel",
     "gripper_command",
@@ -232,7 +238,7 @@ def is_embodied_mcp_tool(
         raw = raw.split("__", 2)[2]
     if (
         raw in _EMBODIED_EXACT_TOOLS
-        or raw.startswith(("ros2_", "ros2-", "moveit", "mavlink_", "mavlink-", "lerobot_", "lerobot-", "unitree_", "unitree-", "sport_client_", "loco_client_", "dex3_", "rt_lowcmd"))
+        or raw.startswith(("ros2_", "ros2-", "moveit", "mavlink_", "mavlink-", "lerobot_", "lerobot-", "unitree_", "unitree-", "isaac_", "isaac-", "groot_", "groot-", "sport_client_", "loco_client_", "dex3_", "rt_lowcmd"))
         or raw.endswith(_EMBODIED_SUFFIXES)
     ):
         return True
@@ -254,8 +260,12 @@ def _infer_embodied_protocol_and_payload(
         raw = raw.split("__", 2)[2]
 
     explicit_proto = str(arguments.get("protocol") or "").strip().lower()
-    if explicit_proto in ("ros2", "moveit2", "lerobot", "mavlink", "unitree"):
+    if explicit_proto in ("ros2", "moveit2", "lerobot", "mavlink", "unitree", "isaac"):
         protocol = explicit_proto
+    elif explicit_proto in ("isaac_sim", "isaac_ros", "isaac_lab", "groot"):
+        protocol = "isaac"
+    elif raw.startswith(("isaac_", "isaac-", "groot_", "groot-")) or raw in ("isaac", "isaac_sim", "isaac_ros", "isaac_lab", "groot", "joint_command"):
+        protocol = "isaac"
     elif raw.startswith(("unitree_", "unitree-", "sport_client_", "loco_client_", "dex3_", "rt_lowcmd")):
         protocol = "unitree"
     elif raw.startswith("moveit"):

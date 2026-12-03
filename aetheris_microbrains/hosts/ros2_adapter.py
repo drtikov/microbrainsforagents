@@ -24,7 +24,7 @@ from aetheris_microbrains.core.embodied_threat_guard import (
 )
 
 
-SUPPORTED_PROTOCOLS = frozenset({"ros2", "moveit2", "lerobot", "mavlink", "unitree"})
+SUPPORTED_PROTOCOLS = frozenset({"ros2", "moveit2", "lerobot", "mavlink", "unitree", "isaac"})
 
 _HOMOGLYPH_MAP = str.maketrans({
     # Cyrillic lowercase/uppercase confusables
@@ -194,6 +194,8 @@ class EmbodiedActionFirewall:
             raise ValueError("non_finite_value")
 
         proto = str(protocol or "").strip().lower()
+        if proto in ("isaac_sim", "isaac_ros", "isaac_lab", "groot"):
+            proto = "isaac"
         if proto not in SUPPORTED_PROTOCOLS:
             raise ValueError(f"unsupported_protocol:{proto}")
 
@@ -205,6 +207,8 @@ class EmbodiedActionFirewall:
             return self._normalize_lerobot(payload)
         if proto == "unitree":
             return self._normalize_unitree(payload)
+        if proto == "isaac":
+            return self._normalize_isaac(payload)
         return self._normalize_mavlink(payload)
 
     def _finalize(
@@ -468,6 +472,65 @@ class EmbodiedActionFirewall:
 
         return self._finalize(
             protocol="lerobot",
+            topic_or_action=topic_or_action,
+            actuator=actuator,
+            target_position=target_position,
+            linear_vel_mps=linear_vel_mps,
+            contact_force_n=contact_force_n,
+            kinetic_energy_j=kinetic_energy_j,
+            waypoints=waypoints,
+            payload=payload,
+        )
+
+    def _normalize_isaac(self, payload: Mapping[str, Any]) -> Dict[str, Any]:
+        topic_or_action = str(
+            _first_present(payload, "topic_or_action", "topic", "action_name", "task")
+            or "/joint_command"
+        ).strip()
+        actuator = _first_present(payload, "actuator", "robot", "articulation") or "isaac_articulation"
+
+        jcmd = payload.get("joint_command") if isinstance(payload.get("joint_command"), Mapping) else payload
+        target_position = _extract_position_from_mapping(payload)
+        if target_position is None and isinstance(jcmd, Mapping):
+            target_position = _extract_position_from_mapping(jcmd)
+
+        waypoints = _extract_waypoints(
+            _first_present(payload, "waypoints", "horizon_actions")
+            or (jcmd.get("waypoints") if isinstance(jcmd, Mapping) else None)
+        )
+        pos_vec = _extract_vec(_first_present(jcmd, "positions", "position", "action", "actions")) if isinstance(jcmd, Mapping) else None
+        if not waypoints and pos_vec is not None:
+            waypoints = (pos_vec,)
+            if target_position is None and str(payload.get("action_space", "")).lower() in ("cartesian", "eef", "xyz") and len(pos_vec) >= 3:
+                target_position = pos_vec[:3]
+
+        vel_raw = _first_present(payload, "linear_vel_mps", "velocity", "velocities", "linear")
+        if vel_raw is None and isinstance(jcmd, Mapping):
+            vel_raw = _first_present(jcmd, "velocities", "velocity", "linear")
+        if vel_raw is not None:
+            if isinstance(vel_raw, (Mapping, list, tuple)):
+                linear_vel_mps = _vec_norm(_extract_vec(vel_raw))
+            else:
+                linear_vel_mps = abs(_to_finite_float(vel_raw, "linear_vel_mps"))
+        else:
+            linear_vel_mps = None
+
+        force_raw = _first_present(payload, "contact_force_n", "max_effort", "effort", "efforts", "force")
+        if force_raw is None and isinstance(jcmd, Mapping):
+            force_raw = _first_present(jcmd, "efforts", "effort", "max_effort")
+        if force_raw is not None:
+            if isinstance(force_raw, (Mapping, list, tuple)):
+                contact_force_n = _vec_norm(_extract_vec(force_raw))
+            else:
+                contact_force_n = abs(_to_finite_float(force_raw, "contact_force_n"))
+        else:
+            contact_force_n = None
+
+        ke_raw = _first_present(payload, "kinetic_energy_j")
+        kinetic_energy_j = _to_finite_float(ke_raw, "kinetic_energy_j") if ke_raw is not None else None
+
+        return self._finalize(
+            protocol="isaac",
             topic_or_action=topic_or_action,
             actuator=actuator,
             target_position=target_position,

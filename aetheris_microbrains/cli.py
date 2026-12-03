@@ -1057,6 +1057,10 @@ def main(argv: Optional[List[str]] = None) -> int:
     p_ud.add_argument("--robot", default="g1_29dof", help="Unitree robot profile (go2, b2, z1, h1, h1_2, g1_23dof, g1_29dof, dex3_1)")
     p_ud.add_argument("--json", action="store_true", help="Output diagnostic report as JSON")
 
+    p_id = sub.add_parser("isaac-doctor", help="Inspect NVIDIA Isaac Lab/Sim/ROS/nvblox readiness and Microbrains RT profile limits")
+    p_id.add_argument("--robot", default="franka_emika_panda", help="Isaac robot profile (franka_emika_panda, unitree_go2, unitree_g1_23dof, unitree_g1_29dof, unitree_b2, anymal_d, ur5e)")
+    p_id.add_argument("--json", action="store_true", help="Output diagnostic report as JSON")
+
     p_ir = sub.add_parser("policy-ir-check", help="Verify single-source policy_ir.json parity across Python and Rust")
     p_ir.add_argument("--json", action="store_true", help="Output parity report as JSON")
 
@@ -1337,6 +1341,28 @@ def main(argv: Optional[List[str]] = None) -> int:
             print(
                 f"unitree_ok=True | robot={spec.name} | dof={spec.n_dof} | idl={spec.idl_family} | "
                 f"sdk2={sdk_installed} | lifecycle={bridge.lifecycle_state}"
+            )
+        return 0
+
+    if known.command == "isaac-doctor":
+        from .hosts.isaac_adapter import ISAAC_ROBOT_PROFILES, isaac_diagnostics
+
+        try:
+            rep = isaac_diagnostics(str(known.robot))
+        except KeyError:
+            print(
+                f"Unknown Isaac robot profile: {known.robot} (supported: {sorted({p.name for p in ISAAC_ROBOT_PROFILES.values()})})",
+                file=sys.stderr,
+            )
+            return 2
+        if known.json:
+            print(json.dumps(rep, indent=2, ensure_ascii=False))
+        else:
+            pkgs = rep["packages"]
+            print(
+                f"isaac_ok=True | robot={rep['robot']} | dof={rep['n_dof']} | "
+                f"isaaclab={pkgs.get('isaaclab')} | isaacsim={pkgs.get('isaacsim') or pkgs.get('omni.isaac.sim')} | "
+                f"cuda={rep['cuda_available']} | native_rt={rep['native_rt_cdylib_found']}"
             )
         return 0
 

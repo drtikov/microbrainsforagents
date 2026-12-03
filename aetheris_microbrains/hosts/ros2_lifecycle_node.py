@@ -34,6 +34,7 @@ class FilteredCommand:
     linear: Tuple[float, float, float]
     angular: Tuple[float, float, float]
     trajectory: Optional[List[Dict[str, Any]]] = None
+    joint_command: Optional[Dict[str, Any]] = None
 
     def to_dict(self) -> Dict[str, Any]:
         return asdict(self)
@@ -159,6 +160,61 @@ class AetherisSafetyLifecycleNode:
             reason="ok",
             linear=(lin[0], lin[1], lin[2]),
             angular=(ang[0], ang[1], ang[2]),
+        )
+
+    def filter_joint_command(
+        self,
+        positions: Sequence[float],
+        *,
+        velocities: Optional[Sequence[float]] = None,
+        efforts: Optional[Sequence[float]] = None,
+        names: Optional[Sequence[str]] = None,
+        q_min: Optional[Sequence[float]] = None,
+        q_max: Optional[Sequence[float]] = None,
+        state_observed_at_s: Optional[float] = None,
+        confidence: float = 0.9,
+        now_s: Optional[float] = None,
+    ) -> FilteredCommand:
+        """Gate an Isaac Sim / ROS 2 ``sensor_msgs/JointState`` `/joint_command` message."""
+        if self.state != "active":
+            return FilteredCommand(
+                allowed=False,
+                state=self.state,
+                reason=f"lifecycle_not_active:{self.state}",
+                linear=(0.0, 0.0, 0.0),
+                angular=(0.0, 0.0, 0.0),
+                joint_command={"names": list(names or ()), "positions": []},
+            )
+        self.filtered_count += 1
+        q_vals = [float(x) for x in positions]
+        fw = evaluate_embodied_action(
+            {"positions": q_vals, "velocities": list(velocities) if velocities is not None else [], "efforts": list(efforts) if efforts is not None else []},
+            protocol="isaac",
+        )
+        if not fw.get("authorized", False):
+            return self._trigger_safe_stop(f"firewall:{fw.get('reason', 'denied')}")
+        if q_min is not None and q_max is not None and len(q_min) == len(q_vals) and len(q_max) == len(q_vals):
+            q_vals = [min(max(q_vals[i], float(q_min[i])), float(q_max[i])) for i in range(len(q_vals))]
+        verdict = self.ril.review(
+            [{"q": q_vals}],
+            state_observed_at_s=state_observed_at_s,
+            confidence=confidence,
+            now_s=now_s,
+        )
+        if not verdict.admitted:
+            return self._trigger_safe_stop(f"ril:{verdict.reason}")
+        return FilteredCommand(
+            allowed=True,
+            state=self.state,
+            reason="ok",
+            linear=(0.0, 0.0, 0.0),
+            angular=(0.0, 0.0, 0.0),
+            joint_command={
+                "names": list(names or ()),
+                "positions": q_vals,
+                "velocities": [float(v) for v in velocities] if velocities is not None else None,
+                "efforts": [float(e) for e in efforts] if efforts is not None else None,
+            },
         )
 
     def filter_joint_trajectory(
