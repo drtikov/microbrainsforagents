@@ -51,21 +51,25 @@ def _sha256_file(path: Path) -> str:
     return h.hexdigest()
 
 
-def _snapshot_tree(root: Path, *, max_file_bytes: int = 4 * 1024 * 1024) -> Dict[str, str]:
+def _snapshot_tree(root: Path, *, max_file_bytes: Optional[int] = None) -> Dict[str, str]:
     """Return mapping of POSIX relative path -> SHA-256 hex digest for regular files under ``root``."""
     out: Dict[str, str] = {}
     for dirpath, dirnames, filenames in os.walk(root, followlinks=False):
         dirnames[:] = [d for d in dirnames if d not in _DEFAULT_SKIP_DIRS]
         cur = Path(dirpath)
         for fname in filenames:
+            if fname in _DEFAULT_SKIP_DIRS:
+                continue
             fp = cur / fname
             if fp.is_symlink() or not fp.is_file():
                 continue
             try:
-                if fp.stat().st_size > max_file_bytes:
-                    continue
                 rel = fp.relative_to(root).as_posix()
-                out[rel] = _sha256_file(fp)
+                st = fp.stat()
+                if max_file_bytes is not None and st.st_size > max_file_bytes:
+                    out[rel] = f"oversize:{st.st_size}:{st.st_mtime_ns}"
+                else:
+                    out[rel] = _sha256_file(fp)
             except OSError:
                 continue
     return out
@@ -79,15 +83,42 @@ def _copy_overlay(src_root: Path, dst_root: Path) -> None:
         target_dir = dst_root / rel_dir
         target_dir.mkdir(parents=True, exist_ok=True)
         for fname in filenames:
+            if fname in _DEFAULT_SKIP_DIRS:
+                continue
             src_file = Path(dirpath) / fname
             if src_file.is_symlink() or not src_file.is_file():
                 continue
             shutil.copy2(src_file, target_dir / fname)
 
 
+def _prune_missing_files(src_root: Path, dst_root: Path) -> None:
+    """Remove files/dirs from ``dst_root`` (e.g. a detached git worktree) that no longer exist in ``src_root``."""
+    for dirpath, dirnames, filenames in os.walk(dst_root, topdown=False, followlinks=False):
+        cur = Path(dirpath)
+        rel_dir = cur.relative_to(dst_root)
+        if any(part in _DEFAULT_SKIP_DIRS for part in rel_dir.parts):
+            continue
+        for fname in filenames:
+            if fname in _DEFAULT_SKIP_DIRS:
+                continue
+            dst_file = cur / fname
+            if not (src_root / rel_dir / fname).exists():
+                try:
+                    dst_file.unlink()
+                except OSError:
+                    pass
+        if cur != dst_root and not (src_root / rel_dir).exists():
+            try:
+                cur.rmdir()
+            except OSError:
+                pass
+
+
 def _check_file_safety(path: Path, rel_posix: str) -> Optional[str]:
     """Check a modified/added file for syntax errors or leaked credentials."""
     try:
+        if path.stat().st_size > 4 * 1024 * 1024:
+            return None
         raw = path.read_bytes()
     except OSError as exc:
         return f"read_error:{rel_posix}:{exc}"
@@ -213,6 +244,7 @@ class TransactionalWorkspaceVFS:
                 mount_dir = wt_target
                 used_strategy = "worktree"
                 _copy_overlay(base, mount_dir)
+                _prune_missing_files(base, mount_dir)
                 base_hashes = _snapshot_tree(base)
             else:
                 _copy_overlay(base, mount_dir)
@@ -244,7 +276,10 @@ class TransactionalWorkspaceVFS:
             raise KeyError(f"No active VFS mount for session {session_id!r}")
         cur_hashes = _snapshot_tree(rec.mount_dir)
         added = sorted(p for p in cur_hashes if p not in rec.base_hashes)
-        deleted = sorted(p for p in rec.base_hashes if p not in cur_hashes)
+        deleted = sorted(
+            p for p in rec.base_hashes
+            if p not in cur_hashes and not (rec.mount_dir / p).exists()
+        )
         modified = sorted(p for p in cur_hashes if p in rec.base_hashes and cur_hashes[p] != rec.base_hashes[p])
         return {"added": added, "modified": modified, "deleted": deleted}
 

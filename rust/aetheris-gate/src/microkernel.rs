@@ -403,6 +403,8 @@ impl MicrokernelState {
             return;
         };
         self.replaying_wal = true;
+        let mut valid_lines: Vec<String> = Vec::new();
+        let mut corrupted = false;
         for line in raw.lines() {
             let trimmed = line.trim();
             if trimmed.is_empty() {
@@ -413,6 +415,7 @@ impl MicrokernelState {
             let Ok(rec) = parse_json(trimmed) else {
                 self.wal_integrity_ok = false;
                 self.wal_corrupted_entries += 1;
+                corrupted = true;
                 break;
             };
             let seq = rec
@@ -437,6 +440,7 @@ impl MicrokernelState {
             {
                 self.wal_integrity_ok = false;
                 self.wal_corrupted_entries += 1;
+                corrupted = true;
                 break;
             }
             let _ = match op {
@@ -450,8 +454,31 @@ impl MicrokernelState {
             };
             self.wal_entries = expected_seq;
             self.wal_head_hash = expected_hash;
+            valid_lines.push(trimmed.to_string());
         }
         self.replaying_wal = false;
+        if corrupted {
+            let backup_name = format!(
+                "{}.corrupt.{}.bak",
+                path.to_string_lossy(),
+                self.wal_entries
+            );
+            let _ = std::fs::copy(path, PathBuf::from(backup_name));
+            let mut repaired = valid_lines.join("\n");
+            if !repaired.is_empty() {
+                repaired.push('\n');
+            }
+            let tmp_name = format!("{}.repair.tmp", path.to_string_lossy());
+            let tmp_path = PathBuf::from(tmp_name);
+            if std::fs::write(&tmp_path, repaired.as_bytes()).is_ok() {
+                if std::fs::rename(&tmp_path, path).is_err() {
+                    let _ = std::fs::write(path, repaired.as_bytes());
+                    let _ = std::fs::remove_file(&tmp_path);
+                }
+            } else {
+                let _ = std::fs::write(path, repaired.as_bytes());
+            }
+        }
     }
 
     #[cfg(target_arch = "wasm32")]
@@ -1650,6 +1677,28 @@ mod tests {
         assert!(mk2.revoked_tokens.contains("tok-good"));
         assert!(!mk2.revoked_tokens.contains("tok-evil"));
 
+        // Subsequent append after replay truncation must persist cleanly across the next restart!
+        let _ = mk2.handle_json_rpc_line(
+            r#"{"jsonrpc":"2.0","id":"w3","method":"revoke_capability","params":{"token_id":"tok-after-recovery"},"auth":"tok1"}"#,
+            "tok1",
+        );
+        drop(mk2);
+
+        let mut mk3 = MicrokernelState::with_wal("secret-key".to_string(), Some(wal_path.clone()));
+        let st3 = parse_json(&mk3.handle_json_rpc_line(
+            r#"{"jsonrpc":"2.0","id":"ws3","method":"wal_status","params":{},"auth":"tok1"}"#,
+            "tok1",
+        ))
+        .unwrap();
+        let res3 = st3.get("result").unwrap();
+        assert_eq!(res3.get("integrity_ok").and_then(|v| v.as_bool()), Some(true));
+        assert_eq!(res3.get("corrupted_entries").and_then(|v| v.as_i64()), Some(0));
+        assert_eq!(res3.get("entries").and_then(|v| v.as_i64()), Some(2));
+        assert!(mk3.revoked_tokens.contains("tok-good"));
+        assert!(mk3.revoked_tokens.contains("tok-after-recovery"));
+
+        let bak_path = PathBuf::from(format!("{}.corrupt.1.bak", wal_path.to_string_lossy()));
+        let _ = std::fs::remove_file(&bak_path);
         let _ = std::fs::remove_file(&wal_path);
     }
 }

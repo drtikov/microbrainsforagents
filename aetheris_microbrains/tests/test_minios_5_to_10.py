@@ -406,3 +406,108 @@ def test_hypervisor_mcp_proxy_and_hook_minios_wiring(tmp_path, monkeypatch):
     finally:
         proc.terminate()
         proc.wait(timeout=5)
+
+
+def test_vfs_large_file_growth_worktree_deletions_and_wal_post_corrupt_recovery(tmp_path):
+    from aetheris_microbrains.core.microkernel_client import MicrokernelClient
+    from aetheris_microbrains.core.workspace_vfs import TransactionalWorkspaceVFS
+
+    # 1. File growing from 3.9 MiB to 4.1 MiB must be modified + committed, never deleted
+    base_big = tmp_path / "big_repo"
+    base_big.mkdir()
+    big_file = base_big / "dataset.bin"
+    big_file.write_bytes(b"A" * (3_900 * 1024))
+
+    vfs = TransactionalWorkspaceVFS(mount_root=tmp_path / "vfs_big")
+    m_big = vfs.mount("s-big", base_big, strategy="overlay")
+    grown = (m_big.mount_dir / "dataset.bin")
+    grown.write_bytes(b"B" * (4_200 * 1024))
+    diff_big = vfs.diff_files("s-big")
+    assert diff_big["deleted"] == []
+    assert diff_big["modified"] == ["dataset.bin"]
+    res_big = vfs.commit("s-big")
+    assert res_big["committed"] is True
+    assert big_file.is_file()
+    assert big_file.stat().st_size == 4_200 * 1024
+
+    # 2. Uncommitted deletions in a git repo must NOT be resurrected in strategy="worktree"
+    wt_repo = tmp_path / "wt_repo"
+    wt_repo.mkdir()
+    subprocess.run(["git", "-C", str(wt_repo), "init"], check=True, capture_output=True)
+    subprocess.run(["git", "-C", str(wt_repo), "config", "user.email", "ci@example.com"], check=True, capture_output=True)
+    subprocess.run(["git", "-C", str(wt_repo), "config", "user.name", "CI"], check=True, capture_output=True)
+    (wt_repo / "keep.py").write_text("v = 1\n", encoding="utf-8")
+    (wt_repo / "removed.py").write_text("legacy = True\n", encoding="utf-8")
+    subprocess.run(["git", "-C", str(wt_repo), "add", "keep.py", "removed.py"], check=True, capture_output=True)
+    subprocess.run(["git", "-C", str(wt_repo), "commit", "-m", "init"], check=True, capture_output=True)
+
+    # Delete removed.py in dirty working tree (uncommitted)
+    (wt_repo / "removed.py").unlink()
+    m_wt = vfs.mount("s-wt", wt_repo, strategy="worktree")
+    assert m_wt.strategy == "worktree"
+    assert not (m_wt.mount_dir / "removed.py").exists()
+    assert vfs.diff_files("s-wt") == {"added": [], "modified": [], "deleted": []}
+    (m_wt.mount_dir / "keep.py").write_text("v = 2\n", encoding="utf-8")
+    res_wt = vfs.commit("s-wt")
+    assert res_wt["committed"] is True
+    assert (wt_repo / "keep.py").read_text(encoding="utf-8") == "v = 2\n"
+    assert not (wt_repo / "removed.py").exists()
+
+    # 3. WAL with corrupt trailing line recovers cleanly and keeps subsequent appends across restarts
+    kbin = _find_rust_binary("aetheris-kernel")
+    k_state = tmp_path / "wal_heal_k"
+    wal_file = k_state / "aetheris_kernel_wal.jsonl"
+
+    p1 = subprocess.Popen(
+        [str(kbin), "--port", "0", "--state-dir", str(k_state), "--wal", str(wal_file), "--auth", "h-auth"],
+        stdout=subprocess.PIPE,
+        stderr=subprocess.PIPE,
+        text=True,
+    )
+    try:
+        _wait_for_state(k_state / "aetheris_kernel.json")
+        MicrokernelClient(state_dir=k_state, fallback_on_unavailable=False).revoke_capability("tok-1")
+    finally:
+        p1.terminate()
+        p1.wait(timeout=5)
+    (k_state / "aetheris_kernel.json").unlink(missing_ok=True)
+
+    # Simulate partial torn JSON line from a crash
+    with wal_file.open("a", encoding="utf-8") as fh:
+        fh.write('{"seq":2,"op":"revoke\n')
+
+    p2 = subprocess.Popen(
+        [str(kbin), "--port", "0", "--state-dir", str(k_state), "--wal", str(wal_file), "--auth", "h-auth"],
+        stdout=subprocess.PIPE,
+        stderr=subprocess.PIPE,
+        text=True,
+    )
+    try:
+        _wait_for_state(k_state / "aetheris_kernel.json")
+        c2 = MicrokernelClient(state_dir=k_state, fallback_on_unavailable=False)
+        w2 = c2.wal_status()
+        assert w2["integrity_ok"] is False
+        assert int(w2["entries"]) == 1
+        c2.revoke_capability("tok-after-crash")
+    finally:
+        p2.terminate()
+        p2.wait(timeout=5)
+    (k_state / "aetheris_kernel.json").unlink(missing_ok=True)
+
+    p3 = subprocess.Popen(
+        [str(kbin), "--port", "0", "--state-dir", str(k_state), "--wal", str(wal_file), "--auth", "h-auth"],
+        stdout=subprocess.PIPE,
+        stderr=subprocess.PIPE,
+        text=True,
+    )
+    try:
+        _wait_for_state(k_state / "aetheris_kernel.json")
+        c3 = MicrokernelClient(state_dir=k_state, fallback_on_unavailable=False)
+        w3 = c3.wal_status()
+        assert w3["integrity_ok"] is True
+        assert int(w3["entries"]) == 2
+        assert c3.verify_capability({"token_id": "tok-1", "caveats": []}, "read_file", root_secret="s")["reason"] == "token_revoked"
+        assert c3.verify_capability({"token_id": "tok-after-crash", "caveats": []}, "read_file", root_secret="s")["reason"] == "token_revoked"
+    finally:
+        p3.terminate()
+        p3.wait(timeout=5)
