@@ -25,6 +25,7 @@ import argparse
 import importlib
 import json
 import os
+import shlex
 import shutil
 import sys
 import tempfile
@@ -58,9 +59,15 @@ _PY = sys.executable.replace("\\", "/")
 
 def _quote_cmd_token(tok: str) -> str:
     s = str(tok).replace("\\", "/")
-    if not s or any(ch in s for ch in (" ", "\t", "\n", '"', "'", "&", "|", ";", "<", ">", "(", ")")):
-        return '"' + s.replace('"', '\\"') + '"'
-    return s
+    if any(ch in s for ch in ("\0", "\r", "\n")):
+        raise ValueError(f"Unsafe control character in installer command token: {s!r}")
+    if os.name == "nt":
+        if any(ch in s for ch in ("$", "`", "%")):
+            raise ValueError(f"Unsafe shell expansion character in Windows command token: {s!r}")
+        if not s or any(ch in s for ch in (" ", "\t", '"', "'", "&", "|", ";", "<", ">", "(", ")")):
+            return '"' + s.replace('"', '\\"') + '"'
+        return s
+    return shlex.quote(s)
 
 
 def find_rust_gate_binary() -> Optional[Path]:
@@ -371,8 +378,8 @@ def remove(
     if not target.exists():
         print(f"No Antigravity plugin at {target}; nothing to remove.")
         return 0
-    if target.name != PLUGIN_NAME and not (target / "plugin.json").is_file():
-        print(f"ERROR: Refusing to remove non-plugin directory {target}.", file=sys.stderr)
+    if target.name != PLUGIN_NAME or not (target / "plugin.json").is_file():
+        print(f"ERROR: Refusing to remove non-plugin directory {target} (missing plugin.json).", file=sys.stderr)
         return 1
     if dry_run:
         print(f"DRY RUN - would remove Antigravity plugin directory {target}")

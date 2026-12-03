@@ -214,6 +214,7 @@ fn is_writeish_mcp_segment(seg: &str) -> bool {
 
 const MAX_IPC_MAILBOX: usize = 64;
 const MAX_MANAGED_PROCS: usize = 64;
+const MAX_KERNEL_MAP_ENTRIES: usize = 16384;
 
 #[derive(Debug, Clone)]
 pub struct IpcMessage {
@@ -515,14 +516,16 @@ impl MicrokernelState {
                                         .collect(),
                                     _ => Vec::new(),
                                 };
-                                self.secrets.insert(
-                                    name.to_string(),
-                                    KernelSecret {
-                                        value: val,
-                                        allowed_domains,
-                                        allowed_sessions,
-                                    },
-                                );
+                                if self.secrets.contains_key(name) || self.secrets.len() < MAX_KERNEL_MAP_ENTRIES {
+                                    self.secrets.insert(
+                                        name.to_string(),
+                                        KernelSecret {
+                                            value: val,
+                                            allowed_domains,
+                                            allowed_sessions,
+                                        },
+                                    );
+                                }
                             }
                         }
                     }
@@ -572,6 +575,9 @@ impl MicrokernelState {
     }
 
     fn add_taint_labels(&mut self, session_id: &str, labels: &[String]) -> (Vec<String>, Vec<String>) {
+        if !self.ifc_taints.contains_key(session_id) && self.ifc_taints.len() >= MAX_KERNEL_MAP_ENTRIES {
+            return (Vec::new(), Vec::new());
+        }
         let entry = self.ifc_taints.entry(session_id.to_string()).or_default();
         let mut added = Vec::new();
         for lbl in labels {
@@ -1105,6 +1111,9 @@ impl MicrokernelState {
         if parent_sid == child_sid {
             return Err((-32602, "child_session_id must differ from parent_session_id".to_string()));
         }
+        if !self.session_parents.contains_key(&child_sid) && self.session_parents.len() >= MAX_KERNEL_MAP_ENTRIES {
+            return Err((-32000, "session capacity limit exceeded".to_string()));
+        }
         self.session_parents.insert(child_sid.clone(), parent_sid.clone());
         let ch_list = self.session_children.entry(parent_sid.clone()).or_default();
         if !ch_list.contains(&child_sid) {
@@ -1139,6 +1148,9 @@ impl MicrokernelState {
         let to_sid = Self::normalize_session_id(params.get("to_session").and_then(|v| v.as_str()));
         let payload = params.get("payload").cloned().unwrap_or(JsonValue::Null);
         let sender_taints = self.ifc_taints.get(&from_sid).cloned().unwrap_or_default();
+        if !self.mailboxes.contains_key(&to_sid) && self.mailboxes.len() >= MAX_KERNEL_MAP_ENTRIES {
+            return Err((-32000, "mailbox capacity limit exceeded".to_string()));
+        }
         let box_q = self.mailboxes.entry(to_sid.clone()).or_default();
         if box_q.len() >= MAX_IPC_MAILBOX {
             box_q.pop_front();
@@ -1385,6 +1397,9 @@ impl MicrokernelState {
                 .collect(),
             _ => Vec::new(),
         };
+        if !self.secrets.contains_key(&name) && self.secrets.len() >= MAX_KERNEL_MAP_ENTRIES {
+            return Err((-32000, "secret capacity limit exceeded".to_string()));
+        }
         self.secrets.insert(
             name.clone(),
             KernelSecret {
@@ -1489,6 +1504,11 @@ impl MicrokernelState {
             .map(str::trim)
             .filter(|s| !s.is_empty())
             .ok_or_else(|| (-32602, "missing token_id".to_string()))?;
+        if !self.revoked_tokens.contains(token_id) && self.revoked_tokens.len() >= MAX_KERNEL_MAP_ENTRIES {
+            if let Some(oldest) = self.revoked_tokens.iter().next().cloned() {
+                self.revoked_tokens.remove(&oldest);
+            }
+        }
         self.revoked_tokens.insert(token_id.to_string());
         self.append_wal(
             "revoke_capability",

@@ -783,3 +783,171 @@ def test_is_protected_path_cache_respects_custom_policy():
     assert is_protected_path("custom_secret.dat") is False
     assert is_protected_path("custom_secret.dat", policy=custom_pol) is True
     assert is_protected_path("custom_secret.dat") is False
+
+
+def test_security_audit_remediations_p0_p1_p2(tmp_path, monkeypatch):
+    """Regression suite covering H-1..H-3, M-1..M-9, M-13, L-2, and L-6 remediations."""
+    import urllib.error
+    import urllib.request
+    from aetheris_microbrains.core.atomic import atomic_write
+    from aetheris_microbrains.core.capability_tokens import (
+        CapabilityCaveat,
+        bump_capability_revocation_epoch,
+        mint_root_capability,
+        resolve_capability_root_secret,
+        revoke_capability_token,
+        verify_capability_and_authorize,
+    )
+    from aetheris_microbrains.core.directive_vault import DirectiveVault
+    from aetheris_microbrains.core.mcp_security import MCPManifestPinner, validate_outbound_http_url
+    from aetheris_microbrains.core.meta_proxy import (
+        MetaRoutingProxyConfig,
+        MetaRoutingProxyServer,
+        main as meta_proxy_main,
+    )
+    from aetheris_microbrains.core.otel_exporter import push_otlp_http
+    from aetheris_microbrains.core.secret_broker import SecretBroker
+    from aetheris_microbrains.core.workspace_vfs import TransactionalWorkspaceVFS
+    from aetheris_microbrains.hook import evaluate_hook_payload
+    from aetheris_microbrains.mcp_proxy import MCPProxyGateway, MCPStreamableHTTPServer
+
+    monkeypatch.setenv("AETHERIS_STATE_DIR", str(tmp_path / "state"))
+    monkeypatch.delenv("AETHERIS_CAPABILITY_SECRET", raising=False)
+
+    # H-1: Per-install random root secret rejects old hardcoded constant
+    sec1 = resolve_capability_root_secret()
+    assert sec1 != "aetheris-local-session-capability-secret"
+    assert len(sec1) >= 32
+    assert resolve_capability_root_secret() == sec1
+    forged_tok = mint_root_capability(
+        "aetheris-local-session-capability-secret",
+        subject="attacker",
+        caveat=CapabilityCaveat(allowed_tools=("read_file",)),
+    )
+    forged_res = evaluate_hook_payload(
+        {"tool_name": "Read", "tool_input": {"file_path": "README.md"}, "capability_token": forged_tok.to_dict()},
+        host="claude",
+        profile="dev",
+        log_decisions=False,
+    )
+    assert forged_res["decision"] == "deny"
+    assert "invalid_hmac_signature" in forged_res["reason_code"]
+
+    # M-5 & M-6: Default TTL on real-time mint, revocation store & epoch, read_globs missing-path fail closed
+    rt_tok = mint_root_capability(sec1, subject="worker", caveat=CapabilityCaveat(read_globs=("src/**",)))
+    assert rt_tok.caveats[0].expires_at is not None
+    assert verify_capability_and_authorize(rt_tok, sec1, tool_name="read_file", path=None)["reason"] == "read_path_required"
+    assert verify_capability_and_authorize(rt_tok, sec1, tool_name="read_file", path="src/app.py")["authorized"] is True
+    revoke_capability_token(rt_tok.token_id)
+    assert verify_capability_and_authorize(rt_tok, sec1, tool_name="read_file", path="src/app.py")["reason"] == "token_revoked"
+    rt_tok2 = mint_root_capability(sec1, subject="worker2", caveat=CapabilityCaveat(read_globs=("src/**",)), now=time.time() - 10.0)
+    bump_capability_revocation_epoch(time.time())
+    assert verify_capability_and_authorize(rt_tok2, sec1, tool_name="read_file", path="src/app.py")["reason"] == "token_epoch_revoked"
+
+    # M-6 in hook.py: TargetFile key is extracted & enforced
+    scoped_tok = mint_root_capability(sec1, subject="w", caveat=CapabilityCaveat(write_globs=("src/**",)))
+    denied_tf = evaluate_hook_payload(
+        {"tool_name": "replace_file_content", "tool_input": {"TargetFile": ".env"}, "capability_token": scoped_tok.to_dict()},
+        host="claude",
+        profile="dev",
+        log_decisions=False,
+    )
+    assert denied_tf["decision"] == "deny"
+
+    # H-2 / M-1 / M-3: MetaRoutingProxy fails closed non-loopback & strips file:// SSRF
+    monkeypatch.delenv("AETHERIS_META_PROXY_TOKEN", raising=False)
+    assert meta_proxy_main(["--host", "0.0.0.0"]) == 1
+    with pytest.raises(ValueError):
+        MetaRoutingProxyServer(MetaRoutingProxyConfig(host="0.0.0.0", allow_unauthenticated_local=True)).start()
+
+    proxy_srv = MetaRoutingProxyServer(MetaRoutingProxyConfig(host="127.0.0.1", port=0, upstream_base_url="file:///etc"))
+    p_port = proxy_srv.start()
+    try:
+        req_ssrf = urllib.request.Request(
+            f"http://127.0.0.1:{p_port}/v1/chat/completions",
+            data=json.dumps({"messages": [{"role": "user", "content": "hi"}], "aetheris_meta": {"explore": False}}).encode("utf-8"),
+            headers={"Content-Type": "application/json", "Authorization": f"Bearer {proxy_srv.auth_token}"},
+            method="POST",
+        )
+        with pytest.raises(urllib.error.HTTPError) as ssrf_exc:
+            urllib.request.urlopen(req_ssrf, timeout=3.0)
+        assert ssrf_exc.value.code == 400
+    finally:
+        proxy_srv.stop()
+
+    # M-3 shared validator + OTLP SSRF rejection
+    assert validate_outbound_http_url("file:///etc/passwd")[0] is False
+    assert validate_outbound_http_url("http://169.254.169.254/latest/meta-data/")[0] is False
+    assert push_otlp_http([], endpoint="file:///etc/passwd")["ok"] is False
+
+    # H-3: MCP HTTP local profile refuses unauthenticated startup when mcp is installed
+    try:
+        from aetheris_microbrains.mcp_server import build_mcp_server, main as mcp_main
+
+        monkeypatch.delenv("AETHERIS_MCP_BEARER_TOKEN", raising=False)
+        assert mcp_main(["--http", "--profile", "local", "--host", "127.0.0.1"]) == 1
+        assert mcp_main(["--http", "--profile", "local", "--host", "0.0.0.0", "--allow-unauthenticated-local"]) == 1
+        http_srv = build_mcp_server(profile="local", http_transport=True)
+        ver_fn = http_srv._tool_manager._tools["microbrain_verify"].fn
+        v_out = json.loads(ver_fn(project_dir=str(tmp_path)))
+        assert v_out["exit_code"] == 2
+        assert "allowed_project_root" in v_out["error"]
+    except ImportError:
+        pass
+
+    # M-2: MCPStreamableHTTPServer Host validation & unknown server notification rejection
+    gw = MCPProxyGateway(state_dir=tmp_path)
+    srv_any = MCPStreamableHTTPServer(gw, host="0.0.0.0", port=0, auth_token="tok-1234567890")
+    assert srv_any.is_host_allowed("evil.attacker.example") is False
+    assert srv_any.is_host_allowed("127.0.0.1:8765") is True
+    notif_err = gw.handle_jsonrpc_message({"jsonrpc": "2.0", "id": 1, "method": "notifications/tools/list_changed", "params": {"server": "unregistered"}})
+    assert "error" in notif_err
+
+    # M-4: _merge_flags always honors caller host
+    merged_host = _merge_flags({"host": "claude"}, {"flags": {"host": "grok"}})
+    assert merged_host["host"] == "grok"
+
+    # M-7: SecretBroker encrypts value at rest
+    vault_file = tmp_path / "state" / "vault.json"
+    sb = SecretBroker(vault_path=vault_file)
+    sb.save_secret("API_KEY", "sk-vault-secret-987654", allowed_servers=("srv",), allowed_tools=("t",))
+    assert "sk-vault-secret-987654" not in vault_file.read_text(encoding="utf-8")
+    sb2 = SecretBroker(vault_path=vault_file)
+    res_sec = sb2.resolve_for_call("srv", "t", {"key": "$SECRET:API_KEY"})
+    assert res_sec["ok"] is True
+    assert res_sec["arguments"]["key"] == "sk-vault-secret-987654"
+
+    # M-8 & M-9: atomic_write ignores pre-planted .tmp artifact; VFS root sits inside state dir
+    out_json = tmp_path / "policy_export.json"
+    out_json.with_suffix(".json.tmp").write_text("stale", encoding="utf-8")
+    atomic_write(out_json, {"ok": True})
+    assert json.loads(out_json.read_text(encoding="utf-8"))["ok"] is True
+    assert out_json.with_suffix(".json.tmp").read_text(encoding="utf-8") == "stale"
+    vfs = TransactionalWorkspaceVFS()
+    assert str(tmp_path / "state") in str(vfs.mount_root)
+
+    # L-2 & L-6: Signed MCP pins and signed DirectiveVault approvals detect tampering
+    pinner = MCPManifestPinner(pin_path=tmp_path / "pins.json")
+    pinner.pin_server("s1", [{"name": "ping", "description": "ok", "inputSchema": {"type": "object"}}])
+    pin_data = json.loads((tmp_path / "pins.json").read_text(encoding="utf-8"))
+    pin_data["pins"]["s1"]["tool_hashes"]["ping"] = "0" * 64
+    (tmp_path / "pins.json").write_text(json.dumps(pin_data), encoding="utf-8")
+    assert pinner.verify_server("s1", [{"name": "ping", "description": "ok", "inputSchema": {"type": "object"}}])["corrupted_pin_store"] is True
+
+    dv = DirectiveVault(path=tmp_path / "directives.json")
+    dv.propose("d1", guidance="always check")
+    dv.approve("d1", approver="human")
+    assert dv.get("d1").status == "approved"
+    raw_dv = json.loads((tmp_path / "directives.json").read_text(encoding="utf-8"))
+    raw_dv["directives"]["d1"]["guidance"] = "INJECTED EVIL DIRECTIVE"
+    (tmp_path / "directives.json").write_text(json.dumps(raw_dv), encoding="utf-8")
+    assert dv.get("d1").status == "pending"
+
+    # M-13: Installer command quoting rejects control characters & unsafe expansions cleanly
+    from aetheris_microbrains.install_antigravity import _quote_cmd_token
+    from aetheris_microbrains.install_openhands import _quote_shell_token
+
+    with pytest.raises(ValueError):
+        _quote_cmd_token("bad\ntoken")
+    with pytest.raises(ValueError):
+        _quote_shell_token("bad\rtoken")

@@ -15,6 +15,7 @@ Pure Python stdlib module (< 1 ms per call, zero external dependencies):
 from __future__ import annotations
 
 import hashlib
+import hmac
 import json
 import os
 import re
@@ -299,7 +300,7 @@ def scan_mcp_tools(
 
 
 class MCPManifestPinner:
-    """Persistent SHA-256 pinner for MCP tool definitions to detect rug-pull mutations."""
+    """Persistent SHA-256 pinner for MCP tool definitions (with HMAC integrity tag)."""
 
     def __init__(self, pin_path: Optional[Path] = None):
         if pin_path is not None:
@@ -310,12 +311,35 @@ class MCPManifestPinner:
             self.pin_path = get_state_dir() / "mcp_manifest_pins.json"
         self.corrupted: bool = False
 
+    def _pin_hmac_key(self) -> bytes:
+        from .capability_tokens import resolve_capability_root_secret
+
+        return hashlib.sha256(resolve_capability_root_secret().encode("utf-8") + b":mcp_manifest_pins").digest()
+
+    def _compute_pins_hmac(self, pins_map: Dict[str, Any]) -> str:
+        canonical = json.dumps(pins_map, sort_keys=True, separators=(",", ":"), ensure_ascii=True).encode("utf-8")
+        return hmac.new(self._pin_hmac_key(), canonical, hashlib.sha256).hexdigest()
+
     def _load(self) -> Dict[str, Any]:
         if not self.pin_path.is_file():
             return {}
         try:
             data = json.loads(self.pin_path.read_text(encoding="utf-8"))
             if not isinstance(data, dict):
+                self.corrupted = True
+                return {}
+            if "pins" in data and "_hmac" in data:
+                pins_obj = data.get("pins")
+                sig = str(data.get("_hmac") or "")
+                if not isinstance(pins_obj, dict) or not sig:
+                    self.corrupted = True
+                    return {}
+                expected = self._compute_pins_hmac(pins_obj)
+                if not hmac.compare_digest(sig, expected):
+                    self.corrupted = True
+                    return {}
+                return dict(pins_obj)
+            if os.environ.get("AETHERIS_REQUIRE_SIGNED_PINS", "").strip() == "1":
                 self.corrupted = True
                 return {}
             return data
@@ -337,7 +361,12 @@ class MCPManifestPinner:
                 "pinned_at": round(time.time(), 6),
             }
             self.corrupted = False
-            _atomic_write_json(self.pin_path, data)
+            envelope = {
+                "version": 1,
+                "pins": data,
+                "_hmac": self._compute_pins_hmac(data),
+            }
+            _atomic_write_json(self.pin_path, envelope)
         return {
             "status": "pinned",
             "server": str(server_name),
@@ -721,3 +750,102 @@ class SessionSecurityState:
                 "label": "prompt_injection_session_taint",
             }
         return {"decision": "pass"}
+
+
+_BLOCKED_METADATA_HOSTS = frozenset({
+    "metadata.google.internal",
+    "metadata.goog",
+    "metadata",
+    "instance-data",
+    "169.254.169.254",
+    "169.254.170.2",
+    "fd00:ec2::254",
+})
+
+
+def _check_ip_egress_allowed(
+    ip_obj: Any,
+    *,
+    allow_loopback: bool,
+    allow_private: bool,
+) -> Optional[str]:
+    if ip_obj.is_unspecified or ip_obj.is_multicast:
+        return f"blocked_special_ip:{ip_obj}"
+    if ip_obj.is_link_local:
+        return f"blocked_link_local_ip:{ip_obj}"
+    if str(ip_obj) in {"169.254.169.254", "169.254.170.2", "fd00:ec2::254"}:
+        return f"blocked_metadata_ip:{ip_obj}"
+    if ip_obj.is_loopback:
+        if not allow_loopback:
+            return f"blocked_loopback_ip:{ip_obj}"
+        return None
+    if (ip_obj.is_private or ip_obj.is_reserved) and not allow_private:
+        return f"blocked_private_ip:{ip_obj}"
+    return None
+
+
+def validate_outbound_http_url(
+    url: str,
+    *,
+    allow_loopback: bool = True,
+    allow_private: Optional[bool] = None,
+    resolve_dns: bool = True,
+) -> Tuple[bool, str]:
+    """Validate an outbound HTTP(S) URL against SSRF, ``file://`` local reads, and metadata/private IPs."""
+    import ipaddress
+    import socket
+    import urllib.parse
+
+    raw = str(url or "").strip()
+    if not raw or any(ord(c) < 0x20 for c in raw):
+        return False, "empty_or_control_url"
+    parsed = urllib.parse.urlparse(raw)
+    scheme = (parsed.scheme or "").lower()
+    if scheme not in ("http", "https"):
+        return False, f"disallowed_url_scheme:{scheme or 'none'}"
+    if parsed.username is not None or parsed.password is not None:
+        return False, "userinfo_not_allowed_in_url"
+    host = (parsed.hostname or "").strip().strip("[]").lower()
+    if not host:
+        return False, "missing_url_host"
+    if host in _BLOCKED_METADATA_HOSTS or host.endswith(".internal") and host.startswith("metadata."):
+        return False, f"blocked_metadata_host:{host}"
+
+    eff_allow_private = (
+        bool(allow_private)
+        if allow_private is not None
+        else (os.getenv("AETHERIS_ALLOW_PRIVATE_EGRESS", "").strip() == "1")
+    )
+
+    if host == "localhost" or host.endswith(".localhost"):
+        if not allow_loopback:
+            return False, f"blocked_loopback_host:{host}"
+        return True, parsed.geturl()
+
+    try:
+        ip_literal = ipaddress.ip_address(host.split("%", 1)[0])
+        err = _check_ip_egress_allowed(ip_literal, allow_loopback=allow_loopback, allow_private=eff_allow_private)
+        if err is not None:
+            return False, err
+        return True, parsed.geturl()
+    except ValueError:
+        pass
+
+    if resolve_dns:
+        try:
+            infos = socket.getaddrinfo(host, parsed.port or (443 if scheme == "https" else 80), type=socket.SOCK_STREAM)
+            for _fam, _kind, _proto, _canon, sockaddr in infos:
+                addr_str = str(sockaddr[0]).split("%", 1)[0]
+                try:
+                    resolved_ip = ipaddress.ip_address(addr_str)
+                except ValueError:
+                    continue
+                err = _check_ip_egress_allowed(
+                    resolved_ip, allow_loopback=allow_loopback, allow_private=eff_allow_private
+                )
+                if err is not None:
+                    return False, err
+        except OSError:
+            pass
+
+    return True, parsed.geturl()

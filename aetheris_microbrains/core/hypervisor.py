@@ -27,7 +27,12 @@ from .capability_enforcer import (
     enforce_capability_for_hook,
     extract_capability_token,
 )
-from .capability_tokens import CapabilityCaveat, attenuate_capability, mint_root_capability
+from .capability_tokens import (
+    CapabilityCaveat,
+    attenuate_capability,
+    mint_root_capability,
+    resolve_capability_root_secret,
+)
 from .kernel_enforcer import compile_capability_to_kernel_policy
 from .meta_compute_router import DEFAULT_TIERS, MetaComputeRouter
 from .microkernel_client import MicrokernelClient
@@ -133,10 +138,7 @@ def _check_disk_syntax_error(target: Path) -> Optional[str]:
 
 
 def _default_root_secret() -> str:
-    env_secret = str(os.environ.get("AETHERIS_CAPABILITY_SECRET") or "").strip()
-    if env_secret:
-        return env_secret
-    return "aetheris-local-session-capability-secret"
+    return resolve_capability_root_secret()
 
 
 def _env_quota_budget() -> Optional[QuotaBudget]:

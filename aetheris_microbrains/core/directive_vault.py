@@ -9,6 +9,8 @@ stale entries to reconfirmation instead of silent injection.
 from __future__ import annotations
 
 import fnmatch
+import hashlib
+import hmac
 import json
 import os
 import tempfile
@@ -17,6 +19,7 @@ from dataclasses import asdict, dataclass
 from pathlib import Path
 from typing import Any, Dict, List, Optional, Sequence, Tuple
 
+from .capability_tokens import resolve_capability_root_secret
 from .runtime_paths import file_lock, get_state_dir
 
 _DEFAULT_CHARS_PER_TOKEN = 2.9
@@ -60,6 +63,7 @@ class DirectiveCard:
     min_vitality: float = 0.35
     token_cost: int = 0
     status: str = "pending"  # pending | approved | stale | archived
+    approval_sig: str = ""
 
     def to_dict(self) -> Dict[str, Any]:
         d = asdict(self)
@@ -88,6 +92,7 @@ class DirectiveCard:
             min_vitality=max(0.01, min(0.99, float(data.get("min_vitality") or 0.35))),
             token_cost=max(1, cost),
             status=str(data.get("status") or "pending"),
+            approval_sig=str(data.get("approval_sig") or ""),
         )
 
 
@@ -96,6 +101,27 @@ class DirectiveVault:
 
     def __init__(self, path: Optional[Path | str] = None) -> None:
         self.path = Path(path) if path is not None else (get_state_dir() / "directives" / "vault.json")
+
+    def _approval_hmac(self, card: DirectiveCard) -> str:
+        key = hashlib.sha256(
+            resolve_capability_root_secret().encode("utf-8") + b":directive_approval"
+        ).digest()
+        msg = json.dumps(
+            {
+                "directive_id": card.directive_id,
+                "scope_glob": card.scope_glob,
+                "trigger": card.trigger,
+                "guidance": card.guidance,
+                "checks": list(card.checks),
+                "failure_modes": list(card.failure_modes),
+                "approved_by": card.approved_by,
+                "approved_at": float(card.approved_at),
+            },
+            sort_keys=True,
+            separators=(",", ":"),
+            ensure_ascii=True,
+        ).encode("utf-8")
+        return hmac.new(key, msg, hashlib.sha256).hexdigest()
 
     def _load_unlocked(self) -> Dict[str, DirectiveCard]:
         if not self.path.is_file():
@@ -112,6 +138,12 @@ class DirectiveVault:
             if isinstance(v, dict):
                 card = DirectiveCard.from_dict({**v, "directive_id": str(v.get("directive_id") or k)})
                 if card.directive_id:
+                    if card.status == "approved":
+                        expected = self._approval_hmac(card)
+                        if not card.approval_sig or not hmac.compare_digest(card.approval_sig, expected):
+                            card.status = "pending"
+                            card.approved_by = ""
+                            card.approval_sig = ""
                     out[card.directive_id] = card
         return out
 
@@ -190,6 +222,7 @@ class DirectiveVault:
             card.approved_at = ts
             card.last_verified_at = ts
             card.status = "approved"
+            card.approval_sig = self._approval_hmac(card)
             if card.failed_outcomes >= card.clean_outcomes and card.failed_outcomes > 0:
                 card.clean_outcomes = card.failed_outcomes + 1
             cards[did] = card

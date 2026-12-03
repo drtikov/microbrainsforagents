@@ -206,11 +206,19 @@ def test_meta_routing_proxy_server_end_to_end(tmp_path):
     cfg = MetaRoutingProxyConfig(host="127.0.0.1", port=0, ledger_path=str(ledger))
     srv = MetaRoutingProxyServer(cfg, upstream_handler=fake_upstream)
     port = srv.start()
+    hdrs = {"Content-Type": "application/json", "Authorization": f"Bearer {srv.auth_token}"}
     try:
-        # 1. /health works
-        with urllib.request.urlopen(f"http://127.0.0.1:{port}/health", timeout=3.0) as r:
+        # 1. /health requires Bearer auth for detailed policy info (public minimal check)
+        with urllib.request.urlopen(f"http://127.0.0.1:{port}/health", timeout=3.0) as r_pub:
+            health_pub = json.loads(r_pub.read().decode("utf-8"))
+        assert health_pub["ok"] is True
+        assert "policy_table" not in health_pub
+
+        health_req = urllib.request.Request(f"http://127.0.0.1:{port}/health", headers={"Authorization": f"Bearer {srv.auth_token}"})
+        with urllib.request.urlopen(health_req, timeout=3.0) as r:
             health = json.loads(r.read().decode("utf-8"))
         assert health["ok"] is True
+        assert "policy_table" in health
 
         # 2. Clean OpenAI chat completion gets routed + headers + recorded in ledger
         req = urllib.request.Request(
@@ -219,7 +227,7 @@ def test_meta_routing_proxy_server_end_to_end(tmp_path):
                 "messages": [{"role": "user", "content": "Refactor this pure function"}],
                 "aetheris_meta": {"context": "code_edit", "risk": "low", "explore": False},
             }).encode("utf-8"),
-            headers={"Content-Type": "application/json"},
+            headers=hdrs,
             method="POST",
         )
         with urllib.request.urlopen(req, timeout=3.0) as r:
@@ -233,7 +241,7 @@ def test_meta_routing_proxy_server_end_to_end(tmp_path):
         bad_req = urllib.request.Request(
             f"http://127.0.0.1:{port}/v1/messages",
             data=json.dumps({"messages": [{"role": "user", "content": f"Use key {secret_tok}"}]}).encode("utf-8"),
-            headers={"Content-Type": "application/json"},
+            headers=hdrs,
             method="POST",
         )
         with pytest.raises(urllib.error.HTTPError) as exc_info:

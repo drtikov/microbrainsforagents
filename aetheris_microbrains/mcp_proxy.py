@@ -14,6 +14,7 @@ NumPy on module import:
 from __future__ import annotations
 
 import argparse
+import hmac
 import json
 import math
 import os
@@ -32,7 +33,7 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from typing import Any, Callable, Dict, List, Mapping, Optional, Sequence, Set, Tuple
 
-from .core.mcp_security import MCPManifestPinner, detect_prompt_injection
+from .core.mcp_security import MCPManifestPinner, detect_prompt_injection, validate_outbound_http_url
 from .core.runtime_paths import get_state_dir
 from .core.secret_broker import SecretBroker
 from .core.secrets import scrub_tool_output
@@ -482,10 +483,10 @@ class StreamableHTTPMCPDownstreamClient:
         headers: Optional[Dict[str, str]] = None,
         timeout: float = 30.0,
     ) -> None:
-        parsed = urllib.parse.urlparse(str(url or "").strip())
-        if parsed.scheme not in ("http", "https") or not parsed.netloc:
-            raise ValueError(f"Invalid Streamable HTTP MCP URL: {url!r}")
-        self.url = parsed.geturl()
+        url_ok, url_res = validate_outbound_http_url(str(url or "").strip())
+        if not url_ok:
+            raise ValueError(f"Invalid Streamable HTTP MCP URL: {url!r} ({url_res})")
+        self.url = url_res
         self.timeout = max(0.5, float(timeout))
         self.custom_headers: Dict[str, str] = dict(headers or {})
         if self.custom_headers:
@@ -1096,7 +1097,13 @@ class MCPProxyGateway:
             )
             return _ok({"tools": res["tools"], "_meta": res["_meta"]})
         if method == "notifications/tools/list_changed":
-            srv = str(params.get("server") or "default")
+            srv = str(params.get("server") or "default").strip()
+            if srv not in self._servers:
+                return {
+                    "jsonrpc": "2.0",
+                    "id": req_id,
+                    "error": {"code": -32602, "message": f"Unknown unregistered MCP server: {srv!r}"},
+                }
             upd = params.get("tools") if isinstance(params.get("tools"), list) else []
             return _ok(self.handle_tools_list_changed(srv, upd))
         if method == "tools/call":
@@ -1163,9 +1170,12 @@ class MCPStreamableHTTPServer:
         host: str = "127.0.0.1",
         port: int = 8765,
         allowed_origins: Optional[Sequence[str]] = None,
+        allowed_hosts: Optional[Sequence[str]] = None,
         require_session: bool = False,
         max_sessions: int = 1024,
         session_ttl_sec: float = 3600.0,
+        auth_token: Optional[str] = None,
+        allow_unauthenticated_local: bool = False,
     ) -> None:
         self.gateway = gateway
         self.host = str(host or "127.0.0.1").strip() or "127.0.0.1"
@@ -1175,6 +1185,24 @@ class MCPStreamableHTTPServer:
             if allowed_origins is not None
             else None
         )
+        self.allowed_hosts = {
+            str(h).strip().strip("[]").lower()
+            for h in (allowed_hosts or ())
+            if str(h).strip()
+        }
+        tok = str(auth_token or "").strip()
+        if tok:
+            if not tok.isascii() or any(ch.isspace() for ch in tok):
+                raise ValueError("MCPStreamableHTTPServer auth_token must be non-empty ASCII without whitespace")
+            self.auth_token: Optional[str] = tok
+        elif allow_unauthenticated_local and self.host.strip("[]").lower() in self._LOOPBACK_HOSTS:
+            self.auth_token = None
+        else:
+            if self.host.strip("[]").lower() not in self._LOOPBACK_HOSTS:
+                raise ValueError(
+                    f"Refusing unauthenticated MCPStreamableHTTPServer bind on non-loopback host {self.host!r}"
+                )
+            self.auth_token = secrets.token_hex(24)
         self.require_session = bool(require_session)
         self.max_sessions = max(1, int(max_sessions))
         self.session_ttl_sec = max(1.0, float(session_ttl_sec))
@@ -1211,15 +1239,19 @@ class MCPStreamableHTTPServer:
             return self._sessions.pop(sid, None) is not None
 
     def is_host_allowed(self, host_header: Optional[str]) -> bool:
-        """Defend loopback binds against DNS-rebinding Host headers."""
-        if self.host not in self._LOOPBACK_HOSTS:
-            return True
+        """Defend HTTP server against DNS-rebinding Host headers (loopback and non-loopback binds)."""
         if not host_header or not str(host_header).strip():
             return False
         raw = str(host_header).strip().lower()
         parsed = urllib.parse.urlparse(f"http://{raw}")
         hostname = (parsed.hostname or "").strip("[]").lower()
-        return hostname in self._LOOPBACK_HOSTS
+        if not hostname:
+            return False
+        allowed: Set[str] = set(self._LOOPBACK_HOSTS) | self.allowed_hosts
+        norm_bind = self.host.strip("[]").lower()
+        if norm_bind not in {"0.0.0.0", "::"}:
+            allowed.add(norm_bind)
+        return hostname in {h.strip("[]") for h in allowed}
 
     def is_origin_allowed(self, origin: Optional[str]) -> bool:
         """Validate `Origin` header against loopback/explicit allowlist to prevent DNS rebinding."""
@@ -1255,12 +1287,27 @@ class MCPStreamableHTTPServer:
                 self.send_header("Content-Type", "application/json; charset=utf-8")
                 self.send_header("Content-Length", str(len(raw)))
                 self.send_header("MCP-Protocol-Version", MCP_PROTOCOL_VERSION)
+                if status >= 400:
+                    self.send_header("Connection", "close")
+                    self.close_connection = True
                 if extra_headers:
                     for hk, hv in extra_headers.items():
                         self.send_header(hk, hv)
                 self.end_headers()
                 self.wfile.write(raw)
                 self.wfile.flush()
+
+            def _is_bearer_authorized(self) -> bool:
+                if parent.auth_token is None:
+                    return True
+                raw_auth = str(self.headers.get("Authorization") or "").strip()
+                scheme, sep, supplied = raw_auth.partition(" ")
+                return (
+                    sep == " "
+                    and scheme.lower() == "bearer"
+                    and bool(supplied)
+                    and hmac.compare_digest(supplied.strip(), parent.auth_token)
+                )
 
             def _send_sse(
                 self,
@@ -1310,6 +1357,13 @@ class MCPStreamableHTTPServer:
                 if not parent.is_host_allowed(self.headers.get("Host")) or not parent.is_origin_allowed(self.headers.get("Origin")):
                     self._send_json(403, {"error": "origin_or_host_not_allowed"})
                     return
+                if not self._is_bearer_authorized():
+                    self._send_json(
+                        401,
+                        {"error": "unauthorized"},
+                        extra_headers={"WWW-Authenticate": "Bearer"},
+                    )
+                    return
                 sid = str(self.headers.get("Mcp-Session-Id") or "").strip()
                 if not sid or not parent._delete_session(sid):
                     self._send_json(404, {"error": "session_not_found"})
@@ -1341,6 +1395,14 @@ class MCPStreamableHTTPServer:
                 if not parent.is_origin_allowed(self.headers.get("Origin")):
                     self._drain_small_body()
                     self._send_json(403, {"error": "origin_not_allowed"})
+                    return
+                if not self._is_bearer_authorized():
+                    self._drain_small_body()
+                    self._send_json(
+                        401,
+                        {"error": "unauthorized"},
+                        extra_headers={"WWW-Authenticate": "Bearer"},
+                    )
                     return
 
                 try:
@@ -1532,6 +1594,27 @@ def main(argv: Optional[List[str]] = None) -> int:
         default=[],
         help="Allowlisted outbound domain for sandboxed downstream stdio MCP servers (repeatable)",
     )
+    parser.add_argument(
+        "--auth-token",
+        default="",
+        help="Bearer token for Streamable HTTP MCP gateway (or set AETHERIS_MCP_PROXY_TOKEN)",
+    )
+    parser.add_argument(
+        "--auth-token-env",
+        default="AETHERIS_MCP_PROXY_TOKEN",
+        help="Env var holding Bearer token for Streamable HTTP MCP gateway",
+    )
+    parser.add_argument(
+        "--allow-unauthenticated-local",
+        action="store_true",
+        help="Explicitly allow unauthenticated Streamable HTTP startup on loopback only",
+    )
+    parser.add_argument(
+        "--allowed-host",
+        action="append",
+        default=[],
+        help="Additional allowed Host header value(s) for DNS-rebinding defense (repeatable)",
+    )
     args = parser.parse_args(argv)
 
     if args.check:
@@ -1573,11 +1656,23 @@ def main(argv: Optional[List[str]] = None) -> int:
             except Exception:
                 pass
         if args.http:
+            proxy_tok = str(args.auth_token or os.environ.get(args.auth_token_env, "") or "").strip()
+            norm_host = str(args.host or "127.0.0.1").strip().strip("[]").lower()
+            if norm_host not in {"127.0.0.1", "localhost", "::1"} and not proxy_tok:
+                print(
+                    f"Refusing unauthenticated Streamable HTTP MCP proxy on non-loopback host {args.host!r}; "
+                    f"set {args.auth_token_env} or pass --auth-token.",
+                    file=sys.stderr,
+                )
+                return 1
             srv = MCPStreamableHTTPServer(
                 gw,
                 host=args.host,
                 port=args.port,
+                allowed_hosts=args.allowed_host or None,
                 require_session=bool(getattr(args, "require_session", False)),
+                auth_token=proxy_tok or None,
+                allow_unauthenticated_local=bool(args.allow_unauthenticated_local),
             )
             try:
                 srv.serve_forever()

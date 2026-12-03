@@ -920,17 +920,25 @@ def evaluate_hook_payload(
                 hv_updated_domain_args = dict(dv["updated_args"])
     if not use_hypervisor and has_cap_token and not shadow_mode:
         from .core.capability_enforcer import enforce_capability_for_hook
+        from .core.capability_tokens import resolve_capability_root_secret
 
         t_raw, r_inp = _extract_tool_and_input(payload if isinstance(payload, dict) else {})
         t_low = str(t_raw or norm.get("tool") or "").strip().lower()
-        t_path = str(norm.get("path") or (r_inp.get("file_path") if isinstance(r_inp, dict) else "") or "").strip() or None
-        cap_secret = str(os.getenv("AETHERIS_CAPABILITY_SECRET") or "").strip() or "aetheris-local-session-capability-secret"
+        t_path = str(norm.get("path") or "").strip() or None
+        if not t_path and isinstance(r_inp, dict):
+            for _pk in _PATH_KEYS:
+                _pval = str(r_inp.get(_pk) or "").strip()
+                if _pval:
+                    t_path = _pval
+                    break
+        cap_secret = resolve_capability_root_secret()
+        _cap_write_tools = _EDIT_WRITE_CANONICAL_TOOLS | {"delete_file", "remove_file", "unlink", "mv", "move_file", "rename_file"}
         cap_res = enforce_capability_for_hook(
             payload if isinstance(payload, dict) else {},
             root_secret=cap_secret,
             tool_name=t_raw or t_low,
             path=t_path,
-            is_write=bool(norm.get("tool") in {"edit_file", "write_file", "delete_file"}),
+            is_write=bool(norm.get("tool") in _cap_write_tools or t_low in _cap_write_tools),
             is_shell=bool(norm.get("tool") == "execute_shell"),
         )
         if cap_res.get("enforced") and not cap_res.get("allowed"):
@@ -1937,23 +1945,39 @@ def evaluate_post_tool_use_payload(
     if meta_proxy_url and meta_turn_id and not shadow_mode:
         try:
             import urllib.request as _urllib_req
+            from .core.mcp_security import validate_outbound_http_url
+            from .core.runtime_paths import get_state_dir
 
-            fb_payload = json.dumps(
-                {
-                    "turn_id": meta_turn_id,
-                    "success": not (secrets_found or injection_detected or bool(semantic_errors)),
-                    "source": "post_tool_use",
-                },
-                ensure_ascii=False,
-            ).encode("utf-8")
-            fb_req = _urllib_req.Request(
-                f"{meta_proxy_url}/v1/outcomes",
-                data=fb_payload,
-                headers={"Content-Type": "application/json"},
-                method="POST",
-            )
-            with _urllib_req.urlopen(fb_req, timeout=0.5):
-                pass
+            target_fb = f"{meta_proxy_url}/v1/outcomes"
+            fb_ok, fb_url = validate_outbound_http_url(target_fb)
+            if fb_ok:
+                fb_tok = str(os.getenv("AETHERIS_META_PROXY_TOKEN") or "").strip()
+                if not fb_tok:
+                    tok_file = get_state_dir() / "meta_proxy.token"
+                    if tok_file.is_file():
+                        try:
+                            fb_tok = tok_file.read_text(encoding="utf-8").strip()
+                        except OSError:
+                            fb_tok = ""
+                fb_headers = {"Content-Type": "application/json"}
+                if fb_tok:
+                    fb_headers["Authorization"] = f"Bearer {fb_tok}"
+                fb_payload = json.dumps(
+                    {
+                        "turn_id": meta_turn_id,
+                        "success": not (secrets_found or injection_detected or bool(semantic_errors)),
+                        "source": "post_tool_use",
+                    },
+                    ensure_ascii=False,
+                ).encode("utf-8")
+                fb_req = _urllib_req.Request(
+                    fb_url,
+                    data=fb_payload,
+                    headers=fb_headers,
+                    method="POST",
+                )
+                with _urllib_req.urlopen(fb_req, timeout=0.5):
+                    pass
         except Exception:
             pass
 
@@ -2323,15 +2347,17 @@ def main(argv: Optional[list[str]] = None) -> int:
             try:
                 from .hook_daemon import query_daemon, spawn_background_daemon
 
-                explicit_flags: list[str] = []
+                explicit_flags: list[str] = [
+                    "host",
+                    "shadow",
+                    "auto_allow",
+                    "auto_approve_escalations",
+                    "approve_once",
+                ]
                 if args.strict_ast:
                     explicit_flags.append("strict_ast")
                 if log_decisions:
                     explicit_flags.append("log_decisions")
-                if shadow_mode:
-                    explicit_flags.append("shadow")
-                if auto_allow:
-                    explicit_flags.append("auto_allow")
                 if codex_escalate_deny:
                     explicit_flags.append("codex_escalate_deny")
                 if replace_tool_output:
@@ -2340,10 +2366,6 @@ def main(argv: Optional[list[str]] = None) -> int:
                     explicit_flags.append("semantic_guard")
                 if context_guard:
                     explicit_flags.append("context_guard")
-                if approve_once:
-                    explicit_flags.append("approve_once")
-                if auto_approve_escalations:
-                    explicit_flags.append("auto_approve_escalations")
                 if hypervisor_mode:
                     explicit_flags.append("hypervisor")
                 if domain_arg:
@@ -2356,6 +2378,10 @@ def main(argv: Optional[list[str]] = None) -> int:
                 req_flags: Dict[str, Any] = {
                     "host": host,
                     "cwd": os.getcwd(),
+                    "shadow": bool(shadow_mode),
+                    "auto_allow": bool(auto_allow),
+                    "auto_approve_escalations": bool(auto_approve_escalations),
+                    "approve_once": bool(approve_once),
                 }
                 if args.strict_ast:
                     req_flags["strict_ast"] = True
@@ -2575,7 +2601,8 @@ def main(argv: Optional[list[str]] = None) -> int:
             hso = result.get("hookSpecificOutput")
             if exit_code == 2 and result.get("reason"):
                 print(result["reason"], file=sys.stderr)
-            print(json.dumps(hso if isinstance(hso, dict) else {"permission": "allow"}, ensure_ascii=False))
+            fallback_perm = "deny" if exit_code == 2 else ("allow" if perm == "allow" and auto_allow else "ask")
+            print(json.dumps(hso if isinstance(hso, dict) else {"permission": fallback_perm}, ensure_ascii=False))
             return exit_code
         if host == "devin":
             hso = result.get("hookSpecificOutput")

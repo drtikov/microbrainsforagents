@@ -318,7 +318,20 @@ pub fn verify_macaroon_json(req_json: &str) -> String {
     let is_shell = req.get("is_shell").and_then(|v| v.as_bool()).unwrap_or(false);
     let now_opt = match req.get("now") {
         Some(JsonValue::Number(n)) if n.is_finite() => Some(*n),
-        _ => None,
+        Some(JsonValue::Null) | None => {
+            #[cfg(not(target_arch = "wasm32"))]
+            {
+                std::time::SystemTime::now()
+                    .duration_since(std::time::UNIX_EPOCH)
+                    .ok()
+                    .map(|d| d.as_secs_f64())
+            }
+            #[cfg(target_arch = "wasm32")]
+            {
+                None
+            }
+        }
+        _ => return auth_json(false, "invalid_now_timestamp", token_id, caveats.len()),
     };
 
     let mut min_depth: Option<i64> = None;

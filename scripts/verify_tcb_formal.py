@@ -312,11 +312,24 @@ def run_cargo_test(manifest_path: Path) -> Dict[str, Any]:
             "stdout": "",
             "stderr": "",
         }
+def run_cargo_test(manifest_path: Path, *, require_cargo: bool = False) -> Dict[str, Any]:
+    """Run ``cargo test`` in the TCB crate if ``cargo`` is available (skips cleanly unless required)."""
+    if not manifest_path.is_file():
+        return {
+            "executed": False,
+            "status": "failed",
+            "passed": False,
+            "returncode": -1,
+            "reason": f"manifest_not_found:{manifest_path}",
+            "stdout": "",
+            "stderr": "",
+        }
     if shutil.which("cargo") is None:
         return {
             "executed": False,
-            "passed": False,
-            "returncode": -1,
+            "status": "failed" if require_cargo else "skipped",
+            "passed": not require_cargo,
+            "returncode": -1 if require_cargo else 0,
             "reason": "cargo_not_installed",
             "stdout": "",
             "stderr": "",
@@ -329,6 +342,7 @@ def run_cargo_test(manifest_path: Path) -> Dict[str, Any]:
     )
     return {
         "executed": True,
+        "status": "passed" if proc.returncode == 0 else "failed",
         "passed": proc.returncode == 0,
         "returncode": proc.returncode,
         "stdout": proc.stdout.strip(),
@@ -404,6 +418,7 @@ def verify_tcb(
     *,
     src_dir: Optional[Path] = None,
     manifest_path: Optional[Path] = None,
+    require_cargo: bool = False,
 ) -> Dict[str, Any]:
     """Run full Mini-OS 4 TCB formal verification & audit pipeline."""
     root = Path(repo_root) if repo_root is not None else REPO_ROOT
@@ -418,18 +433,20 @@ def verify_tcb(
             "status": "missing_tcb_crate",
             "error": f"aetheris-rt-core crate not found at {resolved_manifest}",
             "src_audit": audit_tcb_sources(resolved_src),
-            "cargo_test": {"executed": False, "passed": False},
+            "cargo_test": {"executed": False, "status": "failed", "passed": False},
             "kani": {"installed": False, "status": "skipped", "harnesses_verified_present": False},
         }
 
     src_audit = audit_tcb_sources(resolved_src)
-    cargo_res = run_cargo_test(resolved_manifest)
+    cargo_res = run_cargo_test(resolved_manifest, require_cargo=require_cargo)
     kani_res = check_and_run_kani(resolved_manifest, src_audit["kani_harnesses"])
 
     ok = bool(src_audit["passed"]) and bool(cargo_res["passed"]) and bool(kani_res["passed"])
+    has_skips = (cargo_res.get("status") == "skipped") or (kani_res.get("status") == "skipped")
+    status = "failed" if not ok else ("verified_with_skips" if has_skips else "verified")
     return {
         "ok": ok,
-        "status": "verified" if ok else "failed",
+        "status": status,
         "manifest_path": str(resolved_manifest),
         "src_audit": src_audit,
         "cargo_test": cargo_res,
@@ -463,9 +480,10 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
     parser.add_argument("--src-dir", type=Path, default=None, help="Path to aetheris-rt-core/src")
     parser.add_argument("--manifest-path", type=Path, default=None, help="Path to aetheris-rt-core/Cargo.toml")
     parser.add_argument("--json", action="store_true", help="Emit JSON audit summary.")
+    parser.add_argument("--require-cargo", action="store_true", help="Fail if cargo toolchain is not installed.")
     args = parser.parse_args(argv)
 
-    summary = verify_tcb(src_dir=args.src_dir, manifest_path=args.manifest_path)
+    summary = verify_tcb(src_dir=args.src_dir, manifest_path=args.manifest_path, require_cargo=bool(args.require_cargo))
     if args.json:
         print(json.dumps(summary, indent=2))
     else:

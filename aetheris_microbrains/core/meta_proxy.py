@@ -18,11 +18,15 @@ status outcomes back into `MetaComputeRouter` + `economics_ledger`.
 from __future__ import annotations
 
 import argparse
+import hmac
 import json
 import os
+import secrets
+import sys
 import threading
 import time
 import urllib.error
+import urllib.parse
 import urllib.request
 from collections import OrderedDict
 from dataclasses import dataclass, field
@@ -31,7 +35,7 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from typing import Any, Callable, Dict, Iterable, Iterator, Mapping, Optional, Tuple, Union
 import uuid
 
-from .mcp_security import detect_prompt_injection
+from .mcp_security import detect_prompt_injection, validate_outbound_http_url
 from .meta_compute_router import DEFAULT_TIERS, MetaComputeRouter
 from .secrets import scrub_tool_output
 
@@ -75,6 +79,16 @@ class MetaRoutingProxyConfig:
     proxy_host_label: str = "meta-proxy"
     timeout_sec: float = 30.0
     max_pending_turns: int = 2048
+    auth_token: Optional[str] = None
+    allow_unauthenticated_local: bool = False
+    relay_client_auth_headers: bool = False
+
+
+_LOOPBACK_HOSTS = frozenset({"127.0.0.1", "localhost", "::1"})
+
+
+def _is_loopback_host(host: str) -> bool:
+    return str(host or "").strip().strip("[]").lower() in _LOOPBACK_HOSTS
 
 
 @dataclass
@@ -730,14 +744,22 @@ def _build_upstream_request(
     path: str,
     payload: Mapping[str, Any],
     incoming_headers: Mapping[str, str],
+    *,
+    relay_client_auth_headers: bool = False,
 ) -> Tuple[Optional[urllib.request.Request], Optional[Tuple[int, Dict[str, Any]]]]:
-    base = upstream.base_url.rstrip("/")
+    base = str(upstream.base_url or "").strip().rstrip("/")
     if not base:
         return None, (
             HTTPStatus.BAD_GATEWAY,
             {"error": {"type": "no_upstream_configured", "message": "Set --upstream-url or AETHERIS_UPSTREAM_URL."}},
         )
     target_url = f"{base}{path}"
+    url_ok, url_res = validate_outbound_http_url(target_url)
+    if not url_ok:
+        return None, (
+            HTTPStatus.BAD_REQUEST,
+            {"error": {"type": "unsafe_upstream_url", "message": f"Blocked unsafe upstream URL ({url_res})."}},
+        )
     data = json.dumps(dict(payload), ensure_ascii=False).encode("utf-8")
     req_headers: Dict[str, str] = {"Content-Type": "application/json"}
     if path.rstrip("/") == "/v1/messages":
@@ -745,12 +767,16 @@ def _build_upstream_request(
     if upstream.api_key:
         req_headers["Authorization"] = f"Bearer {upstream.api_key}"
         req_headers["x-api-key"] = upstream.api_key
-    else:
+    elif relay_client_auth_headers:
         for k, v in incoming_headers.items():
             kl = k.lower()
             if kl in {"authorization", "x-api-key", "anthropic-version"}:
                 req_headers[k] = v
-    return urllib.request.Request(target_url, data=data, headers=req_headers, method="POST"), None
+    else:
+        for k, v in incoming_headers.items():
+            if k.lower() == "anthropic-version":
+                req_headers[k] = v
+    return urllib.request.Request(url_res, data=data, headers=req_headers, method="POST"), None
 
 
 def _forward_upstream_http(
@@ -765,7 +791,13 @@ def _forward_upstream_http(
         base_url=config.upstream_base_url,
         api_key=config.upstream_api_key,
     )
-    req, err = _build_upstream_request(eff_upstream, path, payload, incoming_headers)
+    req, err = _build_upstream_request(
+        eff_upstream,
+        path,
+        payload,
+        incoming_headers,
+        relay_client_auth_headers=bool(config.relay_client_auth_headers),
+    )
     if err is not None or req is None:
         assert err is not None
         return err
@@ -798,7 +830,13 @@ def _forward_upstream_stream(
         base_url=config.upstream_base_url,
         api_key=config.upstream_api_key,
     )
-    req, err = _build_upstream_request(eff_upstream, path, payload, incoming_headers)
+    req, err = _build_upstream_request(
+        eff_upstream,
+        path,
+        payload,
+        incoming_headers,
+        relay_client_auth_headers=bool(config.relay_client_auth_headers),
+    )
     if err is not None or req is None:
         assert err is not None
         code, err_payload = err
@@ -842,6 +880,23 @@ class MetaRoutingProxyServer:
         self._pending_turns: "OrderedDict[str, _PendingTurn]" = OrderedDict()
         self._httpd: Optional[ThreadingHTTPServer] = None
         self._thread: Optional[threading.Thread] = None
+
+        has_upstream_keys = bool(str(self.config.upstream_api_key or "").strip()) or any(
+            bool(str(u.api_key or "").strip()) for u in self.config.tier_upstreams.values()
+        )
+        cfg_tok = str(self.config.auth_token or "").strip()
+        if cfg_tok:
+            if not cfg_tok.isascii() or any(ch.isspace() for ch in cfg_tok):
+                raise ValueError("MetaRoutingProxyConfig.auth_token must be non-empty ASCII without whitespace")
+            self.auth_token: Optional[str] = cfg_tok
+        elif not _is_loopback_host(self.config.host):
+            raise ValueError(
+                f"Refusing MetaRoutingProxyServer bind on non-loopback host {self.config.host!r} without explicit auth_token"
+            )
+        elif self.config.allow_unauthenticated_local and not has_upstream_keys:
+            self.auth_token = None
+        else:
+            self.auth_token = secrets.token_hex(24)
 
         if self.config.ledger_path and os.path.exists(self.config.ledger_path):
             try:
@@ -1228,6 +1283,10 @@ class MetaRoutingProxyServer:
             }
 
     def start(self) -> int:
+        if not _is_loopback_host(self.config.host) and not self.auth_token:
+            raise ValueError(
+                f"Refusing unauthenticated MetaRoutingProxyServer bind on non-loopback host {self.config.host!r}"
+            )
         parent = self
 
         class _Handler(BaseHTTPRequestHandler):
@@ -1236,16 +1295,43 @@ class MetaRoutingProxyServer:
             def log_message(self, format: str, *args: Any) -> None:  # pragma: no cover - quiet server
                 return
 
+            def _drain_body(self) -> None:
+                try:
+                    cl = int(self.headers.get("Content-Length") or "0")
+                except ValueError:
+                    return
+                if 0 < cl <= 8 * 1024 * 1024:
+                    try:
+                        self.rfile.read(cl)
+                    except Exception:
+                        pass
+
+            def _is_authorized(self) -> bool:
+                if parent.auth_token is None:
+                    return True
+                raw_auth = str(self.headers.get("Authorization") or "").strip()
+                scheme, sep, supplied = raw_auth.partition(" ")
+                return (
+                    sep == " "
+                    and scheme.lower() == "bearer"
+                    and bool(supplied)
+                    and hmac.compare_digest(supplied.strip(), parent.auth_token)
+                )
+
             def _send_json(self, code: int, payload: Mapping[str, Any], extra_headers: Optional[Mapping[str, str]] = None) -> None:
                 raw = json.dumps(dict(payload), ensure_ascii=False).encode("utf-8")
                 self.send_response(code)
                 self.send_header("Content-Type", "application/json; charset=utf-8")
                 self.send_header("Content-Length", str(len(raw)))
+                if code >= 400:
+                    self.send_header("Connection", "close")
+                    self.close_connection = True
                 for hk, hv in (extra_headers or {}).items():
                     if hk.lower() != "content-type":
                         self.send_header(hk, hv)
                 self.end_headers()
                 self.wfile.write(raw)
+                self.wfile.flush()
 
             def _read_json_body(self) -> Optional[Dict[str, Any]]:
                 try:
@@ -1254,6 +1340,8 @@ class MetaRoutingProxyServer:
                     self._send_json(HTTPStatus.BAD_REQUEST, {"error": "invalid_content_length"})
                     return None
                 if length <= 0 or length > 8 * 1024 * 1024:
+                    if length > 0:
+                        self._drain_body()
                     self._send_json(HTTPStatus.BAD_REQUEST, {"error": "invalid_payload_size"})
                     return None
                 try:
@@ -1268,11 +1356,22 @@ class MetaRoutingProxyServer:
 
             def do_GET(self) -> None:  # noqa: N802
                 if self.path.split("?", 1)[0] == "/health":
-                    self._send_json(HTTPStatus.OK, parent.health_payload())
+                    if self._is_authorized():
+                        self._send_json(HTTPStatus.OK, parent.health_payload())
+                    else:
+                        self._send_json(HTTPStatus.OK, {"ok": True, "service": "aetheris-meta-proxy", "auth_required": True})
                 else:
                     self._send_json(HTTPStatus.NOT_FOUND, {"error": "not_found"})
 
             def do_POST(self) -> None:  # noqa: N802
+                if not self._is_authorized():
+                    self._drain_body()
+                    self._send_json(
+                        HTTPStatus.UNAUTHORIZED,
+                        {"error": "unauthorized"},
+                        {"WWW-Authenticate": "Bearer"},
+                    )
+                    return
                 clean_path = self.path.split("?", 1)[0]
                 if clean_path == "/v1/outcomes":
                     body = self._read_json_body()
@@ -1389,6 +1488,26 @@ def main(argv: Optional[list[str]] = None) -> int:
         help="Optional JSON file mapping tiers (`local|specialist|ensemble|frontier`) to `{base_url, api_key, dialect, model}`",
     )
     parser.add_argument("--ledger", default=None, help="Optional economics_ledger JSONL path")
+    parser.add_argument(
+        "--auth-token",
+        default="",
+        help="Bearer token required on HTTP routes (or set AETHERIS_META_PROXY_TOKEN)",
+    )
+    parser.add_argument(
+        "--auth-token-env",
+        default="AETHERIS_META_PROXY_TOKEN",
+        help="Env var holding Bearer token for meta-proxy HTTP endpoints",
+    )
+    parser.add_argument(
+        "--allow-unauthenticated-local",
+        action="store_true",
+        help="Opt out of Bearer auth on loopback only when no upstream API keys are configured",
+    )
+    parser.add_argument(
+        "--relay-client-auth-headers",
+        action="store_true",
+        help="Forward client Authorization/x-api-key upstream when upstream API key is unset",
+    )
     args = parser.parse_args(argv)
 
     tier_upstreams: Dict[str, TierUpstreamConfig] = {}
@@ -1398,16 +1517,55 @@ def main(argv: Optional[list[str]] = None) -> int:
         tier_upstreams.update(loaded_ups)
         tier_models.update(loaded_models)
 
+    upstream_api_key = os.getenv("AETHERIS_UPSTREAM_API_KEY", "")
+    explicit_tok = str(args.auth_token or os.getenv(args.auth_token_env, "") or "").strip()
+    if not _is_loopback_host(args.host) and not explicit_tok:
+        print(
+            f"Refusing unauthenticated meta-proxy bind on non-loopback host {args.host!r}; "
+            f"pass --auth-token or set {args.auth_token_env}.",
+            file=sys.stderr,
+        )
+        return 1
+
     cfg = MetaRoutingProxyConfig(
         host=args.host,
         port=args.port,
         upstream_base_url=args.upstream_url,
-        upstream_api_key=os.getenv("AETHERIS_UPSTREAM_API_KEY", ""),
+        upstream_api_key=upstream_api_key,
         tier_models=tier_models,
         tier_upstreams=tier_upstreams,
         ledger_path=args.ledger,
+        auth_token=explicit_tok or None,
+        allow_unauthenticated_local=bool(args.allow_unauthenticated_local),
+        relay_client_auth_headers=bool(args.relay_client_auth_headers),
     )
     srv = MetaRoutingProxyServer(cfg)
+    if srv.auth_token and not explicit_tok:
+        try:
+            import tempfile
+            from .atomic import atomic_replace
+            from .runtime_paths import get_state_dir
+
+            tok_path = get_state_dir() / "meta_proxy.token"
+            tok_path.parent.mkdir(parents=True, exist_ok=True)
+            fd, tmp_name = tempfile.mkstemp(prefix=".meta_tok.", dir=str(tok_path.parent))
+            try:
+                try:
+                    os.chmod(tmp_name, 0o600)
+                except OSError:
+                    pass
+                with os.fdopen(fd, "w", encoding="utf-8") as fh:
+                    fh.write(srv.auth_token + "\n")
+                    fh.flush()
+                atomic_replace(tmp_name, tok_path)
+            except Exception:
+                try:
+                    os.unlink(tmp_name)
+                except OSError:
+                    pass
+                raise
+        except Exception:
+            pass
     port = srv.start()
     print(f"Aetheris Meta-Routing Proxy listening on http://{cfg.host}:{port} (/v1/chat/completions, /v1/messages, /health)")
     try:

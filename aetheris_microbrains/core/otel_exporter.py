@@ -18,6 +18,8 @@ import urllib.request
 from pathlib import Path
 from typing import Any, Dict, List, Optional, Sequence
 
+from .mcp_security import validate_outbound_http_url
+
 
 def _hex_id(seed: str, length_chars: int) -> str:
     if seed:
@@ -206,6 +208,10 @@ def push_otlp_http(
     if not raw_ep:
         return {"ok": False, "error": "missing_otlp_endpoint", "span_count": 0}
     target_url = raw_ep if raw_ep.rstrip("/").endswith("/v1/traces") else f"{raw_ep.rstrip('/')}/v1/traces"
+    url_ok, url_res = validate_outbound_http_url(target_url)
+    if not url_ok:
+        return {"ok": False, "endpoint": target_url, "error": f"unsafe_otlp_endpoint:{url_res}", "span_count": 0}
+    target_url = url_res
 
     payload = build_otlp_trace_payload(entries, service_name=service_name)
     span_count = len(payload["resourceSpans"][0]["scopeSpans"][0]["spans"])

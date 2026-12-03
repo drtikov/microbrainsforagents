@@ -75,7 +75,13 @@ class DSHMicrobrainClient:
     
     def _request(self, method: str, path: str, body: Optional[Dict] = None) -> Dict[str, Any]:
         """Make HTTP request to microbrain server."""
+        from ..core.mcp_security import validate_outbound_http_url
+
         url = f"{self.config.endpoint.rstrip('/')}{path}"
+        url_ok, url_res = validate_outbound_http_url(url)
+        if not url_ok:
+            raise ValueError(f"Unsafe Microbrain endpoint URL ({url_res})")
+        url = url_res
         headers = {"Content-Type": "application/json"}
         token = os.environ.get("AETHERIS_SERVER_TOKEN", "").strip()
         if token:

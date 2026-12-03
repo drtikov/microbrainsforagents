@@ -1,5 +1,8 @@
 name: CI
 
+permissions:
+  contents: read
+
 on:
   push:
     branches: [main]
@@ -126,7 +129,7 @@ jobs:
         run: |
           cargo test --manifest-path rust/aetheris-rt-core/Cargo.toml
           cargo test --manifest-path rust/aetheris-gate/Cargo.toml
-          python scripts/verify_tcb_formal.py
+          python scripts/verify_tcb_formal.py --require-cargo
       - name: Build Rust release binary and cdylib
         run: cargo build --release --manifest-path rust/aetheris-gate/Cargo.toml
       - name: Build Rust WASM library

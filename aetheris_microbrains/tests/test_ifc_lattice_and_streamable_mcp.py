@@ -172,6 +172,7 @@ def test_streamable_http_server_and_client_json_and_sse(tmp_path):
 
     with MCPStreamableHTTPServer(gw, host="127.0.0.1", port=0) as srv:
         base_url = f"http://127.0.0.1:{srv.port}"
+        auth_hdr = {"Authorization": f"Bearer {srv.auth_token}"}
 
         # /health check
         with urllib.request.urlopen(f"{base_url}/health", timeout=5.0) as hresp:
@@ -181,8 +182,19 @@ def test_streamable_http_server_and_client_json_and_sse(tmp_path):
             assert hdata["version"] == "0.9.5"
             assert hdata["protocolVersion"] == MCP_PROTOCOL_VERSION
 
+        # Unauthenticated POST /mcp is rejected with 401
+        unauth_req = urllib.request.Request(
+            f"{base_url}/mcp",
+            data=json.dumps({"jsonrpc": "2.0", "id": 0, "method": "initialize", "params": {}}).encode("utf-8"),
+            headers={"Content-Type": "application/json"},
+            method="POST",
+        )
+        with pytest.raises(urllib.error.HTTPError) as unauth_exc:
+            urllib.request.urlopen(unauth_req, timeout=5.0)
+        assert unauth_exc.value.code == 401
+
         # StreamableHTTPMCPDownstreamClient: initialize + tools/list + Mcp-Session-Id pinning
-        client = StreamableHTTPMCPDownstreamClient(f"{base_url}/mcp")
+        client = StreamableHTTPMCPDownstreamClient(f"{base_url}/mcp", headers=auth_hdr)
         init_res = client.send_rpc({"jsonrpc": "2.0", "id": 1, "method": "initialize", "params": {}})
         assert init_res["result"]["serverInfo"]["version"] == "0.9.5"
         assert client.session_id is not None
@@ -201,6 +213,7 @@ def test_streamable_http_server_and_client_json_and_sse(tmp_path):
                 "Content-Type": "application/json",
                 "Accept": "text/event-stream, application/json",
                 "Mcp-Session-Id": pinned_sid,
+                **auth_hdr,
             },
             method="POST",
         )
@@ -217,6 +230,7 @@ def test_streamable_http_server_and_client_json_and_sse(tmp_path):
             headers={
                 "Content-Type": "application/json",
                 "Mcp-Session-Id": "forged-session-id",
+                **auth_hdr,
             },
             method="POST",
         )
@@ -228,7 +242,7 @@ def test_streamable_http_server_and_client_json_and_sse(tmp_path):
         evil_req = urllib.request.Request(
             f"{base_url}/mcp",
             data=json.dumps({"jsonrpc": "2.0", "id": 9, "method": "initialize", "params": {}}).encode("utf-8"),
-            headers={"Content-Type": "application/json", "Origin": "https://evil.attacker.com"},
+            headers={"Content-Type": "application/json", "Origin": "https://evil.attacker.com", **auth_hdr},
             method="POST",
         )
         with pytest.raises(urllib.error.HTTPError) as evil_exc:
@@ -238,7 +252,7 @@ def test_streamable_http_server_and_client_json_and_sse(tmp_path):
         good_origin_req = urllib.request.Request(
             f"{base_url}/mcp",
             data=json.dumps({"jsonrpc": "2.0", "id": 10, "method": "initialize", "params": {}}).encode("utf-8"),
-            headers={"Content-Type": "application/json", "Origin": "http://localhost:3000"},
+            headers={"Content-Type": "application/json", "Origin": "http://localhost:3000", **auth_hdr},
             method="POST",
         )
         with urllib.request.urlopen(good_origin_req, timeout=5.0) as ok_resp:
@@ -305,11 +319,12 @@ def test_mcp_http_hardening_and_standalone_domain_and_ifc_cli(tmp_path):
     gw = MCPProxyGateway()
     with MCPStreamableHTTPServer(gw, host="127.0.0.1", port=0, require_session=True) as srv:
         base = f"http://127.0.0.1:{srv.port}/mcp"
+        auth_hdr = {"Authorization": f"Bearer {srv.auth_token}"}
         # Missing Mcp-Session-Id on non-initialize rejected with 400
         no_sid = urllib.request.Request(
             base,
             data=json.dumps({"jsonrpc": "2.0", "id": 1, "method": "tools/list", "params": {}}).encode("utf-8"),
-            headers={"Content-Type": "application/json"},
+            headers={"Content-Type": "application/json", **auth_hdr},
             method="POST",
         )
         with pytest.raises(urllib.error.HTTPError) as exc_sid:
@@ -320,13 +335,13 @@ def test_mcp_http_hardening_and_standalone_domain_and_ifc_cli(tmp_path):
         init_req = urllib.request.Request(
             base,
             data=json.dumps({"jsonrpc": "2.0", "id": 2, "method": "initialize", "params": {}}).encode("utf-8"),
-            headers={"Content-Type": "application/json"},
+            headers={"Content-Type": "application/json", **auth_hdr},
             method="POST",
         )
         with urllib.request.urlopen(init_req, timeout=3.0) as init_resp:
             sid = init_resp.headers.get("Mcp-Session-Id")
             assert sid
-        del_req = urllib.request.Request(base, headers={"Mcp-Session-Id": sid}, method="DELETE")
+        del_req = urllib.request.Request(base, headers={"Mcp-Session-Id": sid, **auth_hdr}, method="DELETE")
         with urllib.request.urlopen(del_req, timeout=3.0) as del_resp:
             assert json.loads(del_resp.read().decode("utf-8"))["terminated"] is True
 
@@ -334,7 +349,7 @@ def test_mcp_http_hardening_and_standalone_domain_and_ifc_cli(tmp_path):
         rebind_req = urllib.request.Request(
             base,
             data=json.dumps({"jsonrpc": "2.0", "id": 3, "method": "initialize", "params": {}}).encode("utf-8"),
-            headers={"Content-Type": "application/json", "Host": "evil.rebind.example:8765"},
+            headers={"Content-Type": "application/json", "Host": "evil.rebind.example:8765", **auth_hdr},
             method="POST",
         )
         with pytest.raises(urllib.error.HTTPError) as exc_host:

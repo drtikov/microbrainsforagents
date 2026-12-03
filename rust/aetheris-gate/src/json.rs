@@ -135,9 +135,12 @@ fn write_escaped_str(s: &str, out: &mut String) {
     out.push('"');
 }
 
+const MAX_JSON_DEPTH: usize = 128;
+
 struct Parser<'a> {
     bytes: &'a [u8],
     pos: usize,
+    depth: usize,
 }
 
 impl<'a> Parser<'a> {
@@ -296,11 +299,16 @@ impl<'a> Parser<'a> {
     }
 
     fn parse_array(&mut self) -> Result<JsonValue, String> {
+        if self.depth >= MAX_JSON_DEPTH {
+            return Err("json recursion depth limit exceeded".to_string());
+        }
+        self.depth += 1;
         self.pos += 1;
         self.skip_ws();
         let mut items = Vec::new();
         if self.peek() == Some(b']') {
             self.pos += 1;
+            self.depth -= 1;
             return Ok(JsonValue::Array(items));
         }
         loop {
@@ -310,6 +318,7 @@ impl<'a> Parser<'a> {
                 Some(b',') => self.pos += 1,
                 Some(b']') => {
                     self.pos += 1;
+                    self.depth -= 1;
                     return Ok(JsonValue::Array(items));
                 }
                 _ => return Err("expected ',' or ']' in array".to_string()),
@@ -318,11 +327,16 @@ impl<'a> Parser<'a> {
     }
 
     fn parse_object(&mut self) -> Result<JsonValue, String> {
+        if self.depth >= MAX_JSON_DEPTH {
+            return Err("json recursion depth limit exceeded".to_string());
+        }
+        self.depth += 1;
         self.pos += 1;
         self.skip_ws();
         let mut entries = Vec::new();
         if self.peek() == Some(b'}') {
             self.pos += 1;
+            self.depth -= 1;
             return Ok(JsonValue::Object(entries));
         }
         loop {
@@ -340,6 +354,7 @@ impl<'a> Parser<'a> {
                 Some(b',') => self.pos += 1,
                 Some(b'}') => {
                     self.pos += 1;
+                    self.depth -= 1;
                     return Ok(JsonValue::Object(entries));
                 }
                 _ => return Err("expected ',' or '}' in object".to_string()),
@@ -352,6 +367,7 @@ pub fn parse_json(input: &str) -> Result<JsonValue, String> {
     let mut p = Parser {
         bytes: input.as_bytes(),
         pos: 0,
+        depth: 0,
     };
     let val = p.parse_value()?;
     p.skip_ws();
@@ -382,5 +398,19 @@ mod tests {
         let v = parse_json(r#""\uD83D\uDE80""#).unwrap();
         assert_eq!(v.as_str(), Some("\u{1F680}"));
         assert!(parse_json("null extra").is_err());
+    }
+
+    #[test]
+    fn rejects_deeply_nested_json_without_stack_overflow() {
+        let mut s = String::new();
+        for _ in 0..512 {
+            s.push('[');
+        }
+        s.push('1');
+        for _ in 0..512 {
+            s.push(']');
+        }
+        let err = parse_json(&s).expect_err("deep nesting must fail cleanly");
+        assert!(err.contains("depth"));
     }
 }

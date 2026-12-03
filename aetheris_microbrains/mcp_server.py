@@ -58,6 +58,7 @@ def build_mcp_server(
     enable_local_tools: bool = False,
     allowed_project_root: Optional[str] = None,
     json_response: bool = False,
+    http_transport: bool = False,
 ) -> Any:
     """Construct and register tools on an MCP server instance (supports FastMCP on mcp<2 and MCPServer on mcp>=2)."""
     resolved_profile = _normalize_profile(profile)
@@ -139,8 +140,16 @@ def build_mcp_server(
         if new_string:
             tool_input["new_string"] = new_string
 
-        # Remote callers cannot supply arbitrary filesystem paths for session state.
-        effective_session_path = None if is_remote else (session_state_path or None)
+        from .core.runtime_paths import get_state_dir
+
+        # HTTP and remote callers cannot supply arbitrary filesystem paths for session state.
+        # Local stdio callers are still confined to the Aetheris state directory.
+        effective_session_path = None
+        if not is_remote and not http_transport and session_state_path:
+            if str(session_state_path).strip().lower() == "auto":
+                effective_session_path = "auto"
+            elif _is_within_root(Path(session_state_path), get_state_dir()):
+                effective_session_path = str(Path(session_state_path).resolve())
         verdict = evaluate_hook_payload(
             {"tool_name": tool_name, "tool_input": tool_input},
             strict_ast=bool(strict_ast),
@@ -263,35 +272,33 @@ def build_mcp_server(
             """Run doctor + optional candidate policy replay verification chain."""
             from .verify import chain_exit_code, run_chain
 
-            if is_remote and confined_root is None:
+            if (is_remote or http_transport) and confined_root is None:
                 return _json_dumps({
                     "exit_code": 2,
-                    "error": "microbrain_verify requires allowed_project_root in remote profile",
+                    "error": "microbrain_verify requires allowed_project_root in remote or HTTP profile",
                 })
 
-            if confined_root is not None:
-                raw_dir = str(project_dir or "").strip()
-                if not raw_dir:
-                    proj = confined_root
-                else:
-                    candidate = Path(raw_dir)
-                    proj = candidate.resolve() if candidate.is_absolute() else (confined_root / candidate).resolve()
-                if not _is_within_root(proj, confined_root):
+            effective_root = confined_root if confined_root is not None else Path(os.getcwd()).resolve()
+            raw_dir = str(project_dir or "").strip()
+            if not raw_dir:
+                proj = effective_root
+            else:
+                candidate = Path(raw_dir)
+                proj = candidate.resolve() if candidate.is_absolute() else (effective_root / candidate).resolve()
+            if not _is_within_root(proj, effective_root):
+                return _json_dumps({
+                    "exit_code": 2,
+                    "error": "project_dir escapes allowed_project_root",
+                })
+            if policy:
+                p_cand = Path(policy)
+                p_resolved = p_cand.resolve() if p_cand.is_absolute() else (effective_root / p_cand).resolve()
+                if not _is_within_root(p_resolved, effective_root):
                     return _json_dumps({
                         "exit_code": 2,
-                        "error": "project_dir escapes allowed_project_root",
+                        "error": "policy path escapes allowed_project_root",
                     })
-                if policy:
-                    p_cand = Path(policy)
-                    p_resolved = p_cand.resolve() if p_cand.is_absolute() else (confined_root / p_cand).resolve()
-                    if not _is_within_root(p_resolved, confined_root):
-                        return _json_dumps({
-                            "exit_code": 2,
-                            "error": "policy path escapes allowed_project_root",
-                        })
-                    policy = str(p_resolved)
-            else:
-                proj = Path(project_dir) if project_dir else Path(os.getcwd())
+                policy = str(p_resolved)
 
             results = run_chain(
                 project_dir=proj,
@@ -341,8 +348,17 @@ def build_streamable_http_app(
     bearer_token: Optional[str] = None,
     protect_health: bool = False,
     json_response: bool = False,
+    allow_unauthenticated_local: bool = False,
 ) -> Tuple[Any, Any]:
-    """Build the FastMCP server and its Streamable HTTP ASGI app (optionally wrapped with BearerAuthMiddleware)."""
+    """Build the FastMCP server and its Streamable HTTP ASGI app (enforcing BearerAuthMiddleware by default)."""
+    from .manus_auth import is_loopback_host
+
+    if not bearer_token:
+        if not (allow_unauthenticated_local and is_loopback_host(host)):
+            raise ValueError(
+                f"Refusing unauthenticated Streamable HTTP MCP server on {host}:{port}; "
+                "provide bearer_token (or allow_unauthenticated_local=True on loopback)."
+            )
     server = build_mcp_server(
         name=name,
         streamable_http_path=streamable_http_path,
@@ -352,6 +368,7 @@ def build_streamable_http_app(
         enable_local_tools=enable_local_tools,
         allowed_project_root=allowed_project_root,
         json_response=json_response,
+        http_transport=True,
     )
     app = server.streamable_http_app()
     if bearer_token:
@@ -488,7 +505,7 @@ def main(argv: Optional[List[str]] = None) -> int:
     from .manus_auth import is_loopback_host, resolve_bearer_token
 
     bearer_token = resolve_bearer_token(args.auth_token_env)
-    if transport == "streamable-http" and is_remote_profile and not bearer_token:
+    if transport == "streamable-http" and not bearer_token:
         if not (args.allow_unauthenticated_local and is_loopback_host(args.host)):
             print(
                 f"Refusing unauthenticated {args.profile!r} HTTP server on {args.host}:{args.port}. "
@@ -498,7 +515,7 @@ def main(argv: Optional[List[str]] = None) -> int:
             return 1
 
     try:
-        if transport == "streamable-http" and (bearer_token or is_remote_profile):
+        if transport == "streamable-http":
             server, app = build_streamable_http_app(
                 host=args.host,
                 port=args.port,
@@ -508,6 +525,7 @@ def main(argv: Optional[List[str]] = None) -> int:
                 bearer_token=bearer_token,
                 protect_health=bool(args.protect_health),
                 json_response=bool(args.json_response),
+                allow_unauthenticated_local=bool(args.allow_unauthenticated_local),
             )
         else:
             server = build_mcp_server(

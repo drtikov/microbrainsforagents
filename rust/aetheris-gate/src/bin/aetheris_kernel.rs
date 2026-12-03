@@ -10,7 +10,7 @@ use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 use std::thread;
-use std::time::{Duration, SystemTime, UNIX_EPOCH};
+use std::time::Duration;
 
 use aetheris_gate::ipc::resolve_state_dir;
 use aetheris_gate::json::{obj, to_json_string, JsonValue};
@@ -88,21 +88,15 @@ fn os_random_bytes(out: &mut [u8]) -> bool {
 
 fn generate_auth_token() -> String {
     let mut entropy = [0u8; 16];
-    if os_random_bytes(&mut entropy) {
-        let mut hex = String::with_capacity(32);
-        for b in entropy {
-            hex.push_str(&format!("{:02x}", b));
-        }
-        return hex;
+    if !os_random_bytes(&mut entropy) {
+        eprintln!("aetheris-kernel: fatal: OS CSPRNG unavailable; refusing weak fallback auth token");
+        std::process::exit(2);
     }
-    let ns = SystemTime::now()
-        .duration_since(UNIX_EPOCH)
-        .map(|d| d.as_nanos())
-        .unwrap_or(0);
-    let pid = std::process::id() as u128;
-    let stack_addr = (&pid as *const u128) as u128;
-    let mixed = ns ^ (pid << 48) ^ (stack_addr.rotate_left(17));
-    format!("{:032x}", mixed)
+    let mut hex = String::with_capacity(32);
+    for b in entropy {
+        hex.push_str(&format!("{:02x}", b));
+    }
+    hex
 }
 
 fn set_owner_only_perms(path: &Path) {

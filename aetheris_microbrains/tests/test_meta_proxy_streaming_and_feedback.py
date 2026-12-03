@@ -14,12 +14,15 @@ from aetheris_microbrains.core.meta_proxy import (
 )
 
 
-def _http_post_json(url: str, payload: dict) -> tuple[int, dict, dict]:
+def _http_post_json(url: str, payload: dict, *, auth_token: str | None = None) -> tuple[int, dict, dict]:
     data = json.dumps(payload).encode("utf-8")
+    headers = {"Content-Type": "application/json"}
+    if auth_token:
+        headers["Authorization"] = f"Bearer {auth_token}"
     req = urllib.request.Request(
         url,
         data=data,
-        headers={"Content-Type": "application/json"},
+        headers=headers,
         method="POST",
     )
     try:
@@ -166,7 +169,7 @@ def test_sse_streaming_openai_and_anthropic_over_http(tmp_path):
                     "stream": True,
                 }
             ).encode("utf-8"),
-            headers={"Content-Type": "application/json"},
+            headers={"Content-Type": "application/json", "Authorization": f"Bearer {srv.auth_token}"},
             method="POST",
         )
         with urllib.request.urlopen(req, timeout=5.0) as resp:
@@ -187,7 +190,7 @@ def test_sse_streaming_openai_and_anthropic_over_http(tmp_path):
                     "stream": True,
                 }
             ).encode("utf-8"),
-            headers={"Content-Type": "application/json"},
+            headers={"Content-Type": "application/json", "Authorization": f"Bearer {srv.auth_token}"},
             method="POST",
         )
         with urllib.request.urlopen(req2, timeout=5.0) as resp2:
@@ -262,7 +265,7 @@ def test_sse_streaming_cross_dialect_and_real_upstream_http():
                     "stream": True,
                 }
             ).encode("utf-8"),
-            headers={"Content-Type": "application/json"},
+            headers={"Content-Type": "application/json", "Authorization": f"Bearer {srv.auth_token}"},
             method="POST",
         )
         with urllib.request.urlopen(req, timeout=5.0) as resp:
@@ -291,6 +294,18 @@ def test_closed_loop_outcomes_endpoint_and_bounded_cache(tmp_path):
     )
     port = srv.start()
     try:
+        # Unauthenticated calls must fail closed with 401
+        code_unauth, _, _ = _http_post_json(
+            f"http://127.0.0.1:{port}/v1/chat/completions",
+            {"messages": [{"role": "user", "content": "unauth"}]},
+        )
+        assert code_unauth == 401
+        code_unauth_out, _, _ = _http_post_json(
+            f"http://127.0.0.1:{port}/v1/outcomes",
+            {"turn_id": "turn_x", "success": False},
+        )
+        assert code_unauth_out == 401
+
         turn_ids: list[str] = []
         for idx in range(3):
             code, _, hdrs = _http_post_json(
@@ -299,6 +314,7 @@ def test_closed_loop_outcomes_endpoint_and_bounded_cache(tmp_path):
                     "aetheris_meta": {"context": "code_edit", "explore": False},
                     "messages": [{"role": "user", "content": f"task {idx}"}],
                 },
+                auth_token=srv.auth_token,
             )
             assert code == 200
             turn_ids.append(hdrs["x-aetheris-turn-id"])
@@ -307,6 +323,7 @@ def test_closed_loop_outcomes_endpoint_and_bounded_cache(tmp_path):
         code_evicted, body_evicted, _ = _http_post_json(
             f"http://127.0.0.1:{port}/v1/outcomes",
             {"turn_id": turn_ids[0], "success": False},
+            auth_token=srv.auth_token,
         )
         assert code_evicted == 404
         assert body_evicted["error"] == "unknown_turn_id"
@@ -315,6 +332,7 @@ def test_closed_loop_outcomes_endpoint_and_bounded_cache(tmp_path):
         code_ok, body_ok, _ = _http_post_json(
             f"http://127.0.0.1:{port}/v1/outcomes",
             {"turn_id": turn_ids[-1], "success": False, "source": "PostToolUse", "latency_ms": 42.5},
+            auth_token=srv.auth_token,
         )
         assert code_ok == 200
         assert body_ok["ok"] is True

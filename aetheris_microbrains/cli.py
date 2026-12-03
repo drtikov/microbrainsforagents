@@ -819,7 +819,7 @@ def _install_host(args: argparse.Namespace, host: str) -> int:
                 fpath.write_text(body, encoding="utf-8", newline="\n")
                 if not fname.endswith(".ps1"):
                     try:
-                        os.chmod(fpath, 0o755)
+                        os.chmod(fpath, 0o700)
                     except OSError:
                         pass
             print(f"Installed Aetheris Microbrains (cline) -> {hdir} [PreToolUse, PostToolUse (+ .ps1)]")

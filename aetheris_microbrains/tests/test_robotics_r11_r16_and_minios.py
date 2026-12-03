@@ -45,8 +45,14 @@ def _load_native_rt_lib():
 
 
 def test_r14_minios4_verify_tcb_formal_no_std_and_properties():
+    import shutil
+
+    has_cargo = shutil.which("cargo") is not None
+    cmd = [sys.executable, str(REPO_ROOT / "scripts" / "verify_tcb_formal.py"), "--json"]
+    if has_cargo:
+        cmd.append("--require-cargo")
     proc = subprocess.run(
-        [sys.executable, str(REPO_ROOT / "scripts" / "verify_tcb_formal.py"), "--json"],
+        cmd,
         cwd=str(REPO_ROOT),
         capture_output=True,
         text=True,
@@ -59,8 +65,11 @@ def test_r14_minios4_verify_tcb_formal_no_std_and_properties():
     assert rep["src_audit"]["has_no_std"] is True
     assert rep["src_audit"]["std_violations"] == []
     assert rep["src_audit"]["tcb_sloc"] > 500
-    assert rep["cargo_test"]["executed"] is True
-    assert rep["cargo_test"]["passed"] is True
+    if has_cargo:
+        assert rep["cargo_test"]["executed"] is True
+        assert rep["cargo_test"]["passed"] is True
+    else:
+        assert rep["cargo_test"]["status"] == "skipped"
     assert rep["kani"]["harnesses_count"] >= 3
 
 

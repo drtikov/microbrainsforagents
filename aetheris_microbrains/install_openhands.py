@@ -5,6 +5,7 @@ from __future__ import annotations
 import argparse
 import json
 import os
+import shlex
 import sys
 import tempfile
 from pathlib import Path
@@ -18,6 +19,19 @@ def _python_exe() -> str:
     return sys.executable.replace("\\", "/")
 
 
+def _quote_shell_token(tok: str) -> str:
+    s = str(tok)
+    if any(ch in s for ch in ("\0", "\r", "\n")):
+        raise ValueError(f"Unsafe control character in OpenHands command token: {s!r}")
+    if os.name == "nt":
+        if any(ch in s for ch in ("$", "`", "%")):
+            raise ValueError(f"Unsafe shell expansion character in Windows command token: {s!r}")
+        if not s or any(ch in s for ch in (" ", "\t", '"', "'", "&", "|", ";", "<", ">", "(", ")")):
+            return '"' + s.replace('"', '\\"') + '"'
+        return s
+    return shlex.quote(s)
+
+
 def _hook_entry(event_args: List[str], extra: List[str], *, use_rust_shim: bool = False) -> Dict[str, Any]:
     from .core.rust_shim import build_hook_command
 
@@ -28,8 +42,8 @@ def _hook_entry(event_args: List[str], extra: List[str], *, use_rust_shim: bool 
         use_rust_shim=use_rust_shim,
         auto_daemon=True,
     )
-    quoted_exe = f'"{exe}"' if " " in exe or not exe.endswith("python") else f'"{exe}"'
-    quoted_args = [f'"{a}"' if (" " in a and not a.startswith('"')) else a for a in full_args]
+    quoted_exe = _quote_shell_token(exe)
+    quoted_args = [_quote_shell_token(a) if not a.startswith("--") else a for a in full_args]
     return {
         "type": "command",
         "command": " ".join([quoted_exe, *quoted_args]),
@@ -49,7 +63,7 @@ def _build_entries(
 ) -> Tuple[Dict[str, Any], Dict[str, Any]]:
     extra: List[str] = ["--profile", profile]
     if policy:
-        extra += ["--policy", f'"{str(Path(policy).resolve()).replace(chr(92), "/")}"']
+        extra += ["--policy", str(Path(policy).resolve()).replace("\\", "/")]
     if shadow:
         extra += ["--shadow"]
     session = [] if no_session_state else ["--session-state", "auto"]

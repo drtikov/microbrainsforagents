@@ -11,16 +11,36 @@ the LLM's context window:
 from __future__ import annotations
 
 import base64
+import hashlib
+import hmac
 import json
 import os
 import re
+import secrets
 import tempfile
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any, Dict, List, Optional, Sequence, Tuple
 from urllib.parse import quote as _url_quote
 
+from .atomic import atomic_replace
 from .runtime_paths import file_lock, get_state_dir
+
+_VAULT_ENVELOPE_VERSION = 1
+
+
+def _vault_keystream_xor(key: bytes, nonce: bytes, data: bytes) -> bytes:
+    out = bytearray(len(data))
+    offset = 0
+    blk = 0
+    while offset < len(data):
+        pad = hashlib.sha256(key + b":vault-ctr:" + nonce + blk.to_bytes(4, "big")).digest()
+        n = min(len(pad), len(data) - offset)
+        for i in range(n):
+            out[offset + i] = data[offset + i] ^ pad[i]
+        offset += n
+        blk += 1
+    return bytes(out)
 
 _SECRET_HANDLE_RE = re.compile(
     r"\$SECRET:([A-Za-z_][A-Za-z0-9_]*)|\{\{aetheris_secret:([A-Za-z_][A-Za-z0-9_]*)\}\}"
@@ -90,6 +110,68 @@ class SecretBroker:
                         allowed_tools=cfg.get("allowed_tools") or (),
                     )
 
+    def _get_or_create_vault_key(self) -> bytes:
+        env_key = str(os.environ.get("AETHERIS_VAULT_KEY") or "").strip()
+        if env_key:
+            return hashlib.sha256(env_key.encode("utf-8")).digest()
+        key_path = self.vault_path.parent / ".vault_master.key"
+        with file_lock(key_path):
+            if key_path.is_file():
+                raw_hex = key_path.read_text(encoding="utf-8").strip()
+                if len(raw_hex) >= 32:
+                    try:
+                        return bytes.fromhex(raw_hex)[:32] if len(raw_hex) >= 64 else hashlib.sha256(raw_hex.encode("utf-8")).digest()
+                    except ValueError:
+                        return hashlib.sha256(raw_hex.encode("utf-8")).digest()
+            raw_key = secrets.token_bytes(32)
+            key_path.parent.mkdir(parents=True, exist_ok=True)
+            fd, tmp_name = tempfile.mkstemp(prefix=".vault_key.", dir=str(key_path.parent))
+            try:
+                try:
+                    os.chmod(tmp_name, 0o600)
+                except OSError:
+                    pass
+                with os.fdopen(fd, "w", encoding="utf-8") as fh:
+                    fh.write(raw_key.hex() + "\n")
+                    fh.flush()
+                atomic_replace(tmp_name, key_path)
+            except Exception:
+                try:
+                    os.unlink(tmp_name)
+                except OSError:
+                    pass
+                raise
+            try:
+                os.chmod(key_path, 0o600)
+            except OSError:
+                pass
+            return raw_key
+
+    def _encrypt_value(self, plaintext: str) -> Dict[str, Any]:
+        key = self._get_or_create_vault_key()
+        nonce = secrets.token_bytes(16)
+        ct = _vault_keystream_xor(key, nonce, plaintext.encode("utf-8"))
+        tag = hmac.new(key, nonce + ct, hashlib.sha256).hexdigest()
+        return {
+            "v": _VAULT_ENVELOPE_VERSION,
+            "nonce": nonce.hex(),
+            "ct": ct.hex(),
+            "tag": tag,
+        }
+
+    def _decrypt_value(self, env: Dict[str, Any]) -> Optional[str]:
+        try:
+            key = self._get_or_create_vault_key()
+            nonce = bytes.fromhex(str(env.get("nonce") or ""))
+            ct = bytes.fromhex(str(env.get("ct") or ""))
+            tag = str(env.get("tag") or "")
+            expected_tag = hmac.new(key, nonce + ct, hashlib.sha256).hexdigest()
+            if not tag or not hmac.compare_digest(tag, expected_tag):
+                return None
+            return _vault_keystream_xor(key, nonce, ct).decode("utf-8")
+        except Exception:
+            return None
+
     def _load_vault(self) -> None:
         if not self.vault_path.is_file():
             return
@@ -102,9 +184,12 @@ class SecretBroker:
             return
         for k, cfg in entries.items():
             if isinstance(cfg, dict):
+                val = cfg.get("value")
+                if val is None and isinstance(cfg.get("value_enc"), dict):
+                    val = self._decrypt_value(cfg["value_enc"])
                 self.register_spec(
                     k,
-                    value=cfg.get("value"),
+                    value=val,
                     env_var=cfg.get("env_var"),
                     allowed_servers=cfg.get("allowed_servers") or (),
                     allowed_tools=cfg.get("allowed_tools") or (),
@@ -162,7 +247,7 @@ class SecretBroker:
                 "allowed_tools": list(spec.allowed_tools),
             }
             if spec.value is not None:
-                rec["value"] = spec.value
+                rec["value_enc"] = self._encrypt_value(spec.value)
             if spec.env_var is not None:
                 rec["env_var"] = spec.env_var
             payload["secrets"][spec.name] = rec

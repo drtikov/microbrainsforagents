@@ -168,6 +168,11 @@ Static pre-flight inspection catches structural and syntactic patterns at parse 
 * **Unified MCP Server + Schema Pinning (`doctor --pin-mcp` / `--scan-mcp`):** Pins both `.mcp.json` server launch commands and cryptographic tool-schema SHA-256 hashes (ShareLock split-payload scan + fail-closed schema drift / rug-pull detection).
 * **Optional Structural & Semantic Backends:** Optional `[ast]` (`tree-sitter-bash`) AST shell verification alongside `shlex`, `[guard-ml]` split-conformal `ConformalSemanticGuard` (`--semantic-guard`), and `--sandbox-wrap` OS containment wrapper.
 
+### Local Trust Boundary, HTTP Auth & State Directory Model
+* **Same-User OS Trust Boundary:** Local daemon/kernel state files (`hook_daemon.json`, `aetheris_kernel.json`, `meta_proxy.token`, `capability_root_secret`, `.vault_master.key`) are written with owner-only `0o600` permissions via exclusive `mkstemp` + atomic replace inside `$AETHERIS_STATE_DIR` (VFS mounts under `$AETHERIS_STATE_DIR/vfs_mounts` `0o700`). Aetheris protects against an untrusted LLM/tool process running inside a sandboxed/OS-confined session (`aetheris-gate sandbox`, Docker/gVisor/Landlock); unsandboxed same-UID host processes can inspect user-owned state files.
+* **Default HTTP Bearer Authentication:** All HTTP daemons/proxies (`hook_daemon`, `mcp_server`, `mcp_proxy`, `meta_proxy`) enforce constant-time Bearer token auth on mutating/execution endpoints by default and refuse unauthenticated non-loopback (`0.0.0.0`) binds.
+* **At-Rest Secret Encryption & Integrity Tags:** `SecretBroker` encrypts vault credentials with authenticated SHA-256-CTR + HMAC-SHA256 (`value_enc`) keyed by `AETHERIS_VAULT_KEY` or `.vault_master.key` (`0o600`), `aetheris-kernel` persists encrypted `secret_register_enc` entries in its hash-chained WAL, and `MCPManifestPinner` + `DirectiveVault` verify HMAC-SHA256 integrity tags on pin stores and approved directives.
+
 ### Reporting a Vulnerability
 Please report security issues or filter bypasses privately via GitHub Security Advisories on `drtikov/microbrainsforagents`, or email [drtikov@gmail.com](mailto:drtikov@gmail.com) with reproduction details before public disclosure.
 

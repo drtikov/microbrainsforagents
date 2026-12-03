@@ -44,6 +44,7 @@ pub struct SandboxOpts {
     pub max_cpu_pct: Option<u32>,
     pub allow_domains: Vec<String>,
     pub unshare: bool,
+    pub allow_degraded_sandbox: bool,
     pub program_and_args: Vec<String>,
 }
 
@@ -129,6 +130,7 @@ pub fn parse_sandbox_args(args: &[String]) -> Result<SandboxOpts, String> {
             "--unshare" => opts.unshare = true,
             "--deny-net" => opts.deny_net = true,
             "--strip-secrets" => opts.strip_secrets = true,
+            "--allow-no-landlock" | "--allow-degraded-sandbox" => opts.allow_degraded_sandbox = true,
             other => {
                 if other.starts_with('-') {
                     return Err(format!("unknown sandbox flag: {other}"));
@@ -189,10 +191,11 @@ pub fn build_seccomp_bpf_program_for_arch(profile: &str, arch: &str) -> Vec<[u16
     let mut blocked: Vec<u32> = Vec::new();
     if block_net {
         if is_aarch64 {
-            blocked.extend_from_slice(&[198, 203, 206, 211, 200, 201, 202, 242]);
+            // aarch64: socket, bind, listen, accept, connect, sendto, sendmsg, accept4, recvmmsg, sendmmsg, io_uring_*
+            blocked.extend_from_slice(&[198, 200, 201, 202, 203, 206, 211, 242, 243, 269, 425, 426, 427]);
         } else {
-            // x86_64: socket, connect, sendto, sendmsg, bind, listen, accept, accept4
-            blocked.extend_from_slice(&[41, 42, 44, 46, 49, 50, 43, 288]);
+            // x86_64: socket, connect, accept, sendto, sendmsg, bind, listen, accept4, recvmmsg, sendmmsg, io_uring_*
+            blocked.extend_from_slice(&[41, 42, 43, 44, 46, 49, 50, 288, 299, 307, 425, 426, 427]);
         }
     }
     if block_exec {
@@ -241,6 +244,49 @@ pub fn build_seccomp_bpf_program(profile: &str) -> Vec<[u16; 4]> {
     #[cfg(not(target_arch = "aarch64"))]
     {
         build_seccomp_bpf_program_for_arch(profile, "x86_64")
+    }
+}
+
+pub const LANDLOCK_ACCESS_FS_EXECUTE: u64 = 1 << 0;
+pub const LANDLOCK_ACCESS_FS_WRITE_FILE: u64 = 1 << 1;
+pub const LANDLOCK_ACCESS_FS_READ_FILE: u64 = 1 << 2;
+pub const LANDLOCK_ACCESS_FS_READ_DIR: u64 = 1 << 3;
+pub const LANDLOCK_ACCESS_FS_REMOVE_DIR: u64 = 1 << 4;
+pub const LANDLOCK_ACCESS_FS_REMOVE_FILE: u64 = 1 << 5;
+pub const LANDLOCK_ACCESS_FS_MAKE_CHAR: u64 = 1 << 6;
+pub const LANDLOCK_ACCESS_FS_MAKE_DIR: u64 = 1 << 7;
+pub const LANDLOCK_ACCESS_FS_MAKE_REG: u64 = 1 << 8;
+pub const LANDLOCK_ACCESS_FS_MAKE_SOCK: u64 = 1 << 9;
+pub const LANDLOCK_ACCESS_FS_MAKE_FIFO: u64 = 1 << 10;
+pub const LANDLOCK_ACCESS_FS_MAKE_BLOCK: u64 = 1 << 11;
+pub const LANDLOCK_ACCESS_FS_MAKE_SYM: u64 = 1 << 12;
+pub const LANDLOCK_ACCESS_FS_REFER: u64 = 1 << 13;
+pub const LANDLOCK_ACCESS_FS_TRUNCATE: u64 = 1 << 14;
+
+pub const FS_READ_ALL: u64 =
+    LANDLOCK_ACCESS_FS_EXECUTE | LANDLOCK_ACCESS_FS_READ_FILE | LANDLOCK_ACCESS_FS_READ_DIR;
+pub const FS_RW_ALL: u64 = FS_READ_ALL
+    | LANDLOCK_ACCESS_FS_WRITE_FILE
+    | LANDLOCK_ACCESS_FS_REMOVE_DIR
+    | LANDLOCK_ACCESS_FS_REMOVE_FILE
+    | LANDLOCK_ACCESS_FS_MAKE_CHAR
+    | LANDLOCK_ACCESS_FS_MAKE_DIR
+    | LANDLOCK_ACCESS_FS_MAKE_REG
+    | LANDLOCK_ACCESS_FS_MAKE_SOCK
+    | LANDLOCK_ACCESS_FS_MAKE_FIFO
+    | LANDLOCK_ACCESS_FS_MAKE_BLOCK
+    | LANDLOCK_ACCESS_FS_MAKE_SYM
+    | LANDLOCK_ACCESS_FS_REFER
+    | LANDLOCK_ACCESS_FS_TRUNCATE;
+
+pub fn landlock_abi_mask(abi_version: i64) -> u64 {
+    let v1_mask: u64 = FS_RW_ALL & !(LANDLOCK_ACCESS_FS_REFER | LANDLOCK_ACCESS_FS_TRUNCATE);
+    if abi_version <= 1 {
+        v1_mask
+    } else if abi_version == 2 {
+        v1_mask | LANDLOCK_ACCESS_FS_REFER
+    } else {
+        FS_RW_ALL
     }
 }
 
@@ -322,10 +368,10 @@ mod win_job {
     }
 
     impl JobGuard {
-        pub fn create(max_mem_mb: Option<u64>, max_cpu_pct: Option<u32>) -> Option<Self> {
+        pub fn create(max_mem_mb: Option<u64>, max_cpu_pct: Option<u32>) -> Result<Self, String> {
             let h = unsafe { CreateJobObjectW(ptr::null(), ptr::null()) };
             if h.is_null() {
-                return None;
+                return Err("CreateJobObjectW returned null handle".to_string());
             }
             let mut info = JobObjectExtendedLimitInformation::default();
             let mut flags = JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE
@@ -349,7 +395,7 @@ mod win_job {
             };
             if ok == 0 {
                 unsafe { CloseHandle(h) };
-                return None;
+                return Err("SetInformationJobObject(ExtendedLimit) failed".to_string());
             }
             if let Some(pct) = max_cpu_pct {
                 let clamped = pct.clamp(1, 100);
@@ -357,7 +403,7 @@ mod win_job {
                     control_flags: JOB_OBJECT_CPU_RATE_CONTROL_ENABLE | JOB_OBJECT_CPU_RATE_CONTROL_HARD_CAP,
                     cpu_rate: clamped * 100,
                 };
-                let _ = unsafe {
+                let cpu_ok = unsafe {
                     SetInformationJobObject(
                         h,
                         JOB_OBJECT_CPU_RATE_CONTROL_INFORMATION_CLASS,
@@ -365,13 +411,17 @@ mod win_job {
                         core::mem::size_of::<JobObjectCpuRateControlInformation>() as u32,
                     )
                 };
+                if cpu_ok == 0 {
+                    unsafe { CloseHandle(h) };
+                    return Err("SetInformationJobObject(CpuRateControl) failed".to_string());
+                }
             }
-            Some(Self { handle: h })
+            Ok(Self { handle: h })
         }
 
-        pub fn assign(&self, child: &Child) {
+        pub fn assign(&self, child: &Child) -> bool {
             let proc_handle = child.as_raw_handle() as Handle;
-            let _ = unsafe { AssignProcessToJobObject(self.handle, proc_handle) };
+            unsafe { AssignProcessToJobObject(self.handle, proc_handle) != 0 }
         }
     }
 
@@ -398,9 +448,7 @@ mod linux_landlock {
     const RLIMIT_CPU: i32 = 0;
     const RLIMIT_AS: i32 = 9;
     const LANDLOCK_RULE_PATH_BENEATH: u32 = 1;
-
-    const FS_READ_ALL: u64 = (1 << 2) | (1 << 3) | (1 << 5) | (1 << 7); // EXEC | READ_FILE | READ_DIR | REFER (subset)
-    const FS_RW_ALL: u64 = (1 << 0) | (1 << 1) | FS_READ_ALL | (1 << 4) | (1 << 6) | (1 << 8) | (1 << 9) | (1 << 10) | (1 << 11) | (1 << 12);
+    const LANDLOCK_CREATE_RULESET_VERSION: u32 = 1;
 
     #[repr(C)]
     struct RulesetAttr {
@@ -448,13 +496,16 @@ mod linux_landlock {
     const O_PATH: i32 = 0o10000000;
     const O_CLOEXEC: i32 = 0o2000000;
 
-    pub fn apply(rw_paths: &[PathBuf], seccomp_profile: Option<&str>, max_mem_mb: Option<u64>, max_cpu_pct: Option<u32>, do_unshare: bool, deny_net: bool) -> Result<(), i32> {
+    pub fn apply(rw_paths: &[PathBuf], seccomp_profile: Option<&str>, max_mem_mb: Option<u64>, max_cpu_pct: Option<u32>, do_unshare: bool, deny_net: bool, allow_degraded_sandbox: bool) -> Result<(), i32> {
         unsafe {
             if do_unshare {
                 let ns_flags = CLONE_NEWUSER | if deny_net { CLONE_NEWNET } else { 0 };
                 let _ = unshare(ns_flags); // Best-effort: kernels with userns disabled still enforce Landlock + seccomp.
             }
             let nnp_rc = prctl(PR_SET_NO_NEW_PRIVS, 1, 0, 0, 0);
+            if nnp_rc < 0 {
+                return Err(1);
+            }
             if let Some(mb) = max_mem_mb {
                 if mb > 0 {
                     let bytes = mb.saturating_mul(1024 * 1024);
@@ -462,7 +513,9 @@ mod linux_landlock {
                         rlim_cur: bytes,
                         rlim_max: bytes,
                     };
-                    let _ = setrlimit(RLIMIT_AS, &rlim as *const RLimit);
+                    if setrlimit(RLIMIT_AS, &rlim as *const RLimit) < 0 && !allow_degraded_sandbox {
+                        return Err(1);
+                    }
                 }
             }
             if let Some(pct) = max_cpu_pct {
@@ -471,30 +524,54 @@ mod linux_landlock {
                     rlim_cur: cpu_secs,
                     rlim_max: cpu_secs + 5,
                 };
-                let _ = setrlimit(RLIMIT_CPU, &rlim_cpu as *const RLimit);
-            }
-            let attr = RulesetAttr {
-                handled_access_fs: FS_RW_ALL,
-                handled_access_net: 0,
-            };
-            let rs_fd = syscall(
-                SYS_LANDLOCK_CREATE_RULESET,
-                &attr as *const RulesetAttr,
-                core::mem::size_of::<RulesetAttr>(),
-                0u32,
-            ) as i32;
-            if rs_fd >= 0 {
-                for ro in ["/usr", "/bin", "/sbin", "/lib", "/lib64", "/etc", "/dev", "/proc"] {
-                    add_path(rs_fd, ro, FS_READ_ALL);
+                if setrlimit(RLIMIT_CPU, &rlim_cpu as *const RLimit) < 0 && !allow_degraded_sandbox {
+                    return Err(1);
                 }
-                add_path(rs_fd, "/tmp", FS_RW_ALL);
-                for p in rw_paths {
-                    if let Some(s) = p.to_str() {
-                        add_path(rs_fd, s, FS_RW_ALL);
+            }
+            let abi_ver = syscall(
+                SYS_LANDLOCK_CREATE_RULESET,
+                core::ptr::null::<RulesetAttr>(),
+                0usize,
+                LANDLOCK_CREATE_RULESET_VERSION,
+            ) as i64;
+            if abi_ver <= 0 {
+                if !allow_degraded_sandbox {
+                    return Err(38); // ENOSYS: Landlock unavailable and degraded mode not opted into
+                }
+            } else {
+                let eff_mask = super::landlock_abi_mask(abi_ver);
+                let ro_access = super::FS_READ_ALL & eff_mask;
+                let rw_access = super::FS_RW_ALL & eff_mask;
+                let attr = RulesetAttr {
+                    handled_access_fs: rw_access,
+                    handled_access_net: 0,
+                };
+                let rs_fd = syscall(
+                    SYS_LANDLOCK_CREATE_RULESET,
+                    &attr as *const RulesetAttr,
+                    core::mem::size_of::<RulesetAttr>(),
+                    0u32,
+                ) as i32;
+                if rs_fd < 0 {
+                    if !allow_degraded_sandbox {
+                        return Err(1);
+                    }
+                } else {
+                    for ro in ["/usr", "/bin", "/sbin", "/lib", "/lib64", "/etc", "/dev", "/proc"] {
+                        add_path(rs_fd, ro, ro_access);
+                    }
+                    add_path(rs_fd, "/tmp", rw_access);
+                    for p in rw_paths {
+                        if let Some(s) = p.to_str() {
+                            add_path(rs_fd, s, rw_access);
+                        }
+                    }
+                    let restrict_rc = syscall(SYS_LANDLOCK_RESTRICT_SELF, rs_fd, 0u32);
+                    close(rs_fd);
+                    if restrict_rc < 0 {
+                        return Err(1);
                     }
                 }
-                let _ = syscall(SYS_LANDLOCK_RESTRICT_SELF, rs_fd, 0u32);
-                close(rs_fd);
             }
             if let Some(prof) = seccomp_profile {
                 if nnp_rc < 0 {
@@ -605,16 +682,27 @@ pub fn run_sandbox_command(args: &[String]) -> i32 {
         let max_cpu_pct = opts.max_cpu_pct;
         let do_unshare = opts.unshare;
         let deny_net = opts.deny_net;
+        let allow_degraded = opts.allow_degraded_sandbox;
         unsafe {
             cmd.pre_exec(move || {
-                linux_landlock::apply(&rw, eff_seccomp.as_deref(), max_mem_mb, max_cpu_pct, do_unshare, deny_net)
+                linux_landlock::apply(&rw, eff_seccomp.as_deref(), max_mem_mb, max_cpu_pct, do_unshare, deny_net, allow_degraded)
                     .map_err(std::io::Error::from_raw_os_error)
             });
         }
     }
 
     #[cfg(windows)]
-    let job_guard = win_job::JobGuard::create(opts.max_mem_mb, opts.max_cpu_pct);
+    let job_guard = match win_job::JobGuard::create(opts.max_mem_mb, opts.max_cpu_pct) {
+        Ok(j) => Some(j),
+        Err(e) => {
+            if !opts.allow_degraded_sandbox {
+                eprintln!("aetheris-gate sandbox: Windows JobObject containment failed: {e}");
+                return 2;
+            }
+            eprintln!("aetheris-gate sandbox: warning: Windows JobObject unavailable ({e}); continuing due to --allow-degraded-sandbox");
+            None
+        }
+    };
 
     let mut child = match cmd.spawn() {
         Ok(c) => c,
@@ -626,7 +714,12 @@ pub fn run_sandbox_command(args: &[String]) -> i32 {
 
     #[cfg(windows)]
     if let Some(ref j) = job_guard {
-        j.assign(&child);
+        if !j.assign(&child) && !opts.allow_degraded_sandbox {
+            let _ = child.kill();
+            let _ = child.wait();
+            eprintln!("aetheris-gate sandbox: AssignProcessToJobObject failed; terminating unconfined child");
+            return 2;
+        }
     }
 
     match child.wait() {
@@ -679,5 +772,37 @@ mod tests {
 
         let prog_arm = build_seccomp_bpf_program_for_arch("net-deny", "aarch64");
         assert!(prog_arm.len() > 6);
+        let has_k = |prog: &[[u16; 4]], nr: u32| -> bool {
+            let lo = (nr & 0xFFFF) as u16;
+            let hi = (nr >> 16) as u16;
+            prog.iter().any(|w| w[0] == 0x15 && w[2] == lo && w[3] == hi)
+        };
+        assert!(has_k(&prog_x86, 299)); // recvmmsg x86_64
+        assert!(has_k(&prog_x86, 307)); // sendmmsg x86_64
+        assert!(has_k(&prog_x86, 425)); // io_uring_setup
+        assert!(has_k(&prog_arm, 269)); // sendmmsg aarch64
+        assert!(has_k(&prog_arm, 426)); // io_uring_enter
+    }
+
+    #[test]
+    fn landlock_constants_match_linux_abi_and_do_not_grant_remove_on_ro() {
+        assert_eq!(LANDLOCK_ACCESS_FS_EXECUTE, 1 << 0);
+        assert_eq!(LANDLOCK_ACCESS_FS_READ_FILE, 1 << 2);
+        assert_eq!(LANDLOCK_ACCESS_FS_READ_DIR, 1 << 3);
+        assert_eq!(LANDLOCK_ACCESS_FS_REMOVE_FILE, 1 << 5);
+        assert_eq!(LANDLOCK_ACCESS_FS_MAKE_DIR, 1 << 7);
+        assert_eq!(LANDLOCK_ACCESS_FS_REFER, 1 << 13);
+        assert_eq!(LANDLOCK_ACCESS_FS_TRUNCATE, 1 << 14);
+        assert_eq!(
+            FS_READ_ALL,
+            LANDLOCK_ACCESS_FS_EXECUTE | LANDLOCK_ACCESS_FS_READ_FILE | LANDLOCK_ACCESS_FS_READ_DIR
+        );
+        assert_eq!(FS_READ_ALL & LANDLOCK_ACCESS_FS_REMOVE_FILE, 0);
+        assert_eq!(FS_READ_ALL & LANDLOCK_ACCESS_FS_MAKE_DIR, 0);
+        assert_ne!(FS_RW_ALL & LANDLOCK_ACCESS_FS_TRUNCATE, 0);
+        assert_eq!(landlock_abi_mask(1) & LANDLOCK_ACCESS_FS_REFER, 0);
+        assert_ne!(landlock_abi_mask(2) & LANDLOCK_ACCESS_FS_REFER, 0);
+        assert_eq!(landlock_abi_mask(2) & LANDLOCK_ACCESS_FS_TRUNCATE, 0);
+        assert_ne!(landlock_abi_mask(3) & LANDLOCK_ACCESS_FS_TRUNCATE, 0);
     }
 }

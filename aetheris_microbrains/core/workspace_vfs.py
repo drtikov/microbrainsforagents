@@ -22,6 +22,7 @@ import tempfile
 from typing import Any, Dict, List, Optional
 
 from .atomic import atomic_replace
+from .runtime_paths import get_state_dir
 from .secrets import scrub_tool_output
 
 _DEFAULT_SKIP_DIRS = frozenset({
@@ -157,15 +158,32 @@ class TransactionalWorkspaceVFS:
         self.mount_root = (
             Path(mount_root).resolve()
             if mount_root is not None
-            else (Path(tempfile.gettempdir()) / "aetheris_vfs_mounts").resolve()
+            else (get_state_dir() / "vfs_mounts").resolve()
         )
         self._mounts: Dict[str, MountedSessionVFS] = {}
+
+    def _ensure_safe_mount_root(self) -> None:
+        if self.mount_root.is_symlink():
+            raise ValueError(f"Refusing symlinked VFS mount_root: {self.mount_root}")
+        if not self.mount_root.exists():
+            self.mount_root.mkdir(parents=True, exist_ok=True)
+            if os.name != "nt":
+                try:
+                    os.chmod(self.mount_root, 0o700)
+                except OSError:
+                    pass
+        if os.name != "nt":
+            st = self.mount_root.lstat()
+            if hasattr(os, "getuid") and int(st.st_uid) != int(os.getuid()):
+                raise PermissionError(f"VFS mount_root owned by wrong UID: {self.mount_root}")
+            if (int(st.st_mode) & 0o002) != 0:
+                raise PermissionError(f"VFS mount_root must not be world-writable: {self.mount_root}")
 
     def _manifest_path(self, session_id: str) -> Path:
         return self.mount_root / f".vfs_{_safe_slug(session_id)}.json"
 
     def _save_manifest(self, rec: MountedSessionVFS) -> None:
-        self.mount_root.mkdir(parents=True, exist_ok=True)
+        self._ensure_safe_mount_root()
         mp = self._manifest_path(rec.session_id)
         payload = json.dumps({
             "session_id": rec.session_id,
@@ -189,7 +207,7 @@ class TransactionalWorkspaceVFS:
 
     def _load_manifest(self, session_id: str) -> Optional[MountedSessionVFS]:
         mp = self._manifest_path(session_id)
-        if not mp.is_file():
+        if mp.is_symlink() or not mp.is_file():
             return None
         try:
             data = json.loads(mp.read_text(encoding="utf-8"))
@@ -197,9 +215,15 @@ class TransactionalWorkspaceVFS:
             return None
         if not isinstance(data, dict):
             return None
-        mount_dir = Path(str(data.get("mount_dir") or ""))
-        base_dir = Path(str(data.get("base_dir") or ""))
-        if not mount_dir.is_dir():
+        try:
+            mount_dir = Path(str(data.get("mount_dir") or "")).resolve()
+            base_dir = Path(str(data.get("base_dir") or "")).resolve()
+            root_resolved = self.mount_root.resolve()
+        except Exception:
+            return None
+        if not mount_dir.is_relative_to(root_resolved):
+            return None
+        if not mount_dir.is_dir() or not base_dir.is_dir():
             return None
         rec = MountedSessionVFS(
             session_id=str(data.get("session_id") or session_id),

@@ -55,6 +55,71 @@ def _canonical_json_bytes(payload: Any) -> bytes:
     return json.dumps(payload, sort_keys=True, separators=(",", ":"), ensure_ascii=True).encode("utf-8")
 
 
+_EPHEMERAL_FALLBACK_ROOT_SECRET = secrets.token_hex(32)
+
+
+def resolve_capability_root_secret(
+    env_var: str = "AETHERIS_CAPABILITY_SECRET",
+    *,
+    auto_provision: bool = True,
+) -> str:
+    """Resolve the capability-token HMAC root secret without any predictable hardcoded fallback.
+
+    Resolution order:
+      1. Non-empty ``env_var`` (default ``AETHERIS_CAPABILITY_SECRET``).
+      2. Per-installation 32-byte random hex secret persisted ``0o600`` in ``get_state_dir()``.
+      3. Per-process CSPRNG ephemeral secret if state dir cannot be created/written.
+    """
+    import os
+    import tempfile
+
+    env_val = str(os.environ.get(env_var) or "").strip()
+    if env_val:
+        return env_val
+    if not auto_provision:
+        raise RuntimeError(f"{env_var} is required when auto_provision=False")
+
+    try:
+        from .atomic import atomic_replace
+        from .runtime_paths import file_lock, get_state_dir
+
+        secret_path = get_state_dir() / "capability_root_secret"
+        with file_lock(secret_path):
+            if secret_path.is_file():
+                existing = secret_path.read_text(encoding="utf-8").strip()
+                if len(existing) >= 32:
+                    return existing
+            generated = secrets.token_hex(32)
+            secret_path.parent.mkdir(parents=True, exist_ok=True)
+            fd, tmp_name = tempfile.mkstemp(prefix=".cap_secret.", dir=str(secret_path.parent))
+            try:
+                try:
+                    os.chmod(tmp_name, 0o600)
+                except OSError:
+                    pass
+                with os.fdopen(fd, "w", encoding="utf-8") as fh:
+                    fh.write(generated + "\n")
+                    fh.flush()
+                    try:
+                        os.fsync(fh.fileno())
+                    except OSError:
+                        pass
+                atomic_replace(tmp_name, secret_path)
+            except Exception:
+                try:
+                    os.unlink(tmp_name)
+                except OSError:
+                    pass
+                raise
+            try:
+                os.chmod(secret_path, 0o600)
+            except OSError:
+                pass
+            return generated
+    except Exception:
+        return _EPHEMERAL_FALLBACK_ROOT_SECRET
+
+
 def _secret_to_bytes(root_secret: Union[bytes, str]) -> bytes:
     if isinstance(root_secret, (bytes, bytearray)):
         raw = bytes(root_secret)
@@ -268,14 +333,127 @@ class CapabilityToken:
         )
 
 
+def _revocation_store_path():
+    from .runtime_paths import get_state_dir
+
+    return get_state_dir() / "capability_revocations.json"
+
+
+def revoke_capability_token(token_id: str, *, reason: str = "revoked") -> Dict[str, Any]:
+    """Persistently revoke a capability token ID in the Pure-Python fallback store."""
+    import os
+    import tempfile
+    from .atomic import atomic_read, atomic_replace
+    from .runtime_paths import file_lock
+
+    tid = str(token_id or "").strip()
+    if not tid:
+        raise ValueError("token_id must not be empty")
+    path = _revocation_store_path()
+    with file_lock(path):
+        data = atomic_read(path, default={})
+        if not isinstance(data, dict):
+            data = {}
+        revoked = dict(data.get("revoked_ids") if isinstance(data.get("revoked_ids"), dict) else {})
+        revoked[tid] = {"reason": str(reason or "revoked"), "revoked_at": round(time.time(), 6)}
+        if len(revoked) > 16384:
+            # Keep most recent revocations while honoring min_issued_at epoch for older tokens
+            oldest = sorted(revoked.items(), key=lambda kv: float((kv[1] or {}).get("revoked_at", 0.0)))
+            revoked = dict(oldest[-16384:])
+        payload = {
+            "version": 1,
+            "min_issued_at": float(data.get("min_issued_at") or 0.0),
+            "revoked_ids": revoked,
+        }
+        path.parent.mkdir(parents=True, exist_ok=True)
+        fd, tmp_name = tempfile.mkstemp(prefix=".cap_rev.", dir=str(path.parent))
+        try:
+            try:
+                os.chmod(tmp_name, 0o600)
+            except OSError:
+                pass
+            with os.fdopen(fd, "w", encoding="utf-8") as fh:
+                json.dump(payload, fh, indent=2, ensure_ascii=False)
+                fh.flush()
+            atomic_replace(tmp_name, path)
+        except Exception:
+            try:
+                os.unlink(tmp_name)
+            except OSError:
+                pass
+            raise
+    return {"ok": True, "token_id": tid, "revoked_count": len(revoked)}
+
+
+def bump_capability_revocation_epoch(min_issued_at: Optional[float] = None) -> Dict[str, Any]:
+    """Invalidate all tokens issued strictly before ``min_issued_at`` (default: now)."""
+    import os
+    import tempfile
+    from .atomic import atomic_read, atomic_replace
+    from .runtime_paths import file_lock
+
+    cutoff = float(time.time() if min_issued_at is None else min_issued_at)
+    path = _revocation_store_path()
+    with file_lock(path):
+        data = atomic_read(path, default={})
+        if not isinstance(data, dict):
+            data = {}
+        cur_min = float(data.get("min_issued_at") or 0.0)
+        new_min = max(cur_min, cutoff)
+        payload = {
+            "version": 1,
+            "min_issued_at": new_min,
+            "revoked_ids": dict(data.get("revoked_ids") if isinstance(data.get("revoked_ids"), dict) else {}),
+        }
+        path.parent.mkdir(parents=True, exist_ok=True)
+        fd, tmp_name = tempfile.mkstemp(prefix=".cap_rev.", dir=str(path.parent))
+        try:
+            try:
+                os.chmod(tmp_name, 0o600)
+            except OSError:
+                pass
+            with os.fdopen(fd, "w", encoding="utf-8") as fh:
+                json.dump(payload, fh, indent=2, ensure_ascii=False)
+                fh.flush()
+            atomic_replace(tmp_name, path)
+        except Exception:
+            try:
+                os.unlink(tmp_name)
+            except OSError:
+                pass
+            raise
+    return {"ok": True, "min_issued_at": new_min}
+
+
+def _check_capability_revocation(token: "CapabilityToken") -> Optional[str]:
+    path = _revocation_store_path()
+    if not path.is_file():
+        return None
+    try:
+        data = json.loads(path.read_text(encoding="utf-8"))
+    except Exception:
+        return "revocation_store_corrupted"
+    if not isinstance(data, dict):
+        return "revocation_store_corrupted"
+    min_issued_at = float(data.get("min_issued_at") or 0.0)
+    if min_issued_at > 0.0 and float(token.issued_at) < min_issued_at:
+        return "token_epoch_revoked"
+    revoked_ids = data.get("revoked_ids")
+    if isinstance(revoked_ids, Mapping) and token.token_id in revoked_ids:
+        return "token_revoked"
+    return None
+
+
 def mint_root_capability(
     root_secret: Union[bytes, str],
     *,
     subject: str,
     caveat: Optional[CapabilityCaveat] = None,
     now: Optional[float] = None,
+    default_ttl_sec: Optional[float] = 86400.0,
+    allow_non_expiring: bool = False,
 ) -> CapabilityToken:
-    """Mint a root capability token signed with ``root_secret``."""
+    """Mint a root capability token signed with ``root_secret`` (attaching a default TTL in real-time mode)."""
     clean_subject = str(subject or "").strip()
     if not clean_subject:
         raise ValueError("subject must not be empty")
@@ -283,13 +461,30 @@ def mint_root_capability(
     issued_at = float(time.time() if now is None else now)
     token_id = secrets.token_hex(16)
 
+    eff_caveat = caveat
+    if (
+        now is None
+        and not allow_non_expiring
+        and default_ttl_sec is not None
+        and (eff_caveat is None or eff_caveat.expires_at is None)
+    ):
+        ttl = float(default_ttl_sec)
+        if not math.isfinite(ttl) or ttl <= 0.0:
+            raise ValueError("default_ttl_sec must be positive finite when set")
+        if eff_caveat is None:
+            eff_caveat = CapabilityCaveat(expires_at=issued_at + ttl)
+        else:
+            d = eff_caveat.to_dict()
+            d["expires_at"] = issued_at + ttl
+            eff_caveat = CapabilityCaveat.from_dict(d)
+
     sig = _chain_hmac(secret_bytes, _header_bytes(token_id, clean_subject, issued_at))
     caveats: Tuple[CapabilityCaveat, ...] = ()
-    if caveat is not None:
-        if not isinstance(caveat, CapabilityCaveat):
+    if eff_caveat is not None:
+        if not isinstance(eff_caveat, CapabilityCaveat):
             raise TypeError("caveat must be a CapabilityCaveat or None")
-        sig = _chain_hmac(sig, _canonical_json_bytes(caveat.to_dict()))
-        caveats = (caveat,)
+        sig = _chain_hmac(sig, _canonical_json_bytes(eff_caveat.to_dict()))
+        caveats = (eff_caveat,)
 
     return CapabilityToken(
         token_id=token_id,
@@ -435,6 +630,7 @@ def verify_capability_and_authorize(
     secret_handle: Optional[str] = None,
     domain: Optional[str] = None,
     now: Optional[float] = None,
+    require_expiry: bool = False,
 ) -> Dict[str, Any]:
     """Verify HMAC chain integrity and authorize a requested action against all caveats."""
     hmac_err = _verify_hmac_chain(token, root_secret)
@@ -443,6 +639,10 @@ def verify_capability_and_authorize(
 
     subject = token.subject
     chain_depth = len(token.caveats)
+
+    rev_reason = _check_capability_revocation(token)
+    if rev_reason is not None:
+        return _auth_result(False, rev_reason, subject, chain_depth)
 
     clean_tool = str(tool_name or "").strip().lower()
     if not clean_tool:
@@ -484,9 +684,19 @@ def verify_capability_and_authorize(
             if not any(_match_glob(norm_path, pat) for pat in cav.write_globs):
                 return _auth_result(False, f"write_path_not_allowed:{norm_path}", subject, chain_depth)
 
-        if not is_write and norm_path is not None and cav.read_globs is not None:
-            if not norm_path or not any(_match_glob(norm_path, pat) for pat in cav.read_globs):
-                return _auth_result(False, f"read_path_not_allowed:{norm_path}", subject, chain_depth)
+        if not is_write and cav.read_globs is not None:
+            is_fs_read_tool = any(
+                kw in clean_tool
+                for kw in ("read", "view", "cat", "open", "grep", "search", "find", "glob", "list", "stat", "ls")
+            )
+            if norm_path is not None or is_fs_read_tool:
+                if not norm_path or not any(_match_glob(norm_path, pat) for pat in cav.read_globs):
+                    return _auth_result(
+                        False,
+                        f"read_path_not_allowed:{norm_path}" if norm_path else "read_path_required",
+                        subject,
+                        chain_depth,
+                    )
 
         if clean_secret is not None and cav.allowed_secrets is not None:
             if not any(_match_pattern(clean_secret, pat) for pat in cav.allowed_secrets):
@@ -495,6 +705,9 @@ def verify_capability_and_authorize(
         if clean_domain is not None and cav.allowed_domains is not None:
             if not any(_match_domain(clean_domain, pat) for pat in cav.allowed_domains):
                 return _auth_result(False, f"domain_not_allowed:{clean_domain}", subject, chain_depth)
+
+    if require_expiry and effective_expires_at is None:
+        return _auth_result(False, "token_expiry_required", subject, chain_depth)
 
     return _auth_result(True, "authorized", subject, chain_depth)
 

@@ -6,6 +6,7 @@ import argparse
 import importlib
 import json
 import os
+import sys
 import tempfile
 from pathlib import Path
 from typing import Any, Dict, Optional
@@ -223,6 +224,12 @@ def main(argv: Optional[list[str]] = None) -> int:
     ap.add_argument("--print-setup", action="store_true", help="Print 3-step OpenClaw installation commands")
     args = ap.parse_args(argv)
 
+    if args.no_fail_closed:
+        print(
+            "WARNING: --no-fail-closed enabled; hook timeouts/errors will fail OPEN (allow). "
+            "Do not use for untrusted sessions.",
+            file=sys.stderr,
+        )
     bd = Path(args.bundle_dir) if args.bundle_dir else None
     if args.self_test:
         return self_test(bundle_dir=bd)

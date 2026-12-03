@@ -193,6 +193,10 @@ def _merge_flags(daemon_flags: Dict[str, Any], req: Dict[str, Any]) -> Dict[str,
     for k, v in req_flags.items():
         if v is None:
             continue
+        if k == "host":
+            if str(v).strip():
+                merged["host"] = str(v).strip().lower()
+            continue
         if k in bool_keys:
             if bool(v) or k in explicit or k not in merged:
                 merged[k] = bool(v)
@@ -277,14 +281,26 @@ def evaluate_request(
         payload = dict(raw_payload)
         payload["cwd"] = caller_cwd
 
-    resolved_policy = _resolve_under_cwd(flags.get("policy_path"), caller_cwd)
-    resolved_journal = _resolve_under_cwd(flags.get("journal_path"), caller_cwd)
+    from .core.layered_decision_engine import is_protected_path
+
+    def _safe_override_path(raw: Any, cwd: Optional[str]) -> Optional[str]:
+        cand = _resolve_under_cwd(raw, cwd)
+        if not cand:
+            return None
+        if is_protected_path(cand):
+            return None
+        return cand
+
+    resolved_policy = _safe_override_path(flags.get("policy_path"), caller_cwd)
+    resolved_journal = _safe_override_path(flags.get("journal_path"), caller_cwd)
+    resolved_approvals = _safe_override_path(flags.get("approvals_path"), caller_cwd)
+    resolved_domain_policy = _safe_override_path(flags.get("domain_policy_path"), caller_cwd)
     from .core.runtime_paths import get_default_session_state_path
 
     resolved_sess = (
         str(get_default_session_state_path())
         if str(flags.get("session_state_path") or "").strip().lower() == "auto"
-        else _resolve_under_cwd(flags.get("session_state_path"), caller_cwd)
+        else _safe_override_path(flags.get("session_state_path"), caller_cwd)
     )
     proj_dir = caller_cwd or (str(payload.get("cwd") or "").strip() if isinstance(payload, dict) else "") or None
     mcp_sig = (
@@ -349,11 +365,11 @@ def evaluate_request(
             semantic_guard=bool(flags.get("semantic_guard")),
             context_guard=bool(flags.get("context_guard")),
             approve_once=bool(flags.get("approve_once")),
-            approvals_path=_resolve_under_cwd(flags.get("approvals_path"), caller_cwd),
+            approvals_path=resolved_approvals,
             auto_approve_escalations=bool(flags.get("auto_approve_escalations")),
             hypervisor=bool(flags.get("hypervisor")),
             domain=flags.get("domain"),
-            domain_policy_path=_resolve_under_cwd(flags.get("domain_policy_path"), caller_cwd),
+            domain_policy_path=resolved_domain_policy,
         )
     else:
         verdict = evaluate_hook_payload(
@@ -370,11 +386,11 @@ def evaluate_request(
             sandbox_wrap=str(flags.get("sandbox_wrap") or "none"),
             context_guard=bool(flags.get("context_guard")),
             approve_once=bool(flags.get("approve_once")),
-            approvals_path=_resolve_under_cwd(flags.get("approvals_path"), caller_cwd),
+            approvals_path=resolved_approvals,
             auto_approve_escalations=bool(flags.get("auto_approve_escalations")),
             hypervisor=bool(flags.get("hypervisor")),
             domain=flags.get("domain"),
-            domain_policy_path=_resolve_under_cwd(flags.get("domain_policy_path"), caller_cwd),
+            domain_policy_path=resolved_domain_policy,
         )
     if key is not None:
         cache.put(key, verdict)

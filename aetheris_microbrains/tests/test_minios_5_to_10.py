@@ -250,9 +250,14 @@ def test_minios9_transactional_workspace_vfs_and_minios10_tcb_audit(tmp_path):
     assert (base / "new_mod.py").read_text(encoding="utf-8") == "y = 3\n"
 
     # 4. Mini-OS 10: Formal TCB audit passes with security_tcb + >= 5 Kani harnesses
+    import shutil
+
     repo_root = Path(__file__).resolve().parents[2]
+    cmd = [sys.executable, str(repo_root / "scripts" / "verify_tcb_formal.py"), "--json"]
+    if shutil.which("cargo") is not None:
+        cmd.append("--require-cargo")
     tcb = subprocess.run(
-        [sys.executable, str(repo_root / "scripts" / "verify_tcb_formal.py"), "--json"],
+        cmd,
         capture_output=True,
         text=True,
         check=True,
