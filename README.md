@@ -75,6 +75,7 @@ It sits directly in front of tool execution and shell invocation. By analyzing d
 - [🏗️ 4-Layer Decision Architecture](#-4-layer-decision-architecture)
   - [🛡️ Agent/Robot Mini-OS Architecture](#agent-robot-mini-os-architecture)
 - [🤖 Embodied AI & Robotics Safety Kernel (VLA, ROS 2, Humanoids & Unitree)](#-embodied-ai--robotics-safety-kernel-vla-ros-2-humanoids--unitree)
+  - [⚡ NVIDIA Isaac Integration (Lab, Sim, ROS 2, `nvblox` & GR00T)](#nvidia-isaac-integration)
   - [🧠 Robotics Intelligence Layer (RIL)](#-robotics-intelligence-layer-ril-independent-plan-review-between-vla-and-controller)
   - [🧮 Cost-Aware Metareasoning (H1)](#-cost-aware-metareasoning-on-top-of-the-deterministic-core-h1)
   - [🤖 Robotics R1–R10 Runtime Upgrades](#-robotics-r1r10-runtime-upgrades)
@@ -1184,6 +1185,48 @@ Beyond LLM coding agents, Aetheris Microbrains provides a deterministic, sub-mil
 >   2. $T_1$ (**Firmware/Drive**): actual actuator register state switch to damping / zero torque.
 >   3. $T_2$ (**Mechanics**): physical cessation of link motion ($\dot{q} \approx 0$).
 >   Live physical testbed validation remains open.
+
+<a id="nvidia-isaac-integration"></a>
+
+### ⚡ NVIDIA Isaac Integration (Isaac Lab, Isaac Sim, Isaac ROS, `nvblox` & GR00T)
+
+Microbrains installs cleanly into Isaac Sim / Isaac Lab’s Python environment (`dependencies = []`, `requires-python >= 3.10` with zero NumPy/PyTorch/USD version conflicts) and gates policies across simulation, ROS 2 middleware, and Jetson Orin (`aarch64`) deployment via [`aetheris_microbrains/hosts/isaac_adapter.py`](aetheris_microbrains/hosts/isaac_adapter.py):
+
+1. **Isaac Lab (`ManagerBasedRLEnv` / `DirectRLEnv` GPU & CPU Wrapper):**
+   - `wrap_isaac_lab_env(env, robot="franka_emika_panda")` (or `"unitree_go2"`, `"unitree_g1_23dof"`, `"unitree_g1_29dof"`, `"unitree_b2"`, `"anymal_d"`, `"ur5e"`) intercepts single `[dof]` or batched `[N, dof]` lists, NumPy arrays, or PyTorch tensors.
+   - When no `nvblox` ESDF grid is active (`esdf_grid=None`), `IsaacActionSafetyFilter._try_torch_fast_path` runs vectorized finite checking, slew-rate clamping, and joint/velocity-step bounds directly on the tensor’s CUDA/CPU device without host-copy loops.
+   - Enforces `NaN`/`Inf` fail-closed `safe_stop`, AoI sensor freshness (`verify_sensor_freshness`), and optional `SharedMemorySensorimotorBus` Seqlock streaming to `aetheris-rt-supervisor`.
+2. **Isaac Sim ROS 2 Bridge & `nvblox` 3D ESDF Barriers:**
+   - `attach_isaac_ros2_bridge(node, safety_filter)` subscribes to `/joint_states`, routes `/joint_command_raw` through `AetherisSafetyLifecycleNode.filter_joint_command` + `IsaacActionSafetyFilter.filter_step`, and publishes safe clamped commands to `/joint_command` (plus `/cmd_vel_raw` → `/cmd_vel`).
+   - `parse_nvblox_distance_slice(msg)` ingests both `(nx, ny, nz)` row-major grids and standard `(z, y, x)` ROS `nvblox_msgs/DistanceMapSlice` buffers and feeds `aetheris_rt_esdf_query` + `aetheris_rt_cbf_filter_or_brake` (`cdylib` or pure-stdlib fallback). Passing `action_space="joint"` requires `ee_jacobian_rows` and fails closed if missing.
+3. **Zero-GIL C++ `ros2_control` / Isaac ROS Node & CLI Diagnostics:**
+   - A ready-to-build `ament_cmake` C++ node in [`rust/aetheris-gate/ros2_pkg/`](rust/aetheris-gate/ros2_pkg/) links [`aetheris_rt_gate.h`](rust/aetheris-gate/include/aetheris_rt_gate.h) (`aetheris_rt_cbf_watchdog_scale`, `aetheris_rt_cbf_filter_or_brake`) for C++ Isaac ROS / `cuMotion` / GR00T pipelines *(compile with `colcon build` in a ROS 2 workspace after building `libaetheris_gate`)*.
+
+```python
+from aetheris_microbrains.hosts.isaac_adapter import (
+    IsaacActionSafetyFilter,
+    attach_isaac_ros2_bridge,
+    wrap_isaac_lab_env,
+)
+
+# 1. Isaac Lab vectorized RL / evaluation wrapper (CUDA or CPU PyTorch tensors)
+sf = IsaacActionSafetyFilter(robot="unitree_g1_29dof", max_action_delta=0.25, max_state_age_ms=40.0)
+safe_env = wrap_isaac_lab_env(isaac_lab_env, safety_filter=sf)
+
+# 2. Joint-space nvblox ESDF obstacle barrier with 3xN Jacobian
+verdict = sf.filter_step(
+    q_des, q=q_cur, dq=dq_cur, dt=0.02,
+    esdf_grid=nvblox_slice, ee_pos=ee_xyz, ee_jacobian_rows=ee_jac, action_space="joint",
+)
+
+# 3. Isaac Sim ROS 2 Bridge (/joint_states + /joint_command_raw -> /joint_command)
+attach_isaac_ros2_bridge(rclpy_node, sf)
+```
+
+```bash
+# Inspect Isaac Lab / Isaac Sim / CUDA / nvblox / native cdylib readiness:
+aetheris isaac-doctor --robot unitree_g1_29dof --json
+```
 
 ### 🧠 Robotics Intelligence Layer (RIL): Independent Plan Review Between VLA and Controller
 
