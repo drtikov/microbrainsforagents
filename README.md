@@ -11,6 +11,7 @@
 It sits directly in front of tool execution and shell invocation. By analyzing diffs via polyglot AST and structural scanners (Python, JS/TS, Go, Rust, SQL, Terraform, Dockerfile), checking supply-chain deferred execution targets, and tokenizing shell commands via wrapper-aware inspection before execution, it intercepts syntax errors, destructive commands, and secret exfiltration locally on CPU—saving expensive multi-turn error recovery loops and prompt tokens.
 
 > 📄 **Technical White Paper:** Read the full architecture, empirical trade-offs, and research agenda in [**WHITEPAPER.md**](WHITEPAPER.md).
+> ⚠️ **Safety & Non-Certification Disclaimer:** Research and defense-in-depth engineering software provided "AS IS" under Apache-2.0 — not a certified safety-critical system. See [**DISCLAIMER.md**](DISCLAIMER.md) before physical hardware or production deployment.
 
 ```text
        [ User / Task Prompt ]
