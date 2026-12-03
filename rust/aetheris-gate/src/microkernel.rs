@@ -275,6 +275,48 @@ fn sha256_hex(bytes: &[u8]) -> String {
     out
 }
 
+fn wal_secret_keystream_xor(root_secret: &str, nonce: &str, input: &[u8]) -> Vec<u8> {
+    let key = if root_secret.is_empty() {
+        "aetheris-wal-ephemeral-key"
+    } else {
+        root_secret
+    };
+    let mut out = Vec::with_capacity(input.len());
+    for (idx, chunk) in input.chunks(32).enumerate() {
+        let ctr_input = format!("{key}:wal-sec:{nonce}:{idx}");
+        let pad = sha256_zero_heap(ctr_input.as_bytes());
+        for (i, &b) in chunk.iter().enumerate() {
+            out.push(b ^ pad[i]);
+        }
+    }
+    out
+}
+
+fn bytes_to_hex(bytes: &[u8]) -> String {
+    let mut out = String::with_capacity(bytes.len() * 2);
+    for b in bytes {
+        out.push_str(&format!("{:02x}", b));
+    }
+    out
+}
+
+fn hex_to_bytes(hex: &str) -> Option<Vec<u8>> {
+    let clean = hex.trim();
+    if clean.len() % 2 != 0 {
+        return None;
+    }
+    let mut out = Vec::with_capacity(clean.len() / 2);
+    let bytes = clean.as_bytes();
+    let mut i = 0;
+    while i < bytes.len() {
+        let s = core::str::from_utf8(&bytes[i..i + 2]).ok()?;
+        let val = u8::from_str_radix(s, 16).ok()?;
+        out.push(val);
+        i += 2;
+    }
+    Some(out)
+}
+
 fn is_ip_or_local_host(host_low: &str) -> bool {
     let clean = host_low.trim().trim_matches(|c| c == '[' || c == ']');
     if clean.is_empty()
@@ -450,6 +492,42 @@ impl MicrokernelState {
                 "quota_charge" => self.rpc_quota_charge(&data).map(|_| ()),
                 "revoke_capability" => self.rpc_revoke_capability(&data).map(|_| ()),
                 "session_fork" => self.rpc_session_fork(&data).map(|_| ()),
+                "secret_register_enc" => {
+                    if let (Some(name), Some(nonce), Some(chex)) = (
+                        data.get("name").and_then(|v| v.as_str()),
+                        data.get("nonce").and_then(|v| v.as_str()),
+                        data.get("cipher_hex").and_then(|v| v.as_str()),
+                    ) {
+                        if let Some(cipher) = hex_to_bytes(chex) {
+                            let plain = wal_secret_keystream_xor(&self.default_root_secret, nonce, &cipher);
+                            if let Ok(val) = String::from_utf8(plain) {
+                                let allowed_domains: Vec<String> = match data.get("allowed_domains") {
+                                    Some(JsonValue::Array(items)) => items
+                                        .iter()
+                                        .filter_map(|v| v.as_str().map(|s| s.to_string()))
+                                        .collect(),
+                                    _ => Vec::new(),
+                                };
+                                let allowed_sessions: Vec<String> = match data.get("allowed_sessions") {
+                                    Some(JsonValue::Array(items)) => items
+                                        .iter()
+                                        .filter_map(|v| v.as_str().map(|s| s.to_string()))
+                                        .collect(),
+                                    _ => Vec::new(),
+                                };
+                                self.secrets.insert(
+                                    name.to_string(),
+                                    KernelSecret {
+                                        value: val,
+                                        allowed_domains,
+                                        allowed_sessions,
+                                    },
+                                );
+                            }
+                        }
+                    }
+                    Ok(())
+                }
                 _ => Ok(()),
             };
             self.wal_entries = expected_seq;
@@ -1310,10 +1388,32 @@ impl MicrokernelState {
         self.secrets.insert(
             name.clone(),
             KernelSecret {
-                value,
+                value: value.clone(),
                 allowed_domains: allowed_domains.clone(),
-                allowed_sessions,
+                allowed_sessions: allowed_sessions.clone(),
             },
+        );
+        let nonce = format!("s{}", self.wal_entries + 1);
+        let cipher_hex = bytes_to_hex(&wal_secret_keystream_xor(
+            &self.default_root_secret,
+            &nonce,
+            value.as_bytes(),
+        ));
+        self.append_wal(
+            "secret_register_enc",
+            obj(vec![
+                ("name", JsonValue::Str(name.clone())),
+                ("nonce", JsonValue::Str(nonce)),
+                ("cipher_hex", JsonValue::Str(cipher_hex)),
+                (
+                    "allowed_domains",
+                    JsonValue::Array(allowed_domains.iter().cloned().map(JsonValue::Str).collect()),
+                ),
+                (
+                    "allowed_sessions",
+                    JsonValue::Array(allowed_sessions.into_iter().map(JsonValue::Str).collect()),
+                ),
+            ]),
         );
         Ok(obj(vec![
             ("ok", JsonValue::Bool(true)),

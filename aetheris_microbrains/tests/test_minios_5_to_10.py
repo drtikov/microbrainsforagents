@@ -52,9 +52,13 @@ def test_minios5_wal_persistence_and_autospawn(tmp_path):
         c1.quota_set("persist-s1", {"max_tokens": 100})
         c1.quota_charge("persist-s1", tokens=70)
         c1.revoke_capability("revoked-tok-1")
+        c1.secret_register("PERSIST_API", "sk-persisted-secret-777", allowed_domains=["api.openai.com"])
         wstat = c1.wal_status()
         assert wstat["enabled"] is True
-        assert int(wstat["entries"]) >= 4
+        assert int(wstat["entries"]) >= 5
+        wal_text = wal_file.read_text(encoding="utf-8")
+        assert "sk-persisted-secret-777" not in wal_text
+        assert "secret_register_enc" in wal_text
     finally:
         p1.terminate()
         p1.wait(timeout=5)
@@ -71,7 +75,11 @@ def test_minios5_wal_persistence_and_autospawn(tmp_path):
         _wait_for_state(k_state / "aetheris_kernel.json")
         c2 = MicrokernelClient(state_dir=k_state, fallback_on_unavailable=False)
         w2 = c2.wal_status()
-        assert int(w2["entries"]) >= 4
+        assert int(w2["entries"]) >= 5
+        # Persisted encrypted secret continues scrubbing after kernel restart
+        scr2 = c2.secret_scrub("leaked token sk-persisted-secret-777 here")
+        assert "sk-persisted-secret-777" not in scr2["text"]
+        assert scr2["redacted_count"] == 1
         # 70 already spent + 40 = 110 > 100 -> preempted!
         qv = c2.quota_charge("persist-s1", tokens=40)
         assert qv["preempted"] is True

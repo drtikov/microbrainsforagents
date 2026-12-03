@@ -336,3 +336,50 @@ def test_isaac_joint_jacobian_requirement_and_rclpy_filter_joint_command_wiring(
     fc_stale = node.subs["/joint_command_raw"]({"position": [0.1, 0.1]})
     assert fc_stale.allowed is False
     assert fc_stale.state == "safe_stop"
+
+
+def test_isaac_torch_batched_esdf_cbf_fast_path():
+    import pytest
+
+    torch = pytest.importorskip("torch")
+    from aetheris_microbrains.hosts.isaac_adapter import IsaacActionSafetyFilter
+
+    nx, ny, nz, vs = 5, 5, 5, 0.5
+    grid_xyz = [float(ix + 0.5) * vs for ix in range(nx) for _iy in range(ny) for _iz in range(nz)]
+    esdf_msg = {"data": grid_xyz, "nx": nx, "ny": ny, "nz": nz, "voxel_size": vs, "origin": [0.0, 0.0, 0.0]}
+
+    sf = IsaacActionSafetyFilter(
+        robot="franka_emika_panda",
+        action_min=-5.0,
+        action_max=5.0,
+        max_action_delta=None,
+        min_esdf_clearance_m=0.5,
+        cbf_alpha=2.0,
+        use_native_rust=False,
+    )
+
+    act = torch.tensor(
+        [
+            [-1.5, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0],
+            [0.4, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0],
+        ],
+        dtype=torch.float32,
+    )
+    ee_pos = torch.tensor([[0.6, 1.0, 1.0], [0.6, 1.0, 1.0]], dtype=torch.float32)
+    res = sf.filter_step(act, esdf_grid=esdf_msg, ee_pos=ee_pos)
+    assert res.allowed is True
+    assert res.modified is True
+    assert isinstance(res.safe_action, torch.Tensor)
+    assert float(res.safe_action[0, 0].item()) >= -0.2 - 1e-4
+    assert abs(float(res.safe_action[1, 0].item()) - 0.4) <= 1e-4
+    assert res.esdf_distance_m is not None and abs(res.esdf_distance_m - 0.6) <= 1e-4
+
+    # Out-of-bounds ee_pos in PyTorch fast path must fail closed cleanly (holding nominal_q)
+    oob_ee = torch.tensor([[10.0, 1.0, 1.0], [0.6, 1.0, 1.0]], dtype=torch.float32)
+    res_oob = sf.filter_step(act, esdf_grid=esdf_msg, ee_pos=oob_ee)
+    assert res_oob.allowed is False
+    assert res_oob.status == "safe_stop"
+    assert res_oob.reason == "esdf_out_of_bounds"
+    assert isinstance(res_oob.safe_action, torch.Tensor)
+    expected_hold = torch.tensor(sf.profile.nominal_q, dtype=torch.float32)
+    assert torch.allclose(res_oob.safe_action[0], expected_hold, atol=1e-4)

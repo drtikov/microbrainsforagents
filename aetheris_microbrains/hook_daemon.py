@@ -711,8 +711,23 @@ def serve_http(
             self.send_response(code)
             self.send_header("Content-Type", "application/json; charset=utf-8")
             self.send_header("Content-Length", str(len(raw)))
+            if code >= 400:
+                self.send_header("Connection", "close")
+                self.close_connection = True
             self.end_headers()
             self.wfile.write(raw)
+            self.wfile.flush()
+
+        def _drain_body(self) -> None:
+            try:
+                cl = int(self.headers.get("Content-Length") or "0")
+            except ValueError:
+                return
+            if 0 < cl <= _MAX_REQUEST_BYTES:
+                try:
+                    self.rfile.read(cl)
+                except Exception:
+                    pass
 
         def do_GET(self) -> None:
             path = self.path.split("?")[0]
@@ -747,8 +762,10 @@ def serve_http(
                 auth_hdr = self.headers.get("Authorization", "")
                 supplied = auth_hdr[7:].strip() if auth_hdr.lower().startswith("bearer ") else ""
                 if not hmac.compare_digest(supplied, auth_value):
+                    self._drain_body()
                     self._send_json(401, {"error": "unauthorized"})
                     return
+                self._drain_body()
                 self._send_json(200, {"ok": True, "stopping": True})
                 threading.Thread(target=httpd.shutdown, daemon=True).start()
                 return
@@ -756,6 +773,7 @@ def serve_http(
                 auth_hdr = self.headers.get("Authorization", "")
                 supplied = auth_hdr[7:].strip() if auth_hdr.lower().startswith("bearer ") else ""
                 if not hmac.compare_digest(supplied, auth_value):
+                    self._drain_body()
                     self._send_json(401, {"error": "unauthorized"})
                     return
                 try:
@@ -817,15 +835,18 @@ def serve_http(
             elif path.startswith("/v1/hook/event/"):
                 cand_ev = path[len("/v1/hook/event/") :].strip("/").replace("_", "-").lower()
                 if cand_ev not in _LIFECYCLE_EVENTS:
+                    self._drain_body()
                     self._send_json(404, {"error": "unknown_lifecycle_event"})
                     return
                 ev = cand_ev
             else:
+                self._drain_body()
                 self._send_json(404, {"error": "not_found"})
                 return
             auth_hdr = self.headers.get("Authorization", "")
             supplied = auth_hdr[7:].strip() if auth_hdr.lower().startswith("bearer ") else ""
             if not hmac.compare_digest(supplied, auth_value):
+                self._drain_body()
                 self._send_json(401, {"error": "unauthorized"})
                 return
             try:

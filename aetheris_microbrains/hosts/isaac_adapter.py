@@ -667,8 +667,12 @@ class IsaacActionSafetyFilter:
         eff_obs: float,
         confidence: float,
         t0: float,
+        esdf_grid: Optional[Any] = None,
+        ee_pos: Optional[Any] = None,
+        ee_jacobian_rows: Optional[Any] = None,
+        action_space: str = "auto",
     ) -> Optional[IsaacStepVerdict]:
-        """Vectorized GPU/CPU PyTorch fast-path avoiding host-copy loops for batched Isaac Lab RL."""
+        """Vectorized GPU/CPU PyTorch fast-path (including batched 3D ESDF CBF projection) for Isaac Lab RL."""
         mod = getattr(type(action), "__module__", "")
         if not mod.startswith("torch"):
             return None
@@ -770,6 +774,141 @@ class IsaacActionSafetyFilter:
             eff_hi = torch_mod.where(bad, mid, eff_hi)
 
         safe_2d = torch_mod.clamp(safe_2d, eff_lo, eff_hi)
+        min_esdf_t: Optional[float] = None
+        min_slack_val = -1.0 if not all_finite else 0.0
+
+        if esdf_grid is not None and ee_pos is not None:
+            parsed_esdf = parse_nvblox_distance_slice(esdf_grid)
+            grid_t = torch_mod.tensor(
+                parsed_esdf.grid_flat, dtype=dtype, device=dev
+            ).view(parsed_esdf.nx, parsed_esdf.ny, parsed_esdf.nz)
+            vs = float(parsed_esdf.voxel_size)
+            ox, oy, oz = parsed_esdf.origin
+            if getattr(type(ee_pos), "__module__", "").startswith("torch"):
+                pts_t = ee_pos.detach().to(device=dev, dtype=dtype)
+            else:
+                pts_t = torch_mod.tensor(ee_pos, dtype=dtype, device=dev)
+            if len(pts_t.shape) == 1:
+                pts_t = pts_t.unsqueeze(0).expand(n_envs, 3)
+
+            def _torch_sample(p_xyz: Any) -> Any:
+                ux = torch_mod.clamp((p_xyz[:, 0] - ox) / vs - 0.5, 0.0, float(parsed_esdf.nx - 1))
+                uy = torch_mod.clamp((p_xyz[:, 1] - oy) / vs - 0.5, 0.0, float(parsed_esdf.ny - 1))
+                uz = torch_mod.clamp((p_xyz[:, 2] - oz) / vs - 0.5, 0.0, float(parsed_esdf.nz - 1))
+
+                def _idx(u: Any, n: int) -> Tuple[Any, Any, Any]:
+                    if n <= 1:
+                        z = torch_mod.zeros_like(u, dtype=torch_mod.long)
+                        return z, z, torch_mod.zeros_like(u)
+                    i0 = torch_mod.clamp(torch_mod.floor(u).long(), 0, n - 2)
+                    t = torch_mod.clamp(u - i0.to(dtype), 0.0, 1.0)
+                    return i0, i0 + 1, t
+
+                ix0, ix1, tx = _idx(ux, parsed_esdf.nx)
+                iy0, iy1, ty = _idx(uy, parsed_esdf.ny)
+                iz0, iz1, tz = _idx(uz, parsed_esdf.nz)
+                wx0, wy0, wz0 = 1.0 - tx, 1.0 - ty, 1.0 - tz
+                return (
+                    grid_t[ix0, iy0, iz0] * wx0 * wy0 * wz0
+                    + grid_t[ix1, iy0, iz0] * tx * wy0 * wz0
+                    + grid_t[ix0, iy1, iz0] * wx0 * ty * wz0
+                    + grid_t[ix1, iy1, iz0] * tx * ty * wz0
+                    + grid_t[ix0, iy0, iz1] * wx0 * wy0 * tz
+                    + grid_t[ix1, iy0, iz1] * tx * wy0 * tz
+                    + grid_t[ix0, iy1, iz1] * wx0 * ty * tz
+                    + grid_t[ix1, iy1, iz1] * tx * ty * tz
+                )
+
+            in_b = (
+                (pts_t[:, 0] >= ox) & (pts_t[:, 0] <= ox + parsed_esdf.nx * vs)
+                & (pts_t[:, 1] >= oy) & (pts_t[:, 1] <= oy + parsed_esdf.ny * vs)
+                & (pts_t[:, 2] >= oz) & (pts_t[:, 2] <= oz + parsed_esdf.nz * vs)
+            )
+            if not bool(in_b.all().item()):
+                self.safe_stop_steps += 1
+                hold = (
+                    torch_mod.where(torch_mod.isfinite(q_2d), q_2d, nom_t)
+                    if (q_2d is not None and q_2d.shape == act_2d.shape)
+                    else nom_t.unsqueeze(0).expand(n_envs, act_dim).clone()
+                )
+                return IsaacStepVerdict(
+                    allowed=False,
+                    status="safe_stop",
+                    reason="esdf_out_of_bounds",
+                    safe_action=hold.squeeze(0) if was_1d else hold,
+                    modified=True,
+                    min_slack=-1.0,
+                    used_native_rust=False,
+                    latency_ms=round((time.perf_counter() - t0) * 1000.0, 4),
+                )
+
+            d_t = _torch_sample(pts_t)
+            min_esdf_t = float(d_t.min().item())
+            eps = 0.25 * vs
+            min_c = torch_mod.tensor([ox + 0.5 * vs, oy + 0.5 * vs, oz + 0.5 * vs], dtype=dtype, device=dev)
+            max_c = torch_mod.tensor(
+                [ox + (parsed_esdf.nx - 0.5) * vs, oy + (parsed_esdf.ny - 0.5) * vs, oz + (parsed_esdf.nz - 0.5) * vs],
+                dtype=dtype,
+                device=dev,
+            )
+            p_cl = torch_mod.maximum(torch_mod.minimum(pts_t, max_c), min_c)
+            grads = []
+            for ax in range(3):
+                p_p = p_cl.clone()
+                p_m = p_cl.clone()
+                p_p[:, ax] = torch_mod.clamp(p_p[:, ax] + eps, min_c[ax], max_c[ax])
+                p_m[:, ax] = torch_mod.clamp(p_m[:, ax] - eps, min_c[ax], max_c[ax])
+                span = p_p[:, ax] - p_m[:, ax]
+                g_ax = torch_mod.where(span > 1e-12, (_torch_sample(p_p) - _torch_sample(p_m)) / torch_mod.clamp(span, min=1e-12), torch_mod.zeros_like(span))
+                grads.append(g_ax)
+            grad_t = torch_mod.stack(grads, dim=1)
+            gn = torch_mod.linalg.norm(grad_t, dim=1, keepdim=True)
+            fallback_n = torch_mod.tensor([[0.0, 0.0, 1.0]], dtype=dtype, device=dev).expand(n_envs, 3)
+            grad_t = torch_mod.where(gn > 1e-12, grad_t / torch_mod.clamp(gn, min=1e-12), fallback_n)
+
+            rhs_t = -float(self.cbf_alpha) * (d_t - float(self.min_esdf_clearance_m))
+            if ee_jacobian_rows is not None:
+                if getattr(type(ee_jacobian_rows), "__module__", "").startswith("torch"):
+                    j_t = ee_jacobian_rows.detach().to(device=dev, dtype=dtype)
+                else:
+                    j_t = torch_mod.tensor(ee_jacobian_rows, dtype=dtype, device=dev)
+                if len(j_t.shape) == 2:
+                    j_t = j_t.unsqueeze(0).expand(n_envs, 3, act_dim)
+                a_t = torch_mod.bmm(grad_t.unsqueeze(1), j_t).squeeze(1) / max(float(dt), 1e-4)
+                if q_2d is not None and q_2d.shape == act_2d.shape:
+                    rhs_t = rhs_t + (a_t * q_2d).sum(dim=1)
+            elif act_dim > 3 and str(action_space or "auto").strip().lower() == "joint":
+                self.safe_stop_steps += 1
+                hold = (
+                    torch_mod.where(torch_mod.isfinite(q_2d), q_2d, nom_t)
+                    if (q_2d is not None and q_2d.shape == act_2d.shape)
+                    else nom_t.unsqueeze(0).expand(n_envs, act_dim).clone()
+                )
+                return IsaacStepVerdict(
+                    allowed=False,
+                    status="safe_stop",
+                    reason="esdf_missing_joint_jacobian",
+                    safe_action=hold.squeeze(0) if was_1d else hold,
+                    modified=True,
+                    min_slack=-1.0,
+                    esdf_distance_m=round(min_esdf_t, 6),
+                    used_native_rust=False,
+                    latency_ms=round((time.perf_counter() - t0) * 1000.0, 4),
+                )
+            elif act_dim >= 3:
+                pad = torch_mod.zeros((n_envs, act_dim - 3), dtype=dtype, device=dev)
+                a_t = torch_mod.cat([grad_t, pad], dim=1)
+            else:
+                a_t = grad_t[:, :act_dim]
+
+            dot_t = (a_t * safe_2d).sum(dim=1)
+            slacks_t = dot_t - rhs_t
+            norm_sq = (a_t * a_t).sum(dim=1)
+            need_proj = (slacks_t < 0.0) & (norm_sq > 1e-18)
+            step = torch_mod.where(need_proj, -slacks_t / torch_mod.clamp(norm_sq, min=1e-18), torch_mod.zeros_like(slacks_t))
+            safe_2d = torch_mod.clamp(safe_2d + step.unsqueeze(1) * a_t, eff_lo, eff_hi)
+            min_slack_val = float(((a_t * safe_2d).sum(dim=1) - rhs_t).min().item())
+
         modified = (not all_finite) or bool((torch_mod.abs(safe_2d - act_2d) > 1e-7).any().item())
         if modified:
             self.clamped_steps += 1
@@ -784,7 +923,7 @@ class IsaacActionSafetyFilter:
                     state=q0[: getattr(self.shm_bus, "state_dim", len(q0))],
                     u_nominal=u0_nom[: getattr(self.shm_bus, "control_dim", len(u0_nom))],
                     u_filtered=u0_safe[: getattr(self.shm_bus, "control_dim", len(u0_safe))],
-                    min_barrier_slack=-1.0 if not all_finite else 0.0,
+                    min_barrier_slack=float(min_slack_val),
                     watchdog_scale=1.0 if all_finite else 0.0,
                 )
             except Exception:
@@ -797,7 +936,8 @@ class IsaacActionSafetyFilter:
             reason="non_finite_action" if not all_finite else ("action_clamped_to_safe_envelope" if modified else "ok"),
             safe_action=out_t,
             modified=modified,
-            min_slack=-1.0 if not all_finite else 0.0,
+            min_slack=round(float(min_slack_val), 6),
+            esdf_distance_m=round(min_esdf_t, 6) if min_esdf_t is not None else None,
             used_native_rust=False,
             latency_ms=round((time.perf_counter() - t0) * 1000.0, 4),
         )
@@ -823,18 +963,21 @@ class IsaacActionSafetyFilter:
         eff_now = float(now_s) if now_s is not None else time.monotonic()
         eff_obs = float(state_observed_at_s) if state_observed_at_s is not None else eff_now
 
-        if esdf_grid is None:
-            torch_verdict = self._try_torch_fast_path(
-                action,
-                q,
-                dt=dt,
-                eff_now=eff_now,
-                eff_obs=eff_obs,
-                confidence=confidence,
-                t0=t0,
-            )
-            if torch_verdict is not None:
-                return torch_verdict
+        torch_verdict = self._try_torch_fast_path(
+            action,
+            q,
+            dt=dt,
+            eff_now=eff_now,
+            eff_obs=eff_obs,
+            confidence=confidence,
+            t0=t0,
+            esdf_grid=esdf_grid,
+            ee_pos=ee_pos,
+            ee_jacobian_rows=ee_jacobian_rows,
+            action_space=action_space,
+        )
+        if torch_verdict is not None:
+            return torch_verdict
 
         rows, was_1d, template = _to_host_rows(action)
         n_envs = len(rows)
