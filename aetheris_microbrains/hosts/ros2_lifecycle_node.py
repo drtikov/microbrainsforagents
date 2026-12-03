@@ -195,8 +195,9 @@ class AetherisSafetyLifecycleNode:
             return self._trigger_safe_stop(f"firewall:{fw.get('reason', 'denied')}")
         if q_min is not None and q_max is not None and len(q_min) == len(q_vals) and len(q_max) == len(q_vals):
             q_vals = [min(max(q_vals[i], float(q_min[i])), float(q_max[i])) for i in range(len(q_vals))]
+        vel_list = [float(v) for v in velocities] if velocities is not None else [0.0]
         verdict = self.ril.review(
-            [{"q": q_vals}],
+            [{"q": q_vals, "vel": vel_list}],
             state_observed_at_s=state_observed_at_s,
             confidence=confidence,
             now_s=now_s,
@@ -263,6 +264,11 @@ def attach_rclpy_node(
     traj_in: str = "/joint_trajectory_raw",
     traj_out: str = "/joint_trajectory",
     odom_topic: str = "/odom",
+    joint_states_topic: Optional[str] = None,
+    joint_cmd_in: Optional[str] = None,
+    joint_cmd_out: Optional[str] = None,
+    q_min: Optional[Sequence[float]] = None,
+    q_max: Optional[Sequence[float]] = None,
     require_rclpy_import: bool = True,
     now_fn: Optional[Any] = None,
 ) -> bool:
@@ -322,6 +328,36 @@ def attach_rclpy_node(
             "on_cmd_vel": _on_cmd_vel,
             "on_traj": _on_traj,
         }
+        if joint_cmd_in and joint_cmd_out:
+            pub_jcmd = rclpy_node.create_publisher(Any, joint_cmd_out, 10)
+            if joint_states_topic:
+                def _on_jstate(_msg: Any) -> None:
+                    state_rx["last_odom_s"] = float(clock_fn())
+                rclpy_node.create_subscription(Any, joint_states_topic, _on_jstate, 10)
+                rclpy_node._aetheris_callbacks["on_joint_states"] = _on_jstate
+
+            def _on_jcmd(msg: Any) -> FilteredCommand:
+                now_val = float(clock_fn())
+                obs_s = state_rx["last_odom_s"] if state_rx["last_odom_s"] is not None else now_val
+                pos = msg.get("position", msg.get("positions", ())) if isinstance(msg, Mapping) else getattr(msg, "position", ())
+                vel = msg.get("velocity", msg.get("velocities", None)) if isinstance(msg, Mapping) else getattr(msg, "velocity", None)
+                eff = msg.get("effort", msg.get("efforts", None)) if isinstance(msg, Mapping) else getattr(msg, "effort", None)
+                names = msg.get("name", None) if isinstance(msg, Mapping) else getattr(msg, "name", None)
+                fc = filter_node.filter_joint_command(
+                    list(pos or ()),
+                    velocities=vel,
+                    efforts=eff,
+                    names=names,
+                    q_min=q_min,
+                    q_max=q_max,
+                    state_observed_at_s=obs_s,
+                    now_s=now_val,
+                )
+                pub_jcmd.publish({"command": fc.joint_command, "allowed": fc.allowed, "reason": fc.reason})
+                return fc
+
+            rclpy_node.create_subscription(Any, joint_cmd_in, _on_jcmd, 10)
+            rclpy_node._aetheris_callbacks["on_joint_command"] = _on_jcmd
     return True
 
 

@@ -395,6 +395,7 @@ mod linux_landlock {
     const PR_SET_NO_NEW_PRIVS: i32 = 38;
     const PR_SET_SECCOMP: i32 = 22;
     const SECCOMP_MODE_FILTER: u64 = 2;
+    const RLIMIT_CPU: i32 = 0;
     const RLIMIT_AS: i32 = 9;
     const LANDLOCK_RULE_PATH_BENEATH: u32 = 1;
 
@@ -447,7 +448,7 @@ mod linux_landlock {
     const O_PATH: i32 = 0o10000000;
     const O_CLOEXEC: i32 = 0o2000000;
 
-    pub fn apply(rw_paths: &[PathBuf], seccomp_profile: Option<&str>, max_mem_mb: Option<u64>, do_unshare: bool, deny_net: bool) -> Result<(), i32> {
+    pub fn apply(rw_paths: &[PathBuf], seccomp_profile: Option<&str>, max_mem_mb: Option<u64>, max_cpu_pct: Option<u32>, do_unshare: bool, deny_net: bool) -> Result<(), i32> {
         unsafe {
             if do_unshare {
                 let ns_flags = CLONE_NEWUSER | if deny_net { CLONE_NEWNET } else { 0 };
@@ -463,6 +464,14 @@ mod linux_landlock {
                     };
                     let _ = setrlimit(RLIMIT_AS, &rlim as *const RLimit);
                 }
+            }
+            if let Some(pct) = max_cpu_pct {
+                let cpu_secs = ((pct as u64).clamp(1, 100) * 3).max(5);
+                let rlim_cpu = RLimit {
+                    rlim_cur: cpu_secs,
+                    rlim_max: cpu_secs + 5,
+                };
+                let _ = setrlimit(RLIMIT_CPU, &rlim_cpu as *const RLimit);
             }
             let attr = RulesetAttr {
                 handled_access_fs: FS_RW_ALL,
@@ -593,11 +602,12 @@ pub fn run_sandbox_command(args: &[String]) -> i32 {
             .clone()
             .or_else(|| if opts.deny_net { Some("net-deny".to_string()) } else { None });
         let max_mem_mb = opts.max_mem_mb;
+        let max_cpu_pct = opts.max_cpu_pct;
         let do_unshare = opts.unshare;
         let deny_net = opts.deny_net;
         unsafe {
             cmd.pre_exec(move || {
-                linux_landlock::apply(&rw, eff_seccomp.as_deref(), max_mem_mb, do_unshare, deny_net)
+                linux_landlock::apply(&rw, eff_seccomp.as_deref(), max_mem_mb, max_cpu_pct, do_unshare, deny_net)
                     .map_err(std::io::Error::from_raw_os_error)
             });
         }

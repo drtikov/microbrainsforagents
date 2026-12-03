@@ -639,12 +639,15 @@ class IsaacActionSafetyFilter:
             except Exception:
                 self._native_lib = None
         self._last_safe_rows: Optional[List[List[float]]] = None
+        self._last_safe_tensor: Optional[Any] = None
+        self._torch_bound_cache: Dict[Tuple[Any, ...], Tuple[Any, Any, Any, Any]] = {}
         self.total_steps = 0
         self.clamped_steps = 0
         self.safe_stop_steps = 0
 
     def reset(self) -> None:
         self._last_safe_rows = None
+        self._last_safe_tensor = None
         self.ril.reset_fault_latch()
 
     def _safe_hold_row(self, q_row: Optional[Sequence[float]], n: int) -> List[float]:
@@ -653,6 +656,151 @@ class IsaacActionSafetyFilter:
         if n == self.n_dof:
             return list(self.profile.nominal_q)
         return [0.0] * n
+
+    def _try_torch_fast_path(
+        self,
+        action: Any,
+        q: Optional[Any],
+        *,
+        dt: float,
+        eff_now: float,
+        eff_obs: float,
+        confidence: float,
+        t0: float,
+    ) -> Optional[IsaacStepVerdict]:
+        """Vectorized GPU/CPU PyTorch fast-path avoiding host-copy loops for batched Isaac Lab RL."""
+        mod = getattr(type(action), "__module__", "")
+        if not mod.startswith("torch"):
+            return None
+        torch_mod = sys.modules.get("torch")
+        if torch_mod is None or not hasattr(action, "shape") or len(action.shape) not in (1, 2):
+            return None
+
+        act_t = action.detach()
+        was_1d = len(act_t.shape) == 1
+        act_2d = act_t.unsqueeze(0) if was_1d else act_t
+        n_envs, act_dim = int(act_2d.shape[0]), int(act_2d.shape[1])
+        dev = act_2d.device
+        dtype = act_2d.dtype
+
+        ck = (str(dev), str(dtype), act_dim)
+        cached = self._torch_bound_cache.get(ck)
+        if cached is None:
+            if act_dim == self.n_dof:
+                lo_vals = list(self.action_min)
+                hi_vals = list(self.action_max)
+                dq_vals = list(self.profile.dq_max)
+                nom_vals = list(self.profile.nominal_q)
+            else:
+                lo_vals = [self.action_min[i % self.n_dof] for i in range(act_dim)]
+                hi_vals = [self.action_max[i % self.n_dof] for i in range(act_dim)]
+                dq_vals = [self.profile.dq_max[i % self.n_dof] for i in range(act_dim)]
+                nom_vals = [self.profile.nominal_q[i % self.n_dof] for i in range(act_dim)]
+            lo_t = torch_mod.tensor(lo_vals, dtype=dtype, device=dev)
+            hi_t = torch_mod.tensor(hi_vals, dtype=dtype, device=dev)
+            dq_t = torch_mod.tensor(dq_vals, dtype=dtype, device=dev)
+            nom_t = torch_mod.tensor(nom_vals, dtype=dtype, device=dev)
+            self._torch_bound_cache[ck] = (lo_t, hi_t, dq_t, nom_t)
+        else:
+            lo_t, hi_t, dq_t, nom_t = cached
+
+        q_2d = None
+        if q is not None and getattr(type(q), "__module__", "").startswith("torch"):
+            qt = q.detach().to(device=dev, dtype=dtype)
+            q_2d = qt.unsqueeze(0) if len(qt.shape) == 1 else qt
+
+        fresh = verify_sensor_freshness(
+            self.profile.name,
+            observed_at_s=eff_obs,
+            max_age_ms=self.max_state_age_ms,
+            now_s=eff_now,
+        )
+        if not fresh.fresh or float(confidence) < self.min_confidence:
+            self.safe_stop_steps += 1
+            reason = f"stale_sensor:{fresh.reason}" if not fresh.fresh else "low_confidence"
+            if q_2d is not None and q_2d.shape == act_2d.shape:
+                hold = torch_mod.where(torch_mod.isfinite(q_2d), q_2d, nom_t)
+            else:
+                hold = nom_t.unsqueeze(0).expand(n_envs, act_dim).clone()
+            out = hold.squeeze(0) if was_1d else hold
+            return IsaacStepVerdict(
+                allowed=False,
+                status="safe_stop",
+                reason=reason,
+                safe_action=out,
+                modified=True,
+                min_slack=-1.0,
+                used_native_rust=False,
+                latency_ms=round((time.perf_counter() - t0) * 1000.0, 4),
+            )
+
+        finite_rows = torch_mod.isfinite(act_2d).all(dim=1)
+        all_finite = bool(finite_rows.all().item())
+        safe_2d = act_2d.clone()
+        if not all_finite:
+            self.safe_stop_steps += 1
+            if q_2d is not None and q_2d.shape == act_2d.shape:
+                hold = torch_mod.where(torch_mod.isfinite(q_2d), q_2d, nom_t)
+            else:
+                hold = nom_t.unsqueeze(0).expand(n_envs, act_dim)
+            safe_2d = torch_mod.where(finite_rows.unsqueeze(1), safe_2d, hold)
+
+        if (
+            self.max_action_delta is not None
+            and self._last_safe_tensor is not None
+            and self._last_safe_tensor.shape == safe_2d.shape
+            and self._last_safe_tensor.device == dev
+        ):
+            prev_t = self._last_safe_tensor
+            safe_2d = torch_mod.clamp(
+                safe_2d,
+                prev_t - self.max_action_delta,
+                prev_t + self.max_action_delta,
+            )
+
+        eff_lo = lo_t
+        eff_hi = hi_t
+        if q_2d is not None and q_2d.shape == act_2d.shape and dt > 0.0:
+            v_lim = dq_t * float(dt)
+            eff_lo = torch_mod.maximum(lo_t, q_2d - v_lim)
+            eff_hi = torch_mod.minimum(hi_t, q_2d + v_lim)
+            mid = 0.5 * (eff_lo + eff_hi)
+            bad = eff_lo > eff_hi
+            eff_lo = torch_mod.where(bad, mid, eff_lo)
+            eff_hi = torch_mod.where(bad, mid, eff_hi)
+
+        safe_2d = torch_mod.clamp(safe_2d, eff_lo, eff_hi)
+        modified = (not all_finite) or bool((torch_mod.abs(safe_2d - act_2d) > 1e-7).any().item())
+        if modified:
+            self.clamped_steps += 1
+        self._last_safe_tensor = safe_2d.detach().clone()
+
+        if self.shm_bus is not None and n_envs > 0:
+            try:
+                u0_safe = safe_2d[0].cpu().tolist()
+                u0_nom = act_2d[0].cpu().tolist()
+                q0 = q_2d[0].cpu().tolist() if q_2d is not None else ([0.0] * act_dim)
+                self.shm_bus.publish_frame(
+                    state=q0[: getattr(self.shm_bus, "state_dim", len(q0))],
+                    u_nominal=u0_nom[: getattr(self.shm_bus, "control_dim", len(u0_nom))],
+                    u_filtered=u0_safe[: getattr(self.shm_bus, "control_dim", len(u0_safe))],
+                    min_barrier_slack=-1.0 if not all_finite else 0.0,
+                    watchdog_scale=1.0 if all_finite else 0.0,
+                )
+            except Exception:
+                pass
+
+        out_t = safe_2d.squeeze(0) if was_1d else safe_2d
+        return IsaacStepVerdict(
+            allowed=all_finite,
+            status="safe_stop" if not all_finite else ("clamped" if modified else "safe"),
+            reason="non_finite_action" if not all_finite else ("action_clamped_to_safe_envelope" if modified else "ok"),
+            safe_action=out_t,
+            modified=modified,
+            min_slack=-1.0 if not all_finite else 0.0,
+            used_native_rust=False,
+            latency_ms=round((time.perf_counter() - t0) * 1000.0, 4),
+        )
 
     def filter_step(
         self,
@@ -666,13 +814,27 @@ class IsaacActionSafetyFilter:
         now_s: Optional[float] = None,
         esdf_grid: Optional[Any] = None,
         ee_pos: Optional[Sequence[Sequence[float] | float]] = None,
-        ee_jacobian_rows: Optional[Sequence[Sequence[float]]] = None,
+        ee_jacobian_rows: Optional[Sequence[Sequence[Any]]] = None,
+        action_space: str = "auto",
     ) -> IsaacStepVerdict:
         """Filter an Isaac Lab / Isaac Sim / GR00T action (1D `[dof]` or batched `[N, dof]`)."""
         t0 = time.perf_counter()
         self.total_steps += 1
         eff_now = float(now_s) if now_s is not None else time.monotonic()
         eff_obs = float(state_observed_at_s) if state_observed_at_s is not None else eff_now
+
+        if esdf_grid is None:
+            torch_verdict = self._try_torch_fast_path(
+                action,
+                q,
+                dt=dt,
+                eff_now=eff_now,
+                eff_obs=eff_obs,
+                confidence=confidence,
+                t0=t0,
+            )
+            if torch_verdict is not None:
+                return torch_verdict
 
         rows, was_1d, template = _to_host_rows(action)
         n_envs = len(rows)
@@ -793,16 +955,33 @@ class IsaacActionSafetyFilter:
                     min_slack_overall = min(min_slack_overall, -1.0)
                     continue
                 rhs = -self.cbf_alpha * (d_val - self.min_esdf_clearance_m)
-                if ee_jacobian_rows is not None and len(ee_jacobian_rows) >= 3:
+                jac_env = None
+                if ee_jacobian_rows is not None and len(ee_jacobian_rows) > 0:
+                    first_el = ee_jacobian_rows[0]
+                    if first_el and isinstance(first_el[0], (list, tuple)):
+                        if idx < len(ee_jacobian_rows):
+                            jac_env = ee_jacobian_rows[idx]
+                    else:
+                        jac_env = ee_jacobian_rows
+                if jac_env is not None and len(jac_env) >= 3:
                     # Chain rule: n^T J * dq >= -alpha * (d - d_min), converted to q_des step
                     a_row = [
-                        sum(grad[r] * float(ee_jacobian_rows[r][c]) for r in range(3)) / max(dt, 1e-4)
+                        sum(grad[r] * float(jac_env[r][c]) for r in range(3)) / max(dt, 1e-4)
                         for c in range(act_dim)
                     ]
                     if q_cur is not None:
                         rhs = rhs + sum(a_row[c] * float(q_cur[c]) for c in range(act_dim))
                     a_rows.append(a_row)
                     b_vec.append(rhs)
+                elif act_dim > 3 and str(action_space or "auto").strip().lower() == "joint":
+                    # Strictly fail closed if joint-space ESDF requested without a Jacobian
+                    self.safe_stop_steps += 1
+                    any_modified = True
+                    status_overall = "safe_stop"
+                    reason_overall = "esdf_missing_joint_jacobian"
+                    filtered_rows.append(self._safe_hold_row(q_cur, act_dim))
+                    min_slack_overall = min(min_slack_overall, -1.0)
+                    continue
                 elif act_dim >= 3:
                     # Direct end-effector/base velocity command in first 3 DoFs
                     a_rows.append([grad[0], grad[1], grad[2]] + [0.0] * (act_dim - 3))
@@ -1056,18 +1235,45 @@ def attach_isaac_ros2_bridge(
             now_val = float(clock_fn())
             obs_s = state_rx["last_obs_s"] if state_rx["last_obs_s"] is not None else now_val
             if isinstance(msg, Mapping):
-                pos = msg.get("position", msg.get("positions", ()))
+                pos = list(msg.get("position", msg.get("positions", ())) or ())
+                vel = msg.get("velocity", msg.get("velocities", None))
+                eff = msg.get("effort", msg.get("efforts", None))
                 names = list(msg.get("name", safety_filter.profile.joint_names))
             else:
-                pos = getattr(msg, "position", ())
+                pos = list(getattr(msg, "position", ()) or ())
+                vel = getattr(msg, "velocity", None)
+                eff = getattr(msg, "effort", None)
                 names = list(getattr(msg, "name", safety_filter.profile.joint_names))
-            verdict = safety_filter.filter_step(
-                list(pos),
-                q=state_rx["q"],
-                dq=state_rx["dq"],
+
+            fc = lifecycle.filter_joint_command(
+                pos,
+                velocities=vel,
+                efforts=eff,
+                names=names,
+                q_min=safety_filter.profile.q_min,
+                q_max=safety_filter.profile.q_max,
                 state_observed_at_s=obs_s,
                 now_s=now_val,
             )
+            if not fc.allowed:
+                hold = safety_filter._safe_hold_row(state_rx["q"], len(pos) or safety_filter.n_dof)
+                verdict = IsaacStepVerdict(
+                    allowed=False,
+                    status="safe_stop",
+                    reason=fc.reason,
+                    safe_action=hold,
+                    modified=True,
+                    min_slack=-1.0,
+                    used_native_rust=safety_filter._native_lib is not None,
+                )
+            else:
+                verdict = safety_filter.filter_step(
+                    pos,
+                    q=state_rx["q"],
+                    dq=state_rx["dq"],
+                    state_observed_at_s=obs_s,
+                    now_s=now_val,
+                )
             pub_jcmd.publish(
                 {
                     "name": names,
@@ -1075,6 +1281,7 @@ def attach_isaac_ros2_bridge(
                     "allowed": verdict.allowed,
                     "status": verdict.status,
                     "reason": verdict.reason,
+                    "lifecycle_state": lifecycle.state,
                 }
             )
             return verdict

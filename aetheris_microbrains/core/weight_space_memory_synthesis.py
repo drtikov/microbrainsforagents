@@ -12,14 +12,19 @@ from pathlib import Path
 from typing import Any, Dict, List, Optional, Tuple, Union
 import numpy as np
 
+from .runtime_paths import get_state_dir
+
+
 class WeightSpaceMemorySynthesizer:
     """Distills episodic journals into an associative Hopfield/Auto-associative memory matrix."""
 
     _instance: Optional[WeightSpaceMemorySynthesizer] = None
 
-    def __init__(self, memory_dir: str = "memory/store/neuro_brains", latent_dim: int = 64):
-        _p = Path(memory_dir)
-        self.memory_dir = _p if (_p.exists() or memory_dir != "memory/store/neuro_brains") else (Path(__file__).resolve().parents[1] / "memory" / "store" / "neuro_brains")
+    def __init__(self, memory_dir: Optional[Union[str, Path]] = None, latent_dim: int = 64):
+        if memory_dir is None or str(memory_dir) == "memory/store/neuro_brains":
+            self.memory_dir = get_state_dir() / "neuro_brains"
+        else:
+            self.memory_dir = Path(memory_dir)
         self.latent_dim = latent_dim
         self.memory_brain_path = self.memory_dir / "neuro_weight_space_memory_meta.json"
         self._init_memory_matrix()

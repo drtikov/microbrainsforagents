@@ -246,3 +246,93 @@ def test_isaac_ros2_bridge_and_firewall_and_cli_isaac_doctor(capsys):
     assert rc == 0
     rep = json.loads(capsys.readouterr().out)
     assert rep["ok"] is True and rep["robot"] == "unitree_g1_29dof" and rep["n_dof"] == 29
+
+
+def test_isaac_joint_jacobian_requirement_and_rclpy_filter_joint_command_wiring():
+    from aetheris_microbrains.hosts.isaac_adapter import IsaacActionSafetyFilter
+    from aetheris_microbrains.hosts.ros2_lifecycle_node import AetherisSafetyLifecycleNode, attach_rclpy_node
+
+    nx, ny, nz, vs = 5, 5, 5, 0.5
+    grid_xyz = [float(ix + 0.5) * vs for ix in range(nx) for _iy in range(ny) for _iz in range(nz)]
+    esdf_msg = {"data": grid_xyz, "nx": nx, "ny": ny, "nz": nz, "voxel_size": vs, "origin": [0.0, 0.0, 0.0]}
+
+    sf = IsaacActionSafetyFilter(
+        robot="franka_emika_panda",
+        action_min=-5.0,
+        action_max=5.0,
+        max_action_delta=None,
+        min_esdf_clearance_m=0.5,
+        cbf_alpha=2.0,
+        use_native_rust=False,
+    )
+
+    # action_space="joint" without ee_jacobian_rows fails closed instead of projecting joint angles as XYZ
+    v_missing_jac = sf.filter_step(
+        [-1.0] * 7,
+        esdf_grid=esdf_msg,
+        ee_pos=[0.6, 1.0, 1.0],
+        action_space="joint",
+    )
+    assert v_missing_jac.allowed is False
+    assert v_missing_jac.reason == "esdf_missing_joint_jacobian"
+
+    # With 3x7 Jacobian mapping dq_0 -> dx/dt, joint-space projection activates properly
+    jac = [[1.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0], [0.0] * 7, [0.0] * 7]
+    v_with_jac = sf.filter_step(
+        [-1.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0],
+        q=[0.0] * 7,
+        dt=0.5,
+        esdf_grid=esdf_msg,
+        ee_pos=[0.6, 1.0, 1.0],
+        ee_jacobian_rows=jac,
+        action_space="joint",
+    )
+    assert v_with_jac.allowed is True
+    assert v_with_jac.modified is True
+
+    # attach_rclpy_node wired with optional joint_cmd_in/out calls filter_joint_command
+    class _Pub:
+        def __init__(self):
+            self.msgs = []
+
+        def publish(self, msg):
+            self.msgs.append(msg)
+
+    class _Node:
+        def __init__(self):
+            self.pubs = {}
+            self.subs = {}
+
+        def create_publisher(self, _t, topic, _q):
+            p = _Pub()
+            self.pubs[topic] = p
+            return p
+
+        def create_subscription(self, _t, topic, cb, _q):
+            self.subs[topic] = cb
+            return cb
+
+    clock = {"t": 50.0}
+    node = _Node()
+    lc = AetherisSafetyLifecycleNode(max_state_age_ms=25.0)
+    lc.configure()
+    lc.activate()
+    attach_rclpy_node(
+        node,
+        lc,
+        joint_states_topic="/joint_states",
+        joint_cmd_in="/joint_command_raw",
+        joint_cmd_out="/joint_command",
+        q_min=[-1.0, -1.0],
+        q_max=[1.0, 1.0],
+        require_rclpy_import=False,
+        now_fn=lambda: clock["t"],
+    )
+    node.subs["/joint_states"]({})
+    fc = node.subs["/joint_command_raw"]({"position": [5.0, -0.5]})
+    assert fc.allowed is True
+    assert fc.joint_command["positions"] == [1.0, -0.5]
+    clock["t"] = 51.0
+    fc_stale = node.subs["/joint_command_raw"]({"position": [0.1, 0.1]})
+    assert fc_stale.allowed is False
+    assert fc_stale.state == "safe_stop"
