@@ -257,6 +257,41 @@ def test_state_freshness_contract_capability_twins_and_tcb_audit(tmp_path: Path)
     assumed_s = StateFreshnessContract("unitree/g1/rt/lowstate", observed_at_s=10.0, max_age_ms=50.0, source_mode="assumed").verify(now_s=10.01)
     assert assumed_s.fresh is False and assumed_s.reason == "unobserved_or_assumed_state"
 
+    # 2b. Multi-sensor AoI contract: auxiliary camera lag degrades safely if lidar + proprio stay fresh
+    from aetheris_microbrains.core.state_freshness import verify_multisensor_freshness
+
+    ms_deg = verify_multisensor_freshness(
+        "isaac/robot",
+        sensor_timestamps={"camera": 9.80, "lidar": 9.99, "proprio": 9.995},
+        max_age_ms={"camera": 50.0, "lidar": 40.0, "proprio": 20.0},
+        required_sensors=("lidar", "proprio"),
+        now_s=10.0,
+    )
+    assert ms_deg.fresh is True and ms_deg.degraded is True
+    assert ms_deg.action == "degraded_use_state"
+    assert ms_deg.stale_sensors == ("camera",)
+    assert ms_deg.fresh_sensors == ("lidar", "proprio")
+
+    ms_req_fail = verify_multisensor_freshness(
+        "isaac/robot",
+        sensor_timestamps={"camera": 9.99, "lidar": 9.80, "proprio": 9.995},
+        max_age_ms=50.0,
+        required_sensors=("lidar", "proprio"),
+        now_s=10.0,
+    )
+    assert ms_req_fail.fresh is False and ms_req_fail.action == "fallback_or_escalate"
+    assert ms_req_fail.reason == "required_sensor_stale:lidar"
+
+    ms_strict = verify_multisensor_freshness(
+        "isaac/robot",
+        sensor_timestamps={"camera": 9.80, "lidar": 9.99, "proprio": 9.995},
+        max_age_ms=50.0,
+        required_sensors=("lidar", "proprio"),
+        allow_degraded=False,
+        now_s=10.0,
+    )
+    assert ms_strict.fresh is False and ms_strict.reason == "stale_sensor:camera"
+
     # 3. Empirical per-(model, host) capability twins
     ledger = tmp_path / "econ.jsonl"
     for _ in range(5):

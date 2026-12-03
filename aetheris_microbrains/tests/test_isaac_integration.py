@@ -383,3 +383,253 @@ def test_isaac_torch_batched_esdf_cbf_fast_path():
     assert isinstance(res_oob.safe_action, torch.Tensor)
     expected_hold = torch.tensor(sf.profile.nominal_q, dtype=torch.float32)
     assert torch.allclose(res_oob.safe_action[0], expected_hold, atol=1e-4)
+
+
+def test_isaac_multisensor_aoi_degraded_camera_vs_required_lidar_and_ros2_bridge():
+    from aetheris_microbrains.hosts.isaac_adapter import (
+        IsaacActionSafetyFilter,
+        attach_isaac_ros2_bridge,
+    )
+
+    nx, ny, nz, vs = 5, 5, 5, 0.5
+    grid_xyz = [float(ix + 0.5) * vs for ix in range(nx) for _iy in range(ny) for _iz in range(nz)]
+    esdf_msg = {"data": grid_xyz, "nx": nx, "ny": ny, "nz": nz, "voxel_size": vs, "origin": [0.0, 0.0, 0.0]}
+
+    # 1. Lagging camera + fresh lidar + fresh proprio degrades cleanly instead of stopping
+    sf = IsaacActionSafetyFilter(
+        robot="franka_emika_panda",
+        max_action_delta=None,
+        max_state_age_ms=50.0,
+        sensor_max_age_ms={"camera": 40.0, "lidar": 50.0, "proprio": 30.0},
+        required_sensors=("lidar", "proprio"),
+        min_esdf_clearance_m=0.5,
+        cbf_alpha=2.0,
+        use_native_rust=False,
+    )
+    v_deg = sf.filter_step(
+        [0.4, 0.0, 0.0, -2.0, 0.0, 1.5, 0.5],
+        q=[0.4, 0.0, 0.0, -2.0, 0.0, 1.5, 0.5],
+        sensor_timestamps={"camera": 9.80, "lidar": 9.99, "proprio": 9.995},
+        now_s=10.0,
+        esdf_grid=esdf_msg,
+        ee_pos=[0.6, 1.0, 1.0],
+    )
+    assert v_deg.allowed is True
+    assert v_deg.status == "degraded"
+    assert v_deg.degraded_sensors == ("camera",)
+    assert v_deg.fresh_sensors == ("lidar", "proprio")
+
+    # 2. Lagging required lidar trips fail-closed safe_stop
+    v_req_stale = sf.filter_step(
+        [0.4, 0.0, 0.0, -2.0, 0.0, 1.5, 0.5],
+        q=[0.2] * 7,
+        sensor_timestamps={"camera": 9.99, "lidar": 9.80, "proprio": 9.995},
+        now_s=10.0,
+        esdf_grid=esdf_msg,
+        ee_pos=[0.6, 1.0, 1.0],
+    )
+    assert v_req_stale.allowed is False
+    assert v_req_stale.status == "safe_stop"
+    assert "required_sensor_stale:lidar" in v_req_stale.reason
+    assert v_req_stale.safe_action == [0.2] * 7
+
+    # 3. Strict mode (allow_degraded_sensors=False) trips even on auxiliary camera lag
+    sf_strict = IsaacActionSafetyFilter(
+        robot="franka_emika_panda",
+        max_state_age_ms=50.0,
+        allow_degraded_sensors=False,
+        use_native_rust=False,
+    )
+    v_strict = sf_strict.filter_step(
+        [0.0] * 7,
+        q=[0.1] * 7,
+        sensor_timestamps={"camera": 9.80, "lidar": 9.99, "proprio": 9.995},
+        now_s=10.0,
+    )
+    assert v_strict.allowed is False
+    assert v_strict.status == "safe_stop"
+
+    # 4. ROS 2 Isaac bridge tracks lidar + camera + proprio topics cleanly
+    t_clock = [100.0]
+
+    class _FakePub:
+        def __init__(self):
+            self.msgs = []
+
+        def publish(self, m):
+            self.msgs.append(m)
+
+    class _FakeNode:
+        def __init__(self):
+            self.pubs = {}
+            self.subs = {}
+
+        def create_publisher(self, _t, topic, _q):
+            p = _FakePub()
+            self.pubs[topic] = p
+            return p
+
+        def create_subscription(self, _t, topic, cb, _q):
+            self.subs[topic] = cb
+
+    node = _FakeNode()
+    sf_bridge = IsaacActionSafetyFilter(
+        robot="franka_emika_panda",
+        max_action_delta=None,
+        max_state_age_ms=50.0,
+        required_sensors=("lidar", "proprio"),
+        use_native_rust=False,
+    )
+    assert attach_isaac_ros2_bridge(
+        node,
+        sf_bridge,
+        lidar_topic="/lidar_points",
+        camera_topic="/rgb/image_raw",
+        require_rclpy_import=False,
+        now_fn=lambda: t_clock[0],
+    )
+    node.subs["/joint_states"]({"position": [0.0, -0.5, 0.0, -2.0, 0.0, 1.5, 0.5]})
+    node.subs["/lidar_points"]({})
+    node.subs["/rgb/image_raw"]({})
+    # Advance clock 120ms, refresh proprio + lidar while leaving camera lagging
+    t_clock[0] = 100.12
+    node.subs["/joint_states"]({"position": [0.0, -0.5, 0.0, -2.0, 0.0, 1.5, 0.5]})
+    node.subs["/lidar_points"]({})
+    verdict = node.subs["/joint_command_raw"](
+        {"name": list(sf_bridge.profile.joint_names), "position": [0.0, -0.5, 0.0, -2.0, 0.0, 1.5, 0.5]}
+    )
+    assert verdict.allowed is True
+    assert verdict.status == "degraded"
+    assert verdict.degraded_sensors == ("camera",)
+
+
+def test_isaac_batched_per_env_aoi_host_and_torch():
+    import pytest
+    from aetheris_microbrains.hosts.isaac_adapter import IsaacActionSafetyFilter
+
+    # Host batched per-env AoI: Env 1 is stale while Envs 0 & 2 run undisturbed
+    sf_host = IsaacActionSafetyFilter(
+        robot="franka_emika_panda",
+        action_min=-5.0,
+        action_max=5.0,
+        max_action_delta=None,
+        max_state_age_ms=50.0,
+        use_native_rust=False,
+    )
+    q_host = [[0.1] * 7, [0.25] * 7, [0.3] * 7]
+    act_host = [[0.12] * 7, [0.9] * 7, [0.28] * 7]
+    v_host = sf_host.filter_step(
+        act_host,
+        q=q_host,
+        state_observed_at_s=[10.0, 9.2, 10.0],
+        now_s=10.01,
+    )
+    assert v_host.allowed is True
+    assert v_host.status == "partial_safe_stop"
+    assert v_host.stale_env_indices == (1,)
+    assert v_host.stale_env_count == 1
+    assert v_host.safe_action[0] == [0.12] * 7
+    assert v_host.safe_action[1] == [0.25] * 7  # Stale env held at q[1]
+    assert v_host.safe_action[2] == [0.28] * 7
+
+    # per_env_aoi_hold=False halts the entire batch when any env is stale
+    sf_whole = IsaacActionSafetyFilter(
+        robot="franka_emika_panda",
+        action_min=-5.0,
+        action_max=5.0,
+        max_action_delta=None,
+        max_state_age_ms=50.0,
+        per_env_aoi_hold=False,
+        use_native_rust=False,
+    )
+    v_whole = sf_whole.filter_step(
+        act_host,
+        q=q_host,
+        state_observed_at_s=[10.0, 9.2, 10.0],
+        now_s=10.01,
+    )
+    assert v_whole.allowed is False
+    assert v_whole.status == "safe_stop"
+    assert v_whole.safe_action == q_host
+
+    # PyTorch GPU/CPU fast-path with batched ESDF + per-env multi-sensor AoI tensors
+    torch = pytest.importorskip("torch")
+    nx, ny, nz, vs = 5, 5, 5, 0.5
+    grid_xyz = [float(ix + 0.5) * vs for ix in range(nx) for _iy in range(ny) for _iz in range(nz)]
+    esdf_msg = {"data": grid_xyz, "nx": nx, "ny": ny, "nz": nz, "voxel_size": vs, "origin": [0.0, 0.0, 0.0]}
+
+    sf_t = IsaacActionSafetyFilter(
+        robot="franka_emika_panda",
+        action_min=-5.0,
+        action_max=5.0,
+        max_action_delta=None,
+        max_state_age_ms=50.0,
+        min_esdf_clearance_m=0.5,
+        cbf_alpha=2.0,
+        required_sensors=("lidar", "proprio"),
+        use_native_rust=False,
+    )
+    act_t = torch.tensor(
+        [
+            [-1.5, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0],
+            [-1.5, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0],
+            [0.4, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0],
+        ],
+        dtype=torch.float32,
+    )
+    q_t = torch.tensor(
+        [
+            [0.0, 0.0, 0.0, -2.0, 0.0, 1.5, 0.5],
+            [0.2, 0.2, 0.2, -1.8, 0.0, 1.4, 0.4],
+            [0.0, 0.0, 0.0, -2.0, 0.0, 1.5, 0.5],
+        ],
+        dtype=torch.float32,
+    )
+    # Env 1 even has stale/OOB ee_pos while its lidar lagged; Envs 0 & 2 are valid and inside grid
+    ee_t = torch.tensor([[0.6, 1.0, 1.0], [10.0, 1.0, 1.0], [0.6, 1.0, 1.0]], dtype=torch.float32)
+    base_ts = 1_700_000_000.0  # Test float64 precision at large wall-clock epochs
+    sensor_ts = {
+        "camera": torch.tensor([base_ts - 0.5, base_ts - 0.5, base_ts - 0.5], dtype=torch.float64),
+        "lidar": torch.tensor([base_ts - 0.01, base_ts - 0.5, base_ts - 0.01], dtype=torch.float64),
+        "proprio": torch.tensor([base_ts - 0.01, base_ts - 0.01, base_ts - 0.01], dtype=torch.float64),
+    }
+    v_t = sf_t.filter_step(
+        act_t,
+        q=q_t,
+        dt=1.0,
+        sensor_timestamps=sensor_ts,
+        now_s=base_ts,
+        esdf_grid=esdf_msg,
+        ee_pos=ee_t,
+    )
+    assert v_t.allowed is True
+    assert v_t.status == "partial_safe_stop"
+    assert v_t.stale_env_indices == (1,)
+    assert v_t.stale_env_count == 1
+    assert "camera" in v_t.degraded_sensors
+    assert "lidar" in v_t.degraded_sensors
+    assert v_t.fresh_sensors == ("proprio",)
+    assert isinstance(v_t.safe_action, torch.Tensor)
+    # Env 0 ran CBF projection, Env 1 held q_t[1], Env 2 passed untouched
+    assert float(v_t.safe_action[0, 0].item()) >= -0.2 - 1e-4
+    assert torch.allclose(v_t.safe_action[1], q_t[1], atol=1e-4)
+    assert abs(float(v_t.safe_action[2, 0].item()) - 0.4) <= 1e-4
+
+    # If ALL envs lose required lidar, whole batch trips safe_stop
+    sensor_ts_all_bad = {
+        "camera": torch.tensor([base_ts - 0.5, base_ts - 0.5, base_ts - 0.5], dtype=torch.float64),
+        "lidar": torch.tensor([base_ts - 0.5, base_ts - 0.5, base_ts - 0.5], dtype=torch.float64),
+        "proprio": torch.tensor([base_ts - 0.01, base_ts - 0.01, base_ts - 0.01], dtype=torch.float64),
+    }
+    v_all_bad = sf_t.filter_step(
+        act_t,
+        q=q_t,
+        sensor_timestamps=sensor_ts_all_bad,
+        now_s=base_ts,
+        esdf_grid=esdf_msg,
+        ee_pos=ee_t,
+    )
+    assert v_all_bad.allowed is False
+    assert v_all_bad.status == "safe_stop"
+    assert "required_sensor_stale:lidar" in v_all_bad.reason
+    assert torch.allclose(v_all_bad.safe_action, q_t, atol=1e-4)

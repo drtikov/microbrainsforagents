@@ -201,6 +201,23 @@ def _first_present(mapping: Mapping[str, Any], *keys: str) -> Any:
     return None
 
 
+def _canon_modality(name: str) -> str:
+    key = str(name or "").strip().lower()
+    if key in ("proprio", "proprioceptive", "imu", "encoder", "joint_states", "jointstate"):
+        return "proprioceptive"
+    if key in ("visual", "vis", "camera", "cam", "rgb", "color"):
+        return "visual"
+    if key in ("depth", "rgbd"):
+        return "depth"
+    if key in ("lidar", "esdf", "nvblox", "pointcloud"):
+        return "lidar"
+    return key
+
+
+def _is_perception_modality(canon_name: str) -> bool:
+    return canon_name not in ("proprioceptive", "odom", "odometry")
+
+
 @dataclass(frozen=True)
 class _VerifiedSensorState:
     timestamp_s: float
@@ -209,6 +226,7 @@ class _VerifiedSensorState:
     position: Tuple[float, ...]
     encoder_vel: Tuple[float, ...]
     tick: Optional[int] = None
+    extra_timestamps: Tuple[Tuple[str, float], ...] = ()
 
 
 class CrossModalSensorVerifier:
@@ -217,7 +235,9 @@ class CrossModalSensorVerifier:
     Tracks the most recent verified ``(timestamp_s, position, encoder_vel)`` state
     per sensor/robot stream and vetoes non-finite readings, frozen frames,
     stale/skewed clocks, and visual/GPS/AprilTag position teleports inconsistent
-    with proprioceptive dead-reckoning.
+    with proprioceptive dead-reckoning. When ``allow_degraded_modality_fallback=True``,
+    auxiliary perception lag/freeze (e.g., RGB camera lag while lidar + proprioception
+    stay fresh) degrades safely instead of tripping an unnecessary halt.
     """
 
     def __init__(
@@ -227,6 +247,10 @@ class CrossModalSensorVerifier:
         max_skew_s: float = 0.1,
         max_innovation_m: float = 0.25,
         innovation_vel_scale: float = 0.35,
+        allow_degraded_modality_fallback: bool = False,
+        required_modalities: Optional[Sequence[str]] = None,
+        modality_max_staleness_s: Optional[Mapping[str, float]] = None,
+        min_active_perception_modalities: int = 1,
     ) -> None:
         self.max_staleness_s = _to_finite_float(max_staleness_s, "max_staleness_s")
         self.max_skew_s = _to_finite_float(max_skew_s, "max_skew_s")
@@ -239,6 +263,24 @@ class CrossModalSensorVerifier:
             or self.innovation_vel_scale < 0.0
         ):
             raise ValueError("CrossModalSensorVerifier thresholds must be non-negative")
+        self.allow_degraded_modality_fallback = bool(allow_degraded_modality_fallback)
+        self.required_modalities: Optional[Tuple[str, ...]] = (
+            tuple(_canon_modality(m) for m in required_modalities if str(m).strip())
+            if required_modalities is not None
+            else None
+        )
+        mod_limits: Dict[str, float] = {}
+        if modality_max_staleness_s is not None:
+            for k, v in modality_max_staleness_s.items():
+                val = _to_finite_float(v, f"modality_max_staleness_s[{k}]")
+                if val < 0.0:
+                    raise ValueError(f"modality_max_staleness_s[{k}] must be non-negative")
+                mod_limits[str(k).strip().lower()] = val
+                mod_limits[_canon_modality(k)] = val
+        self.modality_max_staleness_s = mod_limits
+        self.min_active_perception_modalities = int(min_active_perception_modalities)
+        if self.min_active_perception_modalities < 0:
+            raise ValueError("min_active_perception_modalities must be non-negative")
         self._streams: Dict[str, _VerifiedSensorState] = {}
 
     def reset_stream(self, stream_id: Optional[str] = None) -> None:
@@ -272,6 +314,8 @@ class CrossModalSensorVerifier:
         predicted_position: Optional[Tuple[float, ...]] = None,
         reported_position: Optional[Tuple[float, ...]] = None,
         dt_s: Optional[float] = None,
+        dropped_modalities: Tuple[str, ...] = (),
+        active_modalities: Tuple[str, ...] = (),
     ) -> Dict[str, Any]:
         return {
             "verified": False,
@@ -287,6 +331,9 @@ class CrossModalSensorVerifier:
             "predicted_position": predicted_position,
             "reported_position": reported_position,
             "dt_s": dt_s,
+            "degraded": False,
+            "dropped_modalities": dropped_modalities,
+            "active_modalities": active_modalities,
         }
 
     def verify(
@@ -298,7 +345,9 @@ class CrossModalSensorVerifier:
         sensor_timestamp_s: Optional[float] = None,
         visual_timestamp_s: Optional[float] = None,
         depth_timestamp_s: Optional[float] = None,
+        lidar_timestamp_s: Optional[float] = None,
         proprioceptive_timestamp_s: Optional[float] = None,
+        sensor_timestamps: Optional[Mapping[str, Optional[float]]] = None,
         now_s: Optional[float] = None,
         stream_id: str = "default",
         tick: Optional[int] = None,
@@ -309,18 +358,29 @@ class CrossModalSensorVerifier:
             return self._veto("invalid_sensor_observation", str(stream_id))
 
         eff_stream = str(obs.get("stream_id") if obs.get("stream_id") is not None else stream_id).strip() or "default"
+        raw_map_ts = sensor_timestamps if sensor_timestamps is not None else obs.get("sensor_timestamps")
 
         # 1. Fail closed immediately on any non-finite input value.
         if (
             _contains_non_finite(obs)
             or _contains_non_finite(visual_pos)
             or _contains_non_finite(encoder_vel)
+            or _contains_non_finite(raw_map_ts)
             or _contains_non_finite(
-                (sensor_timestamp_s, visual_timestamp_s, depth_timestamp_s, proprioceptive_timestamp_s, now_s, tick)
+                (
+                    sensor_timestamp_s,
+                    visual_timestamp_s,
+                    depth_timestamp_s,
+                    lidar_timestamp_s,
+                    proprioceptive_timestamp_s,
+                    now_s,
+                    tick,
+                )
             )
         ):
             return self._veto("sensor_non_finite", eff_stream)
 
+        raw_lidar_ts = lidar_timestamp_s if lidar_timestamp_s is not None else obs.get("lidar_timestamp_s")
         raw_depth_ts = depth_timestamp_s if depth_timestamp_s is not None else obs.get("depth_timestamp_s")
         raw_vis_ts = (
             visual_timestamp_s
@@ -352,9 +412,16 @@ class CrossModalSensorVerifier:
         raw_now = now_s if now_s is not None else _first_present(obs, "now_s", "wall_timestamp_s")
         raw_tick = tick if tick is not None else obs.get("tick")
 
+        parsed_map: Dict[str, Tuple[str, float]] = {}
         try:
+            if isinstance(raw_map_ts, Mapping):
+                for raw_k, raw_v in raw_map_ts.items():
+                    label = str(raw_k).strip()
+                    if label and raw_v is not None:
+                        parsed_map[label] = (_canon_modality(label), _to_finite_float(raw_v, f"sensor_timestamps[{label}]"))
             depth_ts = _to_finite_float(raw_depth_ts, "depth_timestamp_s") if raw_depth_ts is not None else None
-            vis_ts = _to_finite_float(raw_vis_ts, "sensor_timestamp_s") if raw_vis_ts is not None else depth_ts
+            lidar_ts = _to_finite_float(raw_lidar_ts, "lidar_timestamp_s") if raw_lidar_ts is not None else None
+            vis_ts = _to_finite_float(raw_vis_ts, "sensor_timestamp_s") if raw_vis_ts is not None else None
             prop_ts = (
                 _to_finite_float(raw_prop_ts, "proprioceptive_timestamp_s") if raw_prop_ts is not None else None
             )
@@ -363,8 +430,37 @@ class CrossModalSensorVerifier:
         except (TypeError, ValueError):
             return self._veto("sensor_non_finite", eff_stream)
 
+        # Build normalized ordered modality slots when caller supplied explicit or dict timestamps.
+        modality_entries: Dict[str, Tuple[str, float]] = {}
+        for label, (canon, ts_val) in parsed_map.items():
+            modality_entries[label] = (canon, ts_val)
+            if canon == "visual" and vis_ts is None:
+                vis_ts = ts_val
+            elif canon == "depth" and depth_ts is None:
+                depth_ts = ts_val
+            elif canon == "lidar" and lidar_ts is None:
+                lidar_ts = ts_val
+            elif canon == "proprioceptive" and prop_ts is None:
+                prop_ts = ts_val
+
+        has_canon = {canon for canon, _ in modality_entries.values()}
+        if vis_ts is not None and "visual" not in has_canon and not (
+            visual_timestamp_s is None and sensor_timestamp_s is None and "visual_timestamp_s" not in obs and raw_depth_ts is not None and vis_ts == depth_ts
+        ):
+            modality_entries.setdefault("visual", ("visual", vis_ts))
+        if depth_ts is not None and "depth" not in has_canon:
+            modality_entries.setdefault("depth", ("depth", depth_ts))
+        if lidar_ts is not None and "lidar" not in has_canon:
+            modality_entries.setdefault("lidar", ("lidar", lidar_ts))
+        if prop_ts is not None and "proprioceptive" not in has_canon:
+            modality_entries.setdefault("proprioceptive", ("proprioceptive", prop_ts))
+
+        if vis_ts is None:
+            vis_ts = depth_ts if depth_ts is not None else lidar_ts
         if vis_ts is None:
             vis_ts = prop_ts
+        if vis_ts is None and modality_entries:
+            vis_ts = next(iter(modality_entries.values()))[1]
         if vis_ts is None:
             return self._veto("missing_sensor_timestamp", eff_stream)
 
@@ -374,6 +470,9 @@ class CrossModalSensorVerifier:
             else _first_present(
                 obs,
                 "visual_pos",
+                "lidar_pos",
+                "depth_pos",
+                "odom_pos",
                 "position",
                 "slam_pos",
                 "gps_pos",
@@ -381,6 +480,7 @@ class CrossModalSensorVerifier:
                 "reported_position",
             )
         )
+        raw_lidar_pos = _first_present(obs, "lidar_pos", "depth_pos", "odom_pos")
         raw_vel = (
             encoder_vel
             if encoder_vel is not None
@@ -394,61 +494,223 @@ class CrossModalSensorVerifier:
         )
         try:
             pos = _extract_vec(raw_pos, "visual_pos")
+            lidar_pos = _extract_vec(raw_lidar_pos, "lidar_pos") if raw_lidar_pos is not None else None
             vel = _extract_vec(raw_vel, "encoder_vel")
         except (TypeError, ValueError):
             return self._veto("invalid_sensor_vector", eff_stream)
 
-        if pos is None:
+        if pos is None and lidar_pos is None:
             return self._veto("missing_sensor_position", eff_stream)
-        if vel is not None and len(vel) != len(pos):
-            return self._veto("sensor_dimension_mismatch", eff_stream, reported_position=pos)
+        base_pos = pos if pos is not None else lidar_pos  # type: ignore[assignment]
+        if vel is not None and len(vel) != len(base_pos):
+            return self._veto("sensor_dimension_mismatch", eff_stream, reported_position=base_pos)
 
         prev = self._streams.get(eff_stream)
+        prev_extra = dict(prev.extra_timestamps) if prev is not None else {}
 
-        # 2. Monotonicity / frozen sensor frame check across consecutive ticks.
-        if prev is not None:
-            if tick_val is not None and prev.tick is not None and tick_val <= prev.tick:
-                return self._veto("sensor_frozen_frame_veto", eff_stream, reported_position=pos)
-            if vis_ts <= prev.timestamp_s:
-                return self._veto("sensor_frozen_frame_veto", eff_stream, reported_position=pos)
-            if depth_ts is not None and prev.depth_timestamp_s is not None and depth_ts <= prev.depth_timestamp_s:
-                return self._veto("sensor_frozen_frame_veto", eff_stream, reported_position=pos)
-            if (
-                prop_ts is not None
-                and prev.proprioceptive_timestamp_s is not None
-                and prop_ts <= prev.proprioceptive_timestamp_s
+        dropped_labels: list[str] = []
+        active_labels: list[str] = []
+
+        if not self.allow_degraded_modality_fallback:
+            # 2. Monotonicity / frozen sensor frame check across consecutive ticks.
+            if prev is not None:
+                if tick_val is not None and prev.tick is not None and tick_val <= prev.tick:
+                    return self._veto("sensor_frozen_frame_veto", eff_stream, reported_position=base_pos)
+                if vis_ts <= prev.timestamp_s:
+                    return self._veto("sensor_frozen_frame_veto", eff_stream, reported_position=base_pos)
+                if depth_ts is not None and prev.depth_timestamp_s is not None and depth_ts <= prev.depth_timestamp_s:
+                    return self._veto("sensor_frozen_frame_veto", eff_stream, reported_position=base_pos)
+                if (
+                    prop_ts is not None
+                    and prev.proprioceptive_timestamp_s is not None
+                    and prop_ts <= prev.proprioceptive_timestamp_s
+                ):
+                    return self._veto("sensor_frozen_frame_veto", eff_stream, reported_position=base_pos)
+                for label, (_canon, ts_val) in modality_entries.items():
+                    if label in prev_extra and ts_val <= prev_extra[label]:
+                        return self._veto("sensor_frozen_frame_veto", eff_stream, reported_position=base_pos)
+
+            # 3. Inter-modality timestamp skew and wall-clock staleness check.
+            if now_val is not None:
+                if abs(now_val - vis_ts) > self.max_staleness_s:
+                    return self._veto("sensor_staleness_or_skew_veto", eff_stream, reported_position=base_pos)
+                if depth_ts is not None and abs(now_val - depth_ts) > self.max_staleness_s:
+                    return self._veto("sensor_staleness_or_skew_veto", eff_stream, reported_position=base_pos)
+                if prop_ts is not None and abs(now_val - prop_ts) > self.max_staleness_s:
+                    return self._veto("sensor_staleness_or_skew_veto", eff_stream, reported_position=base_pos)
+                for label, (canon, ts_val) in modality_entries.items():
+                    lim = self.modality_max_staleness_s.get(
+                        label.lower(), self.modality_max_staleness_s.get(canon, self.max_staleness_s)
+                    )
+                    if abs(now_val - ts_val) > lim:
+                        return self._veto("sensor_staleness_or_skew_veto", eff_stream, reported_position=base_pos)
+
+            if prop_ts is not None and abs(vis_ts - prop_ts) > self.max_skew_s:
+                return self._veto("sensor_staleness_or_skew_veto", eff_stream, reported_position=base_pos)
+            if depth_ts is not None and prop_ts is not None and abs(depth_ts - prop_ts) > self.max_skew_s:
+                return self._veto("sensor_staleness_or_skew_veto", eff_stream, reported_position=base_pos)
+            if depth_ts is not None and abs(vis_ts - depth_ts) > self.max_skew_s:
+                return self._veto("sensor_staleness_or_skew_veto", eff_stream, reported_position=base_pos)
+            ts_values = [ts_val for _, ts_val in modality_entries.values()]
+            if len(ts_values) >= 2 and (max(ts_values) - min(ts_values)) > self.max_skew_s:
+                return self._veto("sensor_staleness_or_skew_veto", eff_stream, reported_position=base_pos)
+            active_labels = list(modality_entries.keys())
+            eff_ts = vis_ts
+            eff_pos = base_pos
+        else:
+            # Degraded-modality-aware verification: drop stale/frozen/skewed auxiliary sensors
+            # while still requiring configured quorum (and failing closed on tick regression).
+            if prev is not None and tick_val is not None and prev.tick is not None and tick_val <= prev.tick:
+                return self._veto(
+                    "sensor_frozen_frame_veto",
+                    eff_stream,
+                    reported_position=base_pos,
+                    dropped_modalities=tuple(modality_entries.keys()),
+                )
+
+            drop_reasons: Dict[str, str] = {}
+            candidates: Dict[str, Tuple[str, float]] = {}
+            for label, (canon, ts_val) in modality_entries.items():
+                lim = self.modality_max_staleness_s.get(
+                    label.lower(), self.modality_max_staleness_s.get(canon, self.max_staleness_s)
+                )
+                prev_m_ts = prev_extra.get(label)
+                if prev_m_ts is None and prev is not None:
+                    if canon == "depth":
+                        prev_m_ts = prev.depth_timestamp_s
+                    elif canon == "proprioceptive":
+                        prev_m_ts = prev.proprioceptive_timestamp_s
+                    elif canon == "visual" and "visual" in has_canon and len(modality_entries) == 1:
+                        prev_m_ts = prev.timestamp_s
+                if now_val is not None and abs(now_val - ts_val) > lim:
+                    drop_reasons[label] = "stale"
+                    dropped_labels.append(label)
+                elif prev_m_ts is not None and ts_val <= prev_m_ts:
+                    drop_reasons[label] = "frozen"
+                    dropped_labels.append(label)
+                else:
+                    candidates[label] = (canon, ts_val)
+
+            # Anchor timestamp prefers required/proprioceptive healthy streams.
+            anchor_ts: Optional[float] = None
+            req_canon_set = set(self.required_modalities) if self.required_modalities is not None else set()
+            for pref_fn in (
+                lambda item: item[1][0] == "proprioceptive",
+                lambda item: item[1][0] in req_canon_set,
+                lambda item: item[1][0] in ("lidar", "depth"),
+                lambda _item: True,
             ):
-                return self._veto("sensor_frozen_frame_veto", eff_stream, reported_position=pos)
+                for _lbl, (_c, _ts) in filter(pref_fn, candidates.items()):
+                    anchor_ts = _ts
+                    break
+                if anchor_ts is not None:
+                    break
 
-        # 3. Inter-modality timestamp skew and wall-clock staleness check.
-        if now_val is not None:
-            if abs(now_val - vis_ts) > self.max_staleness_s:
-                return self._veto("sensor_staleness_or_skew_veto", eff_stream, reported_position=pos)
-            if depth_ts is not None and abs(now_val - depth_ts) > self.max_staleness_s:
-                return self._veto("sensor_staleness_or_skew_veto", eff_stream, reported_position=pos)
-            if prop_ts is not None and abs(now_val - prop_ts) > self.max_staleness_s:
-                return self._veto("sensor_staleness_or_skew_veto", eff_stream, reported_position=pos)
+            for label, (canon, ts_val) in candidates.items():
+                if anchor_ts is not None and abs(ts_val - anchor_ts) > self.max_skew_s:
+                    drop_reasons[label] = "skewed"
+                    dropped_labels.append(label)
+                else:
+                    active_labels.append(label)
 
-        if prop_ts is not None and abs(vis_ts - prop_ts) > self.max_skew_s:
-            return self._veto("sensor_staleness_or_skew_veto", eff_stream, reported_position=pos)
-        if depth_ts is not None and prop_ts is not None and abs(depth_ts - prop_ts) > self.max_skew_s:
-            return self._veto("sensor_staleness_or_skew_veto", eff_stream, reported_position=pos)
-        if depth_ts is not None and abs(vis_ts - depth_ts) > self.max_skew_s:
-            return self._veto("sensor_staleness_or_skew_veto", eff_stream, reported_position=pos)
+            active_canon = {modality_entries[lbl][0] for lbl in active_labels}
+            dropped_tuple = tuple(dropped_labels)
+            active_tuple = tuple(active_labels)
+
+            # Validate required modalities or default proprioceptive + perception quorum
+            failed_reasons: list[str] = []
+            if self.required_modalities is not None:
+                for req_c in self.required_modalities:
+                    if req_c not in active_canon:
+                        matching_drops = [
+                            drop_reasons[lbl]
+                            for lbl in dropped_labels
+                            if modality_entries.get(lbl, ("", 0.0))[0] == req_c
+                        ]
+                        failed_reasons.append(matching_drops[0] if matching_drops else "missing")
+            else:
+                # Default degraded policy: proprioception if supplied must stay active
+                if "proprioceptive" in has_canon and "proprioceptive" not in active_canon:
+                    matching_drops = [
+                        drop_reasons[lbl]
+                        for lbl in dropped_labels
+                        if modality_entries.get(lbl, ("", 0.0))[0] == "proprioceptive"
+                    ]
+                    failed_reasons.append(matching_drops[0] if matching_drops else "stale")
+
+            if failed_reasons or not active_labels:
+                veto_reason = (
+                    "sensor_frozen_frame_veto"
+                    if failed_reasons and all(r == "frozen" for r in failed_reasons)
+                    else "sensor_staleness_or_skew_veto"
+                )
+                return self._veto(
+                    veto_reason,
+                    eff_stream,
+                    reported_position=base_pos,
+                    dropped_modalities=dropped_tuple,
+                    active_modalities=active_tuple,
+                )
+
+            active_perception_count = sum(1 for c in active_canon if _is_perception_modality(c))
+            if active_perception_count < self.min_active_perception_modalities:
+                perc_drops = [
+                    drop_reasons[lbl]
+                    for lbl in dropped_labels
+                    if _is_perception_modality(modality_entries.get(lbl, ("", 0.0))[0])
+                ]
+                veto_reason = (
+                    "sensor_frozen_frame_veto"
+                    if perc_drops and all(r == "frozen" for r in perc_drops)
+                    else "sensor_staleness_or_skew_veto"
+                )
+                return self._veto(
+                    veto_reason,
+                    eff_stream,
+                    reported_position=base_pos,
+                    dropped_modalities=dropped_tuple,
+                    active_modalities=active_tuple,
+                )
+
+            # Pick active anchor timestamp (prefer spatial perception over raw proprio, else anchor_ts)
+            eff_ts = anchor_ts if anchor_ts is not None else vis_ts
+            for lbl in active_labels:
+                if modality_entries[lbl][0] in ("visual", "lidar", "depth"):
+                    eff_ts = modality_entries[lbl][1]
+                    break
+
+            visual_active = "visual" in active_canon or "visual" not in has_canon
+            if visual_active and pos is not None:
+                eff_pos = pos
+            elif lidar_pos is not None:
+                eff_pos = lidar_pos
+            elif prev is not None:
+                # Visual dropped without alternate lidar_pos: dead-reckon safely from active encoder_vel
+                dt_fallback = eff_ts - prev.timestamp_s
+                eff_vel_fb = vel if vel is not None else prev.encoder_vel
+                eff_pos = tuple(p + v * dt_fallback for p, v in zip(prev.position, eff_vel_fb))
+            else:
+                eff_pos = base_pos
 
         # 4. Cross-modal kinematic innovation gate vs. encoder/IMU dead-reckoning.
-        eff_vel = vel if vel is not None else (prev.encoder_vel if prev is not None else tuple(0.0 for _ in pos))
+        eff_vel = vel if vel is not None else (prev.encoder_vel if prev is not None else tuple(0.0 for _ in eff_pos))
         discrepancy: Optional[float] = 0.0
         bound: Optional[float] = self.max_innovation_m
-        predicted_pos: Tuple[float, ...] = pos
+        predicted_pos: Tuple[float, ...] = eff_pos
         dt_s: Optional[float] = None
 
         if prev is not None:
-            if len(pos) != len(prev.position) or len(eff_vel) != len(pos):
-                return self._veto("sensor_dimension_mismatch", eff_stream, reported_position=pos)
-            dt_s = vis_ts - prev.timestamp_s
+            if len(eff_pos) != len(prev.position) or len(eff_vel) != len(eff_pos):
+                return self._veto(
+                    "sensor_dimension_mismatch",
+                    eff_stream,
+                    reported_position=eff_pos,
+                    dropped_modalities=tuple(dropped_labels),
+                    active_modalities=tuple(active_labels),
+                )
+            dt_s = eff_ts - prev.timestamp_s
             predicted_pos = tuple(p + v * dt_s for p, v in zip(prev.position, eff_vel))
-            discrepancy = math.sqrt(sum((r - pred) ** 2 for r, pred in zip(pos, predicted_pos)))
+            discrepancy = math.sqrt(sum((r - pred) ** 2 for r, pred in zip(eff_pos, predicted_pos)))
             speed = math.sqrt(sum(v * v for v in eff_vel))
             bound = self.max_innovation_m + self.innovation_vel_scale * speed * dt_s
             if discrepancy > bound:
@@ -458,31 +720,53 @@ class CrossModalSensorVerifier:
                     innovation_m=discrepancy,
                     innovation_bound_m=bound,
                     predicted_position=predicted_pos,
-                    reported_position=pos,
+                    reported_position=eff_pos,
                     dt_s=dt_s,
+                    dropped_modalities=tuple(dropped_labels),
+                    active_modalities=tuple(active_labels),
                 )
 
+        next_extra = dict(prev_extra)
+        active_set = set(active_labels)
+        for label, (_canon, ts_val) in modality_entries.items():
+            if label in active_set or not self.allow_degraded_modality_fallback:
+                next_extra[label] = ts_val
+
+        saved_depth_ts = depth_ts
+        saved_prop_ts = prop_ts
+        if self.allow_degraded_modality_fallback and prev is not None:
+            active_canon_now = {modality_entries[lbl][0] for lbl in active_labels}
+            if depth_ts is not None and "depth" not in active_canon_now:
+                saved_depth_ts = prev.depth_timestamp_s
+            if prop_ts is not None and "proprioceptive" not in active_canon_now:
+                saved_prop_ts = prev.proprioceptive_timestamp_s
+
         self._streams[eff_stream] = _VerifiedSensorState(
-            timestamp_s=vis_ts,
-            depth_timestamp_s=depth_ts,
-            proprioceptive_timestamp_s=prop_ts,
-            position=pos,
+            timestamp_s=eff_ts,
+            depth_timestamp_s=saved_depth_ts,
+            proprioceptive_timestamp_s=saved_prop_ts,
+            position=eff_pos,
             encoder_vel=eff_vel,
             tick=tick_val,
+            extra_timestamps=tuple(sorted(next_extra.items())),
         )
+        degraded = bool(dropped_labels)
         return {
             "verified": True,
             "authorized": True,
             "decision": "allow",
-            "reason": "verified",
+            "reason": "verified_degraded_modality_fallback" if degraded else "verified",
             "stream_id": eff_stream,
             "quarantine": False,
+            "degraded": degraded,
+            "dropped_modalities": tuple(dropped_labels),
+            "active_modalities": tuple(active_labels),
             "recommended_controller": None,
-            "recommended_fallback": None,
+            "recommended_fallback": "degraded_sensor_quorum" if degraded else None,
             "innovation_m": discrepancy,
             "innovation_bound_m": bound,
             "predicted_position": predicted_pos,
-            "reported_position": pos,
+            "reported_position": eff_pos,
             "dt_s": dt_s,
         }
 

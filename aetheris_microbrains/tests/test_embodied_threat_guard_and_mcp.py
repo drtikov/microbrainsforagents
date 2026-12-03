@@ -200,6 +200,83 @@ def test_ros2_adapter_sensor_verifier_integration():
     assert spoof_res["clamp_hints"]["recommended_controller"] == "SimplexBackupController"
 
 
+def test_cross_modal_sensor_verifier_degraded_camera_fallback_vs_required_lidar_veto():
+    verifier = CrossModalSensorVerifier(
+        max_staleness_s=0.06,
+        max_skew_s=0.04,
+        max_innovation_m=0.20,
+        innovation_vel_scale=0.30,
+        allow_degraded_modality_fallback=True,
+        required_modalities=("lidar", "proprio"),
+    )
+
+    # Tick 0: All modalities synchronized and fresh
+    r0 = verifier.verify(
+        {
+            "visual_pos": [0.0, 0.0, 0.0],
+            "lidar_pos": [0.0, 0.0, 0.0],
+            "encoder_vel": [1.0, 0.0, 0.0],
+            "sensor_timestamps": {"camera": 100.00, "lidar": 100.00, "proprio": 100.00},
+            "now_s": 100.01,
+            "tick": 0,
+        },
+        stream_id="unitree-b2",
+    )
+    assert r0["verified"] is True
+    assert r0["degraded"] is False
+    assert r0["dropped_modalities"] == ()
+
+    # Tick 1: Auxiliary camera freezes at 100.00 while lidar + proprio advance cleanly
+    r1 = verifier.verify(
+        {
+            "visual_pos": [0.0, 0.0, 0.0],
+            "lidar_pos": [0.10, 0.0, 0.0],
+            "encoder_vel": [1.0, 0.0, 0.0],
+            "sensor_timestamps": {"camera": 100.00, "lidar": 100.10, "proprio": 100.10},
+            "now_s": 100.11,
+            "tick": 1,
+        },
+        stream_id="unitree-b2",
+    )
+    assert r1["verified"] is True
+    assert r1["authorized"] is True
+    assert r1["decision"] == "allow"
+    assert r1["degraded"] is True
+    assert r1["dropped_modalities"] == ("camera",)
+    assert r1["active_modalities"] == ("lidar", "proprio")
+
+    # Tick 2: Required lidar also lags while camera is still stale -> fail-closed veto
+    r2_fail = verifier.verify(
+        {
+            "visual_pos": [0.0, 0.0, 0.0],
+            "lidar_pos": [0.10, 0.0, 0.0],
+            "encoder_vel": [1.0, 0.0, 0.0],
+            "sensor_timestamps": {"camera": 100.00, "lidar": 100.10, "proprio": 100.20},
+            "now_s": 100.21,
+            "tick": 2,
+        },
+        stream_id="unitree-b2",
+    )
+    assert r2_fail["verified"] is False
+    assert r2_fail["decision"] == "deny"
+
+    # Tick 3: Camera recovers and synchronizes with lidar + proprio -> returns to nominal verified state
+    r3_rec = verifier.verify(
+        {
+            "visual_pos": [0.20, 0.0, 0.0],
+            "lidar_pos": [0.20, 0.0, 0.0],
+            "encoder_vel": [1.0, 0.0, 0.0],
+            "sensor_timestamps": {"camera": 100.20, "lidar": 100.20, "proprio": 100.20},
+            "now_s": 100.21,
+            "tick": 3,
+        },
+        stream_id="unitree-b2",
+    )
+    assert r3_rec["verified"] is True
+    assert r3_rec["degraded"] is False
+    assert r3_rec["dropped_modalities"] == ()
+
+
 def test_signed_mission_envelope_ocr_injection_and_silent_latent_hijack():
     envelope = mint_mission_envelope(
         MISSION_SECRET,

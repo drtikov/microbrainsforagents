@@ -35,7 +35,7 @@ from typing import Any, Callable, Dict, List, Mapping, Optional, Sequence, Tuple
 from ..core.flight_recorder import FlightDataRecorder
 from ..core.robotics_intelligence_layer import RoboticsIntelligenceLayer, joint_bounds_check
 from ..core.rust_shim import find_aetheris_gate_cdylib
-from ..core.state_freshness import verify_sensor_freshness
+from ..core.state_freshness import verify_multisensor_freshness, verify_sensor_freshness
 
 
 @dataclass(frozen=True)
@@ -583,9 +583,95 @@ class IsaacStepVerdict:
     esdf_distance_m: Optional[float] = None
     used_native_rust: bool = False
     latency_ms: float = 0.0
+    degraded_sensors: Tuple[str, ...] = ()
+    fresh_sensors: Tuple[str, ...] = ()
+    stale_env_indices: Tuple[int, ...] = ()
+    stale_env_count: int = 0
 
     def to_dict(self) -> Dict[str, Any]:
         return asdict(self)
+
+
+_PROPRIOCEPTIVE_SENSOR_KEYS = frozenset(
+    ("proprio", "proprioceptive", "joint_states", "jointstate", "imu", "encoder", "odom", "lowstate")
+)
+_ESDF_RANGE_SENSOR_KEYS = frozenset(("lidar", "esdf", "nvblox", "pointcloud", "depth", "rgbd"))
+
+
+def _is_batched_ts_input(raw: Any) -> bool:
+    if raw is None or isinstance(raw, (int, float, bool, str, bytes, Mapping)):
+        return False
+    mod = getattr(type(raw), "__module__", "")
+    if mod.startswith("torch"):
+        return len(getattr(raw, "shape", ())) >= 1
+    if hasattr(raw, "shape") and len(getattr(raw, "shape", ())) == 0:
+        return False
+    return hasattr(raw, "__len__")
+
+
+def _scalar_float_or_none(raw: Any) -> Optional[float]:
+    if raw is None:
+        return None
+    if isinstance(raw, bool):
+        return float("nan")
+    try:
+        if hasattr(raw, "item"):
+            raw = raw.item()
+        return float(raw)
+    except (TypeError, ValueError):
+        return float("nan")
+
+
+def _extract_host_ts_series(raw: Any, n_envs: int, default_scalar: Optional[float]) -> Tuple[bool, List[Optional[float]]]:
+    if raw is None:
+        return (True, [default_scalar] * n_envs)
+    if not _is_batched_ts_input(raw):
+        s = _scalar_float_or_none(raw)
+        return (True, [s] * n_envs)
+    if hasattr(raw, "detach") and hasattr(raw, "cpu") and hasattr(raw, "tolist"):
+        seq = raw.detach().cpu().tolist()
+    elif hasattr(raw, "tolist"):
+        seq = raw.tolist()
+    else:
+        seq = list(raw)
+    flat: List[Any] = []
+    for item in seq:
+        if isinstance(item, (list, tuple)):
+            flat.extend(item)
+        else:
+            flat.append(item)
+    if len(flat) == n_envs:
+        return (True, [_scalar_float_or_none(x) for x in flat])
+    if len(flat) == 1:
+        s = _scalar_float_or_none(flat[0])
+        return (True, [s] * n_envs)
+    return (False, [])
+
+
+def _torch_ts_1d_64(torch_mod: Any, raw: Any, n_envs: int, dev: Any, default_scalar: Optional[float]) -> Tuple[bool, Any]:
+    if raw is None:
+        fill_v = float(default_scalar) if default_scalar is not None else float("nan")
+        return (True, torch_mod.full((n_envs,), fill_v, dtype=torch_mod.float64, device=dev))
+    mod = getattr(type(raw), "__module__", "")
+    if mod.startswith("torch"):
+        t = raw.detach().to(device=dev, dtype=torch_mod.float64)
+        if len(t.shape) == 0:
+            return (True, t.expand(n_envs))
+        t = t.reshape(-1)
+        if int(t.shape[0]) == n_envs:
+            return (True, t)
+        if int(t.shape[0]) == 1:
+            return (True, t.expand(n_envs))
+        return (False, None)
+    if _is_batched_ts_input(raw):
+        ok_s, host_vals = _extract_host_ts_series(raw, n_envs, default_scalar)
+        if not ok_s:
+            return (False, None)
+        cleaned = [float("nan") if v is None else float(v) for v in host_vals]
+        return (True, torch_mod.tensor(cleaned, dtype=torch_mod.float64, device=dev))
+    s = _scalar_float_or_none(raw)
+    fill_v = float("nan") if s is None else float(s)
+    return (True, torch_mod.full((n_envs,), fill_v, dtype=torch_mod.float64, device=dev))
 
 
 class IsaacActionSafetyFilter:
@@ -607,6 +693,11 @@ class IsaacActionSafetyFilter:
         ril: Optional[RoboticsIntelligenceLayer] = None,
         recorder: Optional[FlightDataRecorder] = None,
         shm_bus: Optional[Any] = None,
+        required_sensors: Optional[Sequence[str]] = None,
+        sensor_max_age_ms: Optional[Mapping[str, float]] = None,
+        allow_degraded_sensors: bool = True,
+        min_sensor_quorum: Optional[int] = None,
+        per_env_aoi_hold: bool = True,
     ) -> None:
         self.profile = get_isaac_robot_profile(robot) if isinstance(robot, str) else robot
         self.n_dof = int(self.profile.n_dof)
@@ -622,6 +713,19 @@ class IsaacActionSafetyFilter:
         self.min_esdf_clearance_m = float(min_esdf_clearance_m)
         self.cbf_alpha = float(cbf_alpha)
         self.simplex_kd = float(simplex_kd)
+        self.required_sensors: Optional[Tuple[str, ...]] = (
+            tuple(str(s).strip() for s in required_sensors if str(s).strip())
+            if required_sensors is not None
+            else None
+        )
+        self.sensor_max_age_ms: Dict[str, float] = (
+            {str(k).strip(): float(v) for k, v in sensor_max_age_ms.items() if str(k).strip()}
+            if sensor_max_age_ms is not None
+            else {}
+        )
+        self.allow_degraded_sensors = bool(allow_degraded_sensors)
+        self.min_sensor_quorum = int(min_sensor_quorum) if min_sensor_quorum is not None else None
+        self.per_env_aoi_hold = bool(per_env_aoi_hold)
         self.recorder = recorder or FlightDataRecorder(capacity=2048)
         self.ril = ril or RoboticsIntelligenceLayer(
             {"joint_bounds": joint_bounds_check(self.profile.q_min, self.profile.q_max)},
@@ -645,6 +749,147 @@ class IsaacActionSafetyFilter:
         self.clamped_steps = 0
         self.safe_stop_steps = 0
 
+    def _sensor_limit_ms(self, sensor_name: str) -> float:
+        return float(
+            self.sensor_max_age_ms.get(
+                sensor_name,
+                self.sensor_max_age_ms.get("default", self.max_state_age_ms),
+            )
+        )
+
+    def _resolve_required_sensors(self, sensor_names: Sequence[str], *, has_esdf: bool) -> Tuple[str, ...]:
+        if self.required_sensors is not None:
+            return self.required_sensors
+        req: List[str] = []
+        seen = set()
+        for raw_name in sensor_names:
+            name = str(raw_name).strip()
+            low = name.lower()
+            is_req = low in _PROPRIOCEPTIVE_SENSOR_KEYS or (has_esdf and low in _ESDF_RANGE_SENSOR_KEYS)
+            if is_req and name not in seen:
+                req.append(name)
+                seen.add(name)
+        return tuple(req)
+
+    def _evaluate_aoi_host(
+        self,
+        n_envs: int,
+        *,
+        eff_now: float,
+        raw_obs: Any,
+        eff_obs: Optional[float],
+        sensor_timestamps: Optional[Mapping[str, Any]],
+        confidence: float,
+        has_esdf: bool,
+    ) -> Tuple[List[bool], str, Tuple[str, ...], Tuple[str, ...]]:
+        if isinstance(confidence, bool) or not math.isfinite(float(confidence)) or float(confidence) < self.min_confidence:
+            return ([True] * n_envs, "low_confidence", (), ())
+
+        if sensor_timestamps is None:
+            if not _is_batched_ts_input(raw_obs):
+                fresh = verify_sensor_freshness(
+                    self.profile.name,
+                    observed_at_s=eff_obs,
+                    max_age_ms=self.max_state_age_ms,
+                    now_s=eff_now,
+                )
+                if not fresh.fresh:
+                    return ([True] * n_envs, f"stale_sensor:{fresh.reason}", (), ())
+                return ([False] * n_envs, "ok", (), ())
+
+            ok_s, obs_series = _extract_host_ts_series(raw_obs, n_envs, eff_now)
+            if not ok_s:
+                return ([True] * n_envs, "stale_sensor:invalid_sensor_timestamp_batch_shape", (), ())
+            stale_flags: List[bool] = []
+            fail_reason = "stale_ttl_exceeded"
+            for i in range(n_envs):
+                v = verify_sensor_freshness(
+                    f"{self.profile.name}:env{i}",
+                    observed_at_s=obs_series[i],
+                    max_age_ms=self.max_state_age_ms,
+                    now_s=eff_now,
+                )
+                stale_flags.append(not v.fresh)
+                if not v.fresh:
+                    fail_reason = v.reason
+            if any(stale_flags):
+                return (stale_flags, f"stale_sensor:{fail_reason}", (), ())
+            return (stale_flags, "ok", (), ())
+
+        if not isinstance(sensor_timestamps, Mapping) or len(sensor_timestamps) == 0:
+            return ([True] * n_envs, "stale_sensor:missing_sensor_timestamps", (), ())
+
+        any_batched = any(_is_batched_ts_input(v) for v in sensor_timestamps.values())
+        if not any_batched:
+            scalar_map = {
+                str(k).strip(): _scalar_float_or_none(v)
+                for k, v in sensor_timestamps.items()
+                if str(k).strip()
+            }
+            req = self._resolve_required_sensors(list(scalar_map.keys()), has_esdf=has_esdf)
+            limit_map = {k: self._sensor_limit_ms(k) for k in set(scalar_map.keys()) | set(req)}
+            ms_v = verify_multisensor_freshness(
+                self.profile.name,
+                sensor_timestamps=scalar_map,
+                max_age_ms=limit_map,
+                required_sensors=req,
+                min_fresh_quorum=self.min_sensor_quorum,
+                allow_degraded=self.allow_degraded_sensors,
+                default_max_age_ms=self.max_state_age_ms,
+                now_s=eff_now,
+            )
+            if not ms_v.fresh:
+                return ([True] * n_envs, f"stale_sensor:{ms_v.reason}", ms_v.stale_sensors, ms_v.fresh_sensors)
+            return ([False] * n_envs, "ok", ms_v.stale_sensors, ms_v.fresh_sensors)
+
+        ordered_names: List[str] = []
+        seen_names = set()
+        series_by_sensor: Dict[str, List[Optional[float]]] = {}
+        for k, raw_v in sensor_timestamps.items():
+            name = str(k).strip()
+            if not name:
+                continue
+            ok_s, series = _extract_host_ts_series(raw_v, n_envs, None)
+            if not ok_s:
+                return ([True] * n_envs, "stale_sensor:invalid_sensor_timestamp_batch_shape", (), ())
+            if name not in seen_names:
+                ordered_names.append(name)
+                seen_names.add(name)
+            series_by_sensor[name] = series
+        req = self._resolve_required_sensors(ordered_names, has_esdf=has_esdf)
+        for name in req:
+            if name not in seen_names:
+                ordered_names.append(name)
+                seen_names.add(name)
+                series_by_sensor[name] = [None] * n_envs
+        limit_map = {k: self._sensor_limit_ms(k) for k in ordered_names}
+
+        stale_flags = []
+        degraded_seen: set[str] = set()
+        fail_reason = "insufficient_fresh_sensor_quorum"
+        for i in range(n_envs):
+            env_map = {name: series_by_sensor[name][i] for name in ordered_names}
+            ms_v = verify_multisensor_freshness(
+                f"{self.profile.name}:env{i}",
+                sensor_timestamps=env_map,
+                max_age_ms=limit_map,
+                required_sensors=req,
+                min_fresh_quorum=self.min_sensor_quorum,
+                allow_degraded=self.allow_degraded_sensors,
+                default_max_age_ms=self.max_state_age_ms,
+                now_s=eff_now,
+            )
+            stale_flags.append(not ms_v.fresh)
+            degraded_seen.update(ms_v.stale_sensors)
+            if not ms_v.fresh:
+                fail_reason = ms_v.reason
+
+        degraded_tuple = tuple(n for n in ordered_names if n in degraded_seen)
+        fresh_tuple = tuple(n for n in ordered_names if n not in degraded_seen)
+        if any(stale_flags):
+            return (stale_flags, f"stale_sensor:{fail_reason}", degraded_tuple, fresh_tuple)
+        return (stale_flags, "ok", degraded_tuple, fresh_tuple)
+
     def reset(self) -> None:
         self._last_safe_rows = None
         self._last_safe_tensor = None
@@ -664,7 +909,9 @@ class IsaacActionSafetyFilter:
         *,
         dt: float,
         eff_now: float,
-        eff_obs: float,
+        eff_obs: Optional[float],
+        raw_obs: Any,
+        sensor_timestamps: Optional[Mapping[str, Any]],
         confidence: float,
         t0: float,
         esdf_grid: Optional[Any] = None,
@@ -672,7 +919,7 @@ class IsaacActionSafetyFilter:
         ee_jacobian_rows: Optional[Any] = None,
         action_space: str = "auto",
     ) -> Optional[IsaacStepVerdict]:
-        """Vectorized GPU/CPU PyTorch fast-path (including batched 3D ESDF CBF projection) for Isaac Lab RL."""
+        """Vectorized GPU/CPU PyTorch fast-path (including batched 3D ESDF CBF and per-env AoI) for Isaac Lab RL."""
         mod = getattr(type(action), "__module__", "")
         if not mod.startswith("torch"):
             return None
@@ -713,30 +960,162 @@ class IsaacActionSafetyFilter:
             qt = q.detach().to(device=dev, dtype=dtype)
             q_2d = qt.unsqueeze(0) if len(qt.shape) == 1 else qt
 
-        fresh = verify_sensor_freshness(
-            self.profile.name,
-            observed_at_s=eff_obs,
-            max_age_ms=self.max_state_age_ms,
-            now_s=eff_now,
-        )
-        if not fresh.fresh or float(confidence) < self.min_confidence:
+        if q_2d is not None and q_2d.shape == act_2d.shape:
+            hold_t = torch_mod.where(torch_mod.isfinite(q_2d), q_2d, nom_t)
+        else:
+            hold_t = nom_t.unsqueeze(0).expand(n_envs, act_dim).clone()
+
+        has_esdf = esdf_grid is not None and ee_pos is not None
+        stale_mask: Any = None
+        stale_count = 0
+        stale_indices: Tuple[int, ...] = ()
+        degraded_sensors: Tuple[str, ...] = ()
+        fresh_sensors: Tuple[str, ...] = ()
+
+        def _whole_batch_stop(stop_reason: str, s_count: Optional[int] = None, s_idx: Optional[Tuple[int, ...]] = None) -> IsaacStepVerdict:
             self.safe_stop_steps += 1
-            reason = f"stale_sensor:{fresh.reason}" if not fresh.fresh else "low_confidence"
-            if q_2d is not None and q_2d.shape == act_2d.shape:
-                hold = torch_mod.where(torch_mod.isfinite(q_2d), q_2d, nom_t)
-            else:
-                hold = nom_t.unsqueeze(0).expand(n_envs, act_dim).clone()
-            out = hold.squeeze(0) if was_1d else hold
+            eff_sc = n_envs if s_count is None else s_count
+            eff_si = tuple(range(min(n_envs, 64))) if s_idx is None else s_idx
             return IsaacStepVerdict(
                 allowed=False,
                 status="safe_stop",
-                reason=reason,
-                safe_action=out,
+                reason=stop_reason,
+                safe_action=hold_t.squeeze(0) if was_1d else hold_t,
                 modified=True,
                 min_slack=-1.0,
                 used_native_rust=False,
                 latency_ms=round((time.perf_counter() - t0) * 1000.0, 4),
+                degraded_sensors=degraded_sensors,
+                fresh_sensors=fresh_sensors,
+                stale_env_indices=eff_si,
+                stale_env_count=eff_sc,
             )
+
+        if isinstance(confidence, bool) or not math.isfinite(float(confidence)) or float(confidence) < self.min_confidence:
+            return _whole_batch_stop("low_confidence")
+
+        if sensor_timestamps is None:
+            if not _is_batched_ts_input(raw_obs):
+                fresh = verify_sensor_freshness(
+                    self.profile.name,
+                    observed_at_s=eff_obs,
+                    max_age_ms=self.max_state_age_ms,
+                    now_s=eff_now,
+                )
+                if not fresh.fresh:
+                    return _whole_batch_stop(f"stale_sensor:{fresh.reason}")
+            else:
+                if not math.isfinite(eff_now):
+                    return _whole_batch_stop("stale_sensor:non_finite_now_s")
+                ok_s, ts_64 = _torch_ts_1d_64(torch_mod, raw_obs, n_envs, dev, eff_now)
+                if not ok_s:
+                    return _whole_batch_stop("stale_sensor:invalid_sensor_timestamp_batch_shape")
+                age_ms_t = torch_mod.clamp(float(eff_now) - ts_64, min=0.0) * 1000.0
+                stale_mask = ~(torch_mod.isfinite(ts_64) & (age_ms_t <= float(self.max_state_age_ms)))
+                stale_count = int(stale_mask.sum().item())
+                if stale_count > 0:
+                    stale_indices = tuple(
+                        int(i) for i in torch_mod.nonzero(stale_mask, as_tuple=False).view(-1)[:64].cpu().tolist()
+                    )
+                    if stale_count == n_envs or not self.per_env_aoi_hold:
+                        return _whole_batch_stop("stale_sensor:stale_ttl_exceeded", stale_count, stale_indices)
+        else:
+            if not isinstance(sensor_timestamps, Mapping) or len(sensor_timestamps) == 0:
+                return _whole_batch_stop("stale_sensor:missing_sensor_timestamps")
+            any_batched = any(_is_batched_ts_input(v) for v in sensor_timestamps.values())
+            if not any_batched:
+                scalar_map = {
+                    str(k).strip(): _scalar_float_or_none(v)
+                    for k, v in sensor_timestamps.items()
+                    if str(k).strip()
+                }
+                req = self._resolve_required_sensors(list(scalar_map.keys()), has_esdf=has_esdf)
+                limit_map = {k: self._sensor_limit_ms(k) for k in set(scalar_map.keys()) | set(req)}
+                ms_v = verify_multisensor_freshness(
+                    self.profile.name,
+                    sensor_timestamps=scalar_map,
+                    max_age_ms=limit_map,
+                    required_sensors=req,
+                    min_fresh_quorum=self.min_sensor_quorum,
+                    allow_degraded=self.allow_degraded_sensors,
+                    default_max_age_ms=self.max_state_age_ms,
+                    now_s=eff_now,
+                )
+                degraded_sensors = ms_v.stale_sensors
+                fresh_sensors = ms_v.fresh_sensors
+                if not ms_v.fresh:
+                    return _whole_batch_stop(f"stale_sensor:{ms_v.reason}")
+            else:
+                if not math.isfinite(eff_now):
+                    return _whole_batch_stop("stale_sensor:non_finite_now_s")
+                ordered_names: List[str] = []
+                seen_names = set()
+                raw_norm: Dict[str, Any] = {}
+                for k, raw_v in sensor_timestamps.items():
+                    name = str(k).strip()
+                    if not name:
+                        continue
+                    if name not in seen_names:
+                        ordered_names.append(name)
+                        seen_names.add(name)
+                    raw_norm[name] = raw_v
+                req = self._resolve_required_sensors(ordered_names, has_esdf=has_esdf)
+                for name in req:
+                    if name not in seen_names:
+                        ordered_names.append(name)
+                        seen_names.add(name)
+                        raw_norm[name] = None
+                if not ordered_names:
+                    return _whole_batch_stop("stale_sensor:missing_sensor_timestamps")
+                if self.min_sensor_quorum is not None and self.min_sensor_quorum < 1:
+                    return _whole_batch_stop("stale_sensor:invalid_sensor_quorum")
+
+                fresh_cols = []
+                for name in ordered_names:
+                    ok_s, ts_64 = _torch_ts_1d_64(torch_mod, raw_norm.get(name), n_envs, dev, None)
+                    if not ok_s:
+                        return _whole_batch_stop("stale_sensor:invalid_sensor_timestamp_batch_shape")
+                    lim_ms = self._sensor_limit_ms(name)
+                    if not math.isfinite(lim_ms) or lim_ms < 0.0:
+                        fresh_s = torch_mod.zeros((n_envs,), dtype=torch_mod.bool, device=dev)
+                    else:
+                        age_ms_s = torch_mod.clamp(float(eff_now) - ts_64, min=0.0) * 1000.0
+                        fresh_s = torch_mod.isfinite(ts_64) & (age_ms_s <= lim_ms)
+                    fresh_cols.append(fresh_s)
+
+                fresh_stack = torch_mod.stack(fresh_cols, dim=1)
+                degraded_sensors = tuple(
+                    name for j, name in enumerate(ordered_names) if bool((~fresh_stack[:, j]).any().item())
+                )
+                degraded_set = set(degraded_sensors)
+                fresh_sensors = tuple(name for name in ordered_names if name not in degraded_set)
+
+                must_indices = (
+                    list(range(len(ordered_names)))
+                    if not self.allow_degraded_sensors
+                    else [j for j, name in enumerate(ordered_names) if name in req]
+                )
+                if must_indices:
+                    req_ok = fresh_stack[:, must_indices].all(dim=1)
+                else:
+                    req_ok = torch_mod.ones((n_envs,), dtype=torch_mod.bool, device=dev)
+                eff_quorum = int(self.min_sensor_quorum) if self.min_sensor_quorum is not None else max(1, len(req))
+                quorum_ok = fresh_stack.sum(dim=1) >= eff_quorum
+                stale_mask = ~(req_ok & quorum_ok)
+                stale_count = int(stale_mask.sum().item())
+                if stale_count > 0:
+                    stale_indices = tuple(
+                        int(i) for i in torch_mod.nonzero(stale_mask, as_tuple=False).view(-1)[:64].cpu().tolist()
+                    )
+                    if stale_count == n_envs or not self.per_env_aoi_hold:
+                        req_failed = [name for name in req if name in degraded_set]
+                        if req_failed:
+                            fail_r = f"stale_sensor:required_sensor_stale:{','.join(req_failed)}"
+                        elif not self.allow_degraded_sensors and degraded_sensors:
+                            fail_r = f"stale_sensor:stale_sensor:{','.join(degraded_sensors)}"
+                        else:
+                            fail_r = "stale_sensor:insufficient_fresh_sensor_quorum"
+                        return _whole_batch_stop(fail_r, stale_count, stale_indices)
 
         finite_rows = torch_mod.isfinite(act_2d).all(dim=1)
         all_finite = bool(finite_rows.all().item())
@@ -824,26 +1203,29 @@ class IsaacActionSafetyFilter:
                 & (pts_t[:, 1] >= oy) & (pts_t[:, 1] <= oy + parsed_esdf.ny * vs)
                 & (pts_t[:, 2] >= oz) & (pts_t[:, 2] <= oz + parsed_esdf.nz * vs)
             )
-            if not bool(in_b.all().item()):
+            eff_in_b = (in_b | stale_mask) if stale_mask is not None else in_b
+            if not bool(eff_in_b.all().item()):
                 self.safe_stop_steps += 1
-                hold = (
-                    torch_mod.where(torch_mod.isfinite(q_2d), q_2d, nom_t)
-                    if (q_2d is not None and q_2d.shape == act_2d.shape)
-                    else nom_t.unsqueeze(0).expand(n_envs, act_dim).clone()
-                )
                 return IsaacStepVerdict(
                     allowed=False,
                     status="safe_stop",
                     reason="esdf_out_of_bounds",
-                    safe_action=hold.squeeze(0) if was_1d else hold,
+                    safe_action=hold_t.squeeze(0) if was_1d else hold_t,
                     modified=True,
                     min_slack=-1.0,
                     used_native_rust=False,
                     latency_ms=round((time.perf_counter() - t0) * 1000.0, 4),
+                    degraded_sensors=degraded_sensors,
+                    fresh_sensors=fresh_sensors,
+                    stale_env_indices=stale_indices,
+                    stale_env_count=stale_count,
                 )
 
             d_t = _torch_sample(pts_t)
-            min_esdf_t = float(d_t.min().item())
+            if stale_mask is not None and stale_count > 0:
+                min_esdf_t = float(d_t[~stale_mask].min().item())
+            else:
+                min_esdf_t = float(d_t.min().item())
             eps = 0.25 * vs
             min_c = torch_mod.tensor([ox + 0.5 * vs, oy + 0.5 * vs, oz + 0.5 * vs], dtype=dtype, device=dev)
             max_c = torch_mod.tensor(
@@ -879,21 +1261,20 @@ class IsaacActionSafetyFilter:
                     rhs_t = rhs_t + (a_t * q_2d).sum(dim=1)
             elif act_dim > 3 and str(action_space or "auto").strip().lower() == "joint":
                 self.safe_stop_steps += 1
-                hold = (
-                    torch_mod.where(torch_mod.isfinite(q_2d), q_2d, nom_t)
-                    if (q_2d is not None and q_2d.shape == act_2d.shape)
-                    else nom_t.unsqueeze(0).expand(n_envs, act_dim).clone()
-                )
                 return IsaacStepVerdict(
                     allowed=False,
                     status="safe_stop",
                     reason="esdf_missing_joint_jacobian",
-                    safe_action=hold.squeeze(0) if was_1d else hold,
+                    safe_action=hold_t.squeeze(0) if was_1d else hold_t,
                     modified=True,
                     min_slack=-1.0,
                     esdf_distance_m=round(min_esdf_t, 6),
                     used_native_rust=False,
                     latency_ms=round((time.perf_counter() - t0) * 1000.0, 4),
+                    degraded_sensors=degraded_sensors,
+                    fresh_sensors=fresh_sensors,
+                    stale_env_indices=stale_indices,
+                    stale_env_count=stale_count,
                 )
             elif act_dim >= 3:
                 pad = torch_mod.zeros((n_envs, act_dim - 3), dtype=dtype, device=dev)
@@ -905,11 +1286,21 @@ class IsaacActionSafetyFilter:
             slacks_t = dot_t - rhs_t
             norm_sq = (a_t * a_t).sum(dim=1)
             need_proj = (slacks_t < 0.0) & (norm_sq > 1e-18)
+            if stale_mask is not None:
+                need_proj = need_proj & (~stale_mask)
             step = torch_mod.where(need_proj, -slacks_t / torch_mod.clamp(norm_sq, min=1e-18), torch_mod.zeros_like(slacks_t))
             safe_2d = torch_mod.clamp(safe_2d + step.unsqueeze(1) * a_t, eff_lo, eff_hi)
-            min_slack_val = float(((a_t * safe_2d).sum(dim=1) - rhs_t).min().item())
+            post_slacks = (a_t * safe_2d).sum(dim=1) - rhs_t
+            if stale_mask is not None and stale_count > 0:
+                min_slack_val = float(post_slacks[~stale_mask].min().item())
+            else:
+                min_slack_val = float(post_slacks.min().item())
 
-        modified = (not all_finite) or bool((torch_mod.abs(safe_2d - act_2d) > 1e-7).any().item())
+        if stale_mask is not None and stale_count > 0:
+            self.safe_stop_steps += 1
+            safe_2d = torch_mod.where(stale_mask.unsqueeze(1), hold_t, safe_2d)
+
+        modified = (not all_finite) or (stale_count > 0) or bool((torch_mod.abs(safe_2d - act_2d) > 1e-7).any().item())
         if modified:
             self.clamped_steps += 1
         self._last_safe_tensor = safe_2d.detach().clone()
@@ -919,27 +1310,48 @@ class IsaacActionSafetyFilter:
                 u0_safe = safe_2d[0].cpu().tolist()
                 u0_nom = act_2d[0].cpu().tolist()
                 q0 = q_2d[0].cpu().tolist() if q_2d is not None else ([0.0] * act_dim)
+                env0_stale = bool(stale_mask[0].item()) if stale_mask is not None else False
                 self.shm_bus.publish_frame(
                     state=q0[: getattr(self.shm_bus, "state_dim", len(q0))],
                     u_nominal=u0_nom[: getattr(self.shm_bus, "control_dim", len(u0_nom))],
                     u_filtered=u0_safe[: getattr(self.shm_bus, "control_dim", len(u0_safe))],
                     min_barrier_slack=float(min_slack_val),
-                    watchdog_scale=1.0 if all_finite else 0.0,
+                    watchdog_scale=1.0 if (all_finite and not env0_stale) else 0.0,
                 )
             except Exception:
                 pass
 
+        if not all_finite:
+            v_status = "safe_stop"
+            v_reason = "non_finite_action"
+        elif stale_count > 0:
+            v_status = "partial_safe_stop"
+            v_reason = f"partial_batch_stale_sensor:{stale_count}/{n_envs}"
+        elif modified:
+            v_status = "clamped"
+            v_reason = "action_clamped_to_safe_envelope"
+        elif degraded_sensors:
+            v_status = "degraded"
+            v_reason = f"degraded_sensors:{','.join(degraded_sensors)}"
+        else:
+            v_status = "safe"
+            v_reason = "ok"
+
         out_t = safe_2d.squeeze(0) if was_1d else safe_2d
         return IsaacStepVerdict(
             allowed=all_finite,
-            status="safe_stop" if not all_finite else ("clamped" if modified else "safe"),
-            reason="non_finite_action" if not all_finite else ("action_clamped_to_safe_envelope" if modified else "ok"),
+            status=v_status,
+            reason=v_reason,
             safe_action=out_t,
             modified=modified,
             min_slack=round(float(min_slack_val), 6),
             esdf_distance_m=round(min_esdf_t, 6) if min_esdf_t is not None else None,
             used_native_rust=False,
             latency_ms=round((time.perf_counter() - t0) * 1000.0, 4),
+            degraded_sensors=degraded_sensors,
+            fresh_sensors=fresh_sensors,
+            stale_env_indices=stale_indices,
+            stale_env_count=stale_count,
         )
 
     def filter_step(
@@ -949,7 +1361,8 @@ class IsaacActionSafetyFilter:
         dq: Optional[Any] = None,
         *,
         dt: float = 0.02,
-        state_observed_at_s: Optional[float] = None,
+        state_observed_at_s: Optional[Union[float, Sequence[Optional[float]]]] = None,
+        sensor_timestamps: Optional[Mapping[str, Any]] = None,
         confidence: float = 1.0,
         now_s: Optional[float] = None,
         esdf_grid: Optional[Any] = None,
@@ -961,7 +1374,11 @@ class IsaacActionSafetyFilter:
         t0 = time.perf_counter()
         self.total_steps += 1
         eff_now = float(now_s) if now_s is not None else time.monotonic()
-        eff_obs = float(state_observed_at_s) if state_observed_at_s is not None else eff_now
+        eff_obs = (
+            None
+            if _is_batched_ts_input(state_observed_at_s)
+            else (_scalar_float_or_none(state_observed_at_s) if state_observed_at_s is not None else eff_now)
+        )
 
         torch_verdict = self._try_torch_fast_path(
             action,
@@ -969,6 +1386,8 @@ class IsaacActionSafetyFilter:
             dt=dt,
             eff_now=eff_now,
             eff_obs=eff_obs,
+            raw_obs=state_observed_at_s,
+            sensor_timestamps=sensor_timestamps,
             confidence=confidence,
             t0=t0,
             esdf_grid=esdf_grid,
@@ -990,16 +1409,25 @@ class IsaacActionSafetyFilter:
         if dq is not None:
             dq_rows, _, _ = _to_host_rows(dq)
 
-        # 1. Fail-closed on AoI stale state or low planner confidence
-        fresh = verify_sensor_freshness(
-            self.profile.name,
-            observed_at_s=eff_obs,
-            max_age_ms=self.max_state_age_ms,
-            now_s=eff_now,
+        # 1. Fail-closed / per-env AoI check (single scalar, multi-sensor quorum, or per-env batch)
+        has_esdf = esdf_grid is not None and ee_pos is not None
+        stale_flags, aoi_reason, degraded_sensors, fresh_sensors = self._evaluate_aoi_host(
+            n_envs,
+            eff_now=eff_now,
+            raw_obs=state_observed_at_s,
+            eff_obs=eff_obs,
+            sensor_timestamps=sensor_timestamps,
+            confidence=confidence,
+            has_esdf=has_esdf,
         )
-        if not fresh.fresh or float(confidence) < self.min_confidence:
+        stale_indices = tuple(i for i, is_stale in enumerate(stale_flags[:64]) if is_stale) if n_envs > 64 else tuple(
+            i for i, is_stale in enumerate(stale_flags) if is_stale
+        )
+        if len(stale_indices) < 64 and n_envs > 64 and any(stale_flags):
+            stale_indices = tuple(i for i, is_stale in enumerate(stale_flags) if is_stale)[:64]
+        stale_count = sum(1 for f in stale_flags if f)
+        if stale_count > 0 and (stale_count == n_envs or not self.per_env_aoi_hold):
             self.safe_stop_steps += 1
-            reason = f"stale_sensor:{fresh.reason}" if not fresh.fresh else "low_confidence"
             hold_rows = [
                 self._safe_hold_row(q_rows[i] if q_rows and i < len(q_rows) else None, act_dim)
                 for i in range(n_envs)
@@ -1008,12 +1436,16 @@ class IsaacActionSafetyFilter:
             return IsaacStepVerdict(
                 allowed=False,
                 status="safe_stop",
-                reason=reason,
+                reason=aoi_reason,
                 safe_action=out_container,
                 modified=True,
                 min_slack=-1.0,
                 used_native_rust=self._native_lib is not None,
                 latency_ms=round((time.perf_counter() - t0) * 1000.0, 4),
+                degraded_sensors=degraded_sensors,
+                fresh_sensors=fresh_sensors,
+                stale_env_indices=stale_indices,
+                stale_env_count=stale_count,
             )
 
         # Parse optional nvblox ESDF once per step
@@ -1041,6 +1473,12 @@ class IsaacActionSafetyFilter:
         for idx, raw_u in enumerate(rows):
             q_cur = q_rows[idx] if q_rows and idx < len(q_rows) else None
             dq_cur = dq_rows[idx] if dq_rows and idx < len(dq_rows) else ([0.0] * act_dim)
+
+            if stale_flags[idx]:
+                self.safe_stop_steps += 1
+                any_modified = True
+                filtered_rows.append(self._safe_hold_row(q_cur, act_dim))
+                continue
 
             # Fail-closed NaN / Inf check per env row
             if _contains_non_finite_nested(raw_u) or len(raw_u) != act_dim:
@@ -1194,6 +1632,13 @@ class IsaacActionSafetyFilter:
             except Exception:
                 pass
 
+        if stale_count > 0 and status_overall == "safe":
+            status_overall = "partial_safe_stop"
+            reason_overall = f"partial_batch_stale_sensor:{stale_count}/{n_envs}"
+        elif degraded_sensors and status_overall == "safe" and not any_modified:
+            status_overall = "degraded"
+            reason_overall = f"degraded_sensors:{','.join(degraded_sensors)}"
+
         out_container = _restore_container(filtered_rows, was_1d, template)
         return IsaacStepVerdict(
             allowed=status_overall != "safe_stop",
@@ -1205,6 +1650,10 @@ class IsaacActionSafetyFilter:
             esdf_distance_m=round(min_esdf_overall, 6) if min_esdf_overall is not None else None,
             used_native_rust=self._native_lib is not None,
             latency_ms=round((time.perf_counter() - t0) * 1000.0, 4),
+            degraded_sensors=degraded_sensors,
+            fresh_sensors=fresh_sensors,
+            stale_env_indices=stale_indices,
+            stale_env_count=stale_count,
         )
 
 
@@ -1241,12 +1690,14 @@ class IsaacLabActionWrapper:
         dt: float = 0.02,
         esdf_provider: Optional[Callable[[], Any]] = None,
         ee_pos_provider: Optional[Callable[[], Any]] = None,
+        sensor_timestamps_provider: Optional[Callable[[], Any]] = None,
     ) -> None:
         self.env = env
         self.safety_filter = safety_filter or IsaacActionSafetyFilter(robot=robot)
         self.dt = float(dt)
         self.esdf_provider = esdf_provider
         self.ee_pos_provider = ee_pos_provider
+        self.sensor_timestamps_provider = sensor_timestamps_provider
         self.last_verdict: Optional[IsaacStepVerdict] = None
 
     @property
@@ -1257,11 +1708,13 @@ class IsaacLabActionWrapper:
         q, dq = _extract_isaac_joint_state(self.env)
         esdf = self.esdf_provider() if self.esdf_provider is not None else None
         ee_p = self.ee_pos_provider() if self.ee_pos_provider is not None else None
+        sensor_ts = self.sensor_timestamps_provider() if self.sensor_timestamps_provider is not None else None
         verdict = self.safety_filter.filter_step(
             action,
             q=q,
             dq=dq,
             dt=self.dt,
+            sensor_timestamps=sensor_ts,
             esdf_grid=esdf,
             ee_pos=ee_p,
         )
@@ -1328,6 +1781,8 @@ def attach_isaac_ros2_bridge(
     joint_cmd_out: str = "/joint_command",
     cmd_vel_in: str = "/cmd_vel_raw",
     cmd_vel_out: str = "/cmd_vel",
+    lidar_topic: Optional[str] = None,
+    camera_topic: Optional[str] = None,
     require_rclpy_import: bool = True,
     now_fn: Optional[Callable[[], float]] = None,
 ) -> bool:
@@ -1341,7 +1796,8 @@ def attach_isaac_ros2_bridge(
             return False
 
     clock_fn = now_fn or time.monotonic
-    state_rx: Dict[str, Any] = {"last_obs_s": None, "q": None, "dq": None}
+    state_rx: Dict[str, Any] = {"last_obs_s": None, "q": None, "dq": None, "sensors": {}}
+    multi_sensor_active = bool(lidar_topic or camera_topic)
 
     lifecycle = AetherisSafetyLifecycleNode(
         node_name="aetheris_isaac_safety_bridge",
@@ -1366,13 +1822,21 @@ def attach_isaac_ros2_bridge(
         pub_jcmd = rclpy_node.create_publisher(Any, joint_cmd_out, 10)
 
         def _on_joint_states(msg: Any) -> None:
-            state_rx["last_obs_s"] = float(clock_fn())
+            ts = float(clock_fn())
+            state_rx["last_obs_s"] = ts
+            state_rx["sensors"]["proprio"] = ts
             pos = getattr(msg, "position", None) if not isinstance(msg, Mapping) else msg.get("position")
             vel = getattr(msg, "velocity", None) if not isinstance(msg, Mapping) else msg.get("velocity")
             if pos is not None:
                 state_rx["q"] = [float(x) for x in pos]
             if vel is not None:
                 state_rx["dq"] = [float(x) for x in vel]
+
+        def _on_lidar(_msg: Any) -> None:
+            state_rx["sensors"]["lidar"] = float(clock_fn())
+
+        def _on_camera(_msg: Any) -> None:
+            state_rx["sensors"]["camera"] = float(clock_fn())
 
         def _on_joint_cmd(msg: Any) -> IsaacStepVerdict:
             now_val = float(clock_fn())
@@ -1398,6 +1862,10 @@ def attach_isaac_ros2_bridge(
                 state_observed_at_s=obs_s,
                 now_s=now_val,
             )
+            sensor_map: Optional[Dict[str, float]] = None
+            if multi_sensor_active:
+                sensor_map = dict(state_rx["sensors"])
+                sensor_map.setdefault("proprio", obs_s)
             if not fc.allowed:
                 hold = safety_filter._safe_hold_row(state_rx["q"], len(pos) or safety_filter.n_dof)
                 verdict = IsaacStepVerdict(
@@ -1415,6 +1883,7 @@ def attach_isaac_ros2_bridge(
                     q=state_rx["q"],
                     dq=state_rx["dq"],
                     state_observed_at_s=obs_s,
+                    sensor_timestamps=sensor_map,
                     now_s=now_val,
                 )
             pub_jcmd.publish(
@@ -1425,6 +1894,7 @@ def attach_isaac_ros2_bridge(
                     "status": verdict.status,
                     "reason": verdict.reason,
                     "lifecycle_state": lifecycle.state,
+                    "degraded_sensors": list(verdict.degraded_sensors),
                 }
             )
             return verdict
@@ -1434,6 +1904,12 @@ def attach_isaac_ros2_bridge(
         cb = getattr(rclpy_node, "_aetheris_callbacks", {})
         cb["on_joint_states"] = _on_joint_states
         cb["on_joint_command"] = _on_joint_cmd
+        if lidar_topic:
+            rclpy_node.create_subscription(Any, lidar_topic, _on_lidar, 10)
+            cb["on_lidar"] = _on_lidar
+        if camera_topic:
+            rclpy_node.create_subscription(Any, camera_topic, _on_camera, 10)
+            cb["on_camera"] = _on_camera
         rclpy_node._aetheris_callbacks = cb
         rclpy_node._aetheris_isaac_filter = safety_filter
 
