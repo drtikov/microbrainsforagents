@@ -8,6 +8,8 @@ import subprocess
 import sys
 import time
 
+import pytest
+
 
 def _find_rust_binary(stem: str) -> Path:
     repo_root = Path(__file__).resolve().parents[2]
@@ -18,7 +20,7 @@ def _find_rust_binary(stem: str) -> Path:
     ):
         if cand.is_file():
             return cand
-    raise FileNotFoundError(f"Rust binary {stem!r} not found")
+    pytest.skip(f"Rust binary {stem!r} not built in this environment")
 
 
 def _wait_for_state(path: Path) -> None:
@@ -97,7 +99,7 @@ def test_minios5_wal_persistence_and_autospawn(tmp_path):
             c_auto._spawned_proc.wait(timeout=5)
 
 
-def test_minios6_7_8_proc_preempt_hierarchy_ipc_secret_egress_and_sandbox(tmp_path):
+def test_minios6_7_8_proc_preempt_hierarchy_ipc_secret_egress_and_sandbox(tmp_path, monkeypatch):
     from aetheris_microbrains.core.capability_tokens import CapabilityCaveat, attenuate_capability, mint_root_capability
     from aetheris_microbrains.core.microkernel_client import MicrokernelClient
     from aetheris_microbrains.core.os_sandbox import build_os_sandbox_command
@@ -120,8 +122,10 @@ def test_minios6_7_8_proc_preempt_hierarchy_ipc_secret_egress_and_sandbox(tmp_pa
     assert "--allow-domain" in wrapped and "api.openai.com" in wrapped
     assert "--unshare" in wrapped
 
-    mcp_cl = StdioMCPDownstreamClient(["python", "-c", "print('hi')"], sandbox_mode="aetheris-gate", deny_net=True, project_dir=tmp_path)
-    eff_cmd = mcp_cl.effective_command()
+    with monkeypatch.context() as mp:
+        mp.setattr("aetheris_microbrains.core.os_sandbox.find_aetheris_gate_binary", lambda: "/tmp/aetheris-gate")
+        mcp_cl = StdioMCPDownstreamClient(["python", "-c", "print('hi')"], sandbox_mode="aetheris-gate", deny_net=True, project_dir=tmp_path)
+        eff_cmd = mcp_cl.effective_command()
     assert "sandbox" in eff_cmd and "--deny-net" in eff_cmd
 
     cg_res = ResourceGovernor.attach_pid_to_cgroup("sess-cg", 999999, QuotaBudget(max_memory_mb=64))
@@ -257,6 +261,20 @@ def test_wal_tamper_detection_and_cli_vfs_and_kernel_daemon(tmp_path, capsys):
     from aetheris_microbrains import cli
     from aetheris_microbrains.core.microkernel_client import MicrokernelClient
 
+    # Pure-Python CLI vfs mount -> edit -> commit across separate CLI calls (runs even without Rust binary)
+    repo = tmp_path / "cli_repo"
+    repo.mkdir()
+    (repo / "mod.py").write_text("val = 1\n", encoding="utf-8")
+    mroot = tmp_path / "cli_mounts"
+    assert cli.main(["vfs", "mount", "--session", "s-cli", "--base", str(repo), "--mount-root", str(mroot), "--strategy", "overlay", "--json"]) == 0
+    m_info = json.loads(capsys.readouterr().out)
+    mount_dir = Path(m_info["mount_dir"])
+    (mount_dir / "mod.py").write_text("val = 42\n", encoding="utf-8")
+    assert cli.main(["vfs", "commit", "--session", "s-cli", "--mount-root", str(mroot), "--json"]) == 0
+    c_info = json.loads(capsys.readouterr().out)
+    assert c_info["committed"] is True
+    assert (repo / "mod.py").read_text(encoding="utf-8") == "val = 42\n"
+
     kbin = _find_rust_binary("aetheris-kernel")
     k_state = tmp_path / "wal_tamper_k"
     wal_file = k_state / "aetheris_kernel_wal.jsonl"
@@ -314,20 +332,6 @@ def test_wal_tamper_detection_and_cli_vfs_and_kernel_daemon(tmp_path, capsys):
         p2.terminate()
         p2.wait(timeout=5)
 
-    # CLI vfs mount -> edit -> commit across separate CLI calls
-    repo = tmp_path / "cli_repo"
-    repo.mkdir()
-    (repo / "mod.py").write_text("val = 1\n", encoding="utf-8")
-    mroot = tmp_path / "cli_mounts"
-    assert cli.main(["vfs", "mount", "--session", "s-cli", "--base", str(repo), "--mount-root", str(mroot), "--strategy", "overlay", "--json"]) == 0
-    m_info = json.loads(capsys.readouterr().out)
-    mount_dir = Path(m_info["mount_dir"])
-    (mount_dir / "mod.py").write_text("val = 42\n", encoding="utf-8")
-    assert cli.main(["vfs", "commit", "--session", "s-cli", "--mount-root", str(mroot), "--json"]) == 0
-    c_info = json.loads(capsys.readouterr().out)
-    assert c_info["committed"] is True
-    assert (repo / "mod.py").read_text(encoding="utf-8") == "val = 42\n"
-
 
 def test_hypervisor_mcp_proxy_and_hook_minios_wiring(tmp_path, monkeypatch):
     from aetheris_microbrains import hook
@@ -335,15 +339,17 @@ def test_hypervisor_mcp_proxy_and_hook_minios_wiring(tmp_path, monkeypatch):
     from aetheris_microbrains.mcp_proxy import MCPProxyGateway, StdioMCPDownstreamClient
 
     # StdioMCPDownstreamClient forwards --max-cpu-pct and --allow-domain
-    mcp_cl = StdioMCPDownstreamClient(
-        ["python", "-c", "print('ok')"],
-        sandbox_mode="aetheris-gate",
-        deny_net=True,
-        max_cpu_pct=35,
-        allow_domains=["api.openai.com"],
-        project_dir=tmp_path,
-    )
-    eff = mcp_cl.effective_command()
+    with monkeypatch.context() as mp:
+        mp.setattr("aetheris_microbrains.core.os_sandbox.find_aetheris_gate_binary", lambda: "/tmp/aetheris-gate")
+        mcp_cl = StdioMCPDownstreamClient(
+            ["python", "-c", "print('ok')"],
+            sandbox_mode="aetheris-gate",
+            deny_net=True,
+            max_cpu_pct=35,
+            allow_domains=["api.openai.com"],
+            project_dir=tmp_path,
+        )
+        eff = mcp_cl.effective_command()
     assert "--max-cpu-pct" in eff and "35" in eff
     assert "--allow-domain" in eff and "api.openai.com" in eff
 

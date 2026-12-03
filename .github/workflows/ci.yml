@@ -134,4 +134,4 @@ jobs:
       - name: Run Node.js WASM SDK tests
         run: node --test wasm-sdk/test_wasm_sdk.mjs
       - name: Run Rust/WASM Python verification tests
-        run: python -m pytest aetheris_microbrains/tests/test_rust_wasm_core.py aetheris_microbrains/tests/test_native_rt_ffi_and_wasm_teleop.py aetheris_microbrains/tests/test_humanoid_64dof_rust_cbf.py aetheris_microbrains/tests/test_differentiable_clf_cbf.py aetheris_microbrains/tests/test_robotics_r1_r5_and_domains_d1_d3.py aetheris_microbrains/tests/test_robotics_r6_r10_and_domains_d4_d8.py aetheris_microbrains/tests/test_robotics_r11_r16_and_minios.py -q
+        run: python -m pytest aetheris_microbrains/tests/test_rust_wasm_core.py aetheris_microbrains/tests/test_native_rt_ffi_and_wasm_teleop.py aetheris_microbrains/tests/test_humanoid_64dof_rust_cbf.py aetheris_microbrains/tests/test_differentiable_clf_cbf.py aetheris_microbrains/tests/test_robotics_r1_r5_and_domains_d1_d3.py aetheris_microbrains/tests/test_robotics_r6_r10_and_domains_d4_d8.py aetheris_microbrains/tests/test_robotics_r11_r16_and_minios.py aetheris_microbrains/tests/test_minios_5_to_10.py -q
