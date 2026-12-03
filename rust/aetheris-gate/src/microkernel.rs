@@ -2,7 +2,10 @@
 //! IFC taint lattice, resource quota governor, Macaroon capability verification,
 //! and cross-domain polytope evaluation.
 
-use std::collections::{HashMap, HashSet};
+use std::collections::{HashMap, HashSet, VecDeque};
+use std::path::PathBuf;
+
+use aetheris_rt_core::security_tcb::sha256_zero_heap;
 
 use crate::capability::verify_macaroon_json;
 use crate::dlp::scrub_text_json;
@@ -209,12 +212,50 @@ fn is_writeish_mcp_segment(seg: &str) -> bool {
         .any(|tok| MCP_WRITEISH_MARKERS.contains(&tok))
 }
 
+const MAX_IPC_MAILBOX: usize = 64;
+const MAX_MANAGED_PROCS: usize = 64;
+
 #[derive(Debug, Clone)]
+pub struct IpcMessage {
+    pub from_session: String,
+    pub to_session: String,
+    pub payload: JsonValue,
+    pub propagated_taints: Vec<String>,
+}
+
+#[derive(Debug, Clone)]
+pub struct KernelSecret {
+    pub value: String,
+    pub allowed_domains: Vec<String>,
+    pub allowed_sessions: Vec<String>,
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+#[derive(Debug)]
+struct ManagedProc {
+    session_id: String,
+    command: String,
+    child: std::process::Child,
+    killed_reason: Option<String>,
+}
+
+#[derive(Debug)]
 pub struct MicrokernelState {
     pub ifc_taints: HashMap<String, Vec<String>>,
     pub revoked_tokens: HashSet<String>,
     pub quotas: QuotaTracker,
     pub default_root_secret: String,
+    pub session_parents: HashMap<String, String>,
+    pub session_children: HashMap<String, Vec<String>>,
+    pub mailboxes: HashMap<String, VecDeque<IpcMessage>>,
+    pub secrets: HashMap<String, KernelSecret>,
+    pub wal_path: Option<PathBuf>,
+    pub wal_entries: u64,
+    pub wal_head_hash: String,
+    pub replaying_wal: bool,
+    proc_seq: u64,
+    #[cfg(not(target_arch = "wasm32"))]
+    procs: HashMap<String, ManagedProc>,
 }
 
 impl Default for MicrokernelState {
@@ -223,15 +264,173 @@ impl Default for MicrokernelState {
     }
 }
 
+fn sha256_hex(bytes: &[u8]) -> String {
+    let d = sha256_zero_heap(bytes);
+    let mut out = String::with_capacity(64);
+    for b in d {
+        out.push_str(&format!("{:02x}", b));
+    }
+    out
+}
+
+fn is_ip_or_local_host(host_low: &str) -> bool {
+    let clean = host_low.trim().trim_matches(|c| c == '[' || c == ']');
+    if clean.is_empty()
+        || clean == "localhost"
+        || clean == "localhost.localdomain"
+        || clean == "metadata"
+        || clean == "metadata.google.internal"
+        || clean.ends_with(".local")
+        || clean.contains(':')
+    {
+        return true;
+    }
+    let parts: Vec<&str> = clean.split('.').collect();
+    if parts.len() == 4 && parts.iter().all(|p| !p.is_empty() && p.parse::<u8>().is_ok()) {
+        return true;
+    }
+    false
+}
+
+fn extract_url_host(url: &str) -> String {
+    let trimmed = url.trim();
+    let after_scheme = if let Some(idx) = trimmed.find("://") {
+        &trimmed[idx + 3..]
+    } else {
+        trimmed
+    };
+    let authority = after_scheme.split('/').next().unwrap_or("");
+    let host_port = authority.rsplit('@').next().unwrap_or(authority);
+    if host_port.starts_with('[') {
+        if let Some(end) = host_port.find(']') {
+            return host_port[1..end].to_ascii_lowercase();
+        }
+    }
+    host_port.split(':').next().unwrap_or("").to_ascii_lowercase()
+}
+
+fn domain_matches_allowlist(host_low: &str, allowed: &[String]) -> bool {
+    if is_ip_or_local_host(host_low) {
+        return false;
+    }
+    for pat in allowed {
+        let d = pat
+            .trim()
+            .trim_start_matches("*.")
+            .trim_end_matches('.')
+            .to_ascii_lowercase();
+        if !d.is_empty() && (host_low == d || host_low.ends_with(&format!(".{d}"))) {
+            return true;
+        }
+    }
+    false
+}
+
 impl MicrokernelState {
     pub fn new(default_root_secret: String) -> Self {
-        Self {
+        Self::with_wal(default_root_secret, None)
+    }
+
+    pub fn with_wal(default_root_secret: String, wal_path: Option<PathBuf>) -> Self {
+        let mut st = Self {
             ifc_taints: HashMap::new(),
             revoked_tokens: HashSet::new(),
             quotas: QuotaTracker::new(),
             default_root_secret,
+            session_parents: HashMap::new(),
+            session_children: HashMap::new(),
+            mailboxes: HashMap::new(),
+            secrets: HashMap::new(),
+            wal_path: wal_path.clone(),
+            wal_entries: 0,
+            wal_head_hash: "0".repeat(64),
+            replaying_wal: false,
+            proc_seq: 0,
+            #[cfg(not(target_arch = "wasm32"))]
+            procs: HashMap::new(),
+        };
+        if wal_path.is_some() {
+            st.replay_wal();
+        }
+        st
+    }
+
+    #[cfg(not(target_arch = "wasm32"))]
+    fn append_wal(&mut self, op: &str, data: JsonValue) {
+        if self.replaying_wal {
+            return;
+        }
+        let Some(ref path) = self.wal_path else {
+            return;
+        };
+        if let Some(parent) = path.parent() {
+            let _ = std::fs::create_dir_all(parent);
+        }
+        let seq = self.wal_entries + 1;
+        let data_str = to_json_string(&data);
+        let chain_input = format!("{}:{}:{}:{}", self.wal_head_hash, seq, op, data_str);
+        let next_hash = sha256_hex(chain_input.as_bytes());
+        let rec = to_json_string(&obj(vec![
+            ("seq", JsonValue::Number(seq as f64)),
+            ("op", JsonValue::Str(op.to_string())),
+            ("prev_hash", JsonValue::Str(self.wal_head_hash.clone())),
+            ("hash", JsonValue::Str(next_hash.clone())),
+            ("data", data),
+        ]));
+        if let Ok(mut f) = std::fs::OpenOptions::new().create(true).append(true).open(path) {
+            use std::io::Write;
+            if writeln!(f, "{rec}").is_ok() {
+                let _ = f.flush();
+                self.wal_entries = seq;
+                self.wal_head_hash = next_hash;
+            }
         }
     }
+
+    #[cfg(target_arch = "wasm32")]
+    fn append_wal(&mut self, _op: &str, _data: JsonValue) {}
+
+    #[cfg(not(target_arch = "wasm32"))]
+    fn replay_wal(&mut self) {
+        let Some(ref path) = self.wal_path.clone() else {
+            return;
+        };
+        let Ok(raw) = std::fs::read_to_string(path) else {
+            return;
+        };
+        self.replaying_wal = true;
+        for line in raw.lines() {
+            let trimmed = line.trim();
+            if trimmed.is_empty() {
+                continue;
+            }
+            let Ok(rec) = parse_json(trimmed) else {
+                continue;
+            };
+            let op = rec.get("op").and_then(|v| v.as_str()).unwrap_or("");
+            let data = rec
+                .get("data")
+                .cloned()
+                .unwrap_or_else(|| JsonValue::Object(Vec::new()));
+            let _ = match op {
+                "ifc_observe" => self.rpc_ifc_observe(&data).map(|_| ()),
+                "ifc_declassify" => self.rpc_ifc_declassify(&data).map(|_| ()),
+                "quota_set" => self.rpc_quota_set(&data).map(|_| ()),
+                "quota_charge" => self.rpc_quota_charge(&data).map(|_| ()),
+                "revoke_capability" => self.rpc_revoke_capability(&data).map(|_| ()),
+                "session_fork" => self.rpc_session_fork(&data).map(|_| ()),
+                _ => Ok(()),
+            };
+            self.wal_entries += 1;
+            if let Some(h) = rec.get("hash").and_then(|v| v.as_str()) {
+                self.wal_head_hash = h.to_string();
+            }
+        }
+        self.replaying_wal = false;
+    }
+
+    #[cfg(target_arch = "wasm32")]
+    fn replay_wal(&mut self) {}
 
     fn normalize_session_id(raw: Option<&str>) -> String {
         let s = raw.unwrap_or("default").trim();
@@ -324,12 +523,33 @@ impl MicrokernelState {
                 ("alive", JsonValue::Bool(true)),
                 ("version", JsonValue::Number(1.0)),
             ])),
+            "wal_status" => Ok(obj(vec![
+                ("enabled", JsonValue::Bool(self.wal_path.is_some())),
+                (
+                    "path",
+                    self.wal_path
+                        .as_ref()
+                        .map(|p| JsonValue::Str(p.to_string_lossy().to_string()))
+                        .unwrap_or(JsonValue::Null),
+                ),
+                ("entries", JsonValue::Number(self.wal_entries as f64)),
+                ("head_hash", JsonValue::Str(self.wal_head_hash.clone())),
+            ])),
             "eval_domain" => self.rpc_eval_domain(params),
             "ifc_observe" => self.rpc_ifc_observe(params),
             "ifc_check" => self.rpc_ifc_check(params),
             "ifc_declassify" => self.rpc_ifc_declassify(params),
             "quota_set" => self.rpc_quota_set(params),
             "quota_charge" => self.rpc_quota_charge(params),
+            "session_fork" => self.rpc_session_fork(params),
+            "ipc_send" => self.rpc_ipc_send(params),
+            "ipc_recv" => self.rpc_ipc_recv(params),
+            "proc_spawn" => self.rpc_proc_spawn(params),
+            "proc_poll" => self.rpc_proc_poll(params),
+            "proc_kill" => self.rpc_proc_kill(params),
+            "secret_register" => self.rpc_secret_register(params),
+            "secret_scrub" => self.rpc_secret_scrub(params),
+            "egress_check" => self.rpc_egress_check(params),
             "verify_capability" => self.rpc_verify_capability(params),
             "revoke_capability" => self.rpc_revoke_capability(params),
             _ => Err((-32601, format!("method not found: {method}"))),
@@ -448,6 +668,18 @@ impl MicrokernelState {
         }
 
         let (added, current) = self.add_taint_labels(&sid, &requested);
+        if !added.is_empty() {
+            self.append_wal(
+                "ifc_observe",
+                obj(vec![
+                    ("session_id", JsonValue::Str(sid.clone())),
+                    (
+                        "taints",
+                        JsonValue::Array(added.iter().cloned().map(JsonValue::Str).collect()),
+                    ),
+                ]),
+            );
+        }
         Ok(obj(vec![
             ("session_id", JsonValue::Str(sid)),
             (
@@ -574,6 +806,18 @@ impl MicrokernelState {
             }
         }
         *entry = remaining.clone();
+        if !cleared.is_empty() {
+            self.append_wal(
+                "ifc_declassify",
+                obj(vec![
+                    ("session_id", JsonValue::Str(sid.clone())),
+                    (
+                        "labels",
+                        JsonValue::Array(cleared.iter().cloned().map(JsonValue::Str).collect()),
+                    ),
+                ]),
+            );
+        }
 
         Ok(obj(vec![
             ("session_id", JsonValue::Str(sid)),
@@ -594,7 +838,55 @@ impl MicrokernelState {
             .get("budget")
             .ok_or_else(|| (-32602, "missing budget object".to_string()))?;
         let budget = QuotaBudget::from_json(budget_val).map_err(|e| (-32602, e))?;
-        Ok(self.quotas.set_budget(&sid, budget).to_json())
+        let verdict = self.quotas.set_budget(&sid, budget.clone());
+        self.append_wal(
+            "quota_set",
+            obj(vec![
+                ("session_id", JsonValue::Str(sid)),
+                ("budget", budget.to_json()),
+            ]),
+        );
+        Ok(verdict.to_json())
+    }
+
+    fn collect_session_subtree(&self, root_sid: &str) -> Vec<String> {
+        let mut out = Vec::new();
+        let mut stack = vec![root_sid.to_string()];
+        let mut seen = HashSet::new();
+        while let Some(cur) = stack.pop() {
+            if !seen.insert(cur.clone()) {
+                continue;
+            }
+            out.push(cur.clone());
+            if let Some(children) = self.session_children.get(&cur) {
+                for ch in children {
+                    stack.push(ch.clone());
+                }
+            }
+        }
+        out
+    }
+
+    #[cfg(not(target_arch = "wasm32"))]
+    fn kill_session_procs(&mut self, root_sid: &str, reason: &str) -> usize {
+        let sids: HashSet<String> = self.collect_session_subtree(root_sid).into_iter().collect();
+        let mut killed = 0usize;
+        for proc_rec in self.procs.values_mut() {
+            if sids.contains(&proc_rec.session_id) && proc_rec.killed_reason.is_none() {
+                if proc_rec.child.try_wait().ok().flatten().is_none() {
+                    let _ = proc_rec.child.kill();
+                    let _ = proc_rec.child.wait();
+                    proc_rec.killed_reason = Some(reason.to_string());
+                    killed += 1;
+                }
+            }
+        }
+        killed
+    }
+
+    #[cfg(target_arch = "wasm32")]
+    fn kill_session_procs(&mut self, _root_sid: &str, _reason: &str) -> usize {
+        0
     }
 
     fn rpc_quota_charge(&mut self, params: &JsonValue) -> Result<JsonValue, (i32, String)> {
@@ -615,11 +907,422 @@ impl MicrokernelState {
             Some(JsonValue::Number(n)) if n.is_finite() && *n >= 0.0 => *n as u64,
             _ => return Err((-32602, "tokens must be a non-negative number".to_string())),
         };
-        let verdict = self
+        let mut verdict = self
             .quotas
             .charge(&sid, cpu_ms, memory_mb, tokens, spend_usd, elapsed_ms)
             .map_err(|e| (-32602, e))?;
+
+        let mut cur_opt = self.session_parents.get(&sid).cloned();
+        let mut hops = 0usize;
+        let mut ancestor_preempted: Option<crate::quota::PreemptVerdict> = None;
+        while let Some(anc) = cur_opt {
+            hops += 1;
+            if hops > 32 {
+                break;
+            }
+            if let Ok(anc_v) = self.quotas.charge(&anc, cpu_ms, memory_mb, tokens, spend_usd, 0.0) {
+                if anc_v.preempted && ancestor_preempted.is_none() {
+                    ancestor_preempted = Some(anc_v);
+                }
+            }
+            cur_opt = self.session_parents.get(&anc).cloned();
+        }
+        if let Some(anc_v) = ancestor_preempted {
+            if !verdict.preempted {
+                verdict.allowed = false;
+                verdict.preempted = true;
+                verdict.preempt_action = anc_v.preempt_action;
+                verdict.exceeded_dimensions = anc_v
+                    .exceeded_dimensions
+                    .into_iter()
+                    .map(|d| format!("ancestor:{d}"))
+                    .collect();
+            }
+        }
+
+        if verdict.preempted {
+            let _ = self.kill_session_procs(&sid, "quota_preempted");
+        }
+
+        self.append_wal(
+            "quota_charge",
+            obj(vec![
+                ("session_id", JsonValue::Str(sid)),
+                ("cpu_ms", JsonValue::Number(cpu_ms)),
+                ("memory_mb", JsonValue::Number(memory_mb)),
+                ("tokens", JsonValue::Number(tokens as f64)),
+                ("spend_usd", JsonValue::Number(spend_usd)),
+                ("elapsed_ms", JsonValue::Number(elapsed_ms)),
+            ]),
+        );
         Ok(verdict.to_json())
+    }
+
+    fn rpc_session_fork(&mut self, params: &JsonValue) -> Result<JsonValue, (i32, String)> {
+        let parent_sid = Self::normalize_session_id(params.get("parent_session_id").and_then(|v| v.as_str()));
+        let child_sid = params
+            .get("child_session_id")
+            .and_then(|v| v.as_str())
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .ok_or_else(|| (-32602, "missing child_session_id".to_string()))?
+            .to_string();
+        if parent_sid == child_sid {
+            return Err((-32602, "child_session_id must differ from parent_session_id".to_string()));
+        }
+        self.session_parents.insert(child_sid.clone(), parent_sid.clone());
+        let ch_list = self.session_children.entry(parent_sid.clone()).or_default();
+        if !ch_list.contains(&child_sid) {
+            ch_list.push(child_sid.clone());
+        }
+        if let Some(parent_taints) = self.ifc_taints.get(&parent_sid).cloned() {
+            let _ = self.add_taint_labels(&child_sid, &parent_taints);
+        }
+        let mut budget_json = JsonValue::Null;
+        if let Some(b_val) = params.get("budget").filter(|v| v.as_object().is_some()) {
+            let b = QuotaBudget::from_json(b_val).map_err(|e| (-32602, e))?;
+            budget_json = b.to_json();
+            self.quotas.set_budget(&child_sid, b);
+        }
+        self.append_wal(
+            "session_fork",
+            obj(vec![
+                ("parent_session_id", JsonValue::Str(parent_sid.clone())),
+                ("child_session_id", JsonValue::Str(child_sid.clone())),
+                ("budget", budget_json),
+            ]),
+        );
+        Ok(obj(vec![
+            ("ok", JsonValue::Bool(true)),
+            ("parent_session_id", JsonValue::Str(parent_sid)),
+            ("child_session_id", JsonValue::Str(child_sid)),
+        ]))
+    }
+
+    fn rpc_ipc_send(&mut self, params: &JsonValue) -> Result<JsonValue, (i32, String)> {
+        let from_sid = Self::normalize_session_id(params.get("from_session").and_then(|v| v.as_str()));
+        let to_sid = Self::normalize_session_id(params.get("to_session").and_then(|v| v.as_str()));
+        let payload = params.get("payload").cloned().unwrap_or(JsonValue::Null);
+        let sender_taints = self.ifc_taints.get(&from_sid).cloned().unwrap_or_default();
+        let box_q = self.mailboxes.entry(to_sid.clone()).or_default();
+        if box_q.len() >= MAX_IPC_MAILBOX {
+            box_q.pop_front();
+        }
+        box_q.push_back(IpcMessage {
+            from_session: from_sid.clone(),
+            to_session: to_sid.clone(),
+            payload,
+            propagated_taints: sender_taints.clone(),
+        });
+        Ok(obj(vec![
+            ("ok", JsonValue::Bool(true)),
+            ("from_session", JsonValue::Str(from_sid)),
+            ("to_session", JsonValue::Str(to_sid)),
+            ("queued", JsonValue::Number(box_q.len() as f64)),
+            (
+                "propagated_taints",
+                JsonValue::Array(sender_taints.into_iter().map(JsonValue::Str).collect()),
+            ),
+        ]))
+    }
+
+    fn rpc_ipc_recv(&mut self, params: &JsonValue) -> Result<JsonValue, (i32, String)> {
+        let sid = Self::normalize_session_id(params.get("session_id").and_then(|v| v.as_str()));
+        let limit = params
+            .get("limit")
+            .and_then(|v| v.as_i64())
+            .map(|n| (n as usize).clamp(1, MAX_IPC_MAILBOX))
+            .unwrap_or(16);
+        let mut msgs = Vec::new();
+        let mut all_taints = Vec::new();
+        if let Some(q) = self.mailboxes.get_mut(&sid) {
+            for _ in 0..limit {
+                let Some(m) = q.pop_front() else {
+                    break;
+                };
+                for t in &m.propagated_taints {
+                    if !all_taints.contains(t) {
+                        all_taints.push(t.clone());
+                    }
+                }
+                msgs.push(obj(vec![
+                    ("from_session", JsonValue::Str(m.from_session)),
+                    ("to_session", JsonValue::Str(m.to_session)),
+                    ("payload", m.payload),
+                    (
+                        "taints",
+                        JsonValue::Array(m.propagated_taints.into_iter().map(JsonValue::Str).collect()),
+                    ),
+                ]));
+            }
+        }
+        let (_, receiver_taints) = if !all_taints.is_empty() {
+            self.add_taint_labels(&sid, &all_taints)
+        } else {
+            (Vec::new(), self.ifc_taints.get(&sid).cloned().unwrap_or_default())
+        };
+        Ok(obj(vec![
+            ("session_id", JsonValue::Str(sid)),
+            ("messages", JsonValue::Array(msgs)),
+            (
+                "taints",
+                JsonValue::Array(receiver_taints.into_iter().map(JsonValue::Str).collect()),
+            ),
+        ]))
+    }
+
+    #[cfg(not(target_arch = "wasm32"))]
+    fn rpc_proc_spawn(&mut self, params: &JsonValue) -> Result<JsonValue, (i32, String)> {
+        let sid = Self::normalize_session_id(params.get("session_id").and_then(|v| v.as_str()));
+        if let Ok(cur_q) = self.quotas.charge(&sid, 0.0, 0.0, 0, 0.0, 0.0) {
+            if !cur_q.allowed {
+                return Ok(obj(vec![
+                    ("ok", JsonValue::Bool(false)),
+                    ("reason", JsonValue::Str("quota_preempted".to_string())),
+                ]));
+            }
+        }
+        if self.procs.len() >= MAX_MANAGED_PROCS {
+            let dead: Vec<String> = self
+                .procs
+                .iter_mut()
+                .filter_map(|(k, v)| {
+                    if v.child.try_wait().ok().flatten().is_some() {
+                        Some(k.clone())
+                    } else {
+                        None
+                    }
+                })
+                .collect();
+            for k in dead {
+                self.procs.remove(&k);
+            }
+            if self.procs.len() >= MAX_MANAGED_PROCS {
+                return Err((-32000, "max_managed_procs_reached".to_string()));
+            }
+        }
+        let program = params
+            .get("program")
+            .and_then(|v| v.as_str())
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .ok_or_else(|| (-32602, "missing program".to_string()))?
+            .to_string();
+        let args: Vec<String> = match params.get("args") {
+            Some(JsonValue::Array(items)) => items
+                .iter()
+                .filter_map(|v| v.as_str().map(String::from))
+                .collect(),
+            _ => Vec::new(),
+        };
+        let mut cmd = std::process::Command::new(&program);
+        cmd.args(&args);
+        if let Some(cwd) = params.get("cwd").and_then(|v| v.as_str()).filter(|s| !s.trim().is_empty()) {
+            cmd.current_dir(cwd);
+        }
+        cmd.stdin(std::process::Stdio::null())
+            .stdout(std::process::Stdio::null())
+            .stderr(std::process::Stdio::null());
+        let child = cmd.spawn().map_err(|e| (-32000, format!("spawn_failed: {e}")))?;
+        let pid = child.id();
+        self.proc_seq += 1;
+        let proc_id = format!("proc-{}", self.proc_seq);
+        self.procs.insert(
+            proc_id.clone(),
+            ManagedProc {
+                session_id: sid.clone(),
+                command: program.clone(),
+                child,
+                killed_reason: None,
+            },
+        );
+        Ok(obj(vec![
+            ("ok", JsonValue::Bool(true)),
+            ("proc_id", JsonValue::Str(proc_id)),
+            ("pid", JsonValue::Number(pid as f64)),
+            ("session_id", JsonValue::Str(sid)),
+            ("program", JsonValue::Str(program)),
+        ]))
+    }
+
+    #[cfg(target_arch = "wasm32")]
+    fn rpc_proc_spawn(&mut self, _params: &JsonValue) -> Result<JsonValue, (i32, String)> {
+        Err((-32601, "proc_spawn unsupported on wasm32".to_string()))
+    }
+
+    #[cfg(not(target_arch = "wasm32"))]
+    fn rpc_proc_poll(&mut self, params: &JsonValue) -> Result<JsonValue, (i32, String)> {
+        let proc_id = params
+            .get("proc_id")
+            .and_then(|v| v.as_str())
+            .ok_or_else(|| (-32602, "missing proc_id".to_string()))?;
+        let Some(rec) = self.procs.get_mut(proc_id) else {
+            return Err((-32602, format!("unknown proc_id: {proc_id}")));
+        };
+        let status = rec.child.try_wait().map_err(|e| (-32000, format!("try_wait: {e}")))?;
+        Ok(obj(vec![
+            ("proc_id", JsonValue::Str(proc_id.to_string())),
+            ("session_id", JsonValue::Str(rec.session_id.clone())),
+            ("program", JsonValue::Str(rec.command.clone())),
+            ("running", JsonValue::Bool(status.is_none())),
+            (
+                "exit_code",
+                status
+                    .and_then(|s| s.code())
+                    .map(|c| JsonValue::Number(c as f64))
+                    .unwrap_or(JsonValue::Null),
+            ),
+            (
+                "killed_reason",
+                rec.killed_reason
+                    .as_ref()
+                    .map(|r| JsonValue::Str(r.clone()))
+                    .unwrap_or(JsonValue::Null),
+            ),
+        ]))
+    }
+
+    #[cfg(target_arch = "wasm32")]
+    fn rpc_proc_poll(&mut self, _params: &JsonValue) -> Result<JsonValue, (i32, String)> {
+        Err((-32601, "proc_poll unsupported on wasm32".to_string()))
+    }
+
+    #[cfg(not(target_arch = "wasm32"))]
+    fn rpc_proc_kill(&mut self, params: &JsonValue) -> Result<JsonValue, (i32, String)> {
+        let proc_id = params
+            .get("proc_id")
+            .and_then(|v| v.as_str())
+            .ok_or_else(|| (-32602, "missing proc_id".to_string()))?;
+        let reason = params
+            .get("reason")
+            .and_then(|v| v.as_str())
+            .unwrap_or("operator_kill")
+            .to_string();
+        let Some(rec) = self.procs.get_mut(proc_id) else {
+            return Err((-32602, format!("unknown proc_id: {proc_id}")));
+        };
+        let mut killed = false;
+        if rec.child.try_wait().ok().flatten().is_none() {
+            let _ = rec.child.kill();
+            let _ = rec.child.wait();
+            rec.killed_reason = Some(reason.clone());
+            killed = true;
+        }
+        Ok(obj(vec![
+            ("proc_id", JsonValue::Str(proc_id.to_string())),
+            ("killed", JsonValue::Bool(killed)),
+            ("reason", JsonValue::Str(reason)),
+        ]))
+    }
+
+    #[cfg(target_arch = "wasm32")]
+    fn rpc_proc_kill(&mut self, _params: &JsonValue) -> Result<JsonValue, (i32, String)> {
+        Err((-32601, "proc_kill unsupported on wasm32".to_string()))
+    }
+
+    fn rpc_secret_register(&mut self, params: &JsonValue) -> Result<JsonValue, (i32, String)> {
+        let name = params
+            .get("name")
+            .and_then(|v| v.as_str())
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .ok_or_else(|| (-32602, "missing secret name".to_string()))?
+            .to_string();
+        let value = params
+            .get("value")
+            .and_then(|v| v.as_str())
+            .filter(|s| !s.is_empty())
+            .ok_or_else(|| (-32602, "missing secret value".to_string()))?
+            .to_string();
+        let allowed_domains: Vec<String> = match params.get("allowed_domains") {
+            Some(JsonValue::Array(items)) => items
+                .iter()
+                .filter_map(|v| v.as_str().map(|s| s.trim().to_ascii_lowercase()))
+                .filter(|s| !s.is_empty())
+                .collect(),
+            _ => Vec::new(),
+        };
+        let allowed_sessions: Vec<String> = match params.get("allowed_sessions") {
+            Some(JsonValue::Array(items)) => items
+                .iter()
+                .filter_map(|v| v.as_str().map(|s| s.trim().to_string()))
+                .filter(|s| !s.is_empty())
+                .collect(),
+            _ => Vec::new(),
+        };
+        self.secrets.insert(
+            name.clone(),
+            KernelSecret {
+                value,
+                allowed_domains: allowed_domains.clone(),
+                allowed_sessions,
+            },
+        );
+        Ok(obj(vec![
+            ("ok", JsonValue::Bool(true)),
+            ("name", JsonValue::Str(name)),
+            (
+                "allowed_domains",
+                JsonValue::Array(allowed_domains.into_iter().map(JsonValue::Str).collect()),
+            ),
+        ]))
+    }
+
+    fn rpc_secret_scrub(&self, params: &JsonValue) -> Result<JsonValue, (i32, String)> {
+        let text = params.get("text").and_then(|v| v.as_str()).unwrap_or("");
+        let mut scrubbed = text.to_string();
+        let mut redacted = 0usize;
+        for (name, sec) in &self.secrets {
+            if !sec.value.is_empty() && scrubbed.contains(&sec.value) {
+                scrubbed = scrubbed.replace(&sec.value, &format!("[REDACTED:SECRET:{name}]"));
+                redacted += 1;
+            }
+        }
+        Ok(obj(vec![
+            ("text", JsonValue::Str(scrubbed)),
+            ("redacted_count", JsonValue::Number(redacted as f64)),
+        ]))
+    }
+
+    fn rpc_egress_check(&self, params: &JsonValue) -> Result<JsonValue, (i32, String)> {
+        let sid = Self::normalize_session_id(params.get("session_id").and_then(|v| v.as_str()));
+        let url = params.get("url").and_then(|v| v.as_str()).unwrap_or("").trim();
+        let host = extract_url_host(url);
+        if is_ip_or_local_host(&host) {
+            return Ok(obj(vec![
+                ("allowed", JsonValue::Bool(false)),
+                ("reason", JsonValue::Str("egress_blocked_ip_or_local".to_string())),
+                ("host", JsonValue::Str(host)),
+            ]));
+        }
+        let taints = self.ifc_taints.get(&sid).cloned().unwrap_or_default();
+        let has_untrusted = taints.iter().any(|t| UNTRUSTED_INPUT_TAINTS.contains(&t.as_str()));
+        let has_sensitive = taints.iter().any(|t| SENSITIVE_DATA_TAINTS.contains(&t.as_str()));
+        if has_untrusted && has_sensitive {
+            return Ok(obj(vec![
+                ("allowed", JsonValue::Bool(false)),
+                ("reason", JsonValue::Str("ifc_lethal_trifecta_egress".to_string())),
+                ("host", JsonValue::Str(host)),
+            ]));
+        }
+        if let Some(JsonValue::Array(doms)) = params.get("allowed_domains") {
+            let allow: Vec<String> = doms
+                .iter()
+                .filter_map(|v| v.as_str().map(String::from))
+                .collect();
+            if !domain_matches_allowlist(&host, &allow) {
+                return Ok(obj(vec![
+                    ("allowed", JsonValue::Bool(false)),
+                    ("reason", JsonValue::Str("egress_domain_not_allowlisted".to_string())),
+                    ("host", JsonValue::Str(host)),
+                ]));
+            }
+        }
+        Ok(obj(vec![
+            ("allowed", JsonValue::Bool(true)),
+            ("reason", JsonValue::Str("ok".to_string())),
+            ("host", JsonValue::Str(host)),
+        ]))
     }
 
     fn rpc_revoke_capability(&mut self, params: &JsonValue) -> Result<JsonValue, (i32, String)> {
@@ -630,6 +1333,10 @@ impl MicrokernelState {
             .filter(|s| !s.is_empty())
             .ok_or_else(|| (-32602, "missing token_id".to_string()))?;
         self.revoked_tokens.insert(token_id.to_string());
+        self.append_wal(
+            "revoke_capability",
+            obj(vec![("token_id", JsonValue::Str(token_id.to_string()))]),
+        );
         Ok(obj(vec![
             ("ok", JsonValue::Bool(true)),
             ("token_id", JsonValue::Str(token_id.to_string())),
@@ -676,6 +1383,38 @@ impl MicrokernelState {
                 ("authorized", JsonValue::Bool(false)),
                 ("decision", JsonValue::Str("deny".to_string())),
                 ("reason", JsonValue::Str("token_revoked".to_string())),
+                ("token_id", JsonValue::Str(token_id.to_string())),
+                ("chain_depth", JsonValue::Number(chain_depth as f64)),
+            ]));
+        }
+        let mut chain_revoked = false;
+        if let Some(pid) = token_val.get("parent_token_id").and_then(|v| v.as_str()) {
+            if self.revoked_tokens.contains(pid) {
+                chain_revoked = true;
+            }
+        }
+        if let Some(JsonValue::Array(cids)) = token_val.get("chain_ids") {
+            if cids
+                .iter()
+                .any(|v| v.as_str().map(|s| self.revoked_tokens.contains(s)).unwrap_or(false))
+            {
+                chain_revoked = true;
+            }
+        }
+        if let Some(JsonValue::Array(cavs)) = token_val.get("caveats") {
+            for c in cavs {
+                if let Some(sub) = c.get("subagent_id").and_then(|v| v.as_str()) {
+                    if self.revoked_tokens.contains(sub) {
+                        chain_revoked = true;
+                    }
+                }
+            }
+        }
+        if chain_revoked {
+            return Ok(obj(vec![
+                ("authorized", JsonValue::Bool(false)),
+                ("decision", JsonValue::Str("deny".to_string())),
+                ("reason", JsonValue::Str("token_ancestor_revoked".to_string())),
                 ("token_id", JsonValue::Str(token_id.to_string())),
                 ("chain_depth", JsonValue::Number(chain_depth as f64)),
             ]));

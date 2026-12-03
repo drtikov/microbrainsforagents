@@ -16,6 +16,7 @@ from __future__ import annotations
 import argparse
 import json
 import math
+import os
 import re
 import secrets
 import shlex
@@ -291,19 +292,51 @@ def _sanitize_for_flight_log(value: Any) -> Any:
 class StdioMCPDownstreamClient:
     """Line-delimited JSON-RPC stdio client for a downstream MCP child server."""
 
-    def __init__(self, command: Sequence[str], *, cwd: Optional[Path | str] = None) -> None:
+    def __init__(
+        self,
+        command: Sequence[str],
+        *,
+        cwd: Optional[Path | str] = None,
+        sandbox_mode: str = "none",
+        deny_net: bool = False,
+        max_mem_mb: Optional[int] = None,
+        project_dir: Optional[Path | str] = None,
+    ) -> None:
         argv = [str(x) for x in command if str(x)]
         if not argv:
             raise ValueError("downstream stdio command must be non-empty")
         self.command = argv
         self.cwd = str(cwd) if cwd is not None else None
+        self.sandbox_mode = str(sandbox_mode or "none").strip().lower()
+        self.deny_net = bool(deny_net)
+        self.max_mem_mb = int(max_mem_mb) if max_mem_mb is not None else None
+        self.project_dir = str(project_dir) if project_dir is not None else self.cwd
         self._proc: Optional[subprocess.Popen[str]] = None
+
+    def effective_command(self) -> List[str]:
+        """Return argv wrapped with ``aetheris-gate sandbox`` when ``sandbox_mode != 'none'``."""
+        if self.sandbox_mode in {"", "none", "off", "false"}:
+            return list(self.command)
+        from .core.os_sandbox import find_aetheris_gate_binary
+
+        gate_bin = find_aetheris_gate_binary()
+        if gate_bin and self.sandbox_mode in {"auto", "aetheris-gate", "landlock", "job"}:
+            proj = str(Path(self.project_dir or os.getcwd()).resolve())
+            wrapped = [gate_bin, "sandbox", "--cwd", proj, "--rw", proj, "--strip-secrets"]
+            if self.deny_net:
+                wrapped.append("--deny-net")
+            if self.max_mem_mb is not None and self.max_mem_mb > 0:
+                wrapped.extend(["--max-mem-mb", str(self.max_mem_mb)])
+            wrapped.append("--")
+            wrapped.extend(self.command)
+            return wrapped
+        return list(self.command)
 
     def start(self) -> None:
         if self._proc is not None and self._proc.poll() is None:
             return
         self._proc = subprocess.Popen(  # aetheris: allow subprocess_call:Popen -- spawn downstream stdio MCP server
-            self.command,
+            self.effective_command(),
             stdin=subprocess.PIPE,
             stdout=subprocess.PIPE,
             stderr=subprocess.PIPE,
@@ -1404,6 +1437,11 @@ def main(argv: Optional[List[str]] = None) -> int:
         default="auto",
         help="Enable cross-domain polytope envelope gateway (`none|auto|energy|sre|quant|browser|wetlab|medical|aerial|plc|gpu|mobility|finops|network`)",
     )
+    parser.add_argument(
+        "--sandbox-downstream",
+        default="none",
+        help="Wrap downstream stdio MCP commands in OS sandbox (`none|auto|aetheris-gate|landlock|job`)",
+    )
     args = parser.parse_args(argv)
 
     if args.check:
@@ -1417,7 +1455,10 @@ def main(argv: Optional[List[str]] = None) -> int:
         for spec in args.downstream or ():
             if "=" in str(spec):
                 sname, scmd = str(spec).split("=", 1)
-                cl = StdioMCPDownstreamClient(shlex.split(scmd))
+                cl = StdioMCPDownstreamClient(
+                    shlex.split(scmd),
+                    sandbox_mode=str(getattr(args, "sandbox_downstream", "none") or "none"),
+                )
                 clients[sname.strip()] = cl
                 transports[sname.strip()] = cl.send_rpc
         for spec in args.http_downstream or ():

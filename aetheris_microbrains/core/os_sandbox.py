@@ -250,6 +250,9 @@ def build_os_sandbox_command(
     gate_bin: Optional[str] = None,
     seccomp_profile: Optional[str] = None,
     max_mem_mb: Optional[int] = None,
+    max_cpu_pct: Optional[int] = None,
+    allow_domains: Optional[Sequence[str]] = None,
+    unshare: bool = False,
 ) -> Optional[str]:
     """Wrap an allowed shell command with OS sandboxing (`srt`, `bwrap`, `seatbelt`, `aetheris-gate`)."""
     mode = str(sandbox_mode or "none").strip().lower()
@@ -307,6 +310,15 @@ def build_os_sandbox_command(
                 flags.extend(["--seccomp-profile", clean_prof])
         if max_mem_mb is not None and int(max_mem_mb) > 0:
             flags.extend(["--max-mem-mb", str(int(max_mem_mb))])
+        if max_cpu_pct is not None and 1 <= int(max_cpu_pct) <= 100:
+            flags.extend(["--max-cpu-pct", str(int(max_cpu_pct))])
+        if allow_domains:
+            for dom in allow_domains:
+                clean_dom = str(dom or "").strip().lower()
+                if clean_dom:
+                    flags.extend(["--allow-domain", clean_dom])
+        if unshare:
+            flags.append("--unshare")
         if sys.platform == "win32":
             q_parts = [_win_quote(resolved_gate), "sandbox", *(_win_quote(f) for f in flags), "--", "cmd.exe", "/d", "/s", "/c", _win_quote(raw_cmd)]
             return " ".join(q_parts)

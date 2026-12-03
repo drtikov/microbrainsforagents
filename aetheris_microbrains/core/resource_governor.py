@@ -14,7 +14,7 @@ import math
 from pathlib import Path
 import re
 import time
-from typing import Any, Dict, List, Mapping, Optional, Union
+from typing import Any, Dict, List, Mapping, Optional, Sequence, Union
 
 from .atomic import atomic_read, atomic_write
 from .runtime_paths import file_lock, get_state_dir
@@ -297,6 +297,52 @@ class ResourceGovernor:
             "memory.max": str(mem_bytes),
             "pids.max": str(pids_max),
         }
+
+    @classmethod
+    def attach_pid_to_cgroup(
+        cls,
+        session_id: str,
+        pid: int,
+        budget: QuotaBudget,
+        *,
+        cgroup_root: Union[str, Path] = "/sys/fs/cgroup",
+    ) -> Dict[str, Any]:
+        """Best-effort Linux cgroup v2 creation and PID attachment (non-fatal on Windows/unprivileged)."""
+        import sys
+
+        cfg = cls.generate_cgroup_v2_config(budget)
+        if not sys.platform.startswith("linux"):
+            return {"attached": False, "reason": "non_linux_platform", "config": cfg}
+        cg_dir = Path(cgroup_root) / "aetheris" / _sanitize_session_id(session_id)
+        try:
+            cg_dir.mkdir(parents=True, exist_ok=True)
+            for fname, val in cfg.items():
+                target = cg_dir / fname
+                if target.exists():
+                    target.write_text(f"{val}\n", encoding="utf-8")
+            (cg_dir / "cgroup.procs").write_text(f"{int(pid)}\n", encoding="utf-8")
+            return {"attached": True, "cgroup_dir": str(cg_dir), "pid": int(pid), "config": cfg}
+        except OSError as exc:
+            return {"attached": False, "reason": str(exc), "cgroup_dir": str(cg_dir), "config": cfg}
+
+    @staticmethod
+    def preempt_pids(pids: Sequence[int]) -> List[int]:
+        """Actively terminate a list of OS PIDs on quota preemption; returns terminated PIDs."""
+        import os
+        import signal
+
+        killed: List[int] = []
+        for raw_pid in pids:
+            try:
+                pid = int(raw_pid)
+                if pid <= 0:
+                    continue
+                sig = signal.SIGTERM if hasattr(signal, "SIGTERM") else 15
+                os.kill(pid, sig)
+                killed.append(pid)
+            except OSError:
+                continue
+        return killed
 
 
 __all__ = [

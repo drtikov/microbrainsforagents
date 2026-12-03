@@ -1124,12 +1124,14 @@ Microbrains v0.8 adds six production platform layers on top of the zero-NumPy st
 
 ### 🛡️ Agent/Robot Mini-OS Architecture
 
-Microbrains pairs its pre-flight policy gate with an explicit **Mini-OS isolation, resource-governance, and formal TCB stack** (`Mini-OS 1–4`):
+Microbrains pairs its pre-flight policy gate with a full **Mini-OS isolation, resource-governance, transactional VFS, and formal TCB stack** (`Mini-OS 1–10`):
 
-- **`aetheris-kernel` Out-of-Process Policy Kernel & `MicrokernelClient` (`core/microkernel_client.py`):** Pure-stdlib TCP/UDS JSON-RPC client (`<state_dir>/aetheris_kernel.json`) delegating Macaroon capability verification, `DomainEnvelopeGateway` checks, `IFCTaintLattice` state, and quota enforcement to an isolated `aetheris-kernel` daemon with transparent fail-safe Python fallback (`backend="python_fallback"`).
-- **Capability-to-Kernel Policy Compiler (`core/kernel_enforcer.py`):** Compiles `CapabilityCaveat` / `CapabilityToken` policies into Linux `seccomp-bpf` (`x86_64` & `aarch64` cBPF syscall filters), `aetheris-gate sandbox` CLI argv flags, and exportable eBPF LSM hook manifests (`bprm_check_security`, `socket_connect`, `file_open`).
-- **Deterministic `ResourceGovernor` (`core/resource_governor.py`):** File-locked, atomic per-session budget tracking for CPU (`max_cpu_ms`), memory (`max_memory_mb`), tokens (`max_tokens`), spend (`max_spend_usd`), and wall-clock deadlines (`deadline_ms`), plus Linux cgroup v2 quota export, emitting `PREEMPT_QUOTA_EXCEEDED` or `SIMPLEX_DAMPING_STOP` (`is_robot=True`).
-- **Formal TCB Verification (`scripts/verify_tcb_formal.py`, `rust/aetheris-rt-core/src/formal_proofs.rs`):** Static and formal audit of the `#![no_std]` TCB (`aetheris-rt-core`) enforcing zero `std::` references outside `#[cfg(test)]`, production TCB SLOC accounting, `cargo test`, and `#[cfg(kani)]` verification harnesses (NaN fail-closed CBF invariants, Seqlock monotonicity, and capability bitmask attenuation).
+- **`aetheris-kernel` Persistent WAL Microkernel & Auto-Spawn (`Mini-OS 1, 5`, `core/microkernel_client.py`):** Hash-chained `aetheris_kernel_wal.jsonl` replays revocations, IFC taint labels, session forks, and spent quotas across daemon restarts (`wal_status`), with optional detached auto-spawn (`auto_spawn=True` / `AETHERIS_KERNEL_AUTOSPAWN=1`) and `aetheris kernel-daemon`.
+- **Capability-to-Kernel OS Sandboxing & Process Table (`Mini-OS 2, 6`, `core/kernel_enforcer.py`, `sandbox.rs`):** Compiles `CapabilityCaveat` policies into `x86_64`/`aarch64` cBPF seccomp filters, Linux Landlock + `--unshare` user/net namespaces + `--allow-domain` + Windows Job Objects (`--max-mem-mb`, `--max-cpu-pct`), exportable `ebpf_lsm_manifest` specs (`enforcement_mode="export_spec"`), kernel-tracked `proc_spawn`/`proc_poll`/`proc_kill`, active process preemption on quota exhaustion, `ResourceGovernor.attach_pid_to_cgroup`, and sandboxed stdio MCP servers (`--sandbox-downstream`).
+- **Hierarchical Swarm Budgets, Cascading Revocation & Taint-Propagating IPC (`Mini-OS 7`):** `session_fork` rolls child token/USD/CPU spend up into parent ancestors (preventing subagent budget amplification), `revoke_capability` cascades across delegated Macaroon ancestor/chain IDs, and `ipc_send`/`ipc_recv` propagate IFC taint masks across inter-agent messages automatically.
+- **Kernel-Space Secret & Egress Broker (`Mini-OS 8`):** `secret_register`, `secret_scrub`, and `egress_check` keep scoped secrets inside `aetheris-kernel` while blocking raw IPs, loopback/metadata URLs, unapproved domains, and IFC lethal-trifecta exfiltration.
+- **Transactional Copy-on-Write / Worktree `WorkspaceVFS` (`Mini-OS 9`, `core/workspace_vfs.py`):** Isolates concurrent subagent edits into detached `git worktree` or clean overlay mounts (`mount` → `diff_files` → syntax/secret/OCC conflict gated `commit` or `abort`).
+- **Unified `#![no_std]` Security + RT TCB & CI Verification (`Mini-OS 4, 10`, `rust/aetheris-rt-core/`, `scripts/verify_tcb_formal.py`):** Zero-dependency `#![no_std]` crate housing CBF-QP, Seqlock, 3D GJK/ESDF, zero-heap `SHA-256`/`HMAC`, `IfcTaintMask` bitmask lattice, `QuotaAccumulator`, and `#[cfg(kani)]` harnesses audited on CI.
 
 ---
 
@@ -1315,7 +1317,7 @@ The repository also includes standalone research modules (including the 18 neuro
 
 ## 🎯 Scope, Where It Fits & Alternatives
 
-* **Where Microbrains Fits:** A **pure-stdlib security core (91 modules with zero third-party runtime dependencies via `aetheris verify-core --strict`; optional `.[router]` adds `numpy` for Layer-2 routing)** for custom/local agents or harnesses that want polyglot AST diff checks, deferred-execution guards, secret brokering, allowlist-first `shlex` shell gating, Top-K tool narrowing, and robotics/cross-domain runtime envelopes without wiring separate cloud services.
+* **Where Microbrains Fits:** A **pure-stdlib security core (92 modules with zero third-party runtime dependencies via `aetheris verify-core --strict`; optional `.[router]` adds `numpy` for Layer-2 routing)** for custom/local agents or harnesses that want polyglot AST diff checks, deferred-execution guards, secret brokering, allowlist-first `shlex` shell gating, Top-K tool narrowing, transactional `WorkspaceVFS`, and robotics/cross-domain runtime envelopes without wiring separate cloud services.
 * **Established Alternatives by Component:**
 
 | Capability | Microbrains Approach | Established Specialized Alternatives |

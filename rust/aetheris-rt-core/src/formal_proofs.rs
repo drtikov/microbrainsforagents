@@ -105,6 +105,35 @@ mod kani_proofs {
         assert!(capability_mask_is_subset(child2, parent));
         assert_eq!(attenuate_capability_mask(child2, mask2), child2);
     }
+
+    #[kani::proof]
+    fn proof_ifc_lethal_trifecta_and_propagation() {
+        use crate::security_tcb::{
+            IfcTaintMask, TAINT_SECRET_READ, TAINT_UNTRUSTED_WEB,
+        };
+        let a: u32 = kani::any();
+        let b: u32 = kani::any();
+        let m1 = IfcTaintMask(a).observe(TAINT_UNTRUSTED_WEB);
+        let m2 = IfcTaintMask(b).observe(TAINT_SECRET_READ);
+        let merged = m1.propagate_from(m2);
+        assert!(merged.is_lethal_trifecta_egress());
+        assert!(!merged.allows_egress());
+    }
+
+    #[kani::proof]
+    fn proof_quota_monotonic_preemption_fail_closed() {
+        use crate::security_tcb::QuotaAccumulator;
+        let mut q = QuotaAccumulator::new(100.0, 256.0, 1000, 1.0, 5000.0);
+        let cpu: f64 = kani::any();
+        let tok: u64 = kani::any();
+        let ok = q.charge_and_check(cpu, 10.0, tok, 0.0, 10.0);
+        if !cpu.is_finite() || cpu < 0.0 || cpu > 100.0 || tok > 1000 {
+            assert!(!ok);
+            assert!(q.preempted);
+            // Once preempted, subsequent zero charges remain preempted (monotonic).
+            assert!(!q.charge_and_check(0.0, 0.0, 0, 0.0, 0.0));
+        }
+    }
 }
 
 #[cfg(test)]
@@ -538,5 +567,37 @@ mod tests {
         assert_eq!(grand, 0b0001_0001_u64);
         assert!(capability_mask_is_subset(grand, child));
         assert!(capability_mask_is_subset(grand, root));
+    }
+
+    #[test]
+    fn security_tcb_sha256_ifc_and_quota_invariants() {
+        use crate::security_tcb::{
+            ct_eq_32, hmac_sha256_zero_heap, sha256_zero_heap, IfcTaintMask, QuotaAccumulator,
+            TAINT_SECRET_READ, TAINT_UNTRUSTED_WEB,
+        };
+        let d = sha256_zero_heap(b"abc");
+        assert_eq!(
+            d,
+            [
+                0xba, 0x78, 0x16, 0xbf, 0x8f, 0x01, 0xcf, 0xea, 0x41, 0x41, 0x40, 0xde, 0x5d, 0xae,
+                0x22, 0x23, 0xb0, 0x03, 0x61, 0xa3, 0x96, 0x17, 0x7a, 0x9c, 0xb4, 0x10, 0xff, 0x61,
+                0xf2, 0x00, 0x15, 0xad
+            ]
+        );
+        let mac1 = hmac_sha256_zero_heap(b"secret", b"msg");
+        let mac2 = hmac_sha256_zero_heap(b"secret", b"msg");
+        assert!(ct_eq_32(&mac1, &mac2));
+
+        let m = IfcTaintMask::empty()
+            .observe(TAINT_UNTRUSTED_WEB)
+            .observe(TAINT_SECRET_READ);
+        assert!(m.is_lethal_trifecta_egress());
+        assert!(m.declassify(TAINT_UNTRUSTED_WEB).allows_egress());
+
+        let mut qa = QuotaAccumulator::new(50.0, 128.0, 100, 0.5, 1000.0);
+        assert!(qa.charge_and_check(10.0, 64.0, 50, 0.1, 100.0));
+        assert!(!qa.charge_and_check(f64::NAN, 0.0, 0, 0.0, 0.0));
+        assert!(qa.preempted);
+        assert!(!qa.charge_and_check(0.0, 0.0, 0, 0.0, 0.0));
     }
 }

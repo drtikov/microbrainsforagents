@@ -39,6 +39,8 @@ fn print_help() {
          \t--port <u16>           Loopback TCP port to bind (default: 0 for ephemeral)\n\
          \t--uds <path>           Optional Unix domain socket path (Unix only)\n\
          \t--state-dir <path>     State directory for aetheris_kernel.json\n\
+         \t--wal <path>           Hash-chained WAL path (default: <state_dir>/aetheris_kernel_wal.jsonl)\n\
+         \t--no-wal               Disable WAL persistence (in-memory only)\n\
          \t--auth <token>         Shared auth token required on each JSON-RPC request\n\
          \t--max-requests <usize> Exit cleanly after serving N requests (0 = unlimited)\n\
          \t-h, --help             Print this help message"
@@ -203,6 +205,8 @@ fn main() {
     let mut port: u16 = 0;
     let mut uds_path: Option<PathBuf> = None;
     let mut state_dir: Option<PathBuf> = None;
+    let mut wal_opt: Option<PathBuf> = None;
+    let mut no_wal = false;
     let mut auth_opt: Option<String> = None;
     let mut max_requests: usize = 0;
 
@@ -230,6 +234,14 @@ fn main() {
             "--state-dir" if i + 1 < raw_args.len() => {
                 state_dir = Some(PathBuf::from(&raw_args[i + 1]));
                 i += 2;
+            }
+            "--wal" if i + 1 < raw_args.len() => {
+                wal_opt = Some(PathBuf::from(&raw_args[i + 1]));
+                i += 2;
+            }
+            "--no-wal" => {
+                no_wal = true;
+                i += 1;
             }
             "--auth" if i + 1 < raw_args.len() => {
                 auth_opt = Some(raw_args[i + 1].clone());
@@ -321,7 +333,12 @@ fn main() {
         }
     };
 
-    let kernel_state = Arc::new(Mutex::new(MicrokernelState::new(root_secret)));
+    let effective_wal = if no_wal {
+        None
+    } else {
+        Some(wal_opt.unwrap_or_else(|| resolved_state_dir.join("aetheris_kernel_wal.jsonl")))
+    };
+    let kernel_state = Arc::new(Mutex::new(MicrokernelState::with_wal(root_secret, effective_wal)));
     let served = Arc::new(AtomicUsize::new(0));
     let shutdown = Arc::new(AtomicBool::new(false));
     let active_conns = Arc::new(AtomicUsize::new(0));

@@ -1,0 +1,296 @@
+"""Transactional Copy-on-Write / Worktree Virtual Filesystem (`Mini-OS 9`, pure stdlib).
+
+Provides per-session isolated workspace mounts (`git worktree` when available or
+clean overlay directory copies) so concurrent subagents can edit and test files
+without clobbering each other's working tree. On ``commit()``, modified/added
+files are verified for Python/JSON syntax errors, secret leaks, and base-file
+optimistic concurrency conflicts before atomic writeback.
+"""
+
+from __future__ import annotations
+
+import ast
+from dataclasses import dataclass
+import hashlib
+import json
+import os
+from pathlib import Path
+import re
+import shutil
+import subprocess
+import tempfile
+from typing import Any, Dict, List, Optional
+
+from .atomic import atomic_replace
+from .secrets import scrub_tool_output
+
+_DEFAULT_SKIP_DIRS = frozenset({
+    ".git",
+    "node_modules",
+    "__pycache__",
+    ".venv",
+    "venv",
+    "target",
+    ".pytest_cache",
+})
+
+
+def _safe_slug(session_id: str) -> str:
+    raw = str(session_id or "default").strip() or "default"
+    return re.sub(r"[^A-Za-z0-9_.-]+", "_", raw)[:64] or "default"
+
+
+def _sha256_file(path: Path) -> str:
+    h = hashlib.sha256()
+    with path.open("rb") as fh:
+        while True:
+            chunk = fh.read(65536)
+            if not chunk:
+                break
+            h.update(chunk)
+    return h.hexdigest()
+
+
+def _snapshot_tree(root: Path, *, max_file_bytes: int = 4 * 1024 * 1024) -> Dict[str, str]:
+    """Return mapping of POSIX relative path -> SHA-256 hex digest for regular files under ``root``."""
+    out: Dict[str, str] = {}
+    for dirpath, dirnames, filenames in os.walk(root, followlinks=False):
+        dirnames[:] = [d for d in dirnames if d not in _DEFAULT_SKIP_DIRS]
+        cur = Path(dirpath)
+        for fname in filenames:
+            fp = cur / fname
+            if fp.is_symlink() or not fp.is_file():
+                continue
+            try:
+                if fp.stat().st_size > max_file_bytes:
+                    continue
+                rel = fp.relative_to(root).as_posix()
+                out[rel] = _sha256_file(fp)
+            except OSError:
+                continue
+    return out
+
+
+def _copy_overlay(src_root: Path, dst_root: Path) -> None:
+    dst_root.mkdir(parents=True, exist_ok=True)
+    for dirpath, dirnames, filenames in os.walk(src_root, followlinks=False):
+        dirnames[:] = [d for d in dirnames if d not in _DEFAULT_SKIP_DIRS]
+        rel_dir = Path(dirpath).relative_to(src_root)
+        target_dir = dst_root / rel_dir
+        target_dir.mkdir(parents=True, exist_ok=True)
+        for fname in filenames:
+            src_file = Path(dirpath) / fname
+            if src_file.is_symlink() or not src_file.is_file():
+                continue
+            shutil.copy2(src_file, target_dir / fname)
+
+
+def _check_file_safety(path: Path, rel_posix: str) -> Optional[str]:
+    """Check a modified/added file for syntax errors or leaked credentials."""
+    try:
+        raw = path.read_bytes()
+    except OSError as exc:
+        return f"read_error:{rel_posix}:{exc}"
+    if b"\x00" in raw[:4096]:
+        return None
+    text = raw.decode("utf-8", errors="replace")
+    if bool(scrub_tool_output(text).get("secrets_found")):
+        return f"secret_leak_detected:{rel_posix}"
+    suffix = path.suffix.lower()
+    if suffix == ".py":
+        try:
+            ast.parse(text, filename=rel_posix)
+        except SyntaxError as exc:
+            return f"python_syntax_error:{rel_posix}:L{exc.lineno}:{exc.msg}"
+    elif suffix == ".json":
+        try:
+            json.loads(text)
+        except json.JSONDecodeError as exc:
+            return f"json_syntax_error:{rel_posix}:L{exc.lineno}:{exc.msg}"
+    return None
+
+
+@dataclass
+class MountedSessionVFS:
+    session_id: str
+    base_dir: Path
+    mount_dir: Path
+    strategy: str
+    base_hashes: Dict[str, str]
+
+
+class TransactionalWorkspaceVFS:
+    """Per-session isolated worktree / overlay VFS with atomic conflict & security gated commit."""
+
+    def __init__(self, mount_root: Optional[Path | str] = None) -> None:
+        self.mount_root = (
+            Path(mount_root).resolve()
+            if mount_root is not None
+            else (Path(tempfile.gettempdir()) / "aetheris_vfs_mounts").resolve()
+        )
+        self._mounts: Dict[str, MountedSessionVFS] = {}
+
+    def mount(
+        self,
+        session_id: str,
+        base_dir: Path | str,
+        *,
+        strategy: str = "auto",
+    ) -> MountedSessionVFS:
+        """Mount an isolated workspace copy (or detached git worktree) for ``session_id``."""
+        sid = str(session_id or "default").strip() or "default"
+        if sid in self._mounts:
+            self.abort(sid)
+        base = Path(base_dir).resolve()
+        if not base.is_dir():
+            raise ValueError(f"base_dir is not a directory: {base}")
+
+        self.mount_root.mkdir(parents=True, exist_ok=True)
+        mount_dir = Path(tempfile.mkdtemp(prefix=f"vfs_{_safe_slug(sid)}_", dir=str(self.mount_root)))
+        base_hashes = _snapshot_tree(base)
+
+        eff_strategy = str(strategy or "auto").strip().lower()
+        used_strategy = "overlay"
+        if eff_strategy in {"auto", "worktree"} and (base / ".git").exists():
+            wt_target = mount_dir / "wt"
+            res = subprocess.run(  # aetheris: allow subprocess_call:run -- detached git worktree mount
+                ["git", "-C", str(base), "worktree", "add", "--detach", str(wt_target), "HEAD"],
+                capture_output=True,
+                text=True,
+                check=False,
+            )
+            if res.returncode == 0 and wt_target.is_dir():
+                mount_dir = wt_target
+                used_strategy = "worktree"
+                _copy_overlay(base, mount_dir)
+                base_hashes = _snapshot_tree(base)
+            else:
+                _copy_overlay(base, mount_dir)
+        else:
+            _copy_overlay(base, mount_dir)
+
+        rec = MountedSessionVFS(
+            session_id=sid,
+            base_dir=base,
+            mount_dir=mount_dir,
+            strategy=used_strategy,
+            base_hashes=base_hashes,
+        )
+        self._mounts[sid] = rec
+        return rec
+
+    def get_mount(self, session_id: str) -> Optional[MountedSessionVFS]:
+        return self._mounts.get(str(session_id or "default").strip() or "default")
+
+    def diff_files(self, session_id: str) -> Dict[str, List[str]]:
+        """Return ``{added, modified, deleted}`` relative POSIX paths inside ``session_id``'s mount."""
+        rec = self.get_mount(session_id)
+        if rec is None:
+            raise KeyError(f"No active VFS mount for session {session_id!r}")
+        cur_hashes = _snapshot_tree(rec.mount_dir)
+        added = sorted(p for p in cur_hashes if p not in rec.base_hashes)
+        deleted = sorted(p for p in rec.base_hashes if p not in cur_hashes)
+        modified = sorted(p for p in cur_hashes if p in rec.base_hashes and cur_hashes[p] != rec.base_hashes[p])
+        return {"added": added, "modified": modified, "deleted": deleted}
+
+    def commit(
+        self,
+        session_id: str,
+        *,
+        run_ast_and_secret_check: bool = True,
+        check_conflicts: bool = True,
+    ) -> Dict[str, Any]:
+        """Validate changed files, check OCC base conflicts, atomically apply to ``base_dir``, and unmount."""
+        rec = self.get_mount(session_id)
+        if rec is None:
+            raise KeyError(f"No active VFS mount for session {session_id!r}")
+
+        diff = self.diff_files(session_id)
+        touched = diff["added"] + diff["modified"]
+
+        if run_ast_and_secret_check:
+            for rel in touched:
+                err = _check_file_safety(rec.mount_dir / rel, rel)
+                if err is not None:
+                    self.abort(session_id)
+                    return {
+                        "committed": False,
+                        "reason": err,
+                        "diff": diff,
+                    }
+
+        if check_conflicts:
+            now_base = _snapshot_tree(rec.base_dir)
+            conflicts: List[str] = []
+            for rel in touched + diff["deleted"]:
+                orig_h = rec.base_hashes.get(rel)
+                cur_h = now_base.get(rel)
+                if orig_h != cur_h:
+                    conflicts.append(rel)
+            if conflicts:
+                self.abort(session_id)
+                return {
+                    "committed": False,
+                    "reason": "base_conflict",
+                    "conflicts": sorted(conflicts),
+                    "diff": diff,
+                }
+
+        for rel in touched:
+            src = rec.mount_dir / rel
+            dst = rec.base_dir / rel
+            dst.parent.mkdir(parents=True, exist_ok=True)
+            data = src.read_bytes()
+            fd, tmp_name = tempfile.mkstemp(prefix=f".{dst.name}.vfs.", dir=str(dst.parent))
+            try:
+                with os.fdopen(fd, "wb") as fh:
+                    fh.write(data)
+                    fh.flush()
+                atomic_replace(tmp_name, dst)
+            except Exception:
+                try:
+                    os.unlink(tmp_name)
+                except OSError:
+                    pass
+                raise
+
+        for rel in diff["deleted"]:
+            dst = rec.base_dir / rel
+            if dst.is_file():
+                try:
+                    dst.unlink()
+                except OSError:
+                    pass
+
+        self.abort(session_id)
+        return {
+            "committed": True,
+            "reason": "ok",
+            "strategy": rec.strategy,
+            "diff": diff,
+        }
+
+    def abort(self, session_id: str) -> bool:
+        """Discard and clean up an isolated VFS mount without touching ``base_dir``."""
+        sid = str(session_id or "default").strip() or "default"
+        rec = self._mounts.pop(sid, None)
+        if rec is None:
+            return False
+        if rec.strategy == "worktree":
+            subprocess.run(  # aetheris: allow subprocess_call:run -- remove detached git worktree
+                ["git", "-C", str(rec.base_dir), "worktree", "remove", "--force", str(rec.mount_dir)],
+                capture_output=True,
+                text=True,
+                check=False,
+            )
+            cleanup_dir = rec.mount_dir.parent
+        else:
+            cleanup_dir = rec.mount_dir
+        shutil.rmtree(cleanup_dir, ignore_errors=True)
+        return True
+
+
+__all__ = [
+    "MountedSessionVFS",
+    "TransactionalWorkspaceVFS",
+]

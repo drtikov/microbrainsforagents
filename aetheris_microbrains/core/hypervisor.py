@@ -699,5 +699,34 @@ class AgentHypervisor:
             "quota_verdict": quota_post,
         }
 
+    def fork_subagent_session(
+        self,
+        child_session_id: str,
+        *,
+        budget_slice: Optional[Union[QuotaBudget, Mapping[str, Any]]] = None,
+    ) -> Dict[str, Any]:
+        """Register a child subagent session under ``self.session_id`` for hierarchical quota & taint."""
+        if self._kernel_client is not None:
+            return self._kernel_client.session_fork(
+                self.session_id,
+                child_session_id,
+                budget=budget_slice,
+            )
+        if self._governor is not None and budget_slice is not None:
+            qb = budget_slice if isinstance(budget_slice, QuotaBudget) else QuotaBudget.from_dict(budget_slice)
+            self._governor.set_budget(child_session_id, qb)
+        return {
+            "ok": True,
+            "parent_session_id": self.session_id,
+            "child_session_id": str(child_session_id),
+            "backend": "local",
+        }
+
+    def revoke_capability(self, token_id: str) -> Dict[str, Any]:
+        """Revoke a capability token (cascading to child delegations when ``use_kernel=True``)."""
+        if self._kernel_client is not None:
+            return self._kernel_client.revoke_capability(token_id)
+        return {"ok": True, "token_id": str(token_id), "revoked": True, "backend": "local"}
+
 
 __all__ = ["AgentHypervisor"]

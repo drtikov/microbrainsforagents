@@ -122,10 +122,11 @@ jobs:
           pip install -e ".[dev]"
       - name: Install wasm32-unknown-unknown Rust target
         run: rustup target add wasm32-unknown-unknown
-      - name: Run Rust unit tests
+      - name: Run Rust unit tests and formal TCB audit
         run: |
           cargo test --manifest-path rust/aetheris-rt-core/Cargo.toml
           cargo test --manifest-path rust/aetheris-gate/Cargo.toml
+          python scripts/verify_tcb_formal.py
       - name: Build Rust release binary and cdylib
         run: cargo build --release --manifest-path rust/aetheris-gate/Cargo.toml
       - name: Build Rust WASM library

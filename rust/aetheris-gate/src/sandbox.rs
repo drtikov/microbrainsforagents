@@ -41,6 +41,9 @@ pub struct SandboxOpts {
     pub keep_env: HashSet<String>,
     pub seccomp_profile: Option<String>,
     pub max_mem_mb: Option<u64>,
+    pub max_cpu_pct: Option<u32>,
+    pub allow_domains: Vec<String>,
+    pub unshare: bool,
     pub program_and_args: Vec<String>,
 }
 
@@ -100,6 +103,30 @@ pub fn parse_sandbox_args(args: &[String]) -> Result<SandboxOpts, String> {
                 }
                 opts.max_mem_mb = Some(mb);
             }
+            "--max-cpu-pct" => {
+                i += 1;
+                if i >= args.len() {
+                    return Err("--max-cpu-pct requires an integer 1..100".to_string());
+                }
+                let pct: u32 = args[i]
+                    .parse()
+                    .map_err(|_| format!("invalid --max-cpu-pct '{}'", args[i]))?;
+                if pct == 0 || pct > 100 {
+                    return Err("--max-cpu-pct must be in 1..100".to_string());
+                }
+                opts.max_cpu_pct = Some(pct);
+            }
+            "--allow-domain" => {
+                i += 1;
+                if i >= args.len() {
+                    return Err("--allow-domain requires a domain".to_string());
+                }
+                let dom = args[i].trim().to_ascii_lowercase();
+                if !dom.is_empty() {
+                    opts.allow_domains.push(dom);
+                }
+            }
+            "--unshare" => opts.unshare = true,
             "--deny-net" => opts.deny_net = true,
             "--strip-secrets" => opts.strip_secrets = true,
             other => {
@@ -262,10 +289,20 @@ mod win_job {
     }
 
     const JOB_OBJECT_EXTENDED_LIMIT_INFORMATION_CLASS: u32 = 9;
+    const JOB_OBJECT_CPU_RATE_CONTROL_INFORMATION_CLASS: u32 = 15;
     const JOB_OBJECT_LIMIT_ACTIVE_PROCESS: u32 = 0x0000_0008;
     const JOB_OBJECT_LIMIT_PROCESS_MEMORY: u32 = 0x0000_0100;
     const JOB_OBJECT_LIMIT_DIE_ON_UNHANDLED_EXCEPTION: u32 = 0x0000_0400;
     const JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE: u32 = 0x0000_2000;
+    const JOB_OBJECT_CPU_RATE_CONTROL_ENABLE: u32 = 0x0000_0001;
+    const JOB_OBJECT_CPU_RATE_CONTROL_HARD_CAP: u32 = 0x0000_0004;
+
+    #[repr(C)]
+    #[derive(Default)]
+    struct JobObjectCpuRateControlInformation {
+        control_flags: u32,
+        cpu_rate: u32, // in hundredths of a percent (100..=10000)
+    }
 
     #[link(name = "kernel32")]
     extern "system" {
@@ -285,7 +322,7 @@ mod win_job {
     }
 
     impl JobGuard {
-        pub fn create(max_mem_mb: Option<u64>) -> Option<Self> {
+        pub fn create(max_mem_mb: Option<u64>, max_cpu_pct: Option<u32>) -> Option<Self> {
             let h = unsafe { CreateJobObjectW(ptr::null(), ptr::null()) };
             if h.is_null() {
                 return None;
@@ -313,6 +350,21 @@ mod win_job {
             if ok == 0 {
                 unsafe { CloseHandle(h) };
                 return None;
+            }
+            if let Some(pct) = max_cpu_pct {
+                let clamped = pct.clamp(1, 100);
+                let cpu_info = JobObjectCpuRateControlInformation {
+                    control_flags: JOB_OBJECT_CPU_RATE_CONTROL_ENABLE | JOB_OBJECT_CPU_RATE_CONTROL_HARD_CAP,
+                    cpu_rate: clamped * 100,
+                };
+                let _ = unsafe {
+                    SetInformationJobObject(
+                        h,
+                        JOB_OBJECT_CPU_RATE_CONTROL_INFORMATION_CLASS,
+                        (&cpu_info as *const JobObjectCpuRateControlInformation).cast(),
+                        core::mem::size_of::<JobObjectCpuRateControlInformation>() as u32,
+                    )
+                };
             }
             Some(Self { handle: h })
         }
@@ -387,13 +439,20 @@ mod linux_landlock {
         fn setrlimit(resource: i32, rlim: *const RLimit) -> i32;
         fn open(pathname: *const i8, flags: i32, ...) -> i32;
         fn close(fd: i32) -> i32;
+        fn unshare(flags: i32) -> i32;
     }
 
+    const CLONE_NEWUSER: i32 = 0x1000_0000;
+    const CLONE_NEWNET: i32 = 0x4000_0000;
     const O_PATH: i32 = 0o10000000;
     const O_CLOEXEC: i32 = 0o2000000;
 
-    pub fn apply(rw_paths: &[PathBuf], seccomp_profile: Option<&str>, max_mem_mb: Option<u64>) -> Result<(), i32> {
+    pub fn apply(rw_paths: &[PathBuf], seccomp_profile: Option<&str>, max_mem_mb: Option<u64>, do_unshare: bool, deny_net: bool) -> Result<(), i32> {
         unsafe {
+            if do_unshare {
+                let ns_flags = CLONE_NEWUSER | if deny_net { CLONE_NEWNET } else { 0 };
+                let _ = unshare(ns_flags); // Best-effort: kernels with userns disabled still enforce Landlock + seccomp.
+            }
             let nnp_rc = prctl(PR_SET_NO_NEW_PRIVS, 1, 0, 0, 0);
             if let Some(mb) = max_mem_mb {
                 if mb > 0 {
@@ -521,6 +580,9 @@ pub fn run_sandbox_command(args: &[String]) -> i32 {
     if opts.deny_net {
         cmd.env("AETHERIS_SANDBOX_DENY_NET", "1");
     }
+    if !opts.allow_domains.is_empty() {
+        cmd.env("AETHERIS_SANDBOX_ALLOW_DOMAINS", opts.allow_domains.join(","));
+    }
 
     #[cfg(target_os = "linux")]
     {
@@ -531,16 +593,18 @@ pub fn run_sandbox_command(args: &[String]) -> i32 {
             .clone()
             .or_else(|| if opts.deny_net { Some("net-deny".to_string()) } else { None });
         let max_mem_mb = opts.max_mem_mb;
+        let do_unshare = opts.unshare;
+        let deny_net = opts.deny_net;
         unsafe {
             cmd.pre_exec(move || {
-                linux_landlock::apply(&rw, eff_seccomp.as_deref(), max_mem_mb)
+                linux_landlock::apply(&rw, eff_seccomp.as_deref(), max_mem_mb, do_unshare, deny_net)
                     .map_err(std::io::Error::from_raw_os_error)
             });
         }
     }
 
     #[cfg(windows)]
-    let job_guard = win_job::JobGuard::create(opts.max_mem_mb);
+    let job_guard = win_job::JobGuard::create(opts.max_mem_mb, opts.max_cpu_pct);
 
     let mut child = match cmd.spawn() {
         Ok(c) => c,

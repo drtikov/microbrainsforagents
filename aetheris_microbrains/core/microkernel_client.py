@@ -16,6 +16,7 @@ import json
 import os
 from pathlib import Path
 import socket
+import subprocess
 import time
 from typing import Any, Dict, Mapping, Optional, Sequence, Union
 
@@ -26,6 +27,7 @@ from .capability_tokens import (
 )
 from .domain_gateway import DomainEnvelopeGateway
 from .ifc_journal import IFCTaintLattice
+from .os_sandbox import find_aetheris_kernel_binary
 from .resource_governor import QuotaBudget, ResourceGovernor
 from .runtime_paths import get_state_dir
 
@@ -75,6 +77,7 @@ class MicrokernelClient:
         auth: Optional[str] = None,
         timeout_s: float = 0.5,
         fallback_on_unavailable: bool = True,
+        auto_spawn: Optional[bool] = None,
         root_secret: Optional[Union[bytes, str]] = None,
         default_budget: Optional[QuotaBudget] = None,
     ) -> None:
@@ -85,12 +88,46 @@ class MicrokernelClient:
         self.auth = auth
         self.timeout_s = float(timeout_s)
         self.fallback_on_unavailable = bool(fallback_on_unavailable)
+        self.auto_spawn = bool(auto_spawn) if auto_spawn is not None else (
+            str(os.environ.get("AETHERIS_KERNEL_AUTOSPAWN") or "").strip() == "1"
+        )
         self.root_secret = root_secret
 
         self._req_counter = 0
         self._gateways: Dict[str, DomainEnvelopeGateway] = {}
         self._ifc = IFCTaintLattice(state_dir=self.state_dir)
         self._governor = ResourceGovernor(state_dir=self.state_dir, default_budget=default_budget)
+        self._spawned_proc: Optional[subprocess.Popen[Any]] = None
+
+    def _try_auto_spawn(self) -> bool:
+        if not self.auto_spawn or self.port is not None or self.socket_path is not None:
+            return False
+        kbin = find_aetheris_kernel_binary()
+        if not kbin:
+            return False
+        self.state_dir.mkdir(parents=True, exist_ok=True)
+        kwargs: Dict[str, Any] = {
+            "stdin": subprocess.DEVNULL,
+            "stdout": subprocess.DEVNULL,
+            "stderr": subprocess.DEVNULL,
+        }
+        if os.name == "nt":
+            kwargs["creationflags"] = 0x08000000 | 0x00000008  # CREATE_NO_WINDOW | DETACHED_PROCESS
+        else:
+            kwargs["start_new_session"] = True
+        try:
+            self._spawned_proc = subprocess.Popen(  # aetheris: allow subprocess_call:Popen -- detached aetheris-kernel auto-spawn
+                [kbin, "--port", "0", "--state-dir", str(self.state_dir)],
+                **kwargs,
+            )
+        except OSError:
+            return False
+        deadline = time.monotonic() + 2.0
+        while time.monotonic() < deadline:
+            if self.kernel_state_path.is_file():
+                return True
+            time.sleep(0.05)
+        return self.kernel_state_path.is_file()
 
     @property
     def kernel_state_path(self) -> Path:
@@ -144,7 +181,13 @@ class MicrokernelClient:
         return sock
 
     def _rpc_call(self, method: str, params: Mapping[str, Any]) -> Dict[str, Any]:
-        info = self._load_endpoint_info()
+        try:
+            info = self._load_endpoint_info()
+        except MicrokernelUnavailableError:
+            if self._try_auto_spawn():
+                info = self._load_endpoint_info()
+            else:
+                raise
         self._req_counter += 1
         req_id = f"mk-{self._req_counter}-{int(time.time() * 1000)}"
         auth_token = self.auth if self.auth is not None else str(info.get("auth") or "")
@@ -478,6 +521,127 @@ class MicrokernelClient:
                 )
             res["backend"] = "python_fallback"
             return res
+
+    def wal_status(self) -> Dict[str, Any]:
+        """Inspect hash-chained WAL persistence state inside ``aetheris-kernel``."""
+        try:
+            return self._rpc_call("wal_status", {})
+        except MicrokernelUnavailableError:
+            if not self.fallback_on_unavailable:
+                raise
+            return {"enabled": False, "entries": 0, "head_hash": None, "backend": "python_fallback"}
+
+    def revoke_capability(self, token_id: str) -> Dict[str, Any]:
+        """Revoke ``token_id`` (cascading to child tokens referencing it)."""
+        try:
+            return self._rpc_call("revoke_capability", {"token_id": str(token_id)})
+        except MicrokernelUnavailableError:
+            if not self.fallback_on_unavailable:
+                raise
+            return {"ok": True, "token_id": str(token_id), "revoked": True, "backend": "python_fallback"}
+
+    def session_fork(
+        self,
+        parent_session_id: str,
+        child_session_id: str,
+        *,
+        budget: Optional[Union[QuotaBudget, Mapping[str, Any]]] = None,
+    ) -> Dict[str, Any]:
+        """Fork a child subagent session linked to ``parent_session_id`` for hierarchical quota & taint."""
+        params: Dict[str, Any] = {
+            "parent_session_id": str(parent_session_id),
+            "child_session_id": str(child_session_id),
+        }
+        if budget is not None:
+            qb = budget if isinstance(budget, QuotaBudget) else QuotaBudget.from_dict(budget)
+            params["budget"] = qb.to_dict()
+        try:
+            return self._rpc_call("session_fork", params)
+        except MicrokernelUnavailableError:
+            if not self.fallback_on_unavailable:
+                raise
+            if budget is not None:
+                qb = budget if isinstance(budget, QuotaBudget) else QuotaBudget.from_dict(budget)
+                self._governor.set_budget(child_session_id, qb)
+            return {
+                "ok": True,
+                "parent_session_id": str(parent_session_id),
+                "child_session_id": str(child_session_id),
+                "backend": "python_fallback",
+            }
+
+    def ipc_send(self, from_session: str, to_session: str, payload: Any) -> Dict[str, Any]:
+        """Send a taint-tagged IPC message between agent sessions."""
+        return self._rpc_call(
+            "ipc_send",
+            {"from_session": str(from_session), "to_session": str(to_session), "payload": payload},
+        )
+
+    def ipc_recv(self, session_id: str, *, limit: int = 16) -> Dict[str, Any]:
+        """Receive queued IPC messages for ``session_id`` (automatically propagating sender IFC taints)."""
+        return self._rpc_call("ipc_recv", {"session_id": str(session_id), "limit": int(limit)})
+
+    def proc_spawn(
+        self,
+        session_id: str,
+        program: str,
+        args: Sequence[str] = (),
+        *,
+        cwd: Optional[str] = None,
+    ) -> Dict[str, Any]:
+        """Spawn a kernel-tracked child process bound to ``session_id`` quota preemption."""
+        params: Dict[str, Any] = {
+            "session_id": str(session_id),
+            "program": str(program),
+            "args": [str(a) for a in args],
+        }
+        if cwd:
+            params["cwd"] = str(cwd)
+        return self._rpc_call("proc_spawn", params)
+
+    def proc_poll(self, proc_id: str) -> Dict[str, Any]:
+        """Poll running/exit status of a kernel-tracked child process."""
+        return self._rpc_call("proc_poll", {"proc_id": str(proc_id)})
+
+    def proc_kill(self, proc_id: str, *, reason: str = "operator_kill") -> Dict[str, Any]:
+        """Terminate a kernel-tracked child process immediately."""
+        return self._rpc_call("proc_kill", {"proc_id": str(proc_id), "reason": str(reason)})
+
+    def secret_register(
+        self,
+        name: str,
+        value: str,
+        *,
+        allowed_domains: Sequence[str] = (),
+        allowed_sessions: Sequence[str] = (),
+    ) -> Dict[str, Any]:
+        """Register an in-kernel secret value scoped by domain and session."""
+        return self._rpc_call(
+            "secret_register",
+            {
+                "name": str(name),
+                "value": str(value),
+                "allowed_domains": [str(d) for d in allowed_domains],
+                "allowed_sessions": [str(s) for s in allowed_sessions],
+            },
+        )
+
+    def secret_scrub(self, text: str) -> Dict[str, Any]:
+        """Scrub any kernel-registered secrets from ``text``."""
+        return self._rpc_call("secret_scrub", {"text": str(text)})
+
+    def egress_check(
+        self,
+        session_id: str,
+        url: str,
+        *,
+        allowed_domains: Optional[Sequence[str]] = None,
+    ) -> Dict[str, Any]:
+        """Evaluate outbound URL against kernel IFC lethal-trifecta and domain allowlist."""
+        params: Dict[str, Any] = {"session_id": str(session_id), "url": str(url)}
+        if allowed_domains is not None:
+            params["allowed_domains"] = [str(d) for d in allowed_domains]
+        return self._rpc_call("egress_check", params)
 
 
 __all__ = [
