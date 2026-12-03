@@ -1081,7 +1081,18 @@ def main(argv: Optional[List[str]] = None) -> int:
     p_kd.add_argument("--state-dir", default=None, help="Override Aetheris state directory")
     p_kd.add_argument("--auth", default=None, help="Shared JSON-RPC auth token")
     p_kd.add_argument("--max-requests", type=int, default=0, help="Exit after serving N requests (0 = unlimited)")
+    p_kd.add_argument("--revoke", default=None, metavar="TOKEN_ID", help="Revoke capability token ID (cascading across child delegations)")
+    p_kd.add_argument("--fork", default=None, metavar="PARENT:CHILD", help="Fork child session budget/taint hierarchy under parent")
+    p_kd.add_argument("--egress-check", nargs=2, default=None, metavar=("SESSION_ID", "URL"), help="Evaluate outbound URL against kernel SSRF/domain/IFC policy")
     p_kd.add_argument("--json", action="store_true", help="Output JSON status")
+
+    p_vfs = sub.add_parser("vfs", help="Manage transactional WorkspaceVFS mounts (mount, diff, commit, abort)")
+    p_vfs.add_argument("vfs_action", choices=["mount", "diff", "commit", "abort"], help="WorkspaceVFS operation")
+    p_vfs.add_argument("--session", default="default", help="Session ID for the workspace mount")
+    p_vfs.add_argument("--base", default=".", help="Base repository/directory path (used by mount)")
+    p_vfs.add_argument("--mount-root", default=None, help="Directory holding isolated VFS mounts")
+    p_vfs.add_argument("--strategy", choices=["auto", "worktree", "overlay"], default="auto", help="Isolation strategy")
+    p_vfs.add_argument("--json", action="store_true", help="Output JSON result")
 
     for passthrough in ("audit", "doctor", "mcp-proxy", "meta-proxy", "pr-gate"):
         sub.add_parser(passthrough, add_help=False, help=f"Forward arguments to {passthrough}")
@@ -1374,13 +1385,48 @@ def main(argv: Optional[List[str]] = None) -> int:
         from .core.microkernel_client import MicrokernelClient
         from .core.os_sandbox import find_aetheris_kernel_binary
 
+        if getattr(known, "revoke", None):
+            client = MicrokernelClient(state_dir=known.state_dir, fallback_on_unavailable=True)
+            rep = client.revoke_capability(str(known.revoke))
+            print(json.dumps(rep, indent=2, ensure_ascii=False))
+            return 0 if rep.get("revoked", True) else 1
+
+        if getattr(known, "fork", None):
+            raw_fork = str(known.fork)
+            if ":" not in raw_fork:
+                print("--fork expects PARENT:CHILD", file=sys.stderr)
+                return 2
+            parent_id, child_id = raw_fork.split(":", 1)
+            client = MicrokernelClient(state_dir=known.state_dir, fallback_on_unavailable=True)
+            rep = client.session_fork(parent_id, child_id)
+            print(json.dumps(rep, indent=2, ensure_ascii=False))
+            return 0
+
+        if getattr(known, "egress_check", None):
+            sid, url = known.egress_check
+            client = MicrokernelClient(state_dir=known.state_dir, fallback_on_unavailable=True)
+            rep = client.egress_check(str(sid), str(url))
+            print(json.dumps(rep, indent=2, ensure_ascii=False))
+            return 0 if rep.get("allowed", False) else 1
+
         if known.status:
             client = MicrokernelClient(state_dir=known.state_dir, fallback_on_unavailable=True)
             rep = client.ping()
+            wal_rep: Optional[Dict[str, Any]] = None
+            if rep.get("alive"):
+                wal_rep = client.wal_status()
+                rep = dict(rep)
+                rep["wal"] = wal_rep
             if known.json:
                 print(json.dumps(rep, indent=2, ensure_ascii=False))
             else:
-                print(f"kernel_alive={rep.get('alive', False)} | backend={rep.get('backend', 'aetheris-kernel')}")
+                if wal_rep is not None:
+                    print(
+                        f"kernel_alive={rep.get('alive', False)} | backend={rep.get('backend', 'aetheris-kernel')} "
+                        f"| wal_entries={wal_rep.get('entries', 0)} | wal_integrity_ok={wal_rep.get('integrity_ok', True)}"
+                    )
+                else:
+                    print(f"kernel_alive={rep.get('alive', False)} | backend={rep.get('backend', 'aetheris-kernel')}")
             return 0 if rep.get("alive") else 1
 
         kbin = find_aetheris_kernel_binary()
@@ -1400,6 +1446,50 @@ def main(argv: Optional[List[str]] = None) -> int:
         if int(known.max_requests) > 0:
             cmd.extend(["--max-requests", str(int(known.max_requests))])
         return subprocess.call(cmd)
+
+    if known.command == "vfs":
+        from .core.workspace_vfs import TransactionalWorkspaceVFS
+
+        vfs = TransactionalWorkspaceVFS(mount_root=known.mount_root)
+        act = known.vfs_action
+        sid = str(known.session)
+        if act == "mount":
+            rec = vfs.mount(sid, known.base, strategy=known.strategy)
+            rep: Dict[str, Any] = {
+                "ok": True,
+                "action": "mount",
+                "session_id": rec.session_id,
+                "base_dir": str(rec.base_dir),
+                "mount_dir": str(rec.mount_dir),
+                "strategy": rec.strategy,
+                "tracked_files": len(rec.base_hashes),
+            }
+            if known.json:
+                print(json.dumps(rep, indent=2, ensure_ascii=False))
+            else:
+                print(f"mounted session={rec.session_id} strategy={rec.strategy} dir={rec.mount_dir}")
+            return 0
+        if act == "diff":
+            diff = vfs.diff_files(sid)
+            if known.json:
+                print(json.dumps(diff, indent=2, ensure_ascii=False))
+            else:
+                print(f"added={len(diff['added'])} modified={len(diff['modified'])} deleted={len(diff['deleted'])}")
+            return 0
+        if act == "commit":
+            res = vfs.commit(sid)
+            if known.json:
+                print(json.dumps(res, indent=2, ensure_ascii=False))
+            else:
+                print(f"committed={res.get('committed', False)} reason={res.get('reason')}")
+            return 0 if res.get("committed") else 1
+        aborted = vfs.abort(sid)
+        rep = {"ok": bool(aborted), "aborted": bool(aborted), "session_id": sid}
+        if known.json:
+            print(json.dumps(rep, indent=2, ensure_ascii=False))
+        else:
+            print(f"aborted={bool(aborted)} session={sid}")
+        return 0 if aborted else 1
 
     if known.command == "install":
         if known.host == "auto":

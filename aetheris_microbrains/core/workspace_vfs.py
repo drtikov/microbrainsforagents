@@ -130,6 +130,56 @@ class TransactionalWorkspaceVFS:
         )
         self._mounts: Dict[str, MountedSessionVFS] = {}
 
+    def _manifest_path(self, session_id: str) -> Path:
+        return self.mount_root / f".vfs_{_safe_slug(session_id)}.json"
+
+    def _save_manifest(self, rec: MountedSessionVFS) -> None:
+        self.mount_root.mkdir(parents=True, exist_ok=True)
+        mp = self._manifest_path(rec.session_id)
+        payload = json.dumps({
+            "session_id": rec.session_id,
+            "base_dir": str(rec.base_dir),
+            "mount_dir": str(rec.mount_dir),
+            "strategy": rec.strategy,
+            "base_hashes": rec.base_hashes,
+        })
+        fd, tmp_name = tempfile.mkstemp(prefix=f".{mp.name}.", dir=str(self.mount_root))
+        try:
+            with os.fdopen(fd, "w", encoding="utf-8") as fh:
+                fh.write(payload)
+                fh.flush()
+            atomic_replace(tmp_name, mp)
+        except Exception:
+            try:
+                os.unlink(tmp_name)
+            except OSError:
+                pass
+            raise
+
+    def _load_manifest(self, session_id: str) -> Optional[MountedSessionVFS]:
+        mp = self._manifest_path(session_id)
+        if not mp.is_file():
+            return None
+        try:
+            data = json.loads(mp.read_text(encoding="utf-8"))
+        except Exception:
+            return None
+        if not isinstance(data, dict):
+            return None
+        mount_dir = Path(str(data.get("mount_dir") or ""))
+        base_dir = Path(str(data.get("base_dir") or ""))
+        if not mount_dir.is_dir():
+            return None
+        rec = MountedSessionVFS(
+            session_id=str(data.get("session_id") or session_id),
+            base_dir=base_dir,
+            mount_dir=mount_dir,
+            strategy=str(data.get("strategy") or "overlay"),
+            base_hashes=dict(data.get("base_hashes") or {}),
+        )
+        self._mounts[rec.session_id] = rec
+        return rec
+
     def mount(
         self,
         session_id: str,
@@ -177,10 +227,15 @@ class TransactionalWorkspaceVFS:
             base_hashes=base_hashes,
         )
         self._mounts[sid] = rec
+        self._save_manifest(rec)
         return rec
 
     def get_mount(self, session_id: str) -> Optional[MountedSessionVFS]:
-        return self._mounts.get(str(session_id or "default").strip() or "default")
+        sid = str(session_id or "default").strip() or "default"
+        rec = self._mounts.get(sid)
+        if rec is None:
+            rec = self._load_manifest(sid)
+        return rec
 
     def diff_files(self, session_id: str) -> Dict[str, List[str]]:
         """Return ``{added, modified, deleted}`` relative POSIX paths inside ``session_id``'s mount."""
@@ -274,6 +329,16 @@ class TransactionalWorkspaceVFS:
         """Discard and clean up an isolated VFS mount without touching ``base_dir``."""
         sid = str(session_id or "default").strip() or "default"
         rec = self._mounts.pop(sid, None)
+        if rec is None:
+            rec = self._load_manifest(sid)
+            if rec is not None:
+                self._mounts.pop(sid, None)
+        mp = self._manifest_path(sid)
+        if mp.is_file():
+            try:
+                mp.unlink()
+            except OSError:
+                pass
         if rec is None:
             return False
         if rec.strategy == "worktree":

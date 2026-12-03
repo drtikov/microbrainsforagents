@@ -69,11 +69,11 @@ It sits directly in front of tool execution and shell invocation. By analyzing d
 - [MCP Security Gateway and Out-of-Band Secret Broker](#mcp-security-gateway-and-out-of-band-secret-broker)
 - [Policy-as-Code (Cedar and Rego) and OS Containment Sandboxing](#policy-as-code-cedar-and-rego-and-os-containment-sandboxing)
 - [OpenTelemetry GenAI Export and Real-Time Local Audit Web UI](#opentelemetry-genai-export-and-real-time-local-audit-web-ui)
-- [Packaging and Pure-Stdlib Core Isolation (`verify-core`)](#packaging-and-pure-stdlib-core-isolation-verify-core)
+- [Packaging, Minimal TCB & Pure-Stdlib Core Isolation (`verify-core`)](#packaging-minimal-tcb--pure-stdlib-core-isolation-verify-core)
 - [CI/CD PR Gate and SARIF Reporting](#cicd-pr-gate-and-sarif-reporting)
 - [Next-Gen Runtime: Agent Hypervisor, Rust/WASM Kernel, Transactions & Subagent IAM](#next-gen-runtime-rustwasm-core-transactions-subagent-iam--fleet-attestation)
 - [🏗️ 4-Layer Decision Architecture](#-4-layer-decision-architecture)
-  - [🛡️ Agent/Robot Mini-OS Architecture](#-agentrobot-mini-os-architecture)
+  - [🛡️ Agent/Robot Mini-OS Architecture](#agent-robot-mini-os-architecture)
 - [🤖 Embodied AI & Robotics Safety Kernel (VLA, ROS 2, Humanoids & Unitree)](#-embodied-ai--robotics-safety-kernel-vla-ros-2-humanoids--unitree)
   - [🧠 Robotics Intelligence Layer (RIL)](#-robotics-intelligence-layer-ril-independent-plan-review-between-vla-and-controller)
   - [🧮 Cost-Aware Metareasoning (H1)](#-cost-aware-metareasoning-on-top-of-the-deterministic-core-h1)
@@ -1122,6 +1122,8 @@ Microbrains v0.8 adds six production platform layers on top of the zero-NumPy st
 4. **Layer 3: Honest Escalation**
    * Structured fallback returning `escalate` (in Claude Code hooks: `permissionDecision: "ask"`) with full context for human or LLM review.
 
+<a id="agent-robot-mini-os-architecture"></a>
+
 ### 🛡️ Agent/Robot Mini-OS Architecture
 
 Microbrains pairs its pre-flight policy gate with a full **Mini-OS isolation, resource-governance, transactional VFS, and formal TCB stack** (`Mini-OS 1–10`):
@@ -1548,7 +1550,7 @@ Measured statelessly from the repo clone through the exact invocation path used 
 
 ### 9. Cline Local Verification & Engine Benchmark Summary
 
-Measured locally from the installed `aetheris-microbrains` v0.9.0 environment alongside `13/13` live Cline API smoke checks (`deny` on `.env`/`sk_live_`/`rm -rf /`/`curl | sh`/`eval()`, `allow` on `git status`/`README.md`, `[REDACTED_AWS_KEY]` DLP). See [Cline Integration](#cline-integration-native-clineruleshooks--warm-rust-shim) for 1-command `.clinerules/hooks/` setup.
+Measured locally from the installed `aetheris-microbrains` v0.9.0 environment alongside `13/13` live Cline API smoke checks (`deny` on `.env`/`sk_live_`/`rm -rf /`/`curl | sh`/`eval()`, `allow` on `git status`/`README.md`, `[REDACTED_AWS_KEY]` DLP). See [Cline Integration](#cline-integration-vs-code--cline-cli-native-hooks--warm-rust-shim) for 1-command `.clinerules/hooks/` setup.
 
 | Suite / Metric | Microbrains | Keyword Baseline / Unfiltered | Benefit |
 | :--- | ---: | ---: | :--- |

@@ -621,8 +621,8 @@ class MicrokernelClient:
             {
                 "name": str(name),
                 "value": str(value),
-                "allowed_domains": [str(d) for d in allowed_domains],
-                "allowed_sessions": [str(s) for s in allowed_sessions],
+                "allowed_domains": [str(d) for d in (allowed_domains or ())],
+                "allowed_sessions": [str(s) for s in (allowed_sessions or ())],
             },
         )
 

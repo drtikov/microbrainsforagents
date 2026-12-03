@@ -42,6 +42,19 @@ MCP_PROTOCOL_VERSION = "2026-07-28"
 _MAX_HEADER_LEN = 4096
 _MAX_HTTP_BODY_BYTES = 8 * 1024 * 1024
 _CRLF_RE = re.compile(r"[\r\n]")
+_URL_EXTRACT_RE = re.compile(r"https?://[^\s\"'<>]+")
+
+
+def _maybe_kernel_client():
+    """Return a connected ``MicrokernelClient`` when kernel enforcement is opted in via env."""
+    if os.environ.get("AETHERIS_KERNEL_ENABLE") != "1" and os.environ.get("AETHERIS_KERNEL_AUTOSPAWN") != "1":
+        return None
+    try:
+        from .core.microkernel_client import MicrokernelClient
+
+        return MicrokernelClient(fallback_on_unavailable=True)
+    except Exception:
+        return None
 _SSRF_RE = re.compile(
     r"(?i)(?:169\.254\.169\.254|metadata\.google\.internal|\b127\.0\.0\.1\b|\blocalhost\b|"
     r"\b0\.0\.0\.0\b|\[::1\]|file://|gopher://)"
@@ -300,6 +313,9 @@ class StdioMCPDownstreamClient:
         sandbox_mode: str = "none",
         deny_net: bool = False,
         max_mem_mb: Optional[int] = None,
+        max_cpu_pct: Optional[int] = None,
+        allow_domains: Optional[Sequence[str]] = None,
+        cgroup_session_id: Optional[str] = None,
         project_dir: Optional[Path | str] = None,
     ) -> None:
         argv = [str(x) for x in command if str(x)]
@@ -310,6 +326,11 @@ class StdioMCPDownstreamClient:
         self.sandbox_mode = str(sandbox_mode or "none").strip().lower()
         self.deny_net = bool(deny_net)
         self.max_mem_mb = int(max_mem_mb) if max_mem_mb is not None else None
+        self.max_cpu_pct = int(max_cpu_pct) if max_cpu_pct is not None else None
+        self.allow_domains: Tuple[str, ...] = tuple(
+            str(d).strip() for d in (allow_domains or ()) if str(d).strip()
+        )
+        self.cgroup_session_id = str(cgroup_session_id).strip() if cgroup_session_id else None
         self.project_dir = str(project_dir) if project_dir is not None else self.cwd
         self._proc: Optional[subprocess.Popen[str]] = None
 
@@ -327,6 +348,10 @@ class StdioMCPDownstreamClient:
                 wrapped.append("--deny-net")
             if self.max_mem_mb is not None and self.max_mem_mb > 0:
                 wrapped.extend(["--max-mem-mb", str(self.max_mem_mb)])
+            if self.max_cpu_pct is not None and 1 <= self.max_cpu_pct <= 100:
+                wrapped.extend(["--max-cpu-pct", str(self.max_cpu_pct)])
+            for dom in self.allow_domains:
+                wrapped.extend(["--allow-domain", dom])
             wrapped.append("--")
             wrapped.extend(self.command)
             return wrapped
@@ -345,6 +370,17 @@ class StdioMCPDownstreamClient:
             errors="replace",
             cwd=self.cwd,
         )
+        if self.cgroup_session_id and getattr(self._proc, "pid", None):
+            try:
+                from .core.resource_governor import QuotaBudget, ResourceGovernor
+
+                ResourceGovernor.attach_pid_to_cgroup(
+                    self.cgroup_session_id,
+                    int(self._proc.pid),
+                    QuotaBudget(max_memory_mb=float(self.max_mem_mb or 512)),
+                )
+            except Exception:
+                pass
 
     def send_rpc(self, req: Dict[str, Any]) -> Dict[str, Any]:
         self.start()
@@ -377,7 +413,14 @@ class StdioMCPDownstreamClient:
                 try:
                     self._proc.wait(timeout=2.0)
                 except subprocess.TimeoutExpired:
-                    self._proc.kill()
+                    try:
+                        from .core.resource_governor import ResourceGovernor
+
+                        ResourceGovernor.preempt_pids([int(self._proc.pid)])
+                    except Exception:
+                        pass
+                    if self._proc.poll() is None:
+                        self._proc.kill()
             self._proc = None
 
 
@@ -724,6 +767,19 @@ class MCPProxyGateway:
                 "secret_types": dlp["secret_types"],
                 "layer": 1,
             }
+        kclient = _maybe_kernel_client()
+        if kclient is not None:
+            ksess = str(os.environ.get("AETHERIS_SESSION_ID") or srv or "default")
+            for url in _URL_EXTRACT_RE.findall(args_blob)[:8]:
+                eres = kclient.egress_check(ksess, url)
+                if isinstance(eres, dict) and eres.get("allowed") is False:
+                    reason = str(eres.get("reason") or "denied")
+                    return {
+                        "decision": "deny",
+                        "reason_code": f"kernel_egress_denied:{reason}",
+                        "label": f"Kernel egress policy denied URL ({reason})",
+                        "layer": 0,
+                    }
 
         if self.embodied_mode or is_embodied_mcp_tool(tname, args_dict):
             return self._evaluate_embodied_tool_call(srv, tname, args_dict)
@@ -971,6 +1027,18 @@ class MCPProxyGateway:
         if self.secret_broker is not None:
             text, vault_hits = self.secret_broker.scrub_known_secrets(text)
         scrub = scrub_tool_output(text)
+        kernel_hits = 0
+        kclient = _maybe_kernel_client()
+        if kclient is not None:
+            kscr = kclient.secret_scrub(scrub["redacted_text"])
+            if isinstance(kscr, dict) and isinstance(kscr.get("text"), str):
+                kernel_hits = int(kscr.get("redacted_count", 0) or 0)
+                if kernel_hits > 0:
+                    scrub["redacted_text"] = kscr["text"]
+                    scrub["secrets_found"] = True
+                    scrub["secret_count"] = int(scrub["secret_count"]) + kernel_hits
+                    if "kernel_brokered_secret" not in scrub["secret_types"]:
+                        scrub["secret_types"] = list(scrub["secret_types"]) + ["kernel_brokered_secret"]
         inj = detect_prompt_injection(text)
         folded = fold_untrusted_output(
             scrub["redacted_text"],
@@ -1442,6 +1510,18 @@ def main(argv: Optional[List[str]] = None) -> int:
         default="none",
         help="Wrap downstream stdio MCP commands in OS sandbox (`none|auto|aetheris-gate|landlock|job`)",
     )
+    parser.add_argument(
+        "--sandbox-max-cpu-pct",
+        type=int,
+        default=None,
+        help="Optional CPU cap percentage (1..100) for sandboxed downstream stdio MCP servers",
+    )
+    parser.add_argument(
+        "--sandbox-allow-domain",
+        action="append",
+        default=[],
+        help="Allowlisted outbound domain for sandboxed downstream stdio MCP servers (repeatable)",
+    )
     args = parser.parse_args(argv)
 
     if args.check:
@@ -1458,6 +1538,9 @@ def main(argv: Optional[List[str]] = None) -> int:
                 cl = StdioMCPDownstreamClient(
                     shlex.split(scmd),
                     sandbox_mode=str(getattr(args, "sandbox_downstream", "none") or "none"),
+                    max_cpu_pct=getattr(args, "sandbox_max_cpu_pct", None),
+                    allow_domains=getattr(args, "sandbox_allow_domain", None) or None,
+                    cgroup_session_id=sname.strip(),
                 )
                 clients[sname.strip()] = cl
                 transports[sname.strip()] = cl.send_rpc

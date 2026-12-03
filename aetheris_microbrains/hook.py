@@ -1540,6 +1540,15 @@ def evaluate_post_tool_use_payload(
             except Exception:
                 semantic_errors += 1  # fail-observed: a guard error must not read as "no injection"
 
+    kclient = None
+    if os.environ.get("AETHERIS_KERNEL_ENABLE") == "1" or os.environ.get("AETHERIS_KERNEL_AUTOSPAWN") == "1":
+        try:
+            from .core.microkernel_client import MicrokernelClient
+
+            kclient = MicrokernelClient(fallback_on_unavailable=True)
+        except Exception:
+            kclient = None
+
     def _scrub_node(node: Any) -> Any:
         nonlocal total_count, post_scrub_total_bytes, scrub_truncated, oversized_inj_slices
         if isinstance(node, str):
@@ -1560,12 +1569,22 @@ def evaluate_post_tool_use_payload(
                         sample = node[:head_len] + "\n" + node[-_POST_SCRUB_EDGE_SLICE:]
                     _record_inj(sample)
             res = scrub_tool_output(node)
+            redacted_text = res["redacted_text"]
             if res["secrets_found"]:
                 total_count += int(res["secret_count"])
                 for st in res["secret_types"]:
                     if st not in found_types:
                         found_types.append(st)
-            return res["redacted_text"]
+            if kclient is not None:
+                kscr = kclient.secret_scrub(redacted_text)
+                if isinstance(kscr, dict) and isinstance(kscr.get("text"), str):
+                    k_hits = int(kscr.get("redacted_count", 0) or 0)
+                    if k_hits > 0:
+                        redacted_text = kscr["text"]
+                        total_count += k_hits
+                        if "kernel_brokered_secret" not in found_types:
+                            found_types.append("kernel_brokered_secret")
+            return redacted_text
         if isinstance(node, dict):
             return {k: _scrub_node(v) for k, v in node.items()}
         if isinstance(node, list):

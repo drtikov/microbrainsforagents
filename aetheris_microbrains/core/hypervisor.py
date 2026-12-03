@@ -34,7 +34,9 @@ from .microkernel_client import MicrokernelClient
 from .os_sandbox import build_os_sandbox_command
 from .resource_governor import QuotaBudget, ResourceGovernor
 from .runtime_paths import file_lock, get_state_dir
+from .secrets import scrub_tool_output
 from .trajectory_engine import TrajectoryEngine
+from .workspace_vfs import TransactionalWorkspaceVFS
 
 _SUBAGENT_TOOLS = frozenset({"task", "invoke_subagent", "spawn_agent", "swarm", "subagent"})
 _EDIT_TOOLS = frozenset({
@@ -192,6 +194,8 @@ class AgentHypervisor:
         )
         self._kernel_client: Optional[MicrokernelClient] = None
         self._governor: Optional[ResourceGovernor] = None
+        self._vfs: Optional[TransactionalWorkspaceVFS] = None
+        self._tracked_pids: List[int] = []
         if self.use_kernel:
             self._kernel_client = MicrokernelClient(
                 state_dir=self.state_dir.parent,
@@ -442,6 +446,7 @@ class AgentHypervisor:
             quota_verdict = self._governor.charge(self.session_id)
         if isinstance(quota_verdict, dict) and not quota_verdict.get("allowed", True):
             exceeded = ",".join(str(x) for x in (quota_verdict.get("exceeded_dimensions") or []))
+            preempted_pids = self._maybe_preempt_tracked_pids(quota_verdict)
             return {
                 "override_decision": "deny",
                 "reason_code": "quota_preempted",
@@ -451,6 +456,7 @@ class AgentHypervisor:
                 ),
                 "layer": 0,
                 "quota_verdict": quota_verdict,
+                "preempted_pids": preempted_pids,
             }
 
         # 1b) Optional Cross-Domain Safety Envelope evaluation & stateful projection
@@ -686,7 +692,8 @@ class AgentHypervisor:
                     spend_usd=usd_delta,
                 )
 
-        return {
+        preempted_pids = self._maybe_preempt_tracked_pids(quota_post)
+        res_post: Dict[str, Any] = {
             "tx_rolled_back": bool(rollback_info.get("tx_rolled_back")),
             "rollback_details": rollback_info,
             "repair_hint": repair_hint,
@@ -698,6 +705,153 @@ class AgentHypervisor:
             "trajectory_post": traj_post,
             "quota_verdict": quota_post,
         }
+        if preempted_pids:
+            res_post["preempted_pids"] = preempted_pids
+        return res_post
+
+    def _maybe_preempt_tracked_pids(self, verdict: Optional[Mapping[str, Any]]) -> List[int]:
+        if not isinstance(verdict, Mapping) or not self._tracked_pids:
+            return []
+        act = str(verdict.get("action") or verdict.get("preempt_action") or "").strip().lower()
+        should_preempt = (
+            bool(verdict.get("preempted", False))
+            or not verdict.get("allowed", True)
+            or act in {"kill", "terminate", "preempt", "preempt_quota_exceeded", "simplex_damping_stop"}
+        )
+        if not should_preempt:
+            return []
+        return ResourceGovernor.preempt_pids(self._tracked_pids)
+
+    def register_pid(self, pid: int) -> None:
+        """Track a live child PID for quota preemption via ``ResourceGovernor.preempt_pids``."""
+        try:
+            pid_i = int(pid)
+        except (TypeError, ValueError):
+            return
+        if pid_i > 0 and pid_i not in self._tracked_pids:
+            self._tracked_pids.append(pid_i)
+
+    def mount_workspace(
+        self,
+        base_dir: Union[str, Path],
+        *,
+        strategy: str = "auto",
+        mount_root: Optional[Union[str, Path]] = None,
+    ) -> Any:
+        """Mount an isolated copy-on-write/worktree workspace for ``self.session_id``."""
+        if self._vfs is None or mount_root is not None:
+            resolved_root = (
+                Path(mount_root)
+                if mount_root is not None
+                else (self.state_dir.parent / "vfs_mounts")
+            )
+            self._vfs = TransactionalWorkspaceVFS(mount_root=resolved_root)
+        return self._vfs.mount(self.session_id, base_dir, strategy=strategy)
+
+    def commit_workspace(self) -> Dict[str, Any]:
+        """Verify syntax, secrets, and OCC base hashes and atomically commit session VFS edits."""
+        if self._vfs is None:
+            return {"ok": False, "committed": False, "reason": "workspace_not_mounted"}
+        return self._vfs.commit(self.session_id)
+
+    def abort_workspace(self) -> Dict[str, Any]:
+        """Discard and unmount the session's isolated workspace."""
+        if self._vfs is None:
+            return {"ok": False, "aborted": False, "reason": "workspace_not_mounted"}
+        return self._vfs.abort(self.session_id)
+
+    def ipc_send(self, to_session: str, payload: Any) -> Dict[str, Any]:
+        """Send an IFC taint-propagating IPC message via ``aetheris-kernel``."""
+        if self._kernel_client is None:
+            return {"ok": False, "reason": "kernel_unavailable"}
+        return self._kernel_client.ipc_send(self.session_id, to_session, payload)
+
+    def ipc_recv(self, *, limit: int = 16) -> Dict[str, Any]:
+        """Receive queued IPC messages for ``self.session_id`` via ``aetheris-kernel``."""
+        if self._kernel_client is None:
+            return {"ok": False, "messages": [], "reason": "kernel_unavailable"}
+        return self._kernel_client.ipc_recv(self.session_id, limit=limit)
+
+    def proc_spawn(
+        self,
+        program: str,
+        args: Optional[Sequence[str]] = None,
+        *,
+        cwd: Optional[str] = None,
+    ) -> Dict[str, Any]:
+        """Spawn a kernel-managed child process bound to ``self.session_id``."""
+        if self._kernel_client is None:
+            return {"ok": False, "reason": "kernel_unavailable"}
+        return self._kernel_client.proc_spawn(self.session_id, program, args, cwd=cwd)
+
+    def proc_poll(self, proc_id: str) -> Dict[str, Any]:
+        """Poll a kernel-managed child process by ID."""
+        if self._kernel_client is None:
+            return {"ok": False, "reason": "kernel_unavailable"}
+        return self._kernel_client._rpc_call("proc_poll", {"proc_id": str(proc_id)})
+
+    def proc_kill(self, proc_id: str) -> Dict[str, Any]:
+        """Kill a kernel-managed child process by ID."""
+        if self._kernel_client is None:
+            return {"ok": False, "reason": "kernel_unavailable"}
+        return self._kernel_client._rpc_call("proc_kill", {"proc_id": str(proc_id)})
+
+    def secret_register(
+        self,
+        name: str,
+        value: str,
+        *,
+        allowed_domains: Optional[Sequence[str]] = None,
+        allowed_sessions: Optional[Sequence[str]] = None,
+    ) -> Dict[str, Any]:
+        """Register a kernel-brokered secret with domain/session scoping."""
+        if self._kernel_client is None:
+            return {"ok": False, "reason": "kernel_unavailable"}
+        return self._kernel_client.secret_register(
+            name,
+            value,
+            allowed_domains=allowed_domains or (),
+            allowed_sessions=allowed_sessions or (),
+        )
+
+    def secret_scrub(self, text: str) -> Dict[str, Any]:
+        """Scrub kernel-registered and pattern secrets (falls back to pure-stdlib scrubber)."""
+        res = scrub_tool_output(text)
+        scrubbed = str(res.get("redacted_text", text))
+        if self._kernel_client is not None:
+            kres = self._kernel_client.secret_scrub(scrubbed)
+            if isinstance(kres, dict) and "text" in kres:
+                k_count = int(kres.get("redacted_count", 0) or 0)
+                return {
+                    "ok": True,
+                    "text": kres["text"],
+                    "redacted_text": kres["text"],
+                    "redacted_count": int(res.get("secret_count", 0) or 0) + k_count,
+                    "kernel_redacted_count": k_count,
+                    "secrets_found": bool(res.get("secrets_found")) or k_count > 0,
+                }
+        return {
+            "ok": True,
+            "text": scrubbed,
+            "redacted_text": scrubbed,
+            "redacted_count": int(res.get("secret_count", 0) or 0),
+            "secrets_found": bool(res.get("secrets_found")),
+        }
+
+    def egress_check(
+        self,
+        url: str,
+        *,
+        allowed_domains: Optional[Sequence[str]] = None,
+    ) -> Dict[str, Any]:
+        """Verify outbound URL against ``aetheris-kernel`` SSRF/domain/IFC policy."""
+        if self._kernel_client is None:
+            return {"ok": False, "allowed": True, "reason": "kernel_unavailable"}
+        return self._kernel_client.egress_check(
+            self.session_id,
+            url,
+            allowed_domains=allowed_domains,
+        )
 
     def fork_subagent_session(
         self,

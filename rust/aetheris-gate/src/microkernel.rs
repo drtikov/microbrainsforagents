@@ -252,6 +252,8 @@ pub struct MicrokernelState {
     pub wal_path: Option<PathBuf>,
     pub wal_entries: u64,
     pub wal_head_hash: String,
+    pub wal_integrity_ok: bool,
+    pub wal_corrupted_entries: usize,
     pub replaying_wal: bool,
     proc_seq: u64,
     #[cfg(not(target_arch = "wasm32"))]
@@ -344,6 +346,8 @@ impl MicrokernelState {
             wal_path: wal_path.clone(),
             wal_entries: 0,
             wal_head_hash: "0".repeat(64),
+            wal_integrity_ok: true,
+            wal_corrupted_entries: 0,
             replaying_wal: false,
             proc_seq: 0,
             #[cfg(not(target_arch = "wasm32"))]
@@ -404,14 +408,37 @@ impl MicrokernelState {
             if trimmed.is_empty() {
                 continue;
             }
+            let expected_seq = self.wal_entries + 1;
+            let expected_prev = self.wal_head_hash.clone();
             let Ok(rec) = parse_json(trimmed) else {
-                continue;
+                self.wal_integrity_ok = false;
+                self.wal_corrupted_entries += 1;
+                break;
             };
+            let seq = rec
+                .get("seq")
+                .and_then(|v| v.as_i64())
+                .filter(|&n| n >= 0)
+                .map(|n| n as u64);
             let op = rec.get("op").and_then(|v| v.as_str()).unwrap_or("");
+            let prev_hash = rec.get("prev_hash").and_then(|v| v.as_str());
+            let hash = rec.get("hash").and_then(|v| v.as_str());
             let data = rec
                 .get("data")
                 .cloned()
                 .unwrap_or_else(|| JsonValue::Object(Vec::new()));
+            let data_str = to_json_string(&data);
+            let chain_input = format!("{}:{}:{}:{}", expected_prev, expected_seq, op, data_str);
+            let expected_hash = sha256_hex(chain_input.as_bytes());
+            if seq != Some(expected_seq)
+                || op.is_empty()
+                || prev_hash != Some(expected_prev.as_str())
+                || hash != Some(expected_hash.as_str())
+            {
+                self.wal_integrity_ok = false;
+                self.wal_corrupted_entries += 1;
+                break;
+            }
             let _ = match op {
                 "ifc_observe" => self.rpc_ifc_observe(&data).map(|_| ()),
                 "ifc_declassify" => self.rpc_ifc_declassify(&data).map(|_| ()),
@@ -421,10 +448,8 @@ impl MicrokernelState {
                 "session_fork" => self.rpc_session_fork(&data).map(|_| ()),
                 _ => Ok(()),
             };
-            self.wal_entries += 1;
-            if let Some(h) = rec.get("hash").and_then(|v| v.as_str()) {
-                self.wal_head_hash = h.to_string();
-            }
+            self.wal_entries = expected_seq;
+            self.wal_head_hash = expected_hash;
         }
         self.replaying_wal = false;
     }
@@ -534,6 +559,11 @@ impl MicrokernelState {
                 ),
                 ("entries", JsonValue::Number(self.wal_entries as f64)),
                 ("head_hash", JsonValue::Str(self.wal_head_hash.clone())),
+                ("integrity_ok", JsonValue::Bool(self.wal_integrity_ok)),
+                (
+                    "corrupted_entries",
+                    JsonValue::Number(self.wal_corrupted_entries as f64),
+                ),
             ])),
             "eval_domain" => self.rpc_eval_domain(params),
             "ifc_observe" => self.rpc_ifc_observe(params),
@@ -1582,5 +1612,44 @@ mod tests {
             cap_rev.get("result").and_then(|r| r.get("reason")).and_then(|v| v.as_str()),
             Some("token_revoked")
         );
+    }
+
+    #[test]
+    fn wal_replay_detects_tampering_and_stops_fail_closed() {
+        let mut wal_path = std::env::temp_dir();
+        wal_path.push(format!("aetheris_wal_tamper_test_{}.jsonl", std::process::id()));
+        let _ = std::fs::remove_file(&wal_path);
+
+        {
+            let mut mk = MicrokernelState::with_wal("secret-key".to_string(), Some(wal_path.clone()));
+            let _ = mk.handle_json_rpc_line(
+                r#"{"jsonrpc":"2.0","id":"w1","method":"revoke_capability","params":{"token_id":"tok-good"},"auth":"tok1"}"#,
+                "tok1",
+            );
+            let _ = mk.handle_json_rpc_line(
+                r#"{"jsonrpc":"2.0","id":"w2","method":"revoke_capability","params":{"token_id":"tok-second"},"auth":"tok1"}"#,
+                "tok1",
+            );
+        }
+
+        // Tamper line 2 without recomputing its SHA-256 chain hash
+        let raw = std::fs::read_to_string(&wal_path).unwrap();
+        let tampered = raw.replacen("tok-second", "tok-evil", 1);
+        std::fs::write(&wal_path, tampered).unwrap();
+
+        let mut mk2 = MicrokernelState::with_wal("secret-key".to_string(), Some(wal_path.clone()));
+        let st = parse_json(&mk2.handle_json_rpc_line(
+            r#"{"jsonrpc":"2.0","id":"ws","method":"wal_status","params":{},"auth":"tok1"}"#,
+            "tok1",
+        ))
+        .unwrap();
+        let res = st.get("result").unwrap();
+        assert_eq!(res.get("integrity_ok").and_then(|v| v.as_bool()), Some(false));
+        assert_eq!(res.get("corrupted_entries").and_then(|v| v.as_i64()), Some(1));
+        assert_eq!(res.get("entries").and_then(|v| v.as_i64()), Some(1));
+        assert!(mk2.revoked_tokens.contains("tok-good"));
+        assert!(!mk2.revoked_tokens.contains("tok-evil"));
+
+        let _ = std::fs::remove_file(&wal_path);
     }
 }

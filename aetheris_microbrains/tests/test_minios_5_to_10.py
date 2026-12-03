@@ -251,3 +251,158 @@ def test_minios9_transactional_workspace_vfs_and_minios10_tcb_audit(tmp_path):
     assert src_audit["has_no_std"] is True
     assert len(src_audit["std_violations"]) == 0
     assert len(src_audit["kani_harnesses"]) >= 5
+
+
+def test_wal_tamper_detection_and_cli_vfs_and_kernel_daemon(tmp_path, capsys):
+    from aetheris_microbrains import cli
+    from aetheris_microbrains.core.microkernel_client import MicrokernelClient
+
+    kbin = _find_rust_binary("aetheris-kernel")
+    k_state = tmp_path / "wal_tamper_k"
+    wal_file = k_state / "aetheris_kernel_wal.jsonl"
+
+    p1 = subprocess.Popen(
+        [str(kbin), "--port", "0", "--state-dir", str(k_state), "--wal", str(wal_file), "--auth", "t-auth"],
+        stdout=subprocess.PIPE,
+        stderr=subprocess.PIPE,
+        text=True,
+    )
+    try:
+        _wait_for_state(k_state / "aetheris_kernel.json")
+        c1 = MicrokernelClient(state_dir=k_state, fallback_on_unavailable=False)
+        c1.revoke_capability("tok-valid-1")
+        c1.revoke_capability("tok-valid-2")
+        assert c1.wal_status()["integrity_ok"] is True
+    finally:
+        p1.terminate()
+        p1.wait(timeout=5)
+    (k_state / "aetheris_kernel.json").unlink(missing_ok=True)
+
+    # Tamper line 2 without updating its SHA-256 chain hash
+    wal_txt = wal_file.read_text(encoding="utf-8")
+    wal_file.write_text(wal_txt.replace("tok-valid-2", "tok-tampered-evil", 1), encoding="utf-8")
+
+    p2 = subprocess.Popen(
+        [str(kbin), "--port", "0", "--state-dir", str(k_state), "--wal", str(wal_file), "--auth", "t-auth"],
+        stdout=subprocess.PIPE,
+        stderr=subprocess.PIPE,
+        text=True,
+    )
+    try:
+        _wait_for_state(k_state / "aetheris_kernel.json")
+        c2 = MicrokernelClient(state_dir=k_state, fallback_on_unavailable=False)
+        w2 = c2.wal_status()
+        assert w2["integrity_ok"] is False
+        assert int(w2["corrupted_entries"]) == 1
+        assert int(w2["entries"]) == 1
+        assert c2.verify_capability({"token_id": "tok-valid-1", "caveats": []}, "read_file", root_secret="s")["reason"] == "token_revoked"
+        # Tampered second line must NOT be applied
+        assert c2.verify_capability({"token_id": "tok-tampered-evil", "caveats": []}, "read_file", root_secret="s")["reason"] != "token_revoked"
+
+        # CLI kernel-daemon --status --json surfaces wal integrity_ok
+        rc_st = cli.main(["kernel-daemon", "--status", "--state-dir", str(k_state), "--json"])
+        assert rc_st == 0
+        st_out = json.loads(capsys.readouterr().out)
+        assert st_out["wal"]["integrity_ok"] is False
+
+        # CLI kernel-daemon --egress-check returns 0 for clean URL and 1 for metadata SSRF
+        assert cli.main(["kernel-daemon", "--state-dir", str(k_state), "--egress-check", "s1", "http://169.254.169.254/latest"]) == 1
+        capsys.readouterr()
+        assert cli.main(["kernel-daemon", "--state-dir", str(k_state), "--egress-check", "s1", "https://api.openai.com/v1"]) == 0
+        capsys.readouterr()
+    finally:
+        p2.terminate()
+        p2.wait(timeout=5)
+
+    # CLI vfs mount -> edit -> commit across separate CLI calls
+    repo = tmp_path / "cli_repo"
+    repo.mkdir()
+    (repo / "mod.py").write_text("val = 1\n", encoding="utf-8")
+    mroot = tmp_path / "cli_mounts"
+    assert cli.main(["vfs", "mount", "--session", "s-cli", "--base", str(repo), "--mount-root", str(mroot), "--strategy", "overlay", "--json"]) == 0
+    m_info = json.loads(capsys.readouterr().out)
+    mount_dir = Path(m_info["mount_dir"])
+    (mount_dir / "mod.py").write_text("val = 42\n", encoding="utf-8")
+    assert cli.main(["vfs", "commit", "--session", "s-cli", "--mount-root", str(mroot), "--json"]) == 0
+    c_info = json.loads(capsys.readouterr().out)
+    assert c_info["committed"] is True
+    assert (repo / "mod.py").read_text(encoding="utf-8") == "val = 42\n"
+
+
+def test_hypervisor_mcp_proxy_and_hook_minios_wiring(tmp_path, monkeypatch):
+    from aetheris_microbrains import hook
+    from aetheris_microbrains.core.hypervisor import AgentHypervisor
+    from aetheris_microbrains.mcp_proxy import MCPProxyGateway, StdioMCPDownstreamClient
+
+    # StdioMCPDownstreamClient forwards --max-cpu-pct and --allow-domain
+    mcp_cl = StdioMCPDownstreamClient(
+        ["python", "-c", "print('ok')"],
+        sandbox_mode="aetheris-gate",
+        deny_net=True,
+        max_cpu_pct=35,
+        allow_domains=["api.openai.com"],
+        project_dir=tmp_path,
+    )
+    eff = mcp_cl.effective_command()
+    assert "--max-cpu-pct" in eff and "35" in eff
+    assert "--allow-domain" in eff and "api.openai.com" in eff
+
+    kbin = _find_rust_binary("aetheris-kernel")
+    state_dir = tmp_path / "wired_state"
+    proc = subprocess.Popen(
+        [str(kbin), "--port", "0", "--state-dir", str(state_dir), "--auth", "w-auth"],
+        stdout=subprocess.PIPE,
+        stderr=subprocess.PIPE,
+        text=True,
+    )
+    try:
+        _wait_for_state(state_dir / "aetheris_kernel.json")
+        monkeypatch.setenv("AETHERIS_STATE_DIR", str(state_dir))
+        monkeypatch.setenv("AETHERIS_KERNEL_ENABLE", "1")
+
+        # AgentHypervisor wired VFS, IPC, and kernel secret/egress
+        hv_state = state_dir / "hypervisor"
+        hv = AgentHypervisor(session_id="hv-sender", state_dir=hv_state, use_kernel=True)
+        hv_recv = AgentHypervisor(session_id="hv-recv", state_dir=hv_state, use_kernel=True)
+
+        wrepo = tmp_path / "hv_repo"
+        wrepo.mkdir()
+        (wrepo / "a.py").write_text("k = 1\n", encoding="utf-8")
+        mounted = hv.mount_workspace(wrepo, strategy="overlay")
+        (mounted.mount_dir / "a.py").write_text("k = 99\n", encoding="utf-8")
+        assert hv.commit_workspace()["committed"] is True
+        assert (wrepo / "a.py").read_text(encoding="utf-8") == "k = 99\n"
+
+        assert hv.ipc_send("hv-recv", {"note": "hi"})["ok"] is True
+        inbox = hv_recv.ipc_recv()
+        assert len(inbox["messages"]) == 1
+
+        # Custom kernel-brokered token not matching regex patterns still gets scrubbed via MCP & Hook!
+        custom_tok = "CUSTOM_KERN_SECRET_XYZ_987654321"
+        assert hv.secret_register("K_TOK", custom_tok)["ok"] is True
+        assert hv.egress_check("http://169.254.169.254/latest")["allowed"] is False
+
+        gw = MCPProxyGateway(state_dir=state_dir)
+        deny_ssrf = gw.evaluate_tool_call("web", "fetch", {"url": "http://169.254.169.254/latest-meta"})
+        assert deny_ssrf["decision"] == "deny"
+        assert "kernel_egress_denied" in deny_ssrf["reason_code"]
+
+        scrub_mcp = gw.process_tool_response("web", "fetch", f"output leaked {custom_tok} end")
+        assert custom_tok not in scrub_mcp["redacted_text"]
+        assert scrub_mcp["secrets_found"] is True
+        assert "kernel_brokered_secret" in scrub_mcp["secret_types"]
+
+        hook_post = hook.evaluate_post_tool_use_payload(
+            {
+                "tool_name": "bash",
+                "tool_input": {"command": "echo test"},
+                "tool_response": f"secret={custom_tok}",
+                "session_id": "hv-hook-sess",
+            }
+        )
+        assert hook_post["secrets_found"] is True
+        assert custom_tok not in str(hook_post["redacted_output"])
+        assert "kernel_brokered_secret" in hook_post["secret_types"]
+    finally:
+        proc.terminate()
+        proc.wait(timeout=5)
