@@ -73,10 +73,12 @@ It sits directly in front of tool execution and shell invocation. By analyzing d
 - [CI/CD PR Gate and SARIF Reporting](#cicd-pr-gate-and-sarif-reporting)
 - [Next-Gen Runtime: Agent Hypervisor, Rust/WASM Kernel, Transactions & Subagent IAM](#next-gen-runtime-rustwasm-core-transactions-subagent-iam--fleet-attestation)
 - [🏗️ 4-Layer Decision Architecture](#-4-layer-decision-architecture)
+  - [🛡️ Agent/Robot Mini-OS Architecture](#-agentrobot-mini-os-architecture)
 - [🤖 Embodied AI & Robotics Safety Kernel (VLA, ROS 2, Humanoids & Unitree)](#-embodied-ai--robotics-safety-kernel-vla-ros-2-humanoids--unitree)
   - [🧠 Robotics Intelligence Layer (RIL)](#-robotics-intelligence-layer-ril-independent-plan-review-between-vla-and-controller)
   - [🧮 Cost-Aware Metareasoning (H1)](#-cost-aware-metareasoning-on-top-of-the-deterministic-core-h1)
   - [🤖 Robotics R1–R10 Runtime Upgrades](#-robotics-r1r10-runtime-upgrades)
+  - [🤖 Robotics R11–R16 Real-Time & HIL Upgrades](#-robotics-r11r16-real-time--hil-upgrades)
   - [🌐 Cross-Domain Safety Envelopes (12 High-Consequence Domains & Live Gateway)](#-cross-domain-safety-envelopes-12-high-consequence-domains--live-gateway)
   - [🚀 Platform M1–M6 Control-Plane & Runtime Upgrades](#-platform-m1m6-control-plane--runtime-upgrades)
 - [🔬 Experimental & Research Extensions (Optional Modules)](#-experimental--research-extensions-optional-modules)
@@ -146,6 +148,7 @@ aetheris pr-gate --base main --format sarif                          # Run CI/CD
 aetheris benchmark --trials 10                                       # Cross-harness Stage 1-4 A/B trace benchmark
 aetheris ab-bench --repo . --trials 5                                # Isolated git worktree A/B benchmark with bootstrap 95% CIs
 aetheris robo-bench --native-rust                                    # Run 6-scenario embodied robotics safety & latency benchmark
+aetheris robo-hil-bench --robot all --steps 120 --backend auto       # Run closed-loop MuJoCo / analytical HIL benchmark (G1, Go2, Panda)
 aetheris robo-replay --log flight.jsonl --synthesize-safety-patch    # Verify SHA-256 flight log & synthesize safety patch
 aetheris robo-synthesize --log flight.jsonl --output bundle.json     # Synthesize signed FleetPolicyBundle from flight logs
 aetheris unitree-doctor --robot g1_29dof                             # Check Unitree profile, CycloneDDS readiness & safety bridge
@@ -1119,6 +1122,15 @@ Microbrains v0.8 adds six production platform layers on top of the zero-NumPy st
 4. **Layer 3: Honest Escalation**
    * Structured fallback returning `escalate` (in Claude Code hooks: `permissionDecision: "ask"`) with full context for human or LLM review.
 
+### 🛡️ Agent/Robot Mini-OS Architecture
+
+Microbrains pairs its pre-flight policy gate with an explicit **Mini-OS isolation, resource-governance, and formal TCB stack** (`Mini-OS 1–4`):
+
+- **`aetheris-kernel` Out-of-Process Policy Kernel & `MicrokernelClient` (`core/microkernel_client.py`):** Pure-stdlib TCP/UDS JSON-RPC client (`<state_dir>/aetheris_kernel.json`) delegating Macaroon capability verification, `DomainEnvelopeGateway` checks, `IFCTaintLattice` state, and quota enforcement to an isolated `aetheris-kernel` daemon with transparent fail-safe Python fallback (`backend="python_fallback"`).
+- **Capability-to-Kernel Policy Compiler (`core/kernel_enforcer.py`):** Compiles `CapabilityCaveat` / `CapabilityToken` policies into Linux `seccomp-bpf` (`x86_64` & `aarch64` cBPF syscall filters), `aetheris-gate sandbox` CLI argv flags, and exportable eBPF LSM hook manifests (`bprm_check_security`, `socket_connect`, `file_open`).
+- **Deterministic `ResourceGovernor` (`core/resource_governor.py`):** File-locked, atomic per-session budget tracking for CPU (`max_cpu_ms`), memory (`max_memory_mb`), tokens (`max_tokens`), spend (`max_spend_usd`), and wall-clock deadlines (`deadline_ms`), plus Linux cgroup v2 quota export, emitting `PREEMPT_QUOTA_EXCEEDED` or `SIMPLEX_DAMPING_STOP` (`is_robot=True`).
+- **Formal TCB Verification (`scripts/verify_tcb_formal.py`, `rust/aetheris-rt-core/src/formal_proofs.rs`):** Static and formal audit of the `#![no_std]` TCB (`aetheris-rt-core`) enforcing zero `std::` references outside `#[cfg(test)]`, production TCB SLOC accounting, `cargo test`, and `#[cfg(kani)]` verification harnesses (NaN fail-closed CBF invariants, Seqlock monotonicity, and capability bitmask attenuation).
+
 ---
 
 ## 🤖 Embodied AI & Robotics Safety Kernel (VLA, ROS 2, Humanoids & Unitree)
@@ -1208,6 +1220,19 @@ Ten deterministic & composable safety layers extend the embodied robotics stack 
 | **R8 — Perception-to-Barrier Active Sensing (`VLActionGate`)** | Wires `VoxelESDFGrid` + `TopologicalHomotopyGuide`, `OcclusionShadowBarrier` (triggering `epistemic_probe` gaze/wrist checks on blind-spot growth), and `MultimodalCVaRCBF` crowd barriers into `core/vla_gating.py`. |
 | **R9 — RTC Chunk Cross-Fading, MCAP Indexing & Policy CLI** | `LeRobotPolicyWrapper.blend_with_previous_chunk` (frozen-prefix + exponential ensembling), MCAP v0 `Statistics`/`SummaryOffset` footer indexing (`include_summary=True`), and `aetheris robo-synthesize` CLI. |
 | **R10 — Real Middleware & Haptic Bridges** | `attach_rclpy_node` binds live `/odom`, `/cmd_vel_raw -> /cmd_vel`, and `/joint_trajectory_raw -> /joint_trajectory` callbacks; `CycloneDDSUnitreeTransport` (`core/unitree_safety_bridge.py`) + virtual-fixture `haptic_force` in `wasm-sdk/teleop_shield.mjs`. |
+
+### 🤖 Robotics R11–R16 Real-Time & HIL Upgrades
+
+Six real-time kernel, perception, dynamics, and hardware-in-the-loop (HIL) upgrades harden the embodied control path:
+
+| Layer | Capabilities & Key Entrypoints |
+| :--- | :--- |
+| **R11 — `#![no_std]` Real-Time TCB (`aetheris-rt-core`)** | Zero-dependency `#![no_std]` crate ([`rust/aetheris-rt-core/`](rust/aetheris-rt-core/Cargo.toml)) isolating real-time math, CBF-QP (`rt_cbf.rs`), atomic Seqlock (`seqlock.rs`), 3D GJK/ESDF (`perception_3d.rs`), and formal Kani harnesses (`formal_proofs.rs`). |
+| **R12 — Atomic Seqlock & RT OS Scheduling** | `SharedMemorySensorimotorBus` (`core/shm_sensorimotor_bus.py`) uses `NativeRTGateLib.asmb_atomic_write` / `asmb_atomic_read` (`AtomicU64` Acquire/Release Seqlock with stdlib `struct` fallback), paired with `SCHED_FIFO` / `mlockall` hard-RT execution in `aetheris-rt-supervisor`. |
+| **R13 — `ros2_control` C++ Controller & Hardware Transport** | Zero-heap C++ `AetherisSafetyController` ([`ros2_control/aetheris_safety_controller/`](ros2_control/aetheris_safety_controller/CMakeLists.txt)) invoking `aetheris_rt_cbf_filter_or_brake` and `aetheris_rt_cbf_watchdog_scale` inside the 1 kHz `update_and_write_commands()` loop alongside RTPS / CAN-FD transport support. |
+| **R14 — Weighted CBF-QP & Floating-Base Dynamics** | Diagonal-weighted active-set/dual QP solver (`aetheris_rt_cbf_weighted_qp` / `NativeRTGateLib.weighted_qp_solve`) supporting hard vs. soft slack priorities, integrated with `FloatingBaseDynamicsAdapter` torque-feasibility bounds in `core/whole_body_safety_pipeline.py`. |
+| **R15 — `#![no_std]` 3D GJK & ESDF Perception** | Zero-heap GJK convex-polytope distance/normal solver (`aetheris_rt_gjk_distance` / `NativeRTGateLib.gjk_distance`) and trilinear 3D ESDF distance + finite-difference gradient queries (`aetheris_rt_esdf_query` / `NativeRTGateLib.esdf_query`, `esdf_to_cbf_halfspace`). |
+| **R16 — Closed-Loop HIL MuJoCo / Analytical Benchmark** | `core/hil_robotics_bench.py`, [`examples/17_mujoco_lerobot_hil_benchmark.py`](examples/17_mujoco_lerobot_hil_benchmark.py), and `aetheris robo-hil-bench` evaluate `unitree_g1` (23-DoF), `unitree_go2` (12-DoF), and `franka_emika_panda` (7-DoF) under adversarial VLA chunks and packet drops (`mujoco` auto-detect + pure-stdlib `analytical_fallback`). |
 
 ### 🧮 Cost-Aware Metareasoning on Top of the Deterministic Core (H1)
 

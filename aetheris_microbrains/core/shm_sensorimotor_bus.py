@@ -13,12 +13,15 @@ and fixed-size binary ``struct`` slots protected by even/odd Seqlock sequence co
 
 from __future__ import annotations
 
+import ctypes
 import math
 import struct
 import time
 from multiprocessing.shared_memory import SharedMemory
 from pathlib import Path
 from typing import Any, Dict, Optional, Sequence, Tuple, Union
+
+from .rust_shim import NativeRTGateLib
 
 _MAGIC = b"ASMB"
 _FORMAT_VERSION = 1
@@ -69,11 +72,13 @@ class SharedMemorySensorimotorBus:
         capacity: int = 16,
         create: bool = True,
         unlink_on_exit: bool = False,
+        use_native_atomic: bool = True,
     ) -> None:
         self._closed = False
         self._unlinked = False
         self._unlink_on_exit = bool(unlink_on_exit)
         self._created = bool(create)
+        self.use_native_atomic = bool(use_native_atomic)
 
         if create:
             eff_state_dim = 6 if state_dim is None else int(state_dim)
@@ -149,6 +154,14 @@ class SharedMemorySensorimotorBus:
     def _read_head_index(self) -> int:
         return int(_HEADER_STRUCT.unpack_from(self._shm.buf, 0)[6])
 
+    def _get_native_atomic_lib(self) -> Optional[NativeRTGateLib]:
+        if not self.use_native_atomic:
+            return None
+        native = NativeRTGateLib.get()
+        if native is not None and native.has_atomic_asmb:
+            return native
+        return None
+
     def publish_frame(
         self,
         *,
@@ -172,6 +185,39 @@ class SharedMemorySensorimotorBus:
         ts_ns = int(time.time_ns() if timestamp_ns is None else timestamp_ns)
         if ts_ns < 0:
             raise ValueError("timestamp_ns must be non-negative")
+
+        native = self._get_native_atomic_lib()
+        if native is not None:
+            raw_view = (ctypes.c_uint8 * self.total_bytes).from_buffer(self._shm.buf)
+            try:
+                res = native.asmb_atomic_write(
+                    raw_view,
+                    self.total_bytes,
+                    ts_ns,
+                    slack_f,
+                    tank_f,
+                    wd_f,
+                    state_tup,
+                    u_nom_tup,
+                    u_filt_tup,
+                )
+            finally:
+                del raw_view
+            if res.get("ok"):
+                next_head = self._read_head_index()
+                slot_idx = (next_head - 1) % self.capacity if next_head > 0 else 0
+                return {
+                    "seq": int(res["seq"]),
+                    "frame_index": next_head,
+                    "slot_index": slot_idx,
+                    "timestamp_ns": ts_ns,
+                    "state": list(state_tup),
+                    "u_nominal": list(u_nom_tup),
+                    "u_filtered": list(u_filt_tup),
+                    "min_barrier_slack": slack_f,
+                    "tank_energy": tank_f,
+                    "watchdog_scale": wd_f,
+                }
 
         buf = self._shm.buf
         prev_head = self._read_head_index()
@@ -222,6 +268,43 @@ class SharedMemorySensorimotorBus:
         self._ensure_open()
         if max_retries < 1:
             raise ValueError("max_retries must be >= 1")
+
+        native = self._get_native_atomic_lib()
+        if native is not None:
+            head_before = self._read_head_index()
+            if head_before == 0:
+                return None
+            raw_view = (ctypes.c_uint8 * self.total_bytes).from_buffer(self._shm.buf)
+            try:
+                frame = native.asmb_atomic_read(
+                    raw_view,
+                    self.total_bytes,
+                    self.state_dim,
+                    self.control_dim,
+                    max_retries=min(int(max_retries), 4096),
+                )
+            except ValueError:
+                frame = None
+            finally:
+                del raw_view
+            if frame is not None:
+                frame_idx = int(frame["frame_index"])
+                return {
+                    "seq": int(frame["seq"]),
+                    "frame_index": frame_idx,
+                    "slot_index": (frame_idx - 1) % self.capacity if frame_idx > 0 else 0,
+                    "timestamp_ns": int(frame["timestamp_ns"]),
+                    "state": frame["state"],
+                    "u_nominal": frame["u_nominal"],
+                    "u_filtered": frame["u_filtered"],
+                    "min_barrier_slack": float(frame["min_barrier_slack"]),
+                    "tank_energy": float(frame["tank_energy"]),
+                    "watchdog_scale": float(frame["watchdog_scale"]),
+                }
+            # For large retry budgets (e.g. cross-thread contention), fall through to stdlib retry loop
+            # rather than returning prematurely after sub-millisecond Rust spins.
+            if int(max_retries) <= 4096:
+                raise RuntimeError(f"Seqlock read failed to observe consistent frame after {max_retries} retries")
 
         buf = self._shm.buf
         sdim = self.state_dim

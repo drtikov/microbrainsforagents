@@ -17,7 +17,12 @@ path = "src/main.rs"
 name = "aetheris-rt-supervisor"
 path = "src/bin/rt_supervisor.rs"
 
+[[bin]]
+name = "aetheris-kernel"
+path = "src/bin/aetheris_kernel.rs"
+
 [dependencies]
+aetheris-rt-core = { path = "../aetheris-rt-core" }
 
 [profile.release]
 opt-level = 3

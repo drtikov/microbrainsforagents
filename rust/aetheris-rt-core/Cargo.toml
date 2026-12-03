@@ -1,0 +1,11 @@
+[package]
+name = "aetheris-rt-core"
+version = "0.9.5"
+edition = "2021"
+description = "Zero-dependency pure no_std real-time safety core for Aetheris (math, atomic seqlock, weighted CBF-QP, 3D GJK/ESDF, and formal proofs)."
+license = "Apache-2.0"
+
+[dependencies]
+
+[lints.rust]
+unexpected_cfgs = { level = "warn", check-cfg = ['cfg(kani)'] }

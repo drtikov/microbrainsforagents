@@ -1037,6 +1037,22 @@ def main(argv: Optional[List[str]] = None) -> int:
     p_rb.add_argument("--native-rust", action="store_true", help="Dispatch CBF QP projections to NativeRTGateLib ctypes backend when built")
     p_rb.add_argument("--json", action="store_true", help="Output full robotics benchmark report as JSON")
 
+    p_rhb = sub.add_parser("robo-hil-bench", help="Run closed-loop HIL robotics safety benchmark across Unitree G1, Go2, and Franka Panda")
+    p_rhb.add_argument(
+        "--robot",
+        choices=["all", "unitree_g1", "unitree_go2", "franka_emika_panda"],
+        default="all",
+        help="Robot morphology to benchmark (default: all)",
+    )
+    p_rhb.add_argument("--steps", type=int, default=120, help="Closed-loop simulation steps (default: 120)")
+    p_rhb.add_argument(
+        "--backend",
+        choices=["auto", "mujoco", "analytical_fallback"],
+        default="auto",
+        help="Physics backend (auto detects MuJoCo; analytical_fallback is pure stdlib)",
+    )
+    p_rhb.add_argument("--json", action="store_true", help="Output full HIL benchmark report as JSON")
+
     p_ud = sub.add_parser("unitree-doctor", help="Inspect Unitree hardware profile limits, CycloneDDS readiness, and safety bridge health")
     p_ud.add_argument("--robot", default="g1_29dof", help="Unitree robot profile (go2, b2, z1, h1, h1_2, g1_23dof, g1_29dof, dex3_1)")
     p_ud.add_argument("--json", action="store_true", help="Output diagnostic report as JSON")
@@ -1254,6 +1270,20 @@ def main(argv: Optional[List[str]] = None) -> int:
                 f"interventions={s.get('total_interventions')} | backend={s.get('backend')}"
             )
         return 0 if (rep.get("summary") or {}).get("all_passed") else 2
+
+    if known.command == "robo-hil-bench":
+        from .core.hil_robotics_bench import format_hil_report, run_hil_benchmark
+
+        rep = run_hil_benchmark(
+            robot=known.robot,
+            steps=max(1, int(known.steps)),
+            backend=None if known.backend == "auto" else known.backend,
+        )
+        if known.json:
+            print(json.dumps(rep, indent=2, ensure_ascii=False))
+        else:
+            print(format_hil_report(rep))
+        return 0
 
     if known.command == "unitree-doctor":
         import importlib.util

@@ -217,6 +217,114 @@ double aetheris_rt_fk_tree_obstacle_clearance(
     double obs_r
 );
 
+/** Maximum convex polytope vertices supported per polytope in `aetheris_rt_gjk_distance`. */
+#define AETHERIS_RT_MAX_CONVEX_VERTS 32
+
+/** Maximum ASMB shared-memory state and control dimensions. */
+#define AETHERIS_RT_ASMB_MAX_STATE_DIM 64
+#define AETHERIS_RT_ASMB_MAX_CONTROL_DIM 64
+
+/**
+ * Zero-heap-allocation weighted active-set/dual CBF-QP solver with hard and soft barriers (R11).
+ *
+ * Minimizes `0.5 * u^T diag(H) u + c^T u + 0.5 * slack_weight * sum(delta_j^2)` subject to
+ * hard barriers (`hard_flags[j] != 0`), soft slack barriers (`hard_flags[j] == 0`), and
+ * actuator box bounds `[u_min, u_max]`.
+ */
+int32_t aetheris_rt_cbf_weighted_qp(
+    const double *h_diag_ptr,
+    const double *c_ptr,
+    const double *a_flat_ptr,
+    const double *b_ptr,
+    const uint8_t *hard_flags_ptr,
+    size_t m_barriers,
+    size_t dim,
+    double slack_weight,
+    const double *u_min_ptr,
+    const double *u_max_ptr,
+    size_t max_iters,
+    double tol,
+    double *u_out_ptr,
+    double *out_min_hard_slack,
+    double *out_min_soft_slack,
+    size_t *out_iters
+);
+
+/**
+ * Zero-heap GJK distance and separating unit normal between two 3D convex polytopes (R13).
+ *
+ * Returns `0` on valid result, `-1` on invalid null/len/non-finite input, `-2` on vertex count error.
+ */
+int32_t aetheris_rt_gjk_distance(
+    const double *verts_a_xyz_ptr,
+    size_t n_a,
+    const double *verts_b_xyz_ptr,
+    size_t n_b,
+    double *out_distance,
+    int32_t *out_intersecting,
+    double *out_normal_xyz3
+);
+
+/**
+ * Zero-heap trilinear 3D ESDF distance and unit gradient query (R13).
+ *
+ * Returns `0` on valid result, `< 0` on invalid null/dimension/voxel_size/non-finite input.
+ */
+int32_t aetheris_rt_esdf_query(
+    const double *grid_ptr,
+    size_t nx,
+    size_t ny,
+    size_t nz,
+    double voxel_size,
+    const double *origin_xyz3_ptr,
+    const double *point_xyz3_ptr,
+    double *out_distance,
+    double *out_grad_xyz3,
+    int32_t *out_in_bounds
+);
+
+/**
+ * Lock-free atomic Seqlock writer for 8-byte-aligned ASMB shared-memory ring buffers (R15).
+ *
+ * Returns `0` on success, `-1` on null/invalid input, `-2` on dimension or alignment mismatch.
+ */
+int32_t aetheris_rt_asmb_atomic_write(
+    uint8_t *shm_ptr,
+    size_t shm_len,
+    uint64_t timestamp_ns,
+    double min_barrier_slack,
+    double tank_energy,
+    double watchdog_scale,
+    const double *state_ptr,
+    size_t state_dim,
+    const double *u_nom_ptr,
+    const double *u_filt_ptr,
+    size_t control_dim,
+    uint64_t *out_seq
+);
+
+/**
+ * Lock-free atomic Seqlock reader for 8-byte-aligned ASMB shared-memory ring buffers (R15).
+ *
+ * Returns `0` on success, `1` when no frame exists yet or read was torn, `< 0` on error.
+ */
+int32_t aetheris_rt_asmb_atomic_read(
+    const uint8_t *shm_ptr,
+    size_t shm_len,
+    size_t state_dim,
+    size_t control_dim,
+    size_t max_retries,
+    uint64_t *out_seq,
+    uint64_t *out_frame_index,
+    uint64_t *out_timestamp_ns,
+    double *out_min_slack,
+    double *out_tank_energy,
+    double *out_watchdog_scale,
+    double *out_state_ptr,
+    double *out_u_nom_ptr,
+    double *out_u_filt_ptr
+);
+
 #ifdef __cplusplus
 } /* extern "C" */
 #endif

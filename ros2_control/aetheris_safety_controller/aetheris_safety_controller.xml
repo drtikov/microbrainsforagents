@@ -1,0 +1,10 @@
+<library path="aetheris_safety_controller">
+  <class name="aetheris_safety_controller/AetherisSafetyController"
+         type="aetheris_safety_controller::AetherisSafetyController"
+         base_class_type="controller_interface::ChainableControllerInterface">
+    <description>
+      Zero-heap-allocation real-time CBF-QP safety filter and Simplex active-damping
+      controller for ros2_control controller chains, backed by libaetheris_gate.
+    </description>
+  </class>
+</library>

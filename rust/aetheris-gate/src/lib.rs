@@ -5,13 +5,20 @@ pub mod dlp;
 pub mod json;
 pub mod layer0;
 pub mod layer1_shell;
+pub mod quota;
 pub mod rt_cbf;
 pub mod rt_fk;
 pub mod ternary_simd;
 pub mod trajectory;
 
 #[cfg(not(target_arch = "wasm32"))]
+pub mod can_bus;
+#[cfg(not(target_arch = "wasm32"))]
 pub mod ipc;
+#[cfg(not(target_arch = "wasm32"))]
+pub mod microkernel;
+#[cfg(not(target_arch = "wasm32"))]
+pub mod rtps_transport;
 #[cfg(not(target_arch = "wasm32"))]
 pub mod sandbox;
 
@@ -1220,6 +1227,342 @@ pub extern "C" fn aetheris_rt_fk_tree_obstacle_clearance(
         [op1[0], op1[1], op1[2]],
         obs_r,
     )
+}
+
+/// Zero-heap C-ABI weighted CBF-QP solver with hard and soft barriers (`R13`).
+#[no_mangle]
+pub extern "C" fn aetheris_rt_cbf_weighted_qp(
+    h_diag_ptr: *const f64,
+    c_ptr: *const f64,
+    a_flat_ptr: *const f64,
+    b_ptr: *const f64,
+    hard_flags_ptr: *const u8,
+    m_barriers: usize,
+    dim: usize,
+    slack_weight: f64,
+    u_min_ptr: *const f64,
+    u_max_ptr: *const f64,
+    max_iters: usize,
+    tol: f64,
+    u_out_ptr: *mut f64,
+    out_min_hard_slack: *mut f64,
+    out_min_soft_slack: *mut f64,
+    out_iters: *mut usize,
+) -> i32 {
+    if h_diag_ptr.is_null() || c_ptr.is_null() || u_out_ptr.is_null() {
+        return aetheris_rt_core::rt_cbf::CBF_STATUS_INVALID_INPUT;
+    }
+    if dim == 0
+        || dim > aetheris_rt_core::rt_cbf::MAX_DIM
+        || m_barriers > aetheris_rt_core::rt_cbf::MAX_BARRIERS
+    {
+        return aetheris_rt_core::rt_cbf::CBF_STATUS_DIM_MISMATCH;
+    }
+    if m_barriers > 0 && (a_flat_ptr.is_null() || b_ptr.is_null() || hard_flags_ptr.is_null()) {
+        return aetheris_rt_core::rt_cbf::CBF_STATUS_INVALID_INPUT;
+    }
+    let h_diag = unsafe { core::slice::from_raw_parts(h_diag_ptr, dim) };
+    let c_vec = unsafe { core::slice::from_raw_parts(c_ptr, dim) };
+    let u_min = if u_min_ptr.is_null() {
+        None
+    } else {
+        Some(unsafe { core::slice::from_raw_parts(u_min_ptr, dim) })
+    };
+    let u_max = if u_max_ptr.is_null() {
+        None
+    } else {
+        Some(unsafe { core::slice::from_raw_parts(u_max_ptr, dim) })
+    };
+    let mut halfspaces = [aetheris_rt_core::rt_cbf::CbfHalfspace {
+        a: [0.0_f64; aetheris_rt_core::rt_cbf::MAX_DIM],
+        b: 0.0,
+    }; aetheris_rt_core::rt_cbf::MAX_BARRIERS];
+    let hard_flags: &[u8] = if m_barriers > 0 {
+        let a_flat = unsafe { core::slice::from_raw_parts(a_flat_ptr, m_barriers * dim) };
+        let b_slice = unsafe { core::slice::from_raw_parts(b_ptr, m_barriers) };
+        for j in 0..m_barriers {
+            let row = &a_flat[j * dim..(j + 1) * dim];
+            halfspaces[j] = aetheris_rt_core::rt_cbf::CbfHalfspace::new(row, b_slice[j]);
+        }
+        unsafe { core::slice::from_raw_parts(hard_flags_ptr, m_barriers) }
+    } else {
+        &[]
+    };
+    let res = aetheris_rt_core::rt_cbf::weighted_cbf_qp_solve(
+        h_diag,
+        c_vec,
+        &halfspaces[..m_barriers],
+        hard_flags,
+        slack_weight,
+        u_min,
+        u_max,
+        max_iters,
+        tol,
+    );
+    let out_slice = unsafe { core::slice::from_raw_parts_mut(u_out_ptr, dim) };
+    out_slice.copy_from_slice(&res.u_filtered[..dim]);
+    if !out_min_hard_slack.is_null() {
+        unsafe {
+            *out_min_hard_slack = res.min_hard_slack;
+        }
+    }
+    if !out_min_soft_slack.is_null() {
+        unsafe {
+            *out_min_soft_slack = res.min_soft_slack;
+        }
+    }
+    if !out_iters.is_null() {
+        unsafe {
+            *out_iters = res.iterations;
+        }
+    }
+    res.status.to_c_code()
+}
+
+/// Zero-heap C-ABI GJK convex-polytope minimum distance and separating normal (`R15`).
+#[no_mangle]
+pub extern "C" fn aetheris_rt_gjk_distance(
+    verts_a_xyz_ptr: *const f64,
+    n_a: usize,
+    verts_b_xyz_ptr: *const f64,
+    n_b: usize,
+    out_distance: *mut f64,
+    out_intersecting: *mut i32,
+    out_normal_xyz3: *mut f64,
+) -> i32 {
+    if verts_a_xyz_ptr.is_null() || verts_b_xyz_ptr.is_null() {
+        return -1;
+    }
+    if n_a == 0
+        || n_b == 0
+        || n_a > aetheris_rt_core::perception_3d::MAX_CONVEX_VERTS
+        || n_b > aetheris_rt_core::perception_3d::MAX_CONVEX_VERTS
+    {
+        return -2;
+    }
+    let flat_a = unsafe { core::slice::from_raw_parts(verts_a_xyz_ptr, n_a * 3) };
+    let flat_b = unsafe { core::slice::from_raw_parts(verts_b_xyz_ptr, n_b * 3) };
+    let mut va = [[0.0_f64; 3]; aetheris_rt_core::perception_3d::MAX_CONVEX_VERTS];
+    let mut vb = [[0.0_f64; 3]; aetheris_rt_core::perception_3d::MAX_CONVEX_VERTS];
+    for i in 0..n_a {
+        let base = i * 3;
+        if !flat_a[base].is_finite() || !flat_a[base + 1].is_finite() || !flat_a[base + 2].is_finite() {
+            return -1;
+        }
+        va[i] = [flat_a[base], flat_a[base + 1], flat_a[base + 2]];
+    }
+    for i in 0..n_b {
+        let base = i * 3;
+        if !flat_b[base].is_finite() || !flat_b[base + 1].is_finite() || !flat_b[base + 2].is_finite() {
+            return -1;
+        }
+        vb[i] = [flat_b[base], flat_b[base + 1], flat_b[base + 2]];
+    }
+    let res = aetheris_rt_core::perception_3d::gjk_distance_convex(&va[..n_a], &vb[..n_b]);
+    if !out_distance.is_null() {
+        unsafe {
+            *out_distance = res.distance;
+        }
+    }
+    if !out_intersecting.is_null() {
+        unsafe {
+            *out_intersecting = if res.intersecting { 1 } else { 0 };
+        }
+    }
+    if !out_normal_xyz3.is_null() {
+        let n_out = unsafe { core::slice::from_raw_parts_mut(out_normal_xyz3, 3) };
+        n_out.copy_from_slice(&res.normal);
+    }
+    0
+}
+
+/// Zero-heap C-ABI trilinear 3D ESDF distance and unit gradient query (`R15`).
+#[no_mangle]
+pub extern "C" fn aetheris_rt_esdf_query(
+    grid_ptr: *const f64,
+    nx: usize,
+    ny: usize,
+    nz: usize,
+    voxel_size: f64,
+    origin_xyz3_ptr: *const f64,
+    point_xyz3_ptr: *const f64,
+    out_distance: *mut f64,
+    out_grad_xyz3: *mut f64,
+    out_in_bounds: *mut i32,
+) -> i32 {
+    if grid_ptr.is_null()
+        || origin_xyz3_ptr.is_null()
+        || point_xyz3_ptr.is_null()
+        || nx == 0
+        || ny == 0
+        || nz == 0
+        || !voxel_size.is_finite()
+        || voxel_size <= 0.0
+    {
+        return -1;
+    }
+    let total = match nx.checked_mul(ny).and_then(|nxy| nxy.checked_mul(nz)) {
+        Some(t) => t,
+        None => return -2,
+    };
+    let grid = unsafe { core::slice::from_raw_parts(grid_ptr, total) };
+    let origin = unsafe { core::slice::from_raw_parts(origin_xyz3_ptr, 3) };
+    let point = unsafe { core::slice::from_raw_parts(point_xyz3_ptr, 3) };
+    if !origin.iter().chain(point.iter()).all(|v| v.is_finite()) {
+        return -1;
+    }
+    let sample = aetheris_rt_core::perception_3d::esdf_query_distance_grad(
+        grid,
+        nx,
+        ny,
+        nz,
+        voxel_size,
+        [origin[0], origin[1], origin[2]],
+        [point[0], point[1], point[2]],
+    );
+    if !out_distance.is_null() {
+        unsafe {
+            *out_distance = sample.distance;
+        }
+    }
+    if !out_grad_xyz3.is_null() {
+        let g_out = unsafe { core::slice::from_raw_parts_mut(out_grad_xyz3, 3) };
+        g_out.copy_from_slice(&sample.gradient);
+    }
+    if !out_in_bounds.is_null() {
+        unsafe {
+            *out_in_bounds = if sample.in_bounds { 1 } else { 0 };
+        }
+    }
+    0
+}
+
+/// Lock-free C-ABI atomic Seqlock writer for 8-byte-aligned ASMB shared-memory buffers (`R11`).
+#[no_mangle]
+pub extern "C" fn aetheris_rt_asmb_atomic_write(
+    shm_ptr: *mut u8,
+    shm_len: usize,
+    timestamp_ns: u64,
+    min_barrier_slack: f64,
+    tank_energy: f64,
+    watchdog_scale: f64,
+    state_ptr: *const f64,
+    state_dim: usize,
+    u_nom_ptr: *const f64,
+    u_filt_ptr: *const f64,
+    control_dim: usize,
+    out_seq: *mut u64,
+) -> i32 {
+    if shm_ptr.is_null()
+        || state_ptr.is_null()
+        || u_nom_ptr.is_null()
+        || u_filt_ptr.is_null()
+        || shm_len < aetheris_rt_core::seqlock::ASMB_HEADER_SIZE
+    {
+        return -1;
+    }
+    if state_dim == 0
+        || state_dim > aetheris_rt_core::seqlock::ASMB_MAX_STATE_DIM
+        || control_dim == 0
+        || control_dim > aetheris_rt_core::seqlock::ASMB_MAX_CONTROL_DIM
+        || (shm_ptr as usize) % core::mem::align_of::<core::sync::atomic::AtomicU64>() != 0
+    {
+        return -2;
+    }
+    let shm_buf = unsafe { core::slice::from_raw_parts_mut(shm_ptr, shm_len) };
+    let state = unsafe { core::slice::from_raw_parts(state_ptr, state_dim) };
+    let u_nom = unsafe { core::slice::from_raw_parts(u_nom_ptr, control_dim) };
+    let u_filt = unsafe { core::slice::from_raw_parts(u_filt_ptr, control_dim) };
+    match aetheris_rt_core::seqlock::atomic_asmb_write_frame(
+        shm_buf,
+        timestamp_ns,
+        min_barrier_slack,
+        tank_energy,
+        watchdog_scale,
+        state,
+        u_nom,
+        u_filt,
+    ) {
+        Some(seq) => {
+            if !out_seq.is_null() {
+                unsafe {
+                    *out_seq = seq;
+                }
+            }
+            0
+        }
+        None => -2,
+    }
+}
+
+/// Lock-free C-ABI atomic Seqlock reader for 8-byte-aligned ASMB shared-memory buffers (`R11`).
+#[no_mangle]
+pub extern "C" fn aetheris_rt_asmb_atomic_read(
+    shm_ptr: *const u8,
+    shm_len: usize,
+    state_dim: usize,
+    control_dim: usize,
+    max_retries: usize,
+    out_seq: *mut u64,
+    out_frame_index: *mut u64,
+    out_timestamp_ns: *mut u64,
+    out_min_slack: *mut f64,
+    out_tank_energy: *mut f64,
+    out_watchdog_scale: *mut f64,
+    out_state_ptr: *mut f64,
+    out_u_nom_ptr: *mut f64,
+    out_u_filt_ptr: *mut f64,
+) -> i32 {
+    if shm_ptr.is_null() || shm_len < aetheris_rt_core::seqlock::ASMB_HEADER_SIZE {
+        return -1;
+    }
+    if state_dim == 0
+        || state_dim > aetheris_rt_core::seqlock::ASMB_MAX_STATE_DIM
+        || control_dim == 0
+        || control_dim > aetheris_rt_core::seqlock::ASMB_MAX_CONTROL_DIM
+        || (shm_ptr as usize) % core::mem::align_of::<core::sync::atomic::AtomicU64>() != 0
+    {
+        return -2;
+    }
+    let shm_buf = unsafe { core::slice::from_raw_parts(shm_ptr, shm_len) };
+    let frame = match aetheris_rt_core::seqlock::atomic_asmb_read_frame(shm_buf, max_retries) {
+        Some(f) => f,
+        None => return 1,
+    };
+    if frame.state_dim != state_dim || frame.control_dim != control_dim {
+        return -2;
+    }
+    if !out_seq.is_null() {
+        unsafe { *out_seq = frame.seq; }
+    }
+    if !out_frame_index.is_null() {
+        unsafe { *out_frame_index = frame.frame_index; }
+    }
+    if !out_timestamp_ns.is_null() {
+        unsafe { *out_timestamp_ns = frame.timestamp_ns; }
+    }
+    if !out_min_slack.is_null() {
+        unsafe { *out_min_slack = frame.min_barrier_slack; }
+    }
+    if !out_tank_energy.is_null() {
+        unsafe { *out_tank_energy = frame.tank_energy; }
+    }
+    if !out_watchdog_scale.is_null() {
+        unsafe { *out_watchdog_scale = frame.watchdog_scale; }
+    }
+    if !out_state_ptr.is_null() {
+        let dst = unsafe { core::slice::from_raw_parts_mut(out_state_ptr, state_dim) };
+        dst.copy_from_slice(&frame.state[..state_dim]);
+    }
+    if !out_u_nom_ptr.is_null() {
+        let dst = unsafe { core::slice::from_raw_parts_mut(out_u_nom_ptr, control_dim) };
+        dst.copy_from_slice(&frame.u_nominal[..control_dim]);
+    }
+    if !out_u_filt_ptr.is_null() {
+        let dst = unsafe { core::slice::from_raw_parts_mut(out_u_filt_ptr, control_dim) };
+        dst.copy_from_slice(&frame.u_filtered[..control_dim]);
+    }
+    0
 }
 
 #[cfg(test)]

@@ -1,0 +1,542 @@
+//! Formal verification harnesses (`#[cfg(kani)]`) and deterministic property tests (`#[cfg(test)]`)
+//! covering fail-closed CBF invariants, Seqlock monotonicity, capability bitmask attenuation,
+//! weighted CBF-QP slack tradeoffs, and 3D GJK/ESDF geometry.
+
+/// Monotonic capability bitmask attenuation: a child context can only drop bits (`parent & mask`),
+/// never escalate privileges beyond `parent`.
+#[inline]
+pub const fn attenuate_capability_mask(parent_caps: u64, attenuation_mask: u64) -> u64 {
+    parent_caps & attenuation_mask
+}
+
+/// Returns `true` iff `child_caps` contains no bits outside `parent_caps`.
+#[inline]
+pub const fn capability_mask_is_subset(child_caps: u64, parent_caps: u64) -> bool {
+    (child_caps & !parent_caps) == 0
+}
+
+#[cfg(kani)]
+mod kani_proofs {
+    use super::*;
+    use crate::rt_cbf::{
+        dykstra_cbf_project, rt_cbf_filter_or_brake, watchdog_authority_scale, weighted_cbf_qp_solve,
+        CbfHalfspace, CbfStatus,
+    };
+    use crate::seqlock::AtomicSeqlockSlot;
+
+    #[kani::proof]
+    fn proof_cbf_nan_fail_closed_and_zero_panic() {
+        let u0: f64 = kani::any();
+        let a0: f64 = kani::any();
+        let b0: f64 = kani::any();
+        let lo0: f64 = kani::any();
+        let hi0: f64 = kani::any();
+        let v0: f64 = kani::any();
+
+        let hs = [CbfHalfspace::new(&[a0], b0)];
+        let res = dykstra_cbf_project(&[u0], &hs, Some(&[lo0]), Some(&[hi0]), 4, 1e-6);
+        if !u0.is_finite() || !a0.is_finite() || !b0.is_finite() || !lo0.is_finite() || !hi0.is_finite() {
+            assert!(!res.verified_safe);
+            assert_ne!(res.status, CbfStatus::Safe);
+        }
+
+        let brake_res = rt_cbf_filter_or_brake(&[u0], &[v0], &hs, Some(&[-1.0]), Some(&[1.0]), 1.0, 4, 1e-6);
+        if brake_res.status == CbfStatus::SimplexFallback {
+            assert!(brake_res.u_filtered[0].is_finite());
+            assert!(brake_res.u_filtered[0] >= -1.0 && brake_res.u_filtered[0] <= 1.0);
+        }
+
+        let h0: f64 = kani::any();
+        let c0: f64 = kani::any();
+        let rho: f64 = kani::any();
+        let qp_res = weighted_cbf_qp_solve(&[h0], &[c0], &hs, &[1], rho, Some(&[-1.0]), Some(&[1.0]), 4, 1e-6);
+        if !h0.is_finite() || h0 <= 0.0 || !c0.is_finite() || !rho.is_finite() || rho < 0.0 {
+            assert!(!qp_res.verified_safe);
+        }
+
+        let age: f64 = kani::any();
+        let ttl: f64 = kani::any();
+        let ramp: f64 = kani::any();
+        let scale = watchdog_authority_scale(age, ttl, ramp);
+        assert!(scale >= 0.0 && scale <= 1.0);
+        if !age.is_finite() || !ttl.is_finite() || age < 0.0 || ttl < 0.0 {
+            assert!(scale == 0.0);
+        }
+    }
+
+    #[kani::proof]
+    fn proof_seqlock_monotonicity() {
+        let slot = AtomicSeqlockSlot::<8>::new();
+        assert_eq!(slot.current_seq(), 0);
+        let p1: [u8; 8] = kani::any();
+        let p2: [u8; 8] = kani::any();
+
+        let s1 = slot.write(&p1);
+        assert_eq!(s1, 2);
+        assert_eq!(s1 & 1, 0);
+
+        let mut out = [0u8; 8];
+        let r1 = slot.read(&mut out, 4);
+        assert_eq!(r1, Some(2));
+        assert_eq!(out, p1);
+
+        let s2 = slot.write(&p2);
+        assert_eq!(s2, 4);
+        assert!(s2 > s1);
+        assert_eq!(s2 & 1, 0);
+
+        let r2 = slot.read(&mut out, 4);
+        assert_eq!(r2, Some(4));
+        assert_eq!(out, p2);
+    }
+
+    #[kani::proof]
+    fn proof_capability_bitmask_attenuation() {
+        let parent: u64 = kani::any();
+        let mask1: u64 = kani::any();
+        let mask2: u64 = kani::any();
+
+        let child1 = attenuate_capability_mask(parent, mask1);
+        assert!(capability_mask_is_subset(child1, parent));
+        assert!(child1 <= parent);
+
+        let child2 = attenuate_capability_mask(child1, mask2);
+        assert!(capability_mask_is_subset(child2, child1));
+        assert!(capability_mask_is_subset(child2, parent));
+        assert_eq!(attenuate_capability_mask(child2, mask2), child2);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use core::sync::atomic::{AtomicBool, Ordering};
+    use std::sync::Arc;
+    use std::thread;
+
+    use crate::math::{abs_f64, clamp_f64, cos_f64, is_finite_f64, sin_f64, sqrt_f64, PI};
+    use crate::perception_3d::{
+        esdf_query_distance_grad, esdf_to_cbf_halfspace, gjk_distance_convex, EsdfSample,
+        MAX_CONVEX_VERTS,
+    };
+    use crate::rt_cbf::{
+        compute_hocbf_halfspace, dykstra_cbf_project, dykstra_cbf_project_flat, pd_cbf_clamp,
+        rt_cbf_filter_or_brake, rt_cbf_filter_or_brake_flat, watchdog_authority_scale,
+        weighted_cbf_qp_solve, CbfHalfspace, CbfStatus, CBF_STATUS_DIM_MISMATCH,
+        CBF_STATUS_SAFE,
+    };
+    use crate::seqlock::{
+        asmb_slot_size, atomic_asmb_read_frame, atomic_asmb_write_frame, decode_asmb_slot,
+        encode_asmb_slot, init_asmb_header, AtomicSeqlockSlot, ASMB_HEADER_SIZE,
+    };
+
+    #[repr(C, align(8))]
+    struct AlignedBuf<const N: usize>([u8; N]);
+
+    fn make_cube(center: [f64; 3], half: f64) -> [[f64; 3]; 8] {
+        let mut out = [[0.0_f64; 3]; 8];
+        let mut idx = 0usize;
+        for sx in [-1.0, 1.0] {
+            for sy in [-1.0, 1.0] {
+                for sz in [-1.0, 1.0] {
+                    out[idx] = [
+                        center[0] + sx * half,
+                        center[1] + sy * half,
+                        center[2] + sz * half,
+                    ];
+                    idx += 1;
+                }
+            }
+        }
+        out
+    }
+
+    #[test]
+    fn math_trig_sqrt_and_nan_accuracy() {
+        for k in -2000..=2000 {
+            let x = (k as f64) * 0.0157_f64;
+            let s_err = abs_f64(sin_f64(x) - x.sin());
+            let c_err = abs_f64(cos_f64(x) - x.cos());
+            assert!(s_err < 1e-12, "sin error {s_err} at x={x}");
+            assert!(c_err < 1e-12, "cos error {c_err} at x={x}");
+        }
+        for &large in &[100.0 * PI + 0.3, -1000.0 * PI - 0.7, 1.2345678e5] {
+            assert!(abs_f64(sin_f64(large) - large.sin()) < 1e-10);
+            assert!(abs_f64(cos_f64(large) - large.cos()) < 1e-10);
+        }
+
+        for &val in &[0.0, 1e-310, 1e-12, 0.25, 2.0, 9.0, 12345.6789, 1e100] {
+            let got = sqrt_f64(val);
+            let exp = val.sqrt();
+            let rel = if exp == 0.0 {
+                abs_f64(got)
+            } else {
+                abs_f64(got - exp) / exp
+            };
+            assert!(rel < 1e-14, "sqrt rel err {rel} for {val}");
+        }
+        assert!(sqrt_f64(-1.0).is_nan());
+        assert!(sqrt_f64(f64::NAN).is_nan());
+        assert_eq!(sqrt_f64(f64::INFINITY), f64::INFINITY);
+        assert!(!is_finite_f64(f64::NAN));
+        assert!(!is_finite_f64(f64::INFINITY));
+        assert!(is_finite_f64(-42.5));
+        assert_eq!(clamp_f64(2.5, -1.0, 1.0), 1.0);
+        assert_eq!(clamp_f64(-2.5, -1.0, 1.0), -1.0);
+        assert!(clamp_f64(f64::NAN, -1.0, 1.0).is_nan());
+    }
+
+    #[test]
+    fn cbf_nan_inf_zero_vectors_and_opposing_barriers_fail_closed() {
+        let hs_nan = [CbfHalfspace::new(&[1.0], f64::NAN)];
+        let r1 = dykstra_cbf_project(&[0.0], &hs_nan, None, None, 50, 1e-9);
+        assert!(!r1.verified_safe);
+        assert_eq!(r1.status, CbfStatus::InvalidInput);
+
+        let r2 = dykstra_cbf_project(&[f64::INFINITY], &[], None, None, 50, 1e-9);
+        assert!(!r2.verified_safe);
+        assert_eq!(r2.status, CbfStatus::InvalidInput);
+
+        // Zero vector barrier: 0*u >= 0.5 is infeasible; 0*u >= -0.5 is trivially satisfied.
+        let hs_zero_infeasible = [CbfHalfspace::new(&[0.0, 0.0], 0.5)];
+        let r3 = dykstra_cbf_project(&[0.1, 0.2], &hs_zero_infeasible, None, None, 50, 1e-9);
+        assert!(!r3.verified_safe);
+        assert_eq!(r3.status, CbfStatus::UnsafeNoSolution);
+
+        let hs_zero_ok = [CbfHalfspace::new(&[0.0, 0.0], -0.5)];
+        let r4 = dykstra_cbf_project(&[0.1, 0.2], &hs_zero_ok, None, None, 50, 1e-9);
+        assert!(r4.verified_safe);
+        assert_eq!(r4.status, CbfStatus::Safe);
+
+        // Opposing hard barriers trigger Simplex braking fallback.
+        let opposing = [
+            CbfHalfspace::new(&[1.0], 1.5),
+            CbfHalfspace::new(&[-1.0], 1.5),
+        ];
+        let r5 = rt_cbf_filter_or_brake(
+            &[0.8],
+            &[3.0],
+            &opposing,
+            Some(&[-1.0]),
+            Some(&[1.0]),
+            0.5,
+            100,
+            1e-9,
+        );
+        assert!(!r5.verified_safe);
+        assert_eq!(r5.status, CbfStatus::SimplexFallback);
+        assert!((r5.u_filtered[0] - (-1.0)).abs() < 1e-12);
+
+        // Watchdog NaN/Inf/negative checks
+        assert_eq!(watchdog_authority_scale(f64::NAN, 50.0, 100.0), 0.0);
+        assert_eq!(watchdog_authority_scale(-0.1, 50.0, 100.0), 0.0);
+        assert_eq!(watchdog_authority_scale(100.0, 50.0, 100.0), 0.5);
+        assert_eq!(watchdog_authority_scale(160.0, 50.0, 100.0), 0.0);
+
+        // HOCBF, PD clamp, and flat wrappers
+        let hocbf = compute_hocbf_halfspace(0.2, -0.5, 0.0, &[1.0], 1.0, 2.0, 0.05);
+        assert!((hocbf.b - 1.2).abs() < 1e-12);
+        let flat_ok = dykstra_cbf_project_flat(&[], &[], 0, &[1.5], Some(&[-1.0]), Some(&[1.0]), 20, 1e-9);
+        assert_eq!(flat_ok.status.to_c_code(), CBF_STATUS_SAFE);
+        let flat_bad = rt_cbf_filter_or_brake_flat(&[], &[], 0, &[0.5, 0.5], &[0.1], None, None, 1.0, 20, 1e-9);
+        assert_eq!(flat_bad.status.to_c_code(), CBF_STATUS_DIM_MISMATCH);
+        let pd = pd_cbf_clamp(
+            &[1.0],
+            &[2.0],
+            1,
+            &[0.0],
+            &[0.0],
+            &[0.0],
+            &[0.0],
+            &[0.0],
+            &[10.0],
+            &[1.0],
+            &[-1.0],
+            &[1.0],
+            &[10.0],
+            None,
+            None,
+            0.01,
+            100,
+            1e-9,
+        );
+        assert!(pd.verified_safe);
+        assert!((pd.u_filtered[0] - 0.2).abs() < 1e-9);
+    }
+
+    #[test]
+    fn weighted_cbf_qp_hard_vs_soft_slack_tradeoff_and_dykstra_equivalence() {
+        // 1. Equivalence with Dykstra when H=I, c=-u_nom, all hard
+        let hs = [CbfHalfspace::new(&[1.0, 1.0], 2.0)];
+        let u_nom = [0.0, 0.0];
+        let dyk = dykstra_cbf_project(&u_nom, &hs, Some(&[-2.0, -2.0]), Some(&[2.0, 2.0]), 200, 1e-10);
+        let qp = weighted_cbf_qp_solve(
+            &[1.0, 1.0],
+            &[0.0, 0.0],
+            &hs,
+            &[1],
+            100.0,
+            Some(&[-2.0, -2.0]),
+            Some(&[2.0, 2.0]),
+            200,
+            1e-10,
+        );
+        assert!(qp.verified_safe);
+        assert!((qp.u_filtered[0] - dyk.u_filtered[0]).abs() < 1e-8);
+        assert!((qp.u_filtered[1] - dyk.u_filtered[1]).abs() < 1e-8);
+
+        // 2. Conflicting hard vs soft barriers: hard constraint MUST hold while soft relaxes!
+        // Hard: u >= 1.0; Soft: -u >= 1.0 (i.e. u <= -1.0), H = 1, c = 0.
+        let conflict = [
+            CbfHalfspace::new(&[1.0], 1.0),
+            CbfHalfspace::new(&[-1.0], 1.0),
+        ];
+        let res_low_rho = weighted_cbf_qp_solve(&[1.0], &[0.0], &conflict, &[1, 0], 10.0, None, None, 200, 1e-10);
+        assert!(res_low_rho.verified_safe);
+        assert_eq!(res_low_rho.status, CbfStatus::Safe);
+        assert!(res_low_rho.min_hard_slack >= -1e-7);
+        assert!(res_low_rho.min_soft_slack < -1.5);
+        assert!(res_low_rho.total_soft_slack_l2 > 0.0);
+
+        // With two conflicting soft constraints, higher slack_weight reduces slack violation.
+        let soft_pair = [
+            CbfHalfspace::new(&[1.0], 2.0),
+            CbfHalfspace::new(&[-1.0], 0.0),
+        ];
+        let r_soft_1 = weighted_cbf_qp_solve(&[1.0], &[0.0], &soft_pair, &[0, 0], 1.0, None, None, 300, 1e-10);
+        let r_soft_100 = weighted_cbf_qp_solve(&[1.0], &[0.0], &soft_pair, &[0, 0], 100.0, None, None, 300, 1e-10);
+        assert!(r_soft_100.total_soft_slack_l2 < r_soft_1.total_soft_slack_l2);
+
+        // 3. Two conflicting hard constraints -> UnsafeNoSolution
+        let res_hard_fail = weighted_cbf_qp_solve(
+            &[1.0],
+            &[0.0],
+            &conflict,
+            &[1, 1],
+            100.0,
+            Some(&[-1.0]),
+            Some(&[1.0]),
+            200,
+            1e-9,
+        );
+        assert!(!res_hard_fail.verified_safe);
+        assert_eq!(res_hard_fail.status, CbfStatus::UnsafeNoSolution);
+
+        // 4. Non-PD H or NaN inputs fail closed
+        let res_bad_h = weighted_cbf_qp_solve(&[0.0], &[0.0], &[], &[], 10.0, None, None, 10, 1e-6);
+        assert_eq!(res_bad_h.status, CbfStatus::InvalidInput);
+    }
+
+    #[test]
+    fn gjk_disjoint_and_intersecting_cubes() {
+        let a = make_cube([3.0, 0.0, 0.0], 0.5); // x in [2.5, 3.5]
+        let b = make_cube([0.0, 0.0, 0.0], 0.5); // x in [-0.5, 0.5]
+        let res = gjk_distance_convex(&a, &b);
+        assert!(!res.intersecting);
+        assert!((res.distance - 2.0).abs() < 1e-9, "got dist={}", res.distance);
+        assert!((res.normal[0] - 1.0).abs() < 1e-9);
+        assert!(abs_f64(res.normal[1]) < 1e-9);
+        assert!(abs_f64(res.normal[2]) < 1e-9);
+
+        // Diagonal separation between two cubes: centers separated by (3, 4, 0), half=0.5 -> gap (2, 3, 0), dist = sqrt(13)
+        let c = make_cube([3.0, 4.0, 0.0], 0.5);
+        let res_diag = gjk_distance_convex(&c, &b);
+        assert!(!res_diag.intersecting);
+        let expected = sqrt_f64(13.0);
+        assert!(
+            (res_diag.distance - expected).abs() < 1e-8,
+            "diag dist {} != {}",
+            res_diag.distance,
+            expected
+        );
+        assert!((res_diag.normal[0] - 2.0 / expected).abs() < 1e-8);
+        assert!((res_diag.normal[1] - 3.0 / expected).abs() < 1e-8);
+
+        // Overlapping cubes
+        let overlap = make_cube([0.5, 0.2, -0.1], 0.5);
+        let res_ov = gjk_distance_convex(&overlap, &b);
+        assert!(res_ov.intersecting);
+        assert_eq!(res_ov.distance, 0.0);
+
+        // Oversized or NaN vertices fail closed
+        let too_many = [[0.0_f64; 3]; MAX_CONVEX_VERTS + 1];
+        let res_bad = gjk_distance_convex(&too_many, &b);
+        assert!(res_bad.intersecting);
+        assert_eq!(res_bad.distance, 0.0);
+    }
+
+    #[test]
+    fn esdf_trilinear_gradient_points_away_from_obstacle_and_builds_cbf() {
+        // 5x5x5 ESDF with obstacle centered at (0.5, 0.5, 0.5), voxel_size = 1.0, origin = [0, 0, 0]
+        let nx = 5usize;
+        let ny = 5usize;
+        let nz = 5usize;
+        let vs = 1.0_f64;
+        let origin = [0.0, 0.0, 0.0];
+        let obs = [0.5, 0.5, 0.5];
+        let mut grid = [0.0_f64; 125];
+        for ix in 0..nx {
+            for iy in 0..ny {
+                for iz in 0..nz {
+                    let cx = origin[0] + (ix as f64 + 0.5) * vs;
+                    let cy = origin[1] + (iy as f64 + 0.5) * vs;
+                    let cz = origin[2] + (iz as f64 + 0.5) * vs;
+                    let d = sqrt_f64(
+                        (cx - obs[0]) * (cx - obs[0])
+                            + (cy - obs[1]) * (cy - obs[1])
+                            + (cz - obs[2]) * (cz - obs[2]),
+                    ) - 0.5;
+                    grid[(ix * ny + iy) * nz + iz] = d;
+                }
+            }
+        }
+
+        let sample = esdf_query_distance_grad(&grid, nx, ny, nz, vs, origin, [2.5, 2.5, 2.5]);
+        assert!(sample.in_bounds);
+        let g_len = sqrt_f64(
+            sample.gradient[0] * sample.gradient[0]
+                + sample.gradient[1] * sample.gradient[1]
+                + sample.gradient[2] * sample.gradient[2],
+        );
+        assert!((g_len - 1.0).abs() < 1e-9);
+        // Gradient points away from obstacle (0.5, 0.5, 0.5) toward (+1, +1, +1)/sqrt(3)
+        let inv_s3 = 1.0 / sqrt_f64(3.0);
+        assert!((sample.gradient[0] - inv_s3).abs() < 1e-3);
+        assert!((sample.gradient[1] - inv_s3).abs() < 1e-3);
+        assert!((sample.gradient[2] - inv_s3).abs() < 1e-3);
+
+        let hs = esdf_to_cbf_halfspace(&sample, 0.5, 2.0);
+        assert!((hs.a[0] - sample.gradient[0]).abs() < 1e-12);
+        assert!((hs.b - (-2.0 * (sample.distance - 0.5))).abs() < 1e-12);
+
+        // Out-of-bounds sample sets `in_bounds = false` and `esdf_to_cbf_halfspace` fails closed.
+        let oob = esdf_query_distance_grad(&grid, nx, ny, nz, vs, origin, [-1.0, 2.0, 2.0]);
+        assert!(!oob.in_bounds);
+        let oob_hs = esdf_to_cbf_halfspace(&oob, 0.5, 2.0);
+        assert_eq!(oob_hs.a[0], 0.0);
+        assert_eq!(oob_hs.b, 1.0);
+
+        let manual_bad = EsdfSample {
+            distance: f64::NAN,
+            gradient: [1.0, 0.0, 0.0],
+            in_bounds: true,
+        };
+        assert_eq!(esdf_to_cbf_halfspace(&manual_bad, 0.5, 2.0).b, 1.0);
+    }
+
+    #[test]
+    fn seqlock_odd_seq_rejection_concurrent_stress_and_asmb_roundtrip() {
+        let slot = Arc::new(AtomicSeqlockSlot::<16>::new());
+        assert_eq!(slot.current_seq(), 0);
+
+        // Simulate writer in progress (odd seq) -> reader must exhaust retries and return None.
+        slot.seq.store(3, Ordering::Release);
+        let mut buf = [0u8; 16];
+        assert!(slot.read(&mut buf, 8).is_none());
+
+        // Restore even seq and verify concurrent single-writer / reader consistency.
+        slot.seq.store(4, Ordering::Release);
+        let writer_slot = Arc::clone(&slot);
+        let done = Arc::new(AtomicBool::new(false));
+        let done_reader = Arc::clone(&done);
+
+        let writer = thread::spawn(move || {
+            for step in 1u64..=2000 {
+                let mut payload = [0u8; 16];
+                payload[0..8].copy_from_slice(&step.to_le_bytes());
+                payload[8..16].copy_from_slice(&(step ^ 0xA5A5_5A5A_1234_5678).to_le_bytes());
+                let s = writer_slot.write(&payload);
+                assert_eq!(s & 1, 0);
+            }
+            done.store(true, Ordering::Release);
+        });
+
+        let mut last_seq = 0u64;
+        while !done_reader.load(Ordering::Acquire) {
+            if let Some((seq, data)) = slot.read_copy(1024) {
+                assert_eq!(seq & 1, 0);
+                assert!(seq >= last_seq);
+                last_seq = seq;
+                if seq > 4 {
+                    let a = u64::from_le_bytes(data[0..8].try_into().unwrap());
+                    let b = u64::from_le_bytes(data[8..16].try_into().unwrap());
+                    assert_eq!(b, a ^ 0xA5A5_5A5A_1234_5678);
+                }
+            }
+        }
+        writer.join().unwrap();
+
+        // ASMB encode/decode slot and atomic ring read/write
+        let state = [1.0, 2.0, 3.0];
+        let u_nom = [0.5, -0.5];
+        let u_filt = [0.25, -0.25];
+        let slot_sz = asmb_slot_size(3, 2).unwrap();
+        let mut raw_slot = [0u8; 256];
+        assert_eq!(
+            encode_asmb_slot(
+                &mut raw_slot[..slot_sz],
+                2,
+                7,
+                123456,
+                0.42,
+                1.5,
+                0.9,
+                &state,
+                &u_nom,
+                &u_filt,
+            ),
+            Some(slot_sz)
+        );
+        let dec = decode_asmb_slot(&raw_slot[..slot_sz], 3, 2).unwrap();
+        assert_eq!(dec.seq, 2);
+        assert_eq!(dec.frame_index, 7);
+        assert!((dec.min_barrier_slack - 0.42).abs() < 1e-12);
+        assert_eq!(&dec.state[..3], &state);
+        assert_eq!(&dec.u_filtered[..2], &u_filt);
+
+        // Odd seq rejected
+        raw_slot[0] = 3;
+        assert!(decode_asmb_slot(&raw_slot[..slot_sz], 3, 2).is_none());
+
+        // Aligned shared-memory atomic write/read
+        const CAP: usize = 4;
+        let needed = ASMB_HEADER_SIZE + CAP * slot_sz;
+        let mut shm = AlignedBuf([0u8; 512]);
+        assert!(needed <= shm.0.len());
+        assert!(init_asmb_header(&mut shm.0[..needed], 3, 2, CAP as u32));
+        assert!(atomic_asmb_read_frame(&shm.0[..needed], 4).is_none());
+
+        let seq_w = atomic_asmb_write_frame(
+            &mut shm.0[..needed],
+            999_000,
+            0.125,
+            2.5,
+            1.0,
+            &state,
+            &u_nom,
+            &u_filt,
+        )
+        .unwrap();
+        assert_eq!(seq_w, 2);
+        let frame = atomic_asmb_read_frame(&shm.0[..needed], 16).unwrap();
+        assert_eq!(frame.seq, 2);
+        assert_eq!(frame.frame_index, 1);
+        assert_eq!(frame.timestamp_ns, 999_000);
+        assert_eq!(&frame.u_nominal[..2], &u_nom);
+
+        // Unaligned buffer must be safely rejected
+        assert!(atomic_asmb_read_frame(&shm.0[1..needed], 4).is_none());
+    }
+
+    #[test]
+    fn capability_attenuation_never_escalates() {
+        let root = 0b1011_0101_u64;
+        let child = attenuate_capability_mask(root, 0b1111_0001_u64);
+        assert_eq!(child, 0b1011_0001_u64);
+        assert!(capability_mask_is_subset(child, root));
+        let grand = attenuate_capability_mask(child, 0b0001_1111_u64);
+        assert_eq!(grand, 0b0001_0001_u64);
+        assert!(capability_mask_is_subset(grand, child));
+        assert!(capability_mask_is_subset(grand, root));
+    }
+}

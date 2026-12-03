@@ -6,6 +6,7 @@
 //! file (`ASUP`) and latches `DAMPING_STOP` (`mode=0, kp=0, kd=damping, tau=0`)
 //! whenever the heartbeat age exceeds `timeout_ms` (using `rt_cbf::watchdog_ttl_scale`).
 
+use core::sync::atomic::{fence, Ordering};
 use std::fs::{File, OpenOptions};
 use std::io::{Read, Seek, SeekFrom, Write};
 use std::net::UdpSocket;
@@ -13,7 +14,9 @@ use std::path::PathBuf;
 use std::thread;
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
+use aetheris_gate::can_bus::send_canfd_damping_burst;
 use aetheris_gate::rt_cbf::watchdog_authority_scale;
+use aetheris_gate::rtps_transport::send_rtps_damping_burst;
 
 const MAGIC: &[u8; 4] = b"ASUP";
 const FRAME_BYTES: usize = 32; // magic(4) + seq(8) + last_beat_ns(8) + status(4) + timeout_ms(8)
@@ -100,29 +103,36 @@ pub fn evaluate_unreadable(last_valid_ns: u64, now_ns: u64, timeout_ms: f64) -> 
     evaluate_monotonic_elapsed(age_ms, timeout_ms)
 }
 
-fn read_raw_frame(path: &PathBuf) -> Option<[u8; FRAME_BYTES]> {
-    let mut file = File::open(path).ok()?;
+fn read_raw_frame_from_file(file: &mut File) -> Option<[u8; FRAME_BYTES]> {
     let mut buf = [0u8; FRAME_BYTES];
     file.seek(SeekFrom::Start(0)).ok()?;
     file.read_exact(&mut buf).ok()?;
     Some(buf)
 }
 
-/// Race-safe double-read Seqlock reader: accepts a frame only when two consecutive
-/// reads produce identical bytes with an even Seqlock sequence counter.
-pub fn read_heartbeat_file_consistent(path: &PathBuf, max_retries: usize) -> Option<HeartbeatFrame> {
+/// Race-safe double-read Seqlock reader over an already-open persistent `File` handle
+/// with an `Acquire` atomic fence between reads (zero per-tick `open()` syscalls).
+pub fn read_heartbeat_handle_consistent(file: &mut File, max_retries: usize) -> Option<HeartbeatFrame> {
     for _ in 0..max_retries.max(1) {
-        let b1 = read_raw_frame(path)?;
+        let b1 = read_raw_frame_from_file(file)?;
         let f1 = decode_frame(&b1);
         if f1.is_none() {
             continue;
         }
-        let b2 = read_raw_frame(path)?;
+        fence(Ordering::Acquire);
+        let b2 = read_raw_frame_from_file(file)?;
         if b1 == b2 {
             return f1;
         }
     }
     None
+}
+
+/// Race-safe double-read Seqlock reader: opens `path` once and delegates to
+/// [`read_heartbeat_handle_consistent`].
+pub fn read_heartbeat_file_consistent(path: &PathBuf, max_retries: usize) -> Option<HeartbeatFrame> {
+    let mut file = File::open(path).ok()?;
+    read_heartbeat_handle_consistent(&mut file, max_retries)
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -356,6 +366,120 @@ fn send_udp_damping_burst(
     })
 }
 
+#[cfg(unix)]
+fn apply_realtime_os_tuning(rt_priority: Option<u32>, cpu_pin: Option<usize>) {
+    const MCL_CURRENT: i32 = 1;
+    const MCL_FUTURE: i32 = 2;
+
+    extern "C" {
+        fn mlockall(flags: i32) -> i32;
+    }
+
+    if rt_priority.is_some() {
+        // Lock current and future memory pages; gracefully ignored on non-root / RLIMIT_MEMLOCK.
+        unsafe {
+            let _ = mlockall(MCL_CURRENT | MCL_FUTURE);
+        }
+    }
+
+    #[cfg(target_os = "linux")]
+    {
+        const SCHED_FIFO: i32 = 1;
+        #[repr(C)]
+        struct SchedParam {
+            sched_priority: i32,
+        }
+        extern "C" {
+            fn sched_setscheduler(pid: i32, policy: i32, param: *const SchedParam) -> i32;
+            fn sched_setaffinity(pid: i32, cpusetsize: usize, mask: *const u8) -> i32;
+        }
+
+        if let Some(prio) = rt_priority {
+            if prio > 0 {
+                let param = SchedParam {
+                    sched_priority: prio.clamp(1, 99) as i32,
+                };
+                unsafe {
+                    let _ = sched_setscheduler(0, SCHED_FIFO, &param as *const SchedParam);
+                }
+            }
+        }
+        if let Some(cpu) = cpu_pin {
+            if cpu < 1024 {
+                let mut mask = [0u8; 128];
+                mask[cpu / 8] |= 1u8 << (cpu % 8);
+                unsafe {
+                    let _ = sched_setaffinity(0, mask.len(), mask.as_ptr());
+                }
+            }
+        }
+    }
+    #[cfg(not(target_os = "linux"))]
+    {
+        let _ = cpu_pin;
+    }
+}
+
+#[cfg(not(unix))]
+fn apply_realtime_os_tuning(_rt_priority: Option<u32>, _cpu_pin: Option<usize>) {}
+
+#[allow(clippy::too_many_arguments)]
+fn dispatch_damping_stop(
+    transport: &str,
+    udp_target: Option<&str>,
+    can_iface: &str,
+    rtps_domain: u32,
+    n_slots: usize,
+    kd: f32,
+    burst: usize,
+    require_ack: bool,
+    ack_timeout_ms: u64,
+    idl_family: &str,
+    mode_pr: u8,
+    mode_machine: u8,
+) -> Option<UdpDeliveryReport> {
+    match transport {
+        "rtps" => {
+            let cdr = if idl_family == "go" {
+                pack_go_damping_lowcmd(n_slots, kd)
+            } else {
+                pack_hg_damping_lowcmd_with_mode(n_slots, kd, mode_pr, mode_machine)
+            };
+            let (sent, ok) = send_rtps_damping_burst(
+                rtps_domain,
+                udp_target,
+                [0x00, 0x00, 0x01, 0x02],
+                &cdr,
+                burst,
+            );
+            Some(UdpDeliveryReport {
+                packets_sent: sent,
+                ack_received: false,
+                delivery_ok: ok,
+            })
+        }
+        "canfd" => {
+            let (sent, ok) = send_canfd_damping_burst(can_iface, kd, burst);
+            Some(UdpDeliveryReport {
+                packets_sent: sent,
+                ack_received: false,
+                delivery_ok: ok,
+            })
+        }
+        _ => send_udp_damping_burst(
+            udp_target,
+            n_slots,
+            kd,
+            burst,
+            require_ack,
+            ack_timeout_ms,
+            idl_family,
+            mode_pr,
+            mode_machine,
+        ),
+    }
+}
+
 fn main() {
     let args: Vec<String> = std::env::args().collect();
     let mut hb_path: Option<PathBuf> = None;
@@ -373,6 +497,11 @@ fn main() {
     let mut mode_pr: u8 = 0;
     let mut mode_machine: u8 = 0;
     let mut asmb_path: Option<PathBuf> = None;
+    let mut rt_priority: Option<u32> = None;
+    let mut cpu_pin: Option<usize> = None;
+    let mut transport: String = "udp".to_string();
+    let mut can_iface: String = "can0".to_string();
+    let mut rtps_domain: u32 = 0;
 
     let mut i = 1;
     while i < args.len() {
@@ -445,15 +574,46 @@ fn main() {
                 asmb_path = Some(PathBuf::from(&args[i + 1]));
                 i += 2;
             }
+            "--rt-priority" if i + 1 < args.len() => {
+                if let Ok(v) = args[i + 1].parse::<u32>() {
+                    rt_priority = Some(v);
+                }
+                i += 2;
+            }
+            "--cpu-pin" if i + 1 < args.len() => {
+                if let Ok(v) = args[i + 1].parse::<usize>() {
+                    cpu_pin = Some(v);
+                }
+                i += 2;
+            }
+            "--transport" if i + 1 < args.len() => {
+                transport = args[i + 1].trim().to_ascii_lowercase();
+                i += 2;
+            }
+            "--can-iface" if i + 1 < args.len() => {
+                can_iface = args[i + 1].clone();
+                i += 2;
+            }
+            "--rtps-domain" if i + 1 < args.len() => {
+                if let Ok(v) = args[i + 1].parse::<u32>() {
+                    rtps_domain = v;
+                }
+                i += 2;
+            }
             _ => i += 1,
         }
     }
 
     let Some(hb) = hb_path else {
-        eprintln!("usage: aetheris-rt-supervisor --heartbeat-file <path> [--stop-file <path>] [--interval-ms 5] [--max-ticks 0] [--timeout-ms 50] [--udp-target host:port] [--require-udp-ack]");
+        eprintln!("usage: aetheris-rt-supervisor --heartbeat-file <path> [--stop-file <path>] [--interval-ms 5] [--max-ticks 0] [--timeout-ms 50] [--udp-target host:port] [--require-udp-ack] [--rt-priority N] [--cpu-pin CORE] [--transport udp|rtps|canfd] [--can-iface can0]");
         std::process::exit(2);
     };
 
+    apply_realtime_os_tuning(rt_priority, cpu_pin);
+
+    let mut hb_file: Option<File> = File::open(&hb).ok();
+    let mut asmb_file: Option<File> = asmb_path.as_ref().and_then(|p| File::open(p).ok());
+    let mut asmb_buf: Vec<u8> = Vec::new();
     let mut ticks: u64 = 0;
     let mut last_progress = Instant::now();
     let mut last_seen_seq: Option<u64> = None;
@@ -461,31 +621,61 @@ fn main() {
     loop {
         ticks += 1;
         if let Some(ref apath) = asmb_path {
-            if let Ok(buf) = std::fs::read(apath) {
-                if let Some(af) = decode_asmb_latest_frame(&buf) {
-                    if af.min_barrier_slack < 0.0 || af.tank_energy <= 0.0 || af.watchdog_scale <= 0.0 {
-                        let udp_rep = send_udp_damping_burst(
-                            udp_target.as_deref(),
-                            udp_slots,
-                            udp_kd,
-                            udp_burst,
-                            require_udp_ack,
-                            ack_timeout_ms,
-                            &idl_family,
-                            mode_pr,
-                            mode_machine,
-                        );
-                        write_stop_marker(&stop_path, 0.0, "asmb_safety_trip", udp_rep);
-                        let rc = match udp_rep {
-                            Some(r) if !r.delivery_ok => 3,
-                            _ => 0,
-                        };
-                        std::process::exit(rc);
+            if asmb_file.is_none() {
+                asmb_file = File::open(apath).ok();
+            }
+            if let Some(ref mut af_handle) = asmb_file {
+                asmb_buf.clear();
+                if af_handle.seek(SeekFrom::Start(0)).is_ok() && af_handle.read_to_end(&mut asmb_buf).is_ok() {
+                    if let Some(af) = decode_asmb_latest_frame(&asmb_buf) {
+                        if af.min_barrier_slack < 0.0 || af.tank_energy <= 0.0 || af.watchdog_scale <= 0.0 {
+                            let udp_rep = dispatch_damping_stop(
+                                &transport,
+                                udp_target.as_deref(),
+                                &can_iface,
+                                rtps_domain,
+                                udp_slots,
+                                udp_kd,
+                                udp_burst,
+                                require_udp_ack,
+                                ack_timeout_ms,
+                                &idl_family,
+                                mode_pr,
+                                mode_machine,
+                            );
+                            write_stop_marker(&stop_path, 0.0, "asmb_safety_trip", udp_rep);
+                            let rc = match udp_rep {
+                                Some(r) if !r.delivery_ok => 3,
+                                _ => 0,
+                            };
+                            std::process::exit(rc);
+                        }
                     }
+                } else {
+                    asmb_file = None;
                 }
             }
         }
-        if let Some(frame) = read_heartbeat_file_consistent(&hb, 4) {
+
+        if hb_file.is_none() {
+            hb_file = File::open(&hb).ok();
+        }
+        let frame_opt = if let Some(ref mut f) = hb_file {
+            match read_heartbeat_handle_consistent(f, 4) {
+                Some(frame) => Some(frame),
+                None => {
+                    // Check if file handle is still readable; if not (e.g. rotated/truncated), clear so next tick reopens.
+                    if read_raw_frame_from_file(f).is_none() {
+                        hb_file = None;
+                    }
+                    None
+                }
+            }
+        } else {
+            None
+        };
+
+        if let Some(frame) = frame_opt {
             if frame.timeout_ms.is_finite() && frame.timeout_ms > 0.0 {
                 active_timeout_ms = frame.timeout_ms;
             }
@@ -500,8 +690,19 @@ fn main() {
             let elapsed_ms = last_progress.elapsed().as_secs_f64() * 1000.0;
             let v = evaluate_monotonic_elapsed(elapsed_ms, active_timeout_ms);
             if v.damping_stop {
-                let udp_rep = send_udp_damping_burst(
-                    udp_target.as_deref(), udp_slots, udp_kd, udp_burst, require_udp_ack, ack_timeout_ms, &idl_family, mode_pr, mode_machine,
+                let udp_rep = dispatch_damping_stop(
+                    &transport,
+                    udp_target.as_deref(),
+                    &can_iface,
+                    rtps_domain,
+                    udp_slots,
+                    udp_kd,
+                    udp_burst,
+                    require_udp_ack,
+                    ack_timeout_ms,
+                    &idl_family,
+                    mode_pr,
+                    mode_machine,
                 );
                 write_stop_marker(&stop_path, v.age_ms, "heartbeat_timeout", udp_rep);
                 let rc = match udp_rep {
@@ -514,8 +715,19 @@ fn main() {
             let elapsed_ms = last_progress.elapsed().as_secs_f64() * 1000.0;
             let v = evaluate_monotonic_elapsed(elapsed_ms, active_timeout_ms);
             if v.damping_stop {
-                let udp_rep = send_udp_damping_burst(
-                    udp_target.as_deref(), udp_slots, udp_kd, udp_burst, require_udp_ack, ack_timeout_ms, &idl_family, mode_pr, mode_machine,
+                let udp_rep = dispatch_damping_stop(
+                    &transport,
+                    udp_target.as_deref(),
+                    &can_iface,
+                    rtps_domain,
+                    udp_slots,
+                    udp_kd,
+                    udp_burst,
+                    require_udp_ack,
+                    ack_timeout_ms,
+                    &idl_family,
+                    mode_pr,
+                    mode_machine,
                 );
                 write_stop_marker(&stop_path, v.age_ms, "unreadable_or_torn_frame_timeout", udp_rep);
                 let rc = match udp_rep {

@@ -39,6 +39,8 @@ pub struct SandboxOpts {
     pub deny_net: bool,
     pub strip_secrets: bool,
     pub keep_env: HashSet<String>,
+    pub seccomp_profile: Option<String>,
+    pub max_mem_mb: Option<u64>,
     pub program_and_args: Vec<String>,
 }
 
@@ -72,6 +74,32 @@ pub fn parse_sandbox_args(args: &[String]) -> Result<SandboxOpts, String> {
                 }
                 opts.keep_env.insert(args[i].clone());
             }
+            "--seccomp-profile" => {
+                i += 1;
+                if i >= args.len() {
+                    return Err("--seccomp-profile requires strict|net-deny|exec-deny".to_string());
+                }
+                let prof = args[i].trim().to_ascii_lowercase();
+                if !matches!(prof.as_str(), "strict" | "net-deny" | "exec-deny") {
+                    return Err(format!(
+                        "invalid --seccomp-profile '{prof}'; expected strict|net-deny|exec-deny"
+                    ));
+                }
+                opts.seccomp_profile = Some(prof);
+            }
+            "--max-mem-mb" => {
+                i += 1;
+                if i >= args.len() {
+                    return Err("--max-mem-mb requires a positive integer".to_string());
+                }
+                let mb: u64 = args[i]
+                    .parse()
+                    .map_err(|_| format!("invalid --max-mem-mb '{}'", args[i]))?;
+                if mb == 0 {
+                    return Err("--max-mem-mb must be > 0".to_string());
+                }
+                opts.max_mem_mb = Some(mb);
+            }
             "--deny-net" => opts.deny_net = true,
             "--strip-secrets" => opts.strip_secrets = true,
             other => {
@@ -88,6 +116,94 @@ pub fn parse_sandbox_args(args: &[String]) -> Result<SandboxOpts, String> {
         return Err("missing command after '--'".to_string());
     }
     Ok(opts)
+}
+
+/// Build a Linux `sock_filter` cBPF bytecode program (`[code, jt|(jf<<8), k_lo, k_hi]`)
+/// for the given seccomp profile (`"strict"`, `"net-deny"`, `"exec-deny"`) and arch
+/// (`"x86_64"` or `"aarch64"`).
+///
+/// NOTE: Does not block `execve`/`execveat` because `Command::pre_exec` installs seccomp
+/// in the forked child prior to spawning the target command.
+pub fn build_seccomp_bpf_program_for_arch(profile: &str, arch: &str) -> Vec<[u16; 4]> {
+    const BPF_LD_W_ABS: u16 = 0x20;
+    const BPF_JMP_JEQ_K: u16 = 0x15;
+    const BPF_RET_K: u16 = 0x06;
+
+    const SECCOMP_RET_KILL_PROCESS: u32 = 0x8000_0000;
+    const SECCOMP_RET_ERRNO_EPERM: u32 = 0x0005_0001;
+    const SECCOMP_RET_ALLOW: u32 = 0x7FFF_0000;
+
+    const AUDIT_ARCH_X86_64: u32 = 0xC000_003E;
+    const AUDIT_ARCH_AARCH64: u32 = 0xC000_00B7;
+
+    #[inline]
+    fn insn(code: u16, jt: u8, jf: u8, k: u32) -> [u16; 4] {
+        [
+            code,
+            (jt as u16) | ((jf as u16) << 8),
+            (k & 0xFFFF) as u16,
+            (k >> 16) as u16,
+        ]
+    }
+
+    let is_aarch64 = arch == "aarch64";
+    let audit_arch = if is_aarch64 {
+        AUDIT_ARCH_AARCH64
+    } else {
+        AUDIT_ARCH_X86_64
+    };
+
+    let prof = profile.trim().to_ascii_lowercase();
+    let block_net = matches!(prof.as_str(), "strict" | "net-deny");
+    let block_priv = matches!(prof.as_str(), "strict" | "exec-deny" | "net-deny");
+
+    let mut blocked: Vec<u32> = Vec::new();
+    if block_net {
+        if is_aarch64 {
+            blocked.extend_from_slice(&[198, 203, 206, 211, 200, 201, 202, 242]);
+        } else {
+            // x86_64: socket, connect, sendto, sendmsg, bind, listen, accept, accept4
+            blocked.extend_from_slice(&[41, 42, 44, 46, 49, 50, 43, 288]);
+        }
+    }
+    if block_priv {
+        if is_aarch64 {
+            // aarch64: mount, ptrace, kexec_load, init_module, process_vm_writev, finit_module, bpf, userfaultfd
+            blocked.extend_from_slice(&[40, 117, 104, 105, 271, 273, 280, 282]);
+        } else {
+            // x86_64: ptrace, mount, init_module, kexec_load, process_vm_writev, finit_module, bpf, userfaultfd
+            blocked.extend_from_slice(&[101, 165, 175, 246, 311, 313, 321, 323]);
+        }
+    }
+
+    let mut prog = Vec::with_capacity(6 + blocked.len());
+    // Load seccomp_data.arch (offset 4)
+    prog.push(insn(BPF_LD_W_ABS, 0, 0, 4));
+    prog.push(insn(BPF_JMP_JEQ_K, 1, 0, audit_arch));
+    prog.push(insn(BPF_RET_K, 0, 0, SECCOMP_RET_KILL_PROCESS));
+    // Load seccomp_data.nr (offset 0)
+    prog.push(insn(BPF_LD_W_ABS, 0, 0, 0));
+
+    let n = blocked.len();
+    for (idx, nr) in blocked.iter().enumerate() {
+        let jump_to_deny = (n - idx) as u8;
+        prog.push(insn(BPF_JMP_JEQ_K, jump_to_deny, 0, *nr));
+    }
+    prog.push(insn(BPF_RET_K, 0, 0, SECCOMP_RET_ALLOW));
+    prog.push(insn(BPF_RET_K, 0, 0, SECCOMP_RET_ERRNO_EPERM));
+    prog
+}
+
+/// Build a Linux `sock_filter` cBPF bytecode program for the current target architecture.
+pub fn build_seccomp_bpf_program(profile: &str) -> Vec<[u16; 4]> {
+    #[cfg(target_arch = "aarch64")]
+    {
+        build_seccomp_bpf_program_for_arch(profile, "aarch64")
+    }
+    #[cfg(not(target_arch = "aarch64"))]
+    {
+        build_seccomp_bpf_program_for_arch(profile, "x86_64")
+    }
 }
 
 #[cfg(windows)]
@@ -136,6 +252,7 @@ mod win_job {
 
     const JOB_OBJECT_EXTENDED_LIMIT_INFORMATION_CLASS: u32 = 9;
     const JOB_OBJECT_LIMIT_ACTIVE_PROCESS: u32 = 0x0000_0008;
+    const JOB_OBJECT_LIMIT_PROCESS_MEMORY: u32 = 0x0000_0100;
     const JOB_OBJECT_LIMIT_DIE_ON_UNHANDLED_EXCEPTION: u32 = 0x0000_0400;
     const JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE: u32 = 0x0000_2000;
 
@@ -157,15 +274,22 @@ mod win_job {
     }
 
     impl JobGuard {
-        pub fn create() -> Option<Self> {
+        pub fn create(max_mem_mb: Option<u64>) -> Option<Self> {
             let h = unsafe { CreateJobObjectW(ptr::null(), ptr::null()) };
             if h.is_null() {
                 return None;
             }
             let mut info = JobObjectExtendedLimitInformation::default();
-            info.basic_limit_information.limit_flags = JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE
+            let mut flags = JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE
                 | JOB_OBJECT_LIMIT_DIE_ON_UNHANDLED_EXCEPTION
                 | JOB_OBJECT_LIMIT_ACTIVE_PROCESS;
+            if let Some(mb) = max_mem_mb {
+                if mb > 0 {
+                    flags |= JOB_OBJECT_LIMIT_PROCESS_MEMORY;
+                    info.process_memory_limit = (mb as usize).saturating_mul(1024 * 1024);
+                }
+            }
+            info.basic_limit_information.limit_flags = flags;
             info.basic_limit_information.active_process_limit = 32;
             let ok = unsafe {
                 SetInformationJobObject(
@@ -206,6 +330,9 @@ mod linux_landlock {
     const SYS_LANDLOCK_ADD_RULE: i64 = 445;
     const SYS_LANDLOCK_RESTRICT_SELF: i64 = 446;
     const PR_SET_NO_NEW_PRIVS: i32 = 38;
+    const PR_SET_SECCOMP: i32 = 22;
+    const SECCOMP_MODE_FILTER: u64 = 2;
+    const RLIMIT_AS: i32 = 9;
     const LANDLOCK_RULE_PATH_BENEATH: u32 = 1;
 
     const FS_READ_ALL: u64 = (1 << 2) | (1 << 3) | (1 << 5) | (1 << 7); // EXEC | READ_FILE | READ_DIR | REFER (subset)
@@ -223,9 +350,30 @@ mod linux_landlock {
         parent_fd: i32,
     }
 
+    #[repr(C)]
+    struct SockFilter {
+        code: u16,
+        jt: u8,
+        jf: u8,
+        k: u32,
+    }
+
+    #[repr(C)]
+    struct SockFprog {
+        len: u16,
+        filter: *const SockFilter,
+    }
+
+    #[repr(C)]
+    struct RLimit {
+        rlim_cur: u64,
+        rlim_max: u64,
+    }
+
     extern "C" {
         fn syscall(num: i64, ...) -> i64;
         fn prctl(option: i32, arg2: u64, arg3: u64, arg4: u64, arg5: u64) -> i32;
+        fn setrlimit(resource: i32, rlim: *const RLimit) -> i32;
         fn open(pathname: *const i8, flags: i32, ...) -> i32;
         fn close(fd: i32) -> i32;
     }
@@ -233,9 +381,19 @@ mod linux_landlock {
     const O_PATH: i32 = 0o10000000;
     const O_CLOEXEC: i32 = 0o2000000;
 
-    pub fn apply(rw_paths: &[PathBuf]) {
+    pub fn apply(rw_paths: &[PathBuf], seccomp_profile: Option<&str>, max_mem_mb: Option<u64>) {
         unsafe {
             let _ = prctl(PR_SET_NO_NEW_PRIVS, 1, 0, 0, 0);
+            if let Some(mb) = max_mem_mb {
+                if mb > 0 {
+                    let bytes = mb.saturating_mul(1024 * 1024);
+                    let rlim = RLimit {
+                        rlim_cur: bytes,
+                        rlim_max: bytes,
+                    };
+                    let _ = setrlimit(RLIMIT_AS, &rlim as *const RLimit);
+                }
+            }
             let attr = RulesetAttr {
                 handled_access_fs: FS_RW_ALL,
                 handled_access_net: 0,
@@ -246,20 +404,42 @@ mod linux_landlock {
                 core::mem::size_of::<RulesetAttr>(),
                 0u32,
             ) as i32;
-            if rs_fd < 0 {
-                return;
-            }
-            for ro in ["/usr", "/bin", "/sbin", "/lib", "/lib64", "/etc", "/dev", "/proc"] {
-                add_path(rs_fd, ro, FS_READ_ALL);
-            }
-            add_path(rs_fd, "/tmp", FS_RW_ALL);
-            for p in rw_paths {
-                if let Some(s) = p.to_str() {
-                    add_path(rs_fd, s, FS_RW_ALL);
+            if rs_fd >= 0 {
+                for ro in ["/usr", "/bin", "/sbin", "/lib", "/lib64", "/etc", "/dev", "/proc"] {
+                    add_path(rs_fd, ro, FS_READ_ALL);
                 }
+                add_path(rs_fd, "/tmp", FS_RW_ALL);
+                for p in rw_paths {
+                    if let Some(s) = p.to_str() {
+                        add_path(rs_fd, s, FS_RW_ALL);
+                    }
+                }
+                let _ = syscall(SYS_LANDLOCK_RESTRICT_SELF, rs_fd, 0u32);
+                close(rs_fd);
             }
-            let _ = syscall(SYS_LANDLOCK_RESTRICT_SELF, rs_fd, 0u32);
-            close(rs_fd);
+            if let Some(prof) = seccomp_profile {
+                let raw = super::build_seccomp_bpf_program(prof);
+                let filters: Vec<SockFilter> = raw
+                    .into_iter()
+                    .map(|w| SockFilter {
+                        code: w[0],
+                        jt: (w[1] & 0xFF) as u8,
+                        jf: (w[1] >> 8) as u8,
+                        k: (w[2] as u32) | ((w[3] as u32) << 16),
+                    })
+                    .collect();
+                let prog = SockFprog {
+                    len: filters.len().min(u16::MAX as usize) as u16,
+                    filter: filters.as_ptr(),
+                };
+                let _ = prctl(
+                    PR_SET_SECCOMP,
+                    SECCOMP_MODE_FILTER,
+                    (&prog as *const SockFprog) as u64,
+                    0,
+                    0,
+                );
+            }
         }
     }
 
@@ -328,16 +508,21 @@ pub fn run_sandbox_command(args: &[String]) -> i32 {
     {
         use std::os::unix::process::CommandExt;
         let rw = opts.rw_paths.clone();
+        let eff_seccomp = opts
+            .seccomp_profile
+            .clone()
+            .or_else(|| if opts.deny_net { Some("net-deny".to_string()) } else { None });
+        let max_mem_mb = opts.max_mem_mb;
         unsafe {
             cmd.pre_exec(move || {
-                linux_landlock::apply(&rw);
+                linux_landlock::apply(&rw, eff_seccomp.as_deref(), max_mem_mb);
                 Ok(())
             });
         }
     }
 
     #[cfg(windows)]
-    let job_guard = win_job::JobGuard::create();
+    let job_guard = win_job::JobGuard::create(opts.max_mem_mb);
 
     let mut child = match cmd.spawn() {
         Ok(c) => c,
@@ -374,6 +559,10 @@ mod tests {
             "/tmp/proj",
             "--strip-secrets",
             "--deny-net",
+            "--seccomp-profile",
+            "strict",
+            "--max-mem-mb",
+            "512",
             "--",
             "python",
             "-c",
@@ -386,6 +575,17 @@ mod tests {
         assert_eq!(parsed.cwd, Some(PathBuf::from("/tmp/proj")));
         assert!(parsed.deny_net);
         assert!(parsed.strip_secrets);
+        assert_eq!(parsed.seccomp_profile.as_deref(), Some("strict"));
+        assert_eq!(parsed.max_mem_mb, Some(512));
         assert_eq!(parsed.program_and_args, vec!["python", "-c", "print('hi')"]);
+
+        let prog_x86 = build_seccomp_bpf_program_for_arch("strict", "x86_64");
+        assert!(prog_x86.len() > 6);
+        assert_eq!(prog_x86[0][0], 0x20); // BPF_LD | BPF_W | BPF_ABS
+        assert_eq!(prog_x86[prog_x86.len() - 2], [0x06, 0, 0x0000, 0x7FFF]); // SECCOMP_RET_ALLOW
+        assert_eq!(prog_x86[prog_x86.len() - 1], [0x06, 0, 0x0001, 0x0005]); // SECCOMP_RET_ERRNO | EPERM
+
+        let prog_arm = build_seccomp_bpf_program_for_arch("net-deny", "aarch64");
+        assert!(prog_arm.len() > 6);
     }
 }

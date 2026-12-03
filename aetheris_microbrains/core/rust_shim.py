@@ -14,6 +14,7 @@ _F64_PTR = ctypes.POINTER(ctypes.c_double)
 _U8_PTR = ctypes.POINTER(ctypes.c_uint8)
 _I8_PTR = ctypes.POINTER(ctypes.c_int8)
 _I32_PTR = ctypes.POINTER(ctypes.c_int32)
+_U64_PTR = ctypes.POINTER(ctypes.c_uint64)
 _USIZE_PTR = ctypes.POINTER(ctypes.c_size_t)
 
 _NATIVE_BYTEORDERS = ("=", "|", "<" if sys.byteorder == "little" else ">")
@@ -253,6 +254,24 @@ def _as_i8_buf(x_int8: Any) -> Tuple[Any, int, Any]:
     return ctypes.cast(buf, _I8_PTR), n, buf
 
 
+def _coerce_u8_mut_ptr(buf_or_ptr: Any, buf_len: int) -> Tuple[Any, Any]:
+    """Return ``(c_uint8_ptr, keepalive)`` for a ctypes pointer/array, address int, or writable buffer."""
+    if buf_or_ptr is None:
+        return None, None
+    if isinstance(buf_or_ptr, int):
+        return ctypes.cast(ctypes.c_void_p(buf_or_ptr), _U8_PTR), None
+    if isinstance(buf_or_ptr, ctypes.Array):
+        return ctypes.cast(buf_or_ptr, _U8_PTR), buf_or_ptr
+    if isinstance(buf_or_ptr, ctypes._Pointer) or hasattr(buf_or_ptr, "contents"):
+        return ctypes.cast(buf_or_ptr, _U8_PTR), buf_or_ptr
+    if isinstance(buf_or_ptr, (bytearray, memoryview)):
+        n = max(int(buf_len), 0)
+        arr = (ctypes.c_uint8 * max(n, 1)).from_buffer(buf_or_ptr)
+        return ctypes.cast(arr, _U8_PTR), arr
+    ptr, _len, keep = _as_u8_buf(buf_or_ptr)
+    return ptr, keep
+
+
 def _configure_cdll_signatures(lib: ctypes.CDLL) -> ctypes.CDLL:
     """Bind exact C-ABI ``argtypes`` and ``restype`` declarations on ``lib``."""
     lib.aetheris_rt_cbf_project.argtypes = [
@@ -374,6 +393,100 @@ def _configure_cdll_signatures(lib: ctypes.CDLL) -> ctypes.CDLL:
         ]
         lib.aetheris_rt_fk_tree_obstacle_clearance.restype = ctypes.c_double
 
+    try:
+        lib.aetheris_rt_cbf_weighted_qp.argtypes = [
+            _F64_PTR,
+            _F64_PTR,
+            _F64_PTR,
+            _F64_PTR,
+            _U8_PTR,
+            ctypes.c_size_t,
+            ctypes.c_size_t,
+            ctypes.c_double,
+            _F64_PTR,
+            _F64_PTR,
+            ctypes.c_size_t,
+            ctypes.c_double,
+            _F64_PTR,
+            _F64_PTR,
+            _F64_PTR,
+            _USIZE_PTR,
+        ]
+        lib.aetheris_rt_cbf_weighted_qp.restype = ctypes.c_int32
+    except AttributeError:
+        pass
+
+    try:
+        lib.aetheris_rt_gjk_distance.argtypes = [
+            _F64_PTR,
+            ctypes.c_size_t,
+            _F64_PTR,
+            ctypes.c_size_t,
+            _F64_PTR,
+            _I32_PTR,
+            _F64_PTR,
+        ]
+        lib.aetheris_rt_gjk_distance.restype = ctypes.c_int32
+    except AttributeError:
+        pass
+
+    try:
+        lib.aetheris_rt_esdf_query.argtypes = [
+            _F64_PTR,
+            ctypes.c_size_t,
+            ctypes.c_size_t,
+            ctypes.c_size_t,
+            ctypes.c_double,
+            _F64_PTR,
+            _F64_PTR,
+            _F64_PTR,
+            _F64_PTR,
+            _I32_PTR,
+        ]
+        lib.aetheris_rt_esdf_query.restype = ctypes.c_int32
+    except AttributeError:
+        pass
+
+    try:
+        lib.aetheris_rt_asmb_atomic_write.argtypes = [
+            _U8_PTR,
+            ctypes.c_size_t,
+            ctypes.c_uint64,
+            ctypes.c_double,
+            ctypes.c_double,
+            ctypes.c_double,
+            _F64_PTR,
+            ctypes.c_size_t,
+            _F64_PTR,
+            _F64_PTR,
+            ctypes.c_size_t,
+            _U64_PTR,
+        ]
+        lib.aetheris_rt_asmb_atomic_write.restype = ctypes.c_int32
+    except AttributeError:
+        pass
+
+    try:
+        lib.aetheris_rt_asmb_atomic_read.argtypes = [
+            _U8_PTR,
+            ctypes.c_size_t,
+            ctypes.c_size_t,
+            ctypes.c_size_t,
+            ctypes.c_size_t,
+            _U64_PTR,
+            _U64_PTR,
+            _U64_PTR,
+            _F64_PTR,
+            _F64_PTR,
+            _F64_PTR,
+            _F64_PTR,
+            _F64_PTR,
+            _F64_PTR,
+        ]
+        lib.aetheris_rt_asmb_atomic_read.restype = ctypes.c_int32
+    except AttributeError:
+        pass
+
     return lib
 
 
@@ -426,6 +539,25 @@ class NativeRTGateLib:
     def is_available(cls, repo_root: Optional[Path] = None) -> bool:
         """Return ``True`` when the native ``aetheris_gate`` shared library can be loaded."""
         return cls.get(repo_root=repo_root) is not None
+
+    @property
+    def has_weighted_qp(self) -> bool:
+        """Return ``True`` when ``aetheris_rt_cbf_weighted_qp`` is exported by the loaded cdylib."""
+        return hasattr(self._lib, "aetheris_rt_cbf_weighted_qp")
+
+    @property
+    def has_perception_3d(self) -> bool:
+        """Return ``True`` when ``aetheris_rt_gjk_distance`` and ``aetheris_rt_esdf_query`` are exported."""
+        return hasattr(self._lib, "aetheris_rt_gjk_distance") and hasattr(
+            self._lib, "aetheris_rt_esdf_query"
+        )
+
+    @property
+    def has_atomic_asmb(self) -> bool:
+        """Return ``True`` when atomic ASMB Seqlock read/write symbols are exported."""
+        return hasattr(self._lib, "aetheris_rt_asmb_atomic_write") and hasattr(
+            self._lib, "aetheris_rt_asmb_atomic_read"
+        )
 
     def cbf_project(
         self,
@@ -914,6 +1046,377 @@ class NativeRTGateLib:
         )
         _ = (q_keep, r_keep, off_keep, ax_keep, par_buf, op0_keep, op1_keep)
         return res
+
+    def weighted_qp_solve(
+        self,
+        h_diag: Any,
+        c_vec: Any,
+        a_rows: Any,
+        b_vec: Any,
+        hard_flags: Any,
+        *,
+        slack_weight: float = 50.0,
+        u_min: Any = None,
+        u_max: Any = None,
+        max_iters: int = 200,
+        tol: float = 1e-7,
+    ) -> Dict[str, Any]:
+        """Solve diagonal-weighted CBF-QP with hard/soft barrier slack priorities via native C-ABI."""
+        if not self.has_weighted_qp:
+            raise AttributeError("cdylib missing aetheris_rt_cbf_weighted_qp; rebuild release cdylib")
+
+        h_ptr, dim, h_keep = _as_f64_vec(h_diag)
+        if dim == 0:
+            return {
+                "status": "dim_mismatch",
+                "status_code": -2,
+                "verified_safe": False,
+                "u_filtered": [],
+                "min_hard_slack": -1.0,
+                "min_soft_slack": -1.0,
+                "iterations": 0,
+            }
+
+        c_ptr, c_len, c_keep = _as_f64_vec(c_vec)
+        if c_len != dim:
+            return {
+                "status": "dim_mismatch",
+                "status_code": -2,
+                "verified_safe": False,
+                "u_filtered": [],
+                "min_hard_slack": -1.0,
+                "min_soft_slack": -1.0,
+                "iterations": 0,
+            }
+
+        if b_vec is None:
+            b_ptr, b_len, b_keep = None, 0, None
+        else:
+            b_ptr, b_len, b_keep = _as_f64_vec(b_vec)
+
+        a_ptr, m_barriers, a_dim_ok, a_keep = _as_f64_matrix(
+            a_rows, expected_dim=dim, expected_m=(b_len if b_len > 0 else None)
+        )
+        if not a_dim_ok or (m_barriers != b_len):
+            return {
+                "status": "dim_mismatch",
+                "status_code": -2,
+                "verified_safe": False,
+                "u_filtered": [],
+                "min_hard_slack": -1.0,
+                "min_soft_slack": -1.0,
+                "iterations": 0,
+            }
+
+        if hard_flags is None:
+            hf_ptr, hf_len, hf_keep = None, 0, None
+        else:
+            hf_ptr, hf_len, hf_keep = _as_u8_buf(hard_flags)
+            if m_barriers == 0 and hf_len == 0:
+                hf_ptr = None
+        if hf_len != m_barriers:
+            return {
+                "status": "dim_mismatch",
+                "status_code": -2,
+                "verified_safe": False,
+                "u_filtered": [],
+                "min_hard_slack": -1.0,
+                "min_soft_slack": -1.0,
+                "iterations": 0,
+            }
+
+        if u_min is None:
+            lo_ptr, lo_keep = None, None
+        else:
+            lo_ptr, lo_len, lo_keep = _as_f64_vec(u_min)
+            if lo_len != dim:
+                return {
+                    "status": "dim_mismatch",
+                    "status_code": -2,
+                    "verified_safe": False,
+                    "u_filtered": [],
+                    "min_hard_slack": -1.0,
+                    "min_soft_slack": -1.0,
+                    "iterations": 0,
+                }
+
+        if u_max is None:
+            hi_ptr, hi_keep = None, None
+        else:
+            hi_ptr, hi_len, hi_keep = _as_f64_vec(u_max)
+            if hi_len != dim:
+                return {
+                    "status": "dim_mismatch",
+                    "status_code": -2,
+                    "verified_safe": False,
+                    "u_filtered": [],
+                    "min_hard_slack": -1.0,
+                    "min_soft_slack": -1.0,
+                    "iterations": 0,
+                }
+
+        u_out = (ctypes.c_double * dim)()
+        out_hard_slack = ctypes.c_double(0.0)
+        out_soft_slack = ctypes.c_double(0.0)
+        out_iters = ctypes.c_size_t(0)
+
+        rc = int(
+            self._lib.aetheris_rt_cbf_weighted_qp(
+                h_ptr,
+                c_ptr,
+                a_ptr,
+                b_ptr,
+                hf_ptr,
+                ctypes.c_size_t(m_barriers),
+                ctypes.c_size_t(dim),
+                ctypes.c_double(float(slack_weight)),
+                lo_ptr,
+                hi_ptr,
+                ctypes.c_size_t(max(0, int(max_iters))),
+                ctypes.c_double(float(tol)),
+                ctypes.cast(u_out, _F64_PTR),
+                ctypes.byref(out_hard_slack),
+                ctypes.byref(out_soft_slack),
+                ctypes.byref(out_iters),
+            )
+        )
+        _ = (h_keep, c_keep, b_keep, a_keep, hf_keep, lo_keep, hi_keep)
+
+        return {
+            "status": _STATUS_CODE_TO_STR.get(rc, "invalid_input"),
+            "status_code": rc,
+            "verified_safe": rc == 0,
+            "u_filtered": [float(u_out[i]) for i in range(dim)] if rc in (0, 1, 2) else [],
+            "min_hard_slack": float(out_hard_slack.value) if rc in (0, 1, 2) else -1.0,
+            "min_soft_slack": float(out_soft_slack.value) if rc in (0, 1, 2) else -1.0,
+            "iterations": int(out_iters.value) if rc in (0, 1, 2) else 0,
+        }
+
+    def gjk_distance(self, verts_a: Any, verts_b: Any) -> Dict[str, Any]:
+        """Compute 3D GJK convex-polytope distance and separating unit normal via native C-ABI."""
+        if not hasattr(self._lib, "aetheris_rt_gjk_distance"):
+            raise AttributeError("cdylib missing aetheris_rt_gjk_distance; rebuild release cdylib")
+
+        a_ptr, n_a, a_ok, a_keep = _as_f64_matrix(verts_a, expected_dim=3)
+        b_ptr, n_b, b_ok, b_keep = _as_f64_matrix(verts_b, expected_dim=3)
+        if not (a_ok and b_ok) or n_a == 0 or n_b == 0:
+            return {
+                "status": "dim_mismatch",
+                "distance": 0.0,
+                "intersecting": True,
+                "normal": [0.0, 0.0, 1.0],
+            }
+
+        out_dist = ctypes.c_double(0.0)
+        out_inter = ctypes.c_int32(1)
+        out_norm = (ctypes.c_double * 3)(0.0, 0.0, 1.0)
+        rc = int(
+            self._lib.aetheris_rt_gjk_distance(
+                a_ptr,
+                ctypes.c_size_t(n_a),
+                b_ptr,
+                ctypes.c_size_t(n_b),
+                ctypes.byref(out_dist),
+                ctypes.byref(out_inter),
+                ctypes.cast(out_norm, _F64_PTR),
+            )
+        )
+        _ = (a_keep, b_keep)
+        if rc != 0:
+            return {
+                "status": "dim_mismatch" if rc == -2 else "invalid_input",
+                "distance": 0.0,
+                "intersecting": True,
+                "normal": [0.0, 0.0, 1.0],
+            }
+        return {
+            "status": "ok",
+            "distance": float(out_dist.value),
+            "intersecting": bool(out_inter.value != 0),
+            "normal": [float(out_norm[0]), float(out_norm[1]), float(out_norm[2])],
+        }
+
+    def esdf_query(
+        self,
+        grid_flat: Any,
+        nx: int,
+        ny: int,
+        nz: int,
+        voxel_size: float,
+        origin: Any,
+        point: Any,
+    ) -> Dict[str, Any]:
+        """Query trilinear 3D ESDF distance and unit gradient via native C-ABI."""
+        if not hasattr(self._lib, "aetheris_rt_esdf_query"):
+            raise AttributeError("cdylib missing aetheris_rt_esdf_query; rebuild release cdylib")
+
+        nx_i = int(nx)
+        ny_i = int(ny)
+        nz_i = int(nz)
+        g_ptr, g_len, g_keep = _as_f64_vec(grid_flat)
+        o_ptr, o_len, o_keep = _as_f64_vec(origin)
+        p_ptr, p_len, p_keep = _as_f64_vec(point)
+        if nx_i <= 0 or ny_i <= 0 or nz_i <= 0 or g_len < nx_i * ny_i * nz_i or o_len != 3 or p_len != 3:
+            return {
+                "status": "dim_mismatch",
+                "distance": 0.0,
+                "gradient": [0.0, 0.0, 1.0],
+                "in_bounds": False,
+            }
+
+        out_dist = ctypes.c_double(0.0)
+        out_grad = (ctypes.c_double * 3)(0.0, 0.0, 1.0)
+        out_inb = ctypes.c_int32(0)
+        rc = int(
+            self._lib.aetheris_rt_esdf_query(
+                g_ptr,
+                ctypes.c_size_t(nx_i),
+                ctypes.c_size_t(ny_i),
+                ctypes.c_size_t(nz_i),
+                ctypes.c_double(float(voxel_size)),
+                o_ptr,
+                p_ptr,
+                ctypes.byref(out_dist),
+                ctypes.cast(out_grad, _F64_PTR),
+                ctypes.byref(out_inb),
+            )
+        )
+        _ = (g_keep, o_keep, p_keep)
+        if rc != 0:
+            return {
+                "status": "dim_mismatch" if rc == -2 else "invalid_input",
+                "distance": 0.0,
+                "gradient": [0.0, 0.0, 1.0],
+                "in_bounds": False,
+            }
+        return {
+            "status": "ok",
+            "distance": float(out_dist.value),
+            "gradient": [float(out_grad[0]), float(out_grad[1]), float(out_grad[2])],
+            "in_bounds": bool(out_inb.value != 0),
+        }
+
+    def asmb_atomic_write(
+        self,
+        shm_buf_ptr: Any,
+        shm_len: int,
+        timestamp_ns: int,
+        min_slack: float,
+        tank_energy: float,
+        watchdog_scale: float,
+        state: Any,
+        u_nominal: Any,
+        u_filtered: Any,
+    ) -> Dict[str, Any]:
+        """Write one ASMB sensorimotor frame using atomic ``AtomicU64`` Release Seqlock semantics."""
+        if not hasattr(self._lib, "aetheris_rt_asmb_atomic_write"):
+            raise AttributeError("cdylib missing aetheris_rt_asmb_atomic_write; rebuild release cdylib")
+
+        s_ptr, s_dim, s_keep = _as_f64_vec(state)
+        un_ptr, c_dim1, un_keep = _as_f64_vec(u_nominal)
+        uf_ptr, c_dim2, uf_keep = _as_f64_vec(u_filtered)
+        if s_dim == 0 or c_dim1 == 0 or c_dim1 != c_dim2:
+            return {"status": "dim_mismatch", "status_code": -2, "ok": False, "seq": 0}
+
+        shm_len_i = max(0, int(shm_len))
+        shm_ptr, shm_keep = _coerce_u8_mut_ptr(shm_buf_ptr, shm_len_i)
+        out_seq = ctypes.c_uint64(0)
+        try:
+            rc = int(
+                self._lib.aetheris_rt_asmb_atomic_write(
+                    shm_ptr,
+                    ctypes.c_size_t(shm_len_i),
+                    ctypes.c_uint64(int(timestamp_ns)),
+                    ctypes.c_double(float(min_slack)),
+                    ctypes.c_double(float(tank_energy)),
+                    ctypes.c_double(float(watchdog_scale)),
+                    s_ptr,
+                    ctypes.c_size_t(s_dim),
+                    un_ptr,
+                    uf_ptr,
+                    ctypes.c_size_t(c_dim1),
+                    ctypes.byref(out_seq),
+                )
+            )
+        finally:
+            shm_keep = None
+            _ = (s_keep, un_keep, uf_keep, shm_keep)
+
+        return {
+            "status": "ok" if rc == 0 else ("dim_mismatch" if rc == -2 else "invalid_input"),
+            "status_code": rc,
+            "ok": rc == 0,
+            "seq": int(out_seq.value) if rc == 0 else 0,
+        }
+
+    def asmb_atomic_read(
+        self,
+        shm_buf_ptr: Any,
+        shm_len: int,
+        state_dim: int,
+        control_dim: int,
+        max_retries: int = 64,
+    ) -> Optional[Dict[str, Any]]:
+        """Read the latest consistent ASMB sensorimotor frame using atomic ``AtomicU64`` Acquire Seqlock."""
+        if not hasattr(self._lib, "aetheris_rt_asmb_atomic_read"):
+            raise AttributeError("cdylib missing aetheris_rt_asmb_atomic_read; rebuild release cdylib")
+
+        sdim = int(state_dim)
+        cdim = int(control_dim)
+        if sdim <= 0 or cdim <= 0:
+            raise ValueError(f"state_dim and control_dim must be >= 1, got ({sdim}, {cdim})")
+
+        shm_len_i = max(0, int(shm_len))
+        shm_ptr, shm_keep = _coerce_u8_mut_ptr(shm_buf_ptr, shm_len_i)
+        out_seq = ctypes.c_uint64(0)
+        out_frame_index = ctypes.c_uint64(0)
+        out_ts = ctypes.c_uint64(0)
+        out_slack = ctypes.c_double(0.0)
+        out_tank = ctypes.c_double(0.0)
+        out_wd = ctypes.c_double(0.0)
+        out_state = (ctypes.c_double * sdim)()
+        out_unom = (ctypes.c_double * cdim)()
+        out_ufilt = (ctypes.c_double * cdim)()
+        try:
+            rc = int(
+                self._lib.aetheris_rt_asmb_atomic_read(
+                    shm_ptr,
+                    ctypes.c_size_t(shm_len_i),
+                    ctypes.c_size_t(sdim),
+                    ctypes.c_size_t(cdim),
+                    ctypes.c_size_t(max(1, int(max_retries))),
+                    ctypes.byref(out_seq),
+                    ctypes.byref(out_frame_index),
+                    ctypes.byref(out_ts),
+                    ctypes.byref(out_slack),
+                    ctypes.byref(out_tank),
+                    ctypes.byref(out_wd),
+                    ctypes.cast(out_state, _F64_PTR),
+                    ctypes.cast(out_unom, _F64_PTR),
+                    ctypes.cast(out_ufilt, _F64_PTR),
+                )
+            )
+        finally:
+            shm_keep = None
+            _ = shm_keep
+
+        if rc == 1:
+            return None
+        if rc < 0:
+            raise ValueError(f"aetheris_rt_asmb_atomic_read failed (rc={rc})")
+        return {
+            "status": "ok",
+            "status_code": 0,
+            "seq": int(out_seq.value),
+            "frame_index": int(out_frame_index.value),
+            "timestamp_ns": int(out_ts.value),
+            "min_barrier_slack": float(out_slack.value),
+            "tank_energy": float(out_tank.value),
+            "watchdog_scale": float(out_wd.value),
+            "state": [float(out_state[i]) for i in range(sdim)],
+            "u_nominal": [float(out_unom[i]) for i in range(cdim)],
+            "u_filtered": [float(out_ufilt[i]) for i in range(cdim)],
+        }
 
 
 def get_native_rt_gate_lib(repo_root: Optional[Path] = None) -> Optional[NativeRTGateLib]:
