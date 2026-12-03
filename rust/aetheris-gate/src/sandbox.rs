@@ -123,7 +123,8 @@ pub fn parse_sandbox_args(args: &[String]) -> Result<SandboxOpts, String> {
 /// (`"x86_64"` or `"aarch64"`).
 ///
 /// NOTE: Does not block `execve`/`execveat` because `Command::pre_exec` installs seccomp
-/// in the forked child prior to spawning the target command.
+/// in the forked child prior to execing the target command itself; for `"exec-deny"` and
+/// `"strict"`, it instead blocks post-exec child spawning (`fork`/`vfork`/`clone`/`clone3`).
 pub fn build_seccomp_bpf_program_for_arch(profile: &str, arch: &str) -> Vec<[u16; 4]> {
     const BPF_LD_W_ABS: u16 = 0x20;
     const BPF_JMP_JEQ_K: u16 = 0x15;
@@ -155,6 +156,7 @@ pub fn build_seccomp_bpf_program_for_arch(profile: &str, arch: &str) -> Vec<[u16
 
     let prof = profile.trim().to_ascii_lowercase();
     let block_net = matches!(prof.as_str(), "strict" | "net-deny");
+    let block_exec = matches!(prof.as_str(), "strict" | "exec-deny");
     let block_priv = matches!(prof.as_str(), "strict" | "exec-deny" | "net-deny");
 
     let mut blocked: Vec<u32> = Vec::new();
@@ -164,6 +166,15 @@ pub fn build_seccomp_bpf_program_for_arch(profile: &str, arch: &str) -> Vec<[u16
         } else {
             // x86_64: socket, connect, sendto, sendmsg, bind, listen, accept, accept4
             blocked.extend_from_slice(&[41, 42, 44, 46, 49, 50, 43, 288]);
+        }
+    }
+    if block_exec {
+        if is_aarch64 {
+            // aarch64: clone, clone3
+            blocked.extend_from_slice(&[220, 435]);
+        } else {
+            // x86_64: clone, fork, vfork, clone3
+            blocked.extend_from_slice(&[56, 57, 58, 435]);
         }
     }
     if block_priv {
@@ -381,9 +392,9 @@ mod linux_landlock {
     const O_PATH: i32 = 0o10000000;
     const O_CLOEXEC: i32 = 0o2000000;
 
-    pub fn apply(rw_paths: &[PathBuf], seccomp_profile: Option<&str>, max_mem_mb: Option<u64>) {
+    pub fn apply(rw_paths: &[PathBuf], seccomp_profile: Option<&str>, max_mem_mb: Option<u64>) -> Result<(), i32> {
         unsafe {
-            let _ = prctl(PR_SET_NO_NEW_PRIVS, 1, 0, 0, 0);
+            let nnp_rc = prctl(PR_SET_NO_NEW_PRIVS, 1, 0, 0, 0);
             if let Some(mb) = max_mem_mb {
                 if mb > 0 {
                     let bytes = mb.saturating_mul(1024 * 1024);
@@ -418,6 +429,9 @@ mod linux_landlock {
                 close(rs_fd);
             }
             if let Some(prof) = seccomp_profile {
+                if nnp_rc < 0 {
+                    return Err(1);
+                }
                 let raw = super::build_seccomp_bpf_program(prof);
                 let filters: Vec<SockFilter> = raw
                     .into_iter()
@@ -432,15 +446,19 @@ mod linux_landlock {
                     len: filters.len().min(u16::MAX as usize) as u16,
                     filter: filters.as_ptr(),
                 };
-                let _ = prctl(
+                let sc_rc = prctl(
                     PR_SET_SECCOMP,
                     SECCOMP_MODE_FILTER,
                     (&prog as *const SockFprog) as u64,
                     0,
                     0,
                 );
+                if sc_rc < 0 {
+                    return Err(1);
+                }
             }
         }
+        Ok(())
     }
 
     unsafe fn add_path(rs_fd: i32, path: &str, access: u64) {
@@ -515,8 +533,8 @@ pub fn run_sandbox_command(args: &[String]) -> i32 {
         let max_mem_mb = opts.max_mem_mb;
         unsafe {
             cmd.pre_exec(move || {
-                linux_landlock::apply(&rw, eff_seccomp.as_deref(), max_mem_mb);
-                Ok(())
+                linux_landlock::apply(&rw, eff_seccomp.as_deref(), max_mem_mb)
+                    .map_err(std::io::Error::from_raw_os_error)
             });
         }
     }

@@ -101,12 +101,16 @@ private:
   std::array<double, AETHERIS_RT_CBF_MAX_DIM> u_nom_scaled_{};
   std::array<double, AETHERIS_RT_CBF_MAX_DIM> u_min_scaled_{};
   std::array<double, AETHERIS_RT_CBF_MAX_DIM> u_max_scaled_{};
+  std::array<double, AETHERIS_RT_CBF_MAX_DIM> u_min_eff_{};
+  std::array<double, AETHERIS_RT_CBF_MAX_DIM> u_max_eff_{};
+  std::array<double, AETHERIS_RT_CBF_MAX_DIM> qp_c_vec_{};
   std::array<double, AETHERIS_RT_CBF_MAX_DIM> q_dot_scaled_{};
   std::array<double, AETHERIS_RT_CBF_MAX_DIM> u_out_scaled_{};
 
   std::array<double, AETHERIS_RT_CBF_MAX_BARRIERS * AETHERIS_RT_CBF_MAX_DIM> a_flat_{};
   std::array<double, AETHERIS_RT_CBF_MAX_BARRIERS * AETHERIS_RT_CBF_MAX_DIM> a_scaled_flat_{};
   std::array<double, AETHERIS_RT_CBF_MAX_BARRIERS> b_vec_{};
+  std::array<uint8_t, AETHERIS_RT_CBF_MAX_BARRIERS> hard_flags_{};
 
   // Wait-free seqlock buffer between subscriber callback and RT update_reference_from_subscribers.
   std::atomic<uint64_t> sub_seq_{0};

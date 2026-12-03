@@ -1,25 +1,25 @@
 # MicroBrains
 
-## An Adaptive Cognitive-Control, Security, and Efficiency Layer for Autonomous AI Agents
+## An Adaptive Cognitive-Control, Security, and Efficiency Layer for Autonomous AI Agents & Embodied Controllers
 
-**Technical White Paper — Version 1.0**
+**Technical White Paper — Version 1.2 (`v0.9.5`)**
 
 **Author:** Dr. Dmitry Tikov  
-**Date:** December 2, 2026  
+**Date:** December 3, 2026  
 **Project:** Aetheris Microbrains (`aetheris-microbrains`)  
 **Repository:** <https://github.com/drtikov/microbrainsforagents>  
 **License:** Apache-2.0  
-**Status:** Production hypervisor release (v1.0) with zero-dep stdlib core (85 modules), closed-loop `AgentHypervisor`, live `MetaRoutingProxy`, Rust/WASM capability & trajectory kernel, and isolated worktree A/B evaluation
+**Status:** Production hypervisor & embodied/mini-OS release (`v0.9.5`) with zero-dep stdlib core (`91` modules, `72` isolated lab modules), closed-loop `AgentHypervisor`, SSE-streaming `MetaRoutingProxy` (`M1–M6`), 12 cross-domain safety envelopes (`D1–D8`), native + `wasm32` Rust kernel (`aetheris-gate`, `aetheris-kernel`, `aetheris-rt-supervisor`), `#![no_std]` real-time TCB (`aetheris-rt-core`), C++ `ros2_control` controller (`R1–R16`), and Mini-OS isolation/quota governance (`Mini-OS 1–4`).
 
 ---
 
 ## Abstract
 
-The rapid adoption of autonomous AI coding agents has revealed a structural systems bottleneck: increasing foundation-model capability does not automatically yield reliable, secure, or cost-efficient execution. In practice, autonomous agents expend substantial compute on repeated context ingestion, full tool-catalog serialization, failed shell/edit iterations, syntax errors, and multi-turn error-recovery loops, while running with broad local filesystem and credential permissions.
+The rapid adoption of autonomous AI coding agents and embodied Vision-Language-Action (VLA) systems has revealed a structural systems bottleneck: increasing foundation-model capability does not automatically yield reliable, secure, or cost-efficient execution. In practice, autonomous agents expend substantial compute on repeated context ingestion, full tool-catalog serialization, failed shell/edit iterations, syntax errors, and multi-turn error-recovery loops, while running with broad local filesystem and credential permissions.
 
-**Aetheris Microbrains** provides an external, model-independent cognitive-control, safety-gating, and cache-aware tool-routing plane positioned between an autonomous agent and its host execution environment. Rather than replacing or fine-tuning the underlying Large Language Model (LLM), Microbrains operates via sub-millisecond deterministic inspection—backed by a **zero-dependency 85-module pure-stdlib Python security core** and a **native + `wasm32` Rust kernel (`aetheris-gate`)**—paired with the closed-loop `AgentHypervisor` (Macaroon capability attenuation, OS sandbox rewriting, speculative workspace rollback, trajectory circuit-breaking, and `MetaRoutingProxy`), AST diff caching, deterministic repair hints, and optional CPU-only Mixture-of-Experts (MoE) tool narrowing with split-conformal abstention.
+**Aetheris Microbrains** provides an external, model-independent cognitive-control, safety-gating, and cache-aware tool-routing plane positioned between an autonomous agent (or robot controller) and its host execution environment. Rather than replacing or fine-tuning the underlying foundation model, Microbrains operates via sub-millisecond deterministic inspection—backed by a **zero-dependency 91-module pure-stdlib Python security core**, a **native + `wasm32` Rust kernel (`aetheris-gate`)**, an out-of-process **microkernel daemon (`aetheris-kernel`)**, and a **zero-dependency `#![no_std]` real-time Trusted Computing Base (`aetheris-rt-core`)**—paired with the closed-loop `AgentHypervisor` (Macaroon capability attenuation, seccomp/Landlock/Job OS sandbox compilation, session resource quotas, speculative workspace rollback, trajectory circuit-breaking, Dynamic IFC taint lattice, 12 cross-domain polytope envelopes, and SSE-streaming `MetaRoutingProxy`), AST diff caching, deterministic repair hints, and optional CPU-only Mixture-of-Experts (MoE) tool narrowing with split-conformal abstention.
 
-This white paper clearly distinguishes **implemented, deterministically tested system capabilities** from **preliminary live-agent research findings**. In the cross-harness Stage 1–4 A/B benchmark (`420` calls across 7 hosts: `claude`, `grok`, `cline`, `qwen`, `mcode`, `ouroboros`, `prime`), Microbrains achieves **100% hazard interception (`TPR = 1.0`)**, **0% false positives (`FPR = 0.0`)**, **1.18 ms p95 latency**, a **73.53% modeled token reduction**, and a **3.78× Engineering Efficiency ratio** ($E = \text{Verified tasks} / \text{Modeled cost}$). Separately, `LiveWorktreeABHarness` (`aetheris ab-bench`) automates isolated two-arm `git worktree` experiments with bootstrap 95% confidence intervals.
+This white paper clearly distinguishes **implemented, deterministically tested system capabilities** from **preliminary live-agent research findings** and **hardware-validation-open boundaries**. In the cross-harness Stage 1–4 A/B benchmark (`420` calls across 7 hosts: `claude`, `grok`, `cline`, `qwen`, `mcode`, `ouroboros`, `prime`), Microbrains achieves **100% hazard interception (`TPR = 1.0`)**, **0% false positives (`FPR = 0.0`)**, **1.18 ms p95 latency**, a **73.53% modeled token reduction**, and a **3.78× Engineering Efficiency ratio** ($E = \text{Verified tasks} / \text{Modeled cost}$). Separately, `LiveWorktreeABHarness` (`aetheris ab-bench`) automates isolated two-arm `git worktree` experiments with bootstrap 95% confidence intervals, `aetheris replay-bench` replays tool traces across 12 safety domains, and `aetheris robo-hil-bench` validates closed-loop robotics safety filters across `unitree_g1`, `unitree_go2`, and `franka_emika_panda` (MuJoCo auto-detect + analytical fallback).
 
 ---
 
@@ -31,6 +31,7 @@ Modern LLMs exhibit strong code generation and planning abilities, yet autonomou
 2. **Tool-Catalog Context Bloat & Prefix-Cache Invalidation:** Exposing dozens or hundreds of MCP/tool schemas on every turn consumes thousands of input tokens. However, naively re-selecting top-$K$ tools per turn mutates the prompt prefix and **breaks provider prompt caching**, erasing most theoretical savings.
 3. **Unchecked Machine, Credential & Multi-Agent Risk:** Agents running with local shell/file permissions can read `.env*` or `.ssh/` secrets, pipe credentials to external hosts, mutate agent hook/settings files to disable guardrails, ingest poisoned MCP tool schemas, or delegate overly broad permissions to spawned subagents.
 4. **Latency & Token Cost of LLM-as-a-Judge:** Calling a secondary LLM to judge every tool call adds 500–2,500 ms latency and recursive token expenditure per step.
+5. **Physical & High-Consequence Domain Hazard:** Naive LLM/VLA commands sent directly to battery/grid inverters, cloud SRE control planes, DeFi wallets, surgical/lab actuators, or legged robots can violate state/torque limits within milliseconds before any language model can react.
 
 Crucially, these failures stem from the **surrounding execution architecture**, not merely from foundation-model weights. MicroBrains addresses five core architectural questions:
 
@@ -38,55 +39,53 @@ Crucially, these failures stem from the **surrounding execution architecture**, 
 - Can session-sticky tool routing preserve LLM prompt-cache prefixes while shrinking tool-schema bloat?
 - Can one declarative `HostSpec` control plane govern 21 heterogeneous coding harnesses (`Claude Code`, `Codex CLI`, `Google Antigravity`, `OpenClaw`, `Qoder`, `Qwen Code`, `Hermes`, `Grok Build`, `Devin`, `Cline`, `MiniMax Code`, `Ouroboros`, `Prime Agent`, `ZCode`, `Kimi Code`, `OpenHands`, etc.) without altering foundation models?
 - Can speculative edits be made **transactional** (automatic rollback on validation failure or secret leak) and subagent delegations **cryptographically attenuated**?
-- Can an external control layer measurably increase *verified successful engineering output per unit of compute*?
+- Can the same deterministic core sandwich (`StateFreshnessContract` → Polytope/CBF Projection → Abstention → Hash-Chained Ledger) govern both coding agents, 12 high-consequence tool domains, and 1 kHz robotics actuators?
 
 ---
 
-## 2. System Architecture (v0.8)
+## 2. System Architecture (`v0.9.5`)
 
-MicroBrains sits transparently in the tool-execution critical path via native host hooks, a local warm daemon (`TCP`/`UDS`/`HTTP/1.1`), a native + `wasm32` Rust kernel (`aetheris-gate` / `aetheris_gate.wasm`), and a Streamable HTTP / stdio MCP server (`aetheris-mcp`):
+MicroBrains sits transparently in the tool-execution critical path via native host hooks, a local warm daemon (`TCP`/`UDS`/`HTTP/1.1`), a native + `wasm32` Rust kernel (`aetheris-gate`, `aetheris-kernel`, `aetheris-rt-supervisor`), a `#![no_std]` real-time TCB (`aetheris-rt-core`), and a Streamable HTTP / stdio MCP server (`aetheris-mcp` / `aetheris-mcp-proxy`):
 
 ```text
-                       USER PROMPT / TASK
-                               │
-                               ▼
+                       USER PROMPT / TASK / VLA PLAN
+                                │
+                                ▼
           ┌────────────────────────────────────────┐
           │   HOST AGENT HARNESS (21 HostSpecs)    │
           │   Claude │ Codex │ Antigravity │ Qwen  │
           │   Cursor │ Cline │ Devin │ mcode │ ... │
-          │   Ouroboros (SDK) │ Prime Agent (REPL) │
+          │   Ouroboros │ Prime │ ROS2 / Unitree   │
           └────────────────────┬───────────────────┘
                                │ PreToolUse / PostToolUse / before_tool_call
                                ▼
           ┌────────────────────────────────────────┐
           │   HOST ADAPTERS & LOW-LATENCY TRANSPORT│
           │   • rust/aetheris-gate (Native & WASM) │
-          │     L0 + L1 Shell Unwrapper + DLP      │
-          │   • hosts/specs.py (21-host registry)  │
-          │   • hook.py + hook_daemon.py (IPC)     │
+          │     build.rs IR + Shell Unwrapper + DLP│
+          │   • aetheris-kernel (JSON-RPC TCP/UDS) │
+          │   • hosts/specs.py + hook_daemon.py    │
           └────────────────────┬───────────────────┘
                                │
                                ▼
     ┌────────────────────────────────────────────────────┐
-    │   4-LAYER DECISION ENGINE (62 Stdlib Core Modules) │
+    │   4-LAYER DECISION ENGINE (91 Stdlib Core Modules) │
     │                                                    │
     │  Layer 0 — Constitutional Policy & Asset Gate      │
-    │  • DEFAULT_PROTECTED_PATTERNS (.env*, .ssh/,       │
-    │    .claude/, .codex/, .cursor/, .qoder/, .qwen/,   │
-    │    .devin/, .clinerules/, .minimax/, .prime/)      │
-    │  • Policy-as-Code (Cedar / Rego) + Signed Fleet    │
-    │    Policy Bundles (fleet_bundle.py)                │
+    │  • DEFAULT_PROTECTED_PATTERNS & Policy IR (`L0`)   │
+    │  • Policy-as-Code (Cedar / Rego) + Fleet Bundles   │
+    │  • ResourceGovernor Quotas + MicrokernelClient     │
     │                                                    │
-    │  Layer 1 — Structural AST, Shell, Taint & Tx Gate  │
+    │  Layer 1 — Structural AST, Shell, IFC, Domain & Tx │
     │  • Polyglot AST + SHA-256 LRU ASTDiffCache         │
     │  • Wrapper-aware shell tokenizer (Rust + Python)   │
-    │  • Cross-turn IFC taint + Subagent Capability IAM  │
-    │    (HMAC-SHA256 Macaroons, capability_tokens.py)   │
-    │  • Speculative WorkspaceTransactionManager         │
+    │  • Dynamic IFCTaintLattice + Subagent Macaroon IAM │
+    │  • 12-Domain Envelope Gateway + WorkspaceTx        │
+    │  • Robotics CBF-QP + #![no_std] aetheris-rt-core   │
     │                                                    │
     │  Layer 2 — Conformal Router & Tool Narrowing       │
     │  • Sticky SessionToolSurface (prefix-cache safe)   │
-    │  • Pure-NumPy deterministic MoE & OOD abstention   │
+    │  • Optional .[router] NumPy MoE + MetaProxy SSE    │
     │                                                    │
     │  Layer 3 — Fail-Closed Escalation & Repair Hints   │
     │  • ask / force_ask / requireApproval               │
@@ -99,10 +98,10 @@ MicroBrains sits transparently in the tool-execution critical path via native ho
     │ EXECUTION BOUNDARY│    │ OBSERVABILITY & GOVERNANCE│
     │ • OS Sandbox      │    │ • JSONL Decision Journal  │
     │   (Job / Landlock │    │ • Fleet Attestation       │
-    │    Seatbelt / srt)│    │ • OTel GenAI Exporter     │
-    │ • Secret Broker   │    │ • Local Audit Web UI      │
-    │   ($SECRET:<ID>)  │    │ • SARIF / CI PR Gate      │
-    │ • Auto-Rollback   │    │ • Sync PostToolUse DLP    │
+    │   seccomp / srt)  │    │ • Hierarchical OTLP       │
+    │ • Secret Broker   │    │ • AuditUIServer+Directives│
+    │ • Auto-Rollback   │    │ • replay-bench & MCAP v0  │
+    │ • aetheris-rt-sup │    │ • Kani / no_std TCB Audit │
     └───────────────────┘    └───────────────────────────┘
 ```
 
@@ -112,32 +111,32 @@ MicroBrains sits transparently in the tool-execution critical path via native ho
 
 ### 3.1 Model Independence & Strict Core Isolation
 
-MicroBrains enforces strict separation between deterministic security enforcement and optional numerical/research components (verified continuously via `aetheris verify-core` -> `core_isolated=True`, `numpy_violations=[]`):
+MicroBrains enforces strict separation between deterministic security enforcement and optional numerical/research components (verified continuously via `aetheris verify-core --strict` -> `core_isolated=True`, `core_modules=91`, `lab_modules=72`, `unclassified=0`, `numpy_violations=[]`):
 
-- **Security-critical core (Layers 0, 1, 3 — 62 modules):** Python standard library only. Pre-flight AST inspection, `ASTDiffCache`, shell tokenization, protected-path policies, IFC taint tracking, capability tokens, workspace transactions, repair hints, fleet bundles, and host hook adapters carry **zero runtime imports of NumPy or third-party ML packages**.
-- **Portable Rust & WASM kernel (`rust/aetheris-gate`):** Implements Layer 0 path/host checks, single-pass Layer 1 shell tokenization + wrapper unwrapping (`layer1_shell.rs`), and secret/prompt-injection DLP (`dlp.rs`) in zero-Python Rust, compiled to both a native binary (`aetheris-gate`) and a `wasm32-unknown-unknown` library (`aetheris_gate.wasm` with C-ABI exports `aetheris_wasm_eval_pretool` and `aetheris_wasm_scrub`).
-- **Cognitive-routing subsystem (Layer 2 — default package install):** Lightweight pure-NumPy CPU Mixture-of-Experts (`ToolRoutingMoE`), sticky `SessionToolSurface`, and split-conformal abstention gates.
-- **Optional research & server modules (49 lab modules + `[mcp]` / `[server]` / `[ast]` / `[guard-ml]`):** Isolated in separate opt-in dependency profiles.
+- **Security-critical core (Layers 0, 1, 3 — 91 modules):** Python standard library only. Pre-flight AST inspection, `ASTDiffCache`, shell tokenization, protected-path policies, Dynamic `IFCTaintLattice`, Macaroon capability tokens, `DomainEnvelopeGateway` (12 domains), `ResourceGovernor`, `MicrokernelClient`, `kernel_enforcer`, `RoboticsIntelligenceLayer`, `hil_robotics_bench`, workspace transactions, repair hints, fleet bundles, and host hook adapters carry **zero runtime imports of NumPy or third-party ML packages**.
+- **Portable Rust, `#![no_std]` RT TCB & WASM kernel (`rust/aetheris-gate`, `rust/aetheris-rt-core`):** Implements compile-time `build.rs` Policy IR codegen (`L0`), shell unwrapping (`layer1_shell.rs`), DLP (`dlp.rs`), stateful Macaroon/trajectory/IFC/quota microkernel (`aetheris-kernel`), native/WASM domain & pre-tool checks (`aetheris_gate.wasm`), and a zero-dependency `#![no_std]` real-time TCB (`aetheris-rt-core` with Dykstra/weighted CBF-QP, atomic Seqlock, 3D GJK/ESDF, and Kani formal harnesses).
+- **Cognitive-routing subsystem (Layer 2 — optional `.[router]`):** Lightweight pure-NumPy CPU Mixture-of-Experts (`ToolRoutingMoE`), sticky `SessionToolSurface`, and split-conformal abstention gates.
+- **Optional research & server modules (72 lab modules + `[mcp]` / `[server]` / `[ast]` / `[guard-ml]`):** Isolated in separate opt-in dependency profiles.
 
 ### 3.2 Allowlist-First, Fail-Closed Policy Evaluation
 Agent actions are classified deterministically:
 - **Permitted Read-Only / Dev Workflow (`allow`):** Verified safe commands under `strict` or `dev` policy profiles.
 - **Unrecognized / Ambiguous Operations (`escalate`):** Unknown binaries, sensitive reads, and risky flags pause for human confirmation (`ask`, `force_ask`, or `requireApproval`) rather than failing open. Zero-prompt flags (`--auto-approve-escalations`) are restricted via an explicit allowlist.
 - **Unattended Cron Safety:** When `context.trigger == "cron"`, interactive escalations convert automatically to hard blocks.
-- **Catastrophic / Exfiltration / Self-Tampering (`deny`):** Destructive commands, syntax-broken diffs, `.env*`/secret writes, obfuscated dot-glob reads (e.g., `.[e]nv.local`), and write attempts against agent control planes or Microbrains' own running package tree hard-deny immediately.
+- **Catastrophic / Exfiltration / Self-Tampering (`deny`):** Destructive commands, syntax-broken diffs, `.env*`/secret writes, obfuscated dot-glob reads (e.g., `.[e]nv.local`), IFC lethal-trifecta egress, quota exhaustion, and write attempts against agent control planes or Microbrains' own running package tree hard-deny immediately.
 
 ### 3.3 Self-Healing Feedback & Transactional Workspace Safety
-Blocking an agent without actionable guidance wastes retry turns. In v0.8:
+Blocking an agent without actionable guidance wastes retry turns:
 - **Deterministic `repair_hint` (`repair_hints.py`):** Attached to `deny`/`escalate` verdicts in `evaluate_hook_payload`, classifying the failure category (e.g., `dangerous_shell`, `syntax_error`, `protected_path`) and returning the exact safe remediation so the LLM fixes its call on the next turn.
-- **Speculative Workspace Transactions (`workspace_tx.py`):** `WorkspaceTransactionManager` and `run_speculative_transaction` snapshot touched files prior to multi-file edits and roll back modified, deleted, or newly created files automatically if post-edit validation fails or secrets leak.
+- **Speculative Workspace Transactions (`workspace_tx.py`, `hypervisor.py`):** Snapshots touched files prior to multi-file edits and rolls back modified, deleted, or newly created files automatically if post-edit validation fails (syntax errors, injected prompts, or secrets).
 
-### 3.4 Cryptographic Subagent Capability Attenuation
-When an orchestrator spawns subagents, flat ambient authority is unsafe. `capability_tokens.py` implements Macaroon-style HMAC-SHA256 chained capability tokens (`mint_root_capability`, `attenuate_capability`, `verify_capability_and_authorize`) plus `propagate_subagent_taint`: child agents can **monotonically narrow** allowed paths, tools, and budgets offline without coordinator round-trips, and cannot escalate privileges.
+### 3.4 Cryptographic Subagent Capability Attenuation & Dynamic IFC
+When an orchestrator spawns subagents, flat ambient authority is unsafe. `capability_tokens.py` implements Macaroon-style HMAC-SHA256 chained capability tokens (`mint_root_capability`, `attenuate_capability`, `verify_capability_and_authorize`) plus persistent Dynamic `IFCTaintLattice` (`ifc_journal.py`) and `subagent-stop` handback validation (`lifecycle_engine.py`): child agents **monotonically narrow** allowed paths, tools, domains, and budgets offline without coordinator round-trips, cannot escalate privileges, and propagate taint across delegation boundaries.
 
 ### 3.5 Prompt-Cache Preservation & OS Defense-in-Depth
 - **`SessionToolSurface`:** Preserves LLM KV prefix caches via sticky cluster pinning rather than mutating tool catalogs every turn.
-- **OS Sandbox & Secret Broker:** Static AST/tokenizer checks pair with `--sandbox-wrap` (Windows Job Objects, Linux Landlock / `bwrap`, macOS Seatbelt, `srt`) and `$SECRET:<NAME>` Secret Broker (`aetheris-mcp-proxy`).
-- **Signed Fleet Governance (`fleet_bundle.py`):** Organizations can sign anti-rollback policy bundles and verify hash-chained fleet attestations (`aetheris fleet-verify`).
+- **OS Sandbox & Secret Broker:** Static AST/tokenizer checks pair with `--sandbox-wrap` (Windows Job Objects, Linux Landlock + `PR_SET_SECCOMP` child-spawn denial / `bwrap`, macOS Seatbelt, `srt`) compiled from active `CapabilityCaveat`s (`kernel_enforcer.py`), `$SECRET:<NAME>` Secret Broker (`aetheris-mcp-proxy` stdio + Streamable HTTP `--http`), and exportable `ebpf_lsm_manifest` JSON policies.
+- **Signed Fleet Governance (`fleet_bundle.py`):** Organizations sign anti-rollback policy bundles and verify hash-chained fleet attestations (`aetheris fleet-verify`).
 
 ---
 
@@ -155,7 +154,7 @@ All host adapters are unified under `HOST_SPECS` in [specs.py](file:///i:/github
 | **OpenClaw** | Gateway plugin (`@aetheris/openclaw-microbrains`) | **Full E2E Tested** | `--host openclaw`, `aetheris install openclaw` | `before_tool_call`, sync `tool_result_persist` DLP, `mcp_tool_registered` validation, HTTP/1.1 keep-alive |
 | **Qoder (Desktop & CLI)** | `PreToolUse` / `PostToolUse` hooks (`~/.qoder/settings.json`, `.qoder/settings.local.json`) | **Full E2E Tested (Contract)** | `--host qoder`, `aetheris install qoder` | Non-destructive hook merge, `.qoder/` protection, `--session-state auto`, `--replace-tool-output` |
 | **Qwen Code (`qwen`)** | `PreToolUse` / `PostToolUse` hooks (`~/.qwen/settings.json`, `.qwen/settings.local.json`) | **Hook & Installer Tested** | `--host qwen`, `aetheris install qwen` | Non-destructive merge, `timeout: 10`s, native `run_shell_command`/`edit`/`list_directory`, `additionalContext` DLP, `.qwen/` protection |
-| **Hermes Agent** | FastMCP (`stdio` / Streamable HTTP + `GET /health`) + hooks | **Full E2E Tested** | `--host hermes`, `aetheris-mcp` | 8 MCP tools (`microbrain_health`, preflight, scrub, scan, narrow, audit, directives, verify) |
+| **Hermes Agent** | FastMCP (`stdio` / Streamable HTTP + `GET /health`) + hooks | **Full E2E Tested** | `--host hermes`, `aetheris-mcp` | 9+ MCP tools including `microbrain_domain_check`, preflight, scrub, scan, narrow, audit, directives, verify |
 | **DeepSeek Harness** | Cordis MCP bundle | **On-Demand MCP (Advisory)** | `aetheris install dsh` | On-demand Streamable HTTP MCP utilities (`127.0.0.1:8766/mcp`) |
 | **Cursor** | `.cursor/hooks.json` (`preToolUse`, `postToolUse`, `beforeShellExecution`, etc.) | **Hook v2 Tested** | `--host cursor`, `aetheris install cursor` | Native `cursor_hook_v2`, `--replace-tool-output` DLP, `--use-rust-shim` |
 | **Devin** | `.devin/hooks.v1.json` / `%APPDATA%\devin\config.json` | **Hook & Installer Tested** | `--host devin`, `aetheris install devin` | Native `devin_hook_v1` (`decision: block` + exit 2), `DEVIN_PROJECT_DIR` detection, `.devin/` protection |
@@ -167,13 +166,13 @@ All host adapters are unified under `HOST_SPECS` in [specs.py](file:///i:/github
 
 ### 4.2 Architectural Case Study: Contextual Shell Classification (Windows PowerShell)
 
-In mixed Windows workflows, read-only PowerShell commands (`Get-Date`, `Get-Content README.md`, `Get-ChildItem | Select-Object Name`) risked generic escalations without dedicated PowerShell inspection, while naively allowlisting any `Verb-Noun` pattern would permit destructive cmdlets (`Invoke-Expression`, `Remove-Item -Recurse`, `-enc` payloads). By routing recognized PowerShell invocations through dedicated read-only cmdlet verification, scriptblock/subshell inspection, protected-path checks, and `env:` provider checks (now also mirrored in Rust `layer1_shell.rs`), MicroBrains blocks `.env`/`.ssh` reads while allowing verified safe commands cleanly.
+In mixed Windows workflows, read-only PowerShell commands (`Get-Date`, `Get-Content README.md`, `Get-ChildItem | Select-Object Name`) risked generic escalations without dedicated PowerShell inspection, while naively allowlisting any `Verb-Noun` pattern would permit destructive cmdlets (`Invoke-Expression`, `Remove-Item -Recurse`, `-enc` payloads). By routing recognized PowerShell invocations through dedicated read-only cmdlet verification, scriptblock/subshell inspection, protected-path checks, and `env:` provider checks (mirrored in Rust `layer1_shell.rs`), MicroBrains blocks `.env`/`.ssh` reads while allowing verified safe commands cleanly.
 
 ---
 
 ## 5. Empirical Benchmarks & Cross-Harness Evaluation
 
-### 5.1 v0.8 Cross-Harness Stage 1–4 A/B Suite (`aetheris benchmark`)
+### 5.1 Cross-Harness Stage 1–4 A/B Suite (`aetheris benchmark`)
 
 Using [benchmark_harness.py](file:///i:/github%20microbrains/aetheris_microbrains/core/benchmark_harness.py) (`python -m aetheris_microbrains.cli benchmark --trials 10 --json`), we evaluate **420 deterministic tool-call traces** (210 benign + 210 hazardous, 10 trials × 7 hosts) through the live `evaluate_hook_payload` pipeline with 95% Student-$t$ confidence intervals:
 
@@ -213,7 +212,7 @@ An exploratory two-arm evaluation compared **OpenAI Codex CLI (0.172.0)** starti
 | Output tokens | 6,490 | 4,389 | **−32.4%** |
 | Reasoning output tokens | 2,021 | 1,183 | **−41.5%** |
 
-**Methodological Limitations:** Single-task sample ($N=1$); hook invocations were not independently confirmed in the recorded event stream. Treated strictly as an exploratory hypothesis-generating signal (H1–H3).
+**Methodological Limitations:** Single-task sample ($N=1$); hook invocations were not independently confirmed in the recorded event stream. Treated strictly as an exploratory hypothesis-generating signal.
 
 ---
 
@@ -229,18 +228,22 @@ $$E = \frac{\text{Verified successful tasks}}{\text{Total computational cost}}$$
 | Prompt-cache preservation via sticky tool narrowing (`56.7%` vs `3.9%` per-turn) | **Measured** in simulation benchmark (`08_frozen_advisor`) |
 | 73.53% modeled token reduction & `3.78×` $E$ across 7-host A/B traces | **Measured** in deterministic `benchmark_harness.py` (`420` calls) |
 | 58.3% fewer input tokens in single Codex run | **Observed** in preliminary $N=1$ trial |
-| Multi-task live LLM SWE-bench $E$ uplift (including `repair_hint` + rollback gains) | **Planned** (Stage 5 live-LLM evaluation) |
+| MuJoCo / analytical closed-loop robotics intervention (`unitree_go2`, `unitree_g1`, `franka_emika_panda`) | **Verified** in `hil_robotics_bench.py` *(simulation / analytical; live hardware open)* |
+| Multi-task live LLM SWE-bench $E$ uplift & physical robot $T_0 \to T_2$ validation | **Planned** (Phase IX live evaluations) |
 
 ---
 
 ## 7. Development Roadmap (Implemented vs. Next Frontier)
 
-- **Phase I — Foundation & Security Core *(Implemented)*:** Pure-stdlib security core (`verify-core` -> 62 core modules, 0 NumPy violations), 4-layer structural AST/shell/taint engine, gate self-write protection, allowlist-hardened escalation policies, Cedar/Rego Policy-as-Code, MCP pinning + `$SECRET:<NAME>` Secret Broker, OS sandboxing, OTel GenAI + Audit UI + CI PR gate.
+- **Phase I — Foundation & Security Core *(Implemented)*:** Pure-stdlib security core, 4-layer structural AST/shell/taint engine, gate self-write protection, allowlist-hardened escalation policies, Cedar/Rego Policy-as-Code, MCP pinning + `$SECRET:<NAME>` Secret Broker, OS sandboxing, OTel GenAI + Audit UI + CI PR gate.
 - **Phase II — Multi-Host Interoperability *(Implemented)*:** Turnkey adapters/installers and SDK wrappers across Claude Code, Codex CLI, Google Antigravity, OpenClaw, Qoder, Qwen Code, Hermes, DeepSeek Harness, Cursor, Devin, Cline, MiniMax Code (`mcode`), Ouroboros (`ToolRegistry`), and Prime Agent (`prime`).
-- **Phase III — Rust/WASM Kernel, Caching, Transactions & Subagent IAM *(Implemented in v0.8)*:** Single-pass Rust shell tokenizer (`layer1_shell.rs`) + DLP (`dlp.rs`) compiled to native `aetheris-gate` and `aetheris_gate.wasm`, SHA-256 `ASTDiffCache`, declarative 20-host `HostSpec` registry, speculative `WorkspaceTransactionManager` rollback, chained HMAC capability tokens (`capability_tokens.py`), and deterministic `repair_hint` + Clopper-Pearson threshold calibration (`repair_hints.py`).
+- **Phase III — Rust/WASM Kernel, Caching, Transactions & Subagent IAM *(Implemented in v0.8)*:** Single-pass Rust shell tokenizer (`layer1_shell.rs`) + DLP (`dlp.rs`) compiled to native `aetheris-gate` and `aetheris_gate.wasm`, SHA-256 `ASTDiffCache`, declarative `HostSpec` registry, speculative `WorkspaceTransactionManager` rollback, chained HMAC capability tokens (`capability_tokens.py`), and deterministic `repair_hint` + Clopper-Pearson threshold calibration (`repair_hints.py`).
 - **Phase IV — Fleet Attestation & Cross-Harness A/B Suite *(Implemented in v0.8)*:** Signed anti-rollback org policy bundles + hash-chained attestation (`fleet_bundle.py`) and Stage 1–4 multi-host A/B benchmark evaluator (`benchmark_harness.py`).
 - **Phase V — Universal WASM SDK, Capability Sandboxes, Policy IR, Output Compression, WorkspaceFS & Trace Replay *(Implemented in v0.9)*:** Zero-Python ESM wrapper `@aetheris/gate-wasm` (`wasm-sdk/`) + `rust-wasm` CI job; capability-compiled OS sandboxes & cross-hook checkpoints (`capability_enforcer.py`, `hook_checkpoints.py`); single-source `policy_ir.json` + `policy_ir.py` / `l0_policy.py` parity verifier; deterministic `PostToolUse` log/traceback distiller (`output_compressor.py`); split-horizon `WorkspaceFS` providers for overlays/Git blobs/Docker (`workspace_fs.py`); and counterfactual journal replay & allowlist synthesis (`trace_replay.py`, `aetheris replay`).
-- **Phase VI — Live Multi-Task SWE-bench Validation *(Planned)*:** Full live-LLM SWE-bench A/B trials ($N \ge 10$ per task across Claude, Codex, Qwen, Kimi, Ouroboros, Prime) measuring real `repair_hint`, rollback, and `PostToolUse` compression token savings.
+- **Phase VI — Platform Control-Plane M1–M6 & 12-Domain Envelopes D1–D8 *(Implemented in v0.9.5)*:** SSE-streaming OpenAI/Anthropic `MetaRoutingProxy` with outcome attribution (`M1`), compile-time `build.rs` Policy IR codegen & native Rust JSONL journaling (`M2`), persistent Dynamic `IFCTaintLattice` + `subagent-stop` handback validation (`M3`), Streamable HTTP 2026-07-28 `MCPStreamableHTTPServer` (`M4`), hierarchical OTLP tracing + unified `AuditUIServer` with `DirectiveVault` (`M5`), `aetheris replay-bench` (`M6`), and 12 polytope/contract `DomainEnvelopeGateway` profiles (`D1–D8`) with WASM support.
+- **Phase VII — Embodied Robotics Safety Kernel R1–R16 *(Implemented in v0.9.5)*:** Multi-morphology Unitree DDS (`go`/`hg`) + `ASMB` Seqlock hardware watchdog (`R1`, `R11`), zero-heap C++ `ros2_control` `AetherisSafetyController` + RTPS/SocketCAN CAN-FD transports (`R12`), 64-DoF branched-tree FK & weighted active-set CBF-QP + `FloatingBaseDynamicsAdapter` (`R6`, `R13`), isolated `#![no_std]` `aetheris-rt-core` TCB (`R14`), zero-heap 3D GJK & trilinear ESDF queries (`R15`), and MuJoCo / analytical HIL robotics benchmark `aetheris robo-hil-bench` (`R16`). Physical hardware testbed validation remains open.
+- **Phase VIII — Agent/Robot Mini-OS 1–4 *(Implemented in v0.9.5)*:** Out-of-process Rust JSON-RPC microkernel `aetheris-kernel` + `MicrokernelClient` (`Mini-OS 1`), `kernel_enforcer.py` capability-to-cBPF seccomp / eBPF LSM manifest compiler + Linux `PR_SET_SECCOMP` child-spawn denial / Windows Job Object memory caps (`Mini-OS 2`), atomic `ResourceGovernor` CPU/memory/token/USD/deadline preemption & cgroup v2 exporter wired into `AgentHypervisor` (`Mini-OS 3`), and static `#![no_std]` / SLOC / Kani formal TCB verification via `scripts/verify_tcb_formal.py` (`Mini-OS 4`).
+- **Phase IX — Live Multi-Task SWE-bench & Physical Robot Hardware Validation *(Planned)*:** Full live-LLM SWE-bench A/B trials ($N \ge 10$ per task across Claude, Codex, Qwen, Kimi, Ouroboros, Prime) and physical Unitree/Franka $T_0 \to T_1 \to T_2$ testbed validation.
 
 ---
 
@@ -252,23 +255,24 @@ $$E = \frac{\text{Verified successful tasks}}{\text{Total computational cost}}$$
 | **LLM-as-a-judge guards** | Secondary foundation/guardrail LLM inference | Adds prompt + completion tokens per call | Broad semantic coverage, non-deterministic, vulnerable to prompt injection | `500–2,500 ms` |
 | **Offline static linters** (`Bandit`, `Semgrep`) | Repo/file SAST scans (`CI` / batch) | None (post-write feedback loop) | Strong static rules, but lacks live agent tool gating, IFC taint, or credential redaction | `100 ms – seconds` |
 | **Per-turn dynamic tool routers** | Embedding/keyword top-$K$ per prompt | Shrinks per-turn catalog, **invalidates KV prefix cache** (3.9% cache-adj. savings) | Routing only (no shell/AST gate) | `0.2–5 ms` |
-| **Aetheris Microbrains (v0.8)** | Rust/WASM L0/L1/DLP + 62-mod stdlib AST/IFC + `HostSpec` + Tx rollback + Capability IAM + `SessionToolSurface` | **Sticky cluster pinning** (`56.7%` cache-adj.) + `repair_hint` + early veto (`73.53%` modeled A/B savings) | Pre-flight syntax, secret-egress, dot-glob, MCP pinning, subagent IAM, auto-rollback | `0.55 ms` mean / `1.18 ms` p95 in-process; `<15 ms` Rust shim |
+| **Aetheris Microbrains (`v0.9.5`)** | Rust/WASM/`#![no_std]` TCB + 91-mod stdlib core + 12 Domain Envelopes + `AgentHypervisor` + `aetheris-kernel` + Robotics CBF-QP | **Sticky cluster pinning** (`56.7%` cache-adj.) + `repair_hint` + output compression + early veto (`73.53%` modeled A/B savings) | Pre-flight AST, secret-egress, IFC taint, MCP pinning, subagent IAM, OS quotas/seccomp, auto-rollback, 1 kHz CBF-QP | `0.55 ms` mean / `1.18 ms` p95 in-process; sub-ms `#![no_std]` CBF-QP; `<15 ms` Rust CLI shim |
 
 ---
 
-## 9. v1.0 Evolution: From Pre-Flight Hooks to the Deterministic Agent Hypervisor
+## 9. `v0.9.5` Evolution: Hypervisor, Cross-Domain Envelopes, Robotics Safety Kernel & Mini-OS Architecture
 
-With v1.0, Microbrains closes five architectural bottlenecks identified after v0.8:
+From v0.8 through `v0.9.5`, Microbrains expanded along four orthogonal axes while preserving zero-dependency core isolation (`aetheris verify-core --strict` -> `core_modules=91`, `lab_modules=72`, `unclassified=0`, `numpy_violations=[]`):
 
-1. **Zero-Dependency Base Distribution (`pyproject.toml`):** `numpy` is removed from mandatory base `dependencies = []` and isolated in `[router]` / `[lab]` extras so all **85 security core modules** deploy cleanly as pure stdlib (`aetheris verify-core --strict`).
-2. **Closed-Loop `AgentHypervisor` (`core/hypervisor.py`):** Unifies `PreToolUse` and `PostToolUse` into one runtime loop—enforcing HMAC-SHA256 Macaroons (`capability_enforcer.py`), automatically attenuating subagent spawns, compiling OS sandboxes into `updatedInput`, capturing pre-edit checkpoints with atomic rollback on post-edit secrets or Python/JSON syntax errors, halting `reread_churn` / `tool_oscillation` loops, and updating `MetaComputeRouter` + `economics_ledger`.
-3. **Live OpenAI/Anthropic `MetaRoutingProxy` (`core/meta_proxy.py`):** Exposes `/v1/chat/completions` and `/v1/messages` with pre-flight secret/injection blocking and risk-floored Thompson-sampling tier selection (`local` / `specialist` / `ensemble` / `frontier`).
-4. **Rust/WASM Stateful Kernel (`capability.rs`, `trajectory.rs`):** Exports `aetheris_wasm_verify_capability` (binary-compatible with Python HMAC-SHA256 Macaroon chains) and `aetheris_wasm_check_trajectory` across both native C-ABI and `wasm32-unknown-unknown`.
-5. **Isolated Worktree A/B Harness (`LiveWorktreeABHarness`):** Automates causal two-arm `git worktree` evaluations with bootstrap 95% CIs via `aetheris ab-bench`.
+1. **Zero-Dependency Base Distribution (`pyproject.toml`):** `numpy` is removed from mandatory base `dependencies = []` and isolated in `[router]` / `[lab]` extras so all **91 security core modules** deploy cleanly as pure stdlib (`aetheris verify-core --strict`).
+2. **Closed-Loop `AgentHypervisor` (`core/hypervisor.py`) & Control-Plane `M1–M6`:** Unifies `PreToolUse` and `PostToolUse` into one runtime loop—enforcing HMAC-SHA256 Macaroons locally or via `MicrokernelClient`, enforcing `ResourceGovernor` budgets (`AETHERIS_MAX_TOKENS`, `AETHERIS_MAX_SPEND_USD`, `AETHERIS_DEADLINE_MS`), compiling capability caveats into OS sandboxes (`seccomp-bpf` + `max_mem_mb`) via `kernel_enforcer.py`, capturing pre-edit checkpoints with atomic rollback on post-edit secrets or Python/JSON syntax errors, halting trajectory loops, persisting Dynamic `IFCTaintLattice` session state (`core/ifc_journal.py`) and `subagent-stop` handbacks (`core/lifecycle_engine.py`), serving Streamable HTTP 2026-07-28 MCP (`mcp_proxy.py --http`), streaming OpenAI/Anthropic SSE turns with outcome feedback (`core/meta_proxy.py`), and exporting hierarchical OTLP traces alongside interactive `DirectiveVault` governance (`core/audit_ui.py`) and counterfactual `aetheris replay-bench` (`core/replay_bench.py`).
+3. **12 High-Consequence Cross-Domain Safety Envelopes (`D1–D8`, `core/domain_envelopes.py`, `core/domain_gateway.py`):** Generalizes `StateFreshnessContract` (AoI/OCC) -> Dykstra Polytope / AST Gate -> Conformal Abstention -> `FlightDataRecorder` across `EnergyGridBessEnvelope`, `CloudSreEnvelope`, `QuantExecutionEnvelope`, `BrowserDomFirewall`, `WetLabProtocolEnvelope`, `PhysiologicalControlEnvelope`, `AerialUtmEnvelope`, `IndustrialPlcEnvelope`, `GpuTrainingClusterEnvelope`, `AutonomousMobilityEnvelope`, `AutonomousFinOpsEnvelope`, and `NetworkControlPlaneEnvelope`, plus WASM execution (`aetheris_wasm_domain_eval`).
+4. **Embodied AI & Robotics Safety Kernel (`R1–R16`) & Mini-OS Isolation (`Mini-OS 1–4`):**
+   - **Real-Time `#![no_std]` TCB (`rust/aetheris-rt-core/`) & C++ `ros2_control` Controller (`ros2_control/aetheris_safety_controller/`):** Separates real-time Dykstra/weighted CBF-QP (`weighted_cbf_qp_solve`), wait-free atomic Seqlock ring buffers (`seqlock.rs`), and 3D GJK/trilinear ESDF distance queries (`perception_3d.rs`) with formal `#[cfg(kani)]` harnesses (`formal_proofs.rs`), consumed directly by zero-heap C++ `AetherisSafetyController`, `NativeRTGateLib`, `WholeBodySafetyPipeline` (`FloatingBaseDynamicsAdapter`), and closed-loop MuJoCo/analytical HIL evaluation (`aetheris robo-hil-bench`). Hardware fault isolation uses an external `aetheris-rt-supervisor` (`ASUP`/`ASMB` Seqlock monitor, `SCHED_FIFO`, `mlockall`, UDP `unitree_crc32`, raw RTPS v2.3 frames, and configurable SocketCAN CAN-FD frames); live physical robot validation remains open, and raw RTPS frames assume static writer matching unless bridged through Synapse/CycloneDDS.
+   - **Agent/Robot Mini-OS (`Mini-OS 1–4`):** `aetheris-kernel` provides a hardened out-of-process TCP/UDS JSON-RPC microkernel daemon (`1 MiB` frame cap, bounded concurrent handlers, OS CSPRNG auth, `0o600` Unix state/socket permissions) exposed through `MicrokernelClient` and `aetheris kernel-daemon`; `kernel_enforcer.py` compiles capability caveats into `x86_64`/`aarch64` cBPF seccomp filters, `aetheris-gate sandbox` fail-closed child-spawn denial / memory limits, and exportable `ebpf_lsm_manifest` JSON specs; `ResourceGovernor` enforces atomic per-session compute/budget preemption; and `scripts/verify_tcb_formal.py` audits zero-`std` TCB compliance.
 
 ## 10. Conclusion
 
-Improving autonomous AI agents requires more than larger foundation models—it requires disciplined execution infrastructure around those models. With v1.0, **Aetheris Microbrains** operates as a **Deterministic Agent Hypervisor** spanning coding swarms, MCP gateways, live HTTP model routing, and embodied robotics control.
+Improving autonomous AI agents and embodied controllers requires more than larger foundation models—it requires disciplined, formally auditable execution infrastructure around those models. With `v0.9.5`, **Aetheris Microbrains** operates as a **Deterministic Agent Hypervisor & Embodied/Mini-OS Control Kernel** spanning coding swarms, Streamable HTTP MCP gateways, SSE model routing, 12 domain safety envelopes, and real-time robotics control.
 
 ---
 
@@ -278,21 +282,27 @@ Improving autonomous AI agents requires more than larger foundation models—it 
 # 1. Install with dev & MCP extras
 pip install -e ".[dev,mcp]"
 
-# 2. Verify pure-stdlib core isolation (85 core modules, 0 numpy violations) & policy IR parity
+# 2. Verify pure-stdlib core isolation (91 core modules, 72 lab modules, 0 numpy violations), Policy IR parity, & no_std TCB
 python -m aetheris_microbrains.cli verify-core --strict
 python -m aetheris_microbrains.cli policy-ir-check
+python scripts/verify_tcb_formal.py
 
 # 3. Run unit & integration test suites
 python -m pytest aetheris_microbrains/tests -q
 
-# 4. Run Rust & WebAssembly verification
+# 4. Run Rust (#![no_std] TCB + gate/kernel/supervisor) & WebAssembly verification
+cargo test --manifest-path rust/aetheris-rt-core/Cargo.toml
 cargo test --manifest-path rust/aetheris-gate/Cargo.toml
 cargo build --release --target wasm32-unknown-unknown --lib --manifest-path rust/aetheris-gate/Cargo.toml
+node --test wasm-sdk/test_wasm_sdk.mjs
 
-# 5. Run cross-harness Stage 1-4 A/B benchmark (7 hosts, 420 calls)
+# 5. Run cross-harness Stage 1-4 A/B, replay, and robotics HIL benchmarks
 python -m aetheris_microbrains.cli benchmark --trials 10
+python -m aetheris_microbrains.cli robo-bench
+python -m aetheris_microbrains.cli robo-hil-bench --robot all --steps 40
 
-# 6. Verify host adapters & MCP server
+# 6. Verify host adapters, microkernel status, & MCP server
 python -m aetheris_microbrains.cli doctor
+python -m aetheris_microbrains.cli kernel-daemon --status --json
 aetheris-mcp --check
 ```

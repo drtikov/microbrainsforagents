@@ -177,37 +177,101 @@ pub mod socketcan {
         }
     }
 
-    /// Send ODrive + Damiao CAN-FD damping-stop frames over `iface`.
-    pub fn send_canfd_damping_burst(iface: &str, kd: f32, burst: usize) -> (usize, bool) {
+    /// Build damping-stop frames for `protocol` (`"odrive"`, `"damiao"`, `"both"`) and `node_ids`.
+    pub fn build_damping_frames_for_nodes(
+        protocol: &str,
+        node_ids: &[u32],
+        kd: f32,
+    ) -> Vec<[u8; CANFD_FRAME_LEN]> {
+        let proto = protocol.trim().to_ascii_lowercase();
+        let nodes = if node_ids.is_empty() { &[0u32][..] } else { node_ids };
+        let mut out = Vec::new();
+        for &nid in nodes {
+            match proto.as_str() {
+                "odrive" => out.push(pack_canfd_odrive_damping(nid, kd)),
+                "damiao" => out.push(pack_canfd_damiao_damping(nid, kd)),
+                _ => {
+                    out.push(pack_canfd_odrive_damping(nid, kd));
+                    out.push(pack_canfd_damiao_damping(nid, kd));
+                }
+            }
+        }
+        out
+    }
+
+    /// Send configurable ODrive/Damiao CAN-FD damping-stop frames over `iface`.
+    pub fn send_canfd_damping_burst_nodes(
+        iface: &str,
+        protocol: &str,
+        node_ids: &[u32],
+        kd: f32,
+        burst: usize,
+    ) -> (usize, bool) {
         let Ok(sock) = SocketCanFd::open(iface) else {
             return (0, false);
         };
-        let odrive_frame = pack_canfd_odrive_damping(0, kd);
-        let damiao_frame = pack_canfd_damiao_damping(1, kd);
+        let frames = build_damping_frames_for_nodes(protocol, node_ids, kd);
         let mut sent = 0usize;
         for _ in 0..burst.max(1) {
-            if sock.write_frame(&odrive_frame) {
-                sent += 1;
-            }
-            if sock.write_frame(&damiao_frame) {
-                sent += 1;
+            for f in &frames {
+                if sock.write_frame(f) {
+                    sent += 1;
+                }
             }
         }
         (sent, sent > 0)
+    }
+
+    /// Send ODrive + Damiao CAN-FD damping-stop frames over `iface`.
+    pub fn send_canfd_damping_burst(iface: &str, kd: f32, burst: usize) -> (usize, bool) {
+        send_canfd_damping_burst_nodes(iface, "both", &[0, 1], kd, burst)
+    }
+}
+
+/// Cross-platform CAN-FD damping-stop frame builder for `protocol` (`odrive|damiao|both`) and `node_ids`.
+pub fn build_canfd_damping_frames(
+    protocol: &str,
+    node_ids: &[u32],
+    kd: f32,
+) -> Vec<[u8; CANFD_FRAME_LEN]> {
+    let proto = protocol.trim().to_ascii_lowercase();
+    let nodes = if node_ids.is_empty() { &[0u32][..] } else { node_ids };
+    let mut out = Vec::new();
+    for &nid in nodes {
+        match proto.as_str() {
+            "odrive" => out.push(pack_canfd_odrive_damping(nid, kd)),
+            "damiao" => out.push(pack_canfd_damiao_damping(nid, kd)),
+            _ => {
+                out.push(pack_canfd_odrive_damping(nid, kd));
+                out.push(pack_canfd_damiao_damping(nid, kd));
+            }
+        }
+    }
+    out
+}
+
+/// Cross-platform configurable CAN-FD damping-stop burst dispatcher (uses SocketCAN on Linux).
+pub fn send_canfd_damping_burst_nodes(
+    iface: &str,
+    protocol: &str,
+    node_ids: &[u32],
+    kd: f32,
+    burst: usize,
+) -> (usize, bool) {
+    #[cfg(target_os = "linux")]
+    {
+        socketcan::send_canfd_damping_burst_nodes(iface, protocol, node_ids, kd, burst)
+    }
+    #[cfg(not(target_os = "linux"))]
+    {
+        let _ = (iface, protocol, node_ids, kd, burst);
+        (0, false)
     }
 }
 
 /// Cross-platform CAN-FD damping-stop burst dispatcher (uses SocketCAN on Linux).
 pub fn send_canfd_damping_burst(iface: &str, kd: f32, burst: usize) -> (usize, bool) {
-    #[cfg(target_os = "linux")]
-    {
-        socketcan::send_canfd_damping_burst(iface, kd, burst)
-    }
-    #[cfg(not(target_os = "linux"))]
-    {
-        let _ = (iface, kd, burst);
-        (0, false)
-    }
+    send_canfd_damping_burst_nodes(iface, "both", &[0, 1], kd, burst)
 }
 
 #[cfg(test)]
@@ -246,5 +310,19 @@ mod tests {
         // kd > 0 => non-zero in dm[13..15]
         let kd_int = ((dm[13] as u16) << 4) | ((dm[14] >> 4) as u16);
         assert!(kd_int > 1000);
+    }
+
+    #[test]
+    fn configurable_canfd_node_ids_and_protocol_selection() {
+        let od_frames = build_canfd_damping_frames("odrive", &[2, 5, 9], 3.0);
+        assert_eq!(od_frames.len(), 3);
+        assert_eq!(u32::from_ne_bytes(od_frames[2][0..4].try_into().unwrap()), (9 << 5) | 0x00D);
+
+        let dm_frames = build_canfd_damping_frames("damiao", &[4, 8], 2.0);
+        assert_eq!(dm_frames.len(), 2);
+        assert_eq!(u32::from_ne_bytes(dm_frames[1][0..4].try_into().unwrap()), 8);
+
+        let both_frames = build_canfd_damping_frames("both", &[1, 2], 2.0);
+        assert_eq!(both_frames.len(), 4);
     }
 }

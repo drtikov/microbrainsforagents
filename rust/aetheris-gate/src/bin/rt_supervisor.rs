@@ -14,7 +14,7 @@ use std::path::PathBuf;
 use std::thread;
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
-use aetheris_gate::can_bus::send_canfd_damping_burst;
+use aetheris_gate::can_bus::send_canfd_damping_burst_nodes;
 use aetheris_gate::rt_cbf::watchdog_authority_scale;
 use aetheris_gate::rtps_transport::send_rtps_damping_burst;
 
@@ -428,6 +428,8 @@ fn dispatch_damping_stop(
     transport: &str,
     udp_target: Option<&str>,
     can_iface: &str,
+    can_protocol: &str,
+    can_nodes: &[u32],
     rtps_domain: u32,
     n_slots: usize,
     kd: f32,
@@ -459,7 +461,7 @@ fn dispatch_damping_stop(
             })
         }
         "canfd" => {
-            let (sent, ok) = send_canfd_damping_burst(can_iface, kd, burst);
+            let (sent, ok) = send_canfd_damping_burst_nodes(can_iface, can_protocol, can_nodes, kd, burst);
             Some(UdpDeliveryReport {
                 packets_sent: sent,
                 ack_received: false,
@@ -501,6 +503,8 @@ fn main() {
     let mut cpu_pin: Option<usize> = None;
     let mut transport: String = "udp".to_string();
     let mut can_iface: String = "can0".to_string();
+    let mut can_protocol: String = "both".to_string();
+    let mut can_nodes: Vec<u32> = vec![0, 1];
     let mut rtps_domain: u32 = 0;
 
     let mut i = 1;
@@ -594,6 +598,20 @@ fn main() {
                 can_iface = args[i + 1].clone();
                 i += 2;
             }
+            "--can-protocol" if i + 1 < args.len() => {
+                can_protocol = args[i + 1].trim().to_ascii_lowercase();
+                i += 2;
+            }
+            "--can-nodes" if i + 1 < args.len() => {
+                let parsed: Vec<u32> = args[i + 1]
+                    .split(',')
+                    .filter_map(|s| s.trim().parse::<u32>().ok())
+                    .collect();
+                if !parsed.is_empty() {
+                    can_nodes = parsed;
+                }
+                i += 2;
+            }
             "--rtps-domain" if i + 1 < args.len() => {
                 if let Ok(v) = args[i + 1].parse::<u32>() {
                     rtps_domain = v;
@@ -633,6 +651,8 @@ fn main() {
                                 &transport,
                                 udp_target.as_deref(),
                                 &can_iface,
+                                &can_protocol,
+                                &can_nodes,
                                 rtps_domain,
                                 udp_slots,
                                 udp_kd,
@@ -694,6 +714,8 @@ fn main() {
                     &transport,
                     udp_target.as_deref(),
                     &can_iface,
+                    &can_protocol,
+                    &can_nodes,
                     rtps_domain,
                     udp_slots,
                     udp_kd,
@@ -719,6 +741,8 @@ fn main() {
                     &transport,
                     udp_target.as_deref(),
                     &can_iface,
+                    &can_protocol,
+                    &can_nodes,
                     rtps_domain,
                     udp_slots,
                     udp_kd,

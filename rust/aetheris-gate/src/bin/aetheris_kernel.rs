@@ -16,6 +16,20 @@ use aetheris_gate::ipc::resolve_state_dir;
 use aetheris_gate::json::{obj, to_json_string, JsonValue};
 use aetheris_gate::microkernel::MicrokernelState;
 
+const MAX_RPC_LINE_BYTES: usize = 1024 * 1024;
+const MAX_CONCURRENT_CONNS: usize = 32;
+const IO_TIMEOUT_SECS: u64 = 10;
+
+struct ConnGuard {
+    counter: Arc<AtomicUsize>,
+}
+
+impl Drop for ConnGuard {
+    fn drop(&mut self) {
+        self.counter.fetch_sub(1, Ordering::AcqRel);
+    }
+}
+
 fn print_help() {
     println!(
         "aetheris-kernel - Native Aetheris Microbrains JSON-RPC 2.0 microkernel daemon\n\n\
@@ -31,7 +45,54 @@ fn print_help() {
     );
 }
 
+fn os_random_bytes(out: &mut [u8]) -> bool {
+    #[cfg(unix)]
+    {
+        if let Ok(mut f) = fs::File::open("/dev/urandom") {
+            if f.read_exact(out).is_ok() {
+                return true;
+            }
+        }
+        false
+    }
+    #[cfg(windows)]
+    {
+        #[link(name = "bcrypt")]
+        extern "system" {
+            fn BCryptGenRandom(
+                h_algorithm: *mut core::ffi::c_void,
+                pb_buffer: *mut u8,
+                cb_buffer: u32,
+                dw_flags: u32,
+            ) -> i32;
+        }
+        const BCRYPT_USE_SYSTEM_PREFERRED_RNG: u32 = 0x0000_0002;
+        let status = unsafe {
+            BCryptGenRandom(
+                core::ptr::null_mut(),
+                out.as_mut_ptr(),
+                out.len() as u32,
+                BCRYPT_USE_SYSTEM_PREFERRED_RNG,
+            )
+        };
+        status == 0
+    }
+    #[cfg(not(any(unix, windows)))]
+    {
+        let _ = out;
+        false
+    }
+}
+
 fn generate_auth_token() -> String {
+    let mut entropy = [0u8; 16];
+    if os_random_bytes(&mut entropy) {
+        let mut hex = String::with_capacity(32);
+        for b in entropy {
+            hex.push_str(&format!("{:02x}", b));
+        }
+        return hex;
+    }
     let ns = SystemTime::now()
         .duration_since(UNIX_EPOCH)
         .map(|d| d.as_nanos())
@@ -40,6 +101,18 @@ fn generate_auth_token() -> String {
     let stack_addr = (&pid as *const u128) as u128;
     let mixed = ns ^ (pid << 48) ^ (stack_addr.rotate_left(17));
     format!("{:032x}", mixed)
+}
+
+fn set_owner_only_perms(path: &Path) {
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        let _ = fs::set_permissions(path, fs::Permissions::from_mode(0o600));
+    }
+    #[cfg(not(unix))]
+    {
+        let _ = path;
+    }
 }
 
 fn atomic_write_state_file(state_dir: &Path, payload: &str) -> std::io::Result<PathBuf> {
@@ -52,11 +125,13 @@ fn atomic_write_state_file(state_dir: &Path, payload: &str) -> std::io::Result<P
             .write(true)
             .truncate(true)
             .open(&tmp)?;
+        set_owner_only_perms(&tmp);
         f.write_all(payload.as_bytes())?;
         f.write_all(b"\n")?;
         f.flush()?;
     }
     fs::rename(&tmp, &target)?;
+    set_owner_only_perms(&target);
     Ok(target)
 }
 
@@ -72,9 +147,30 @@ fn handle_stream<S: Read + Write>(
     let mut reader = BufReader::new(&mut stream);
     loop {
         line.clear();
-        match reader.read_line(&mut line) {
+        let read_res = (&mut reader)
+            .take((MAX_RPC_LINE_BYTES + 1) as u64)
+            .read_line(&mut line);
+        match read_res {
             Ok(0) | Err(_) => break,
             Ok(_) => {}
+        }
+        if line.len() > MAX_RPC_LINE_BYTES {
+            let err_resp = to_json_string(&obj(vec![
+                ("jsonrpc", JsonValue::Str("2.0".to_string())),
+                ("id", JsonValue::Null),
+                (
+                    "error",
+                    obj(vec![
+                        ("code", JsonValue::Number(-32600.0)),
+                        ("message", JsonValue::Str("request_too_large".to_string())),
+                    ]),
+                ),
+            ]));
+            let writer = reader.get_mut();
+            let _ = writer.write_all(err_resp.as_bytes());
+            let _ = writer.write_all(b"\n");
+            let _ = writer.flush();
+            break;
         }
         let trimmed = line.trim();
         if trimmed.is_empty() {
@@ -156,6 +252,11 @@ fn main() {
         }
     }
 
+    #[cfg(not(unix))]
+    if uds_path.is_some() {
+        eprintln!("aetheris-kernel: --uds is only supported on Unix; using loopback TCP");
+    }
+
     let resolved_state_dir = state_dir.unwrap_or_else(resolve_state_dir);
     let auth = auth_opt.unwrap_or_else(generate_auth_token);
     let root_secret = std::env::var("AETHERIS_CAPABILITY_SECRET").unwrap_or_default();
@@ -182,7 +283,10 @@ fn main() {
         }
         let _ = fs::remove_file(upath);
         match std::os::unix::net::UnixListener::bind(upath) {
-            Ok(ul) => Some(ul),
+            Ok(ul) => {
+                set_owner_only_perms(upath);
+                Some(ul)
+            }
             Err(e) => {
                 eprintln!("aetheris-kernel: failed to bind UDS {}: {e}", upath.display());
                 std::process::exit(1);
@@ -220,6 +324,8 @@ fn main() {
     let kernel_state = Arc::new(Mutex::new(MicrokernelState::new(root_secret)));
     let served = Arc::new(AtomicUsize::new(0));
     let shutdown = Arc::new(AtomicBool::new(false));
+    let active_conns = Arc::new(AtomicUsize::new(0));
+    let workers: Arc<Mutex<Vec<thread::JoinHandle<()>>>> = Arc::new(Mutex::new(Vec::new()));
 
     #[cfg(unix)]
     let uds_thread = uds_listener_opt.map(|ul| {
@@ -228,12 +334,36 @@ fn main() {
         let auth_c = auth.clone();
         let served_c = Arc::clone(&served);
         let shut_c = Arc::clone(&shutdown);
+        let active_c = Arc::clone(&active_conns);
+        let workers_c = Arc::clone(&workers);
         thread::spawn(move || {
             while !shut_c.load(Ordering::Acquire) {
                 match ul.accept() {
                     Ok((stream, _)) => {
+                        let prev = active_c.fetch_add(1, Ordering::AcqRel);
+                        if prev >= MAX_CONCURRENT_CONNS {
+                            active_c.fetch_sub(1, Ordering::AcqRel);
+                            drop(stream);
+                            continue;
+                        }
                         let _ = stream.set_nonblocking(false);
-                        handle_stream(stream, &st, &auth_c, &served_c, max_requests, &shut_c);
+                        let _ = stream.set_read_timeout(Some(Duration::from_secs(IO_TIMEOUT_SECS)));
+                        let _ = stream.set_write_timeout(Some(Duration::from_secs(IO_TIMEOUT_SECS)));
+                        let st_w = Arc::clone(&st);
+                        let auth_w = auth_c.clone();
+                        let served_w = Arc::clone(&served_c);
+                        let shut_w = Arc::clone(&shut_c);
+                        let guard = ConnGuard {
+                            counter: Arc::clone(&active_c),
+                        };
+                        let h = thread::spawn(move || {
+                            let _conn_guard = guard;
+                            handle_stream(stream, &st_w, &auth_w, &served_w, max_requests, &shut_w);
+                        });
+                        if let Ok(mut w) = workers_c.lock() {
+                            w.retain(|jh| !jh.is_finished());
+                            w.push(h);
+                        }
                     }
                     Err(ref e) if e.kind() == std::io::ErrorKind::WouldBlock => {
                         thread::sleep(Duration::from_millis(5));
@@ -244,22 +374,36 @@ fn main() {
         })
     });
 
-    if max_requests > 0 {
-        let _ = tcp_listener.set_nonblocking(true);
-    }
+    // Always non-blocking on TCP accept loop so shutdown flag set by worker threads is observed quickly.
+    let _ = tcp_listener.set_nonblocking(true);
 
     while !shutdown.load(Ordering::Acquire) {
         match tcp_listener.accept() {
             Ok((stream, _)) => {
+                let prev = active_conns.fetch_add(1, Ordering::AcqRel);
+                if prev >= MAX_CONCURRENT_CONNS {
+                    active_conns.fetch_sub(1, Ordering::AcqRel);
+                    drop(stream);
+                    continue;
+                }
                 let _ = stream.set_nonblocking(false);
-                handle_stream(
-                    stream,
-                    &kernel_state,
-                    &auth,
-                    &served,
-                    max_requests,
-                    &shutdown,
-                );
+                let _ = stream.set_read_timeout(Some(Duration::from_secs(IO_TIMEOUT_SECS)));
+                let _ = stream.set_write_timeout(Some(Duration::from_secs(IO_TIMEOUT_SECS)));
+                let st_w = Arc::clone(&kernel_state);
+                let auth_w = auth.clone();
+                let served_w = Arc::clone(&served);
+                let shut_w = Arc::clone(&shutdown);
+                let guard = ConnGuard {
+                    counter: Arc::clone(&active_conns),
+                };
+                let h = thread::spawn(move || {
+                    let _conn_guard = guard;
+                    handle_stream(stream, &st_w, &auth_w, &served_w, max_requests, &shut_w);
+                });
+                if let Ok(mut w) = workers.lock() {
+                    w.retain(|jh| !jh.is_finished());
+                    w.push(h);
+                }
             }
             Err(ref e) if e.kind() == std::io::ErrorKind::WouldBlock => {
                 thread::sleep(Duration::from_millis(5));
@@ -268,6 +412,11 @@ fn main() {
         }
     }
 
+    if let Ok(mut w) = workers.lock() {
+        for h in w.drain(..) {
+            let _ = h.join();
+        }
+    }
     #[cfg(unix)]
     if let Some(h) = uds_thread {
         let _ = h.join();

@@ -205,15 +205,15 @@ class DomainAllowlistProxy:
         self.stop()
 
 
-def find_aetheris_gate_binary() -> Optional[str]:
-    """Locate the native `aetheris-gate` Rust binary on PATH or in the repo build directory."""
+def _find_native_rust_binary(bin_stem: str) -> Optional[str]:
+    """Locate a native Rust binary (`aetheris-gate`, `aetheris-kernel`, ...) on PATH, `_bin/`, or repo build dir."""
     try:
-        on_path = shutil.which("aetheris-gate")
+        on_path = shutil.which(bin_stem)
     except (AttributeError, OSError):
         on_path = None
     if on_path:
         return on_path
-    exe_name = "aetheris-gate.exe" if os.name == "nt" else "aetheris-gate"
+    exe_name = f"{bin_stem}.exe" if os.name == "nt" else bin_stem
     pkg_bin = Path(__file__).resolve().parents[1] / "_bin" / exe_name
     if pkg_bin.is_file():
         return str(pkg_bin)
@@ -221,6 +221,16 @@ def find_aetheris_gate_binary() -> Optional[str]:
     if repo_bin.is_file():
         return str(repo_bin)
     return None
+
+
+def find_aetheris_gate_binary() -> Optional[str]:
+    """Locate the native `aetheris-gate` Rust binary on PATH or in the repo build directory."""
+    return _find_native_rust_binary("aetheris-gate")
+
+
+def find_aetheris_kernel_binary() -> Optional[str]:
+    """Locate the native `aetheris-kernel` Rust daemon binary on PATH, `_bin/`, or target/release."""
+    return _find_native_rust_binary("aetheris-kernel")
 
 
 def _win_quote(tok: str) -> str:
@@ -238,6 +248,8 @@ def build_os_sandbox_command(
     deny_net: bool = False,
     strip_secrets: bool = True,
     gate_bin: Optional[str] = None,
+    seccomp_profile: Optional[str] = None,
+    max_mem_mb: Optional[int] = None,
 ) -> Optional[str]:
     """Wrap an allowed shell command with OS sandboxing (`srt`, `bwrap`, `seatbelt`, `aetheris-gate`)."""
     mode = str(sandbox_mode or "none").strip().lower()
@@ -289,6 +301,12 @@ def build_os_sandbox_command(
             flags.append("--strip-secrets")
         if deny_net:
             flags.append("--deny-net")
+        if seccomp_profile:
+            clean_prof = str(seccomp_profile).strip().lower()
+            if clean_prof:
+                flags.extend(["--seccomp-profile", clean_prof])
+        if max_mem_mb is not None and int(max_mem_mb) > 0:
+            flags.extend(["--max-mem-mb", str(int(max_mem_mb))])
         if sys.platform == "win32":
             q_parts = [_win_quote(resolved_gate), "sandbox", *(_win_quote(f) for f in flags), "--", "cmd.exe", "/d", "/s", "/c", _win_quote(raw_cmd)]
             return " ".join(q_parts)

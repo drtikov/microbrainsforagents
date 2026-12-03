@@ -325,6 +325,25 @@ class MicrokernelClient:
             res["backend"] = "python_fallback"
             return res
 
+    def quota_set(
+        self,
+        session_id: str,
+        budget: Union[QuotaBudget, Mapping[str, Any]],
+    ) -> Dict[str, Any]:
+        """Configure per-session resource budget in ``aetheris-kernel`` (or local fallback)."""
+        qb = budget if isinstance(budget, QuotaBudget) else QuotaBudget.from_dict(budget)
+        try:
+            return self._rpc_call(
+                "quota_set",
+                {"session_id": session_id, "budget": qb.to_dict()},
+            )
+        except MicrokernelUnavailableError:
+            if not self.fallback_on_unavailable:
+                raise
+            res = self._governor.set_budget(session_id, qb)
+            res["backend"] = "python_fallback"
+            return res
+
     def quota_charge(
         self,
         session_id: str,

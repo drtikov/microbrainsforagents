@@ -37,6 +37,10 @@ def _expected_artifact_pairs() -> List[Tuple[Path, Path]]:
             release_dir / f"aetheris-rt-supervisor{exe_suffix}",
             PY_BIN_DIR / f"aetheris-rt-supervisor{exe_suffix}",
         ),
+        (
+            release_dir / f"aetheris-kernel{exe_suffix}",
+            PY_BIN_DIR / f"aetheris-kernel{exe_suffix}",
+        ),
         (release_dir / cdylib_name, PY_BIN_DIR / cdylib_name),
         (wasm_release_dir / "aetheris_gate.wasm", PY_BIN_DIR / "aetheris_gate.wasm"),
         (wasm_release_dir / "aetheris_gate.wasm", WASM_DIST_DIR / "aetheris_gate.wasm"),

@@ -1149,6 +1149,7 @@ class MCPStreamableHTTPServer:
                         self.send_header(hk, hv)
                 self.end_headers()
                 self.wfile.write(raw)
+                self.wfile.flush()
 
             def _send_sse(
                 self,
@@ -1204,15 +1205,30 @@ class MCPStreamableHTTPServer:
                     return
                 self._send_json(200, {"terminated": True, "session_id": sid})
 
+            def _drain_small_body(self) -> None:
+                """Drain small request bodies before early error closes to prevent Windows TCP RST."""
+                try:
+                    cl = int(self.headers.get("Content-Length") or "0")
+                except ValueError:
+                    return
+                if 0 < cl <= 65536:
+                    try:
+                        self.rfile.read(cl)
+                    except Exception:
+                        pass
+
             def do_POST(self) -> None:  # noqa: N802
                 path = urllib.parse.urlparse(self.path).path
                 if path != "/mcp":
+                    self._drain_small_body()
                     self._send_json(404, {"error": "not_found"})
                     return
                 if not parent.is_host_allowed(self.headers.get("Host")):
+                    self._drain_small_body()
                     self._send_json(403, {"error": "host_not_allowed"})
                     return
                 if not parent.is_origin_allowed(self.headers.get("Origin")):
+                    self._drain_small_body()
                     self._send_json(403, {"error": "origin_not_allowed"})
                     return
 

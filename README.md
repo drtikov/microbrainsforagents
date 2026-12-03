@@ -1227,12 +1227,15 @@ Six real-time kernel, perception, dynamics, and hardware-in-the-loop (HIL) upgra
 
 | Layer | Capabilities & Key Entrypoints |
 | :--- | :--- |
-| **R11 — `#![no_std]` Real-Time TCB (`aetheris-rt-core`)** | Zero-dependency `#![no_std]` crate ([`rust/aetheris-rt-core/`](rust/aetheris-rt-core/Cargo.toml)) isolating real-time math, CBF-QP (`rt_cbf.rs`), atomic Seqlock (`seqlock.rs`), 3D GJK/ESDF (`perception_3d.rs`), and formal Kani harnesses (`formal_proofs.rs`). |
-| **R12 — Atomic Seqlock & RT OS Scheduling** | `SharedMemorySensorimotorBus` (`core/shm_sensorimotor_bus.py`) uses `NativeRTGateLib.asmb_atomic_write` / `asmb_atomic_read` (`AtomicU64` Acquire/Release Seqlock with stdlib `struct` fallback), paired with `SCHED_FIFO` / `mlockall` hard-RT execution in `aetheris-rt-supervisor`. |
-| **R13 — `ros2_control` C++ Controller & Hardware Transport** | Zero-heap C++ `AetherisSafetyController` ([`ros2_control/aetheris_safety_controller/`](ros2_control/aetheris_safety_controller/CMakeLists.txt)) invoking `aetheris_rt_cbf_filter_or_brake` and `aetheris_rt_cbf_watchdog_scale` inside the 1 kHz `update_and_write_commands()` loop alongside RTPS / CAN-FD transport support. |
-| **R14 — Weighted CBF-QP & Floating-Base Dynamics** | Diagonal-weighted active-set/dual QP solver (`aetheris_rt_cbf_weighted_qp` / `NativeRTGateLib.weighted_qp_solve`) supporting hard vs. soft slack priorities, integrated with `FloatingBaseDynamicsAdapter` torque-feasibility bounds in `core/whole_body_safety_pipeline.py`. |
+| **R11 — Atomic Seqlock & RT OS Scheduling** | `SharedMemorySensorimotorBus` (`core/shm_sensorimotor_bus.py`) uses `NativeRTGateLib.asmb_atomic_write` / `asmb_atomic_read` (`AtomicU64` Acquire/Release Seqlock with stdlib `struct` fallback), paired with `SCHED_FIFO` / `mlockall` hard-RT execution in `aetheris-rt-supervisor`. |
+| **R12 — `ros2_control` C++ Controller & Hardware Transport** | Zero-heap C++ `AetherisSafetyController` ([`ros2_control/aetheris_safety_controller/`](ros2_control/aetheris_safety_controller/CMakeLists.txt)) invoking `aetheris_rt_cbf_weighted_qp` (with `aetheris_rt_cbf_filter_or_brake` fallback) and `aetheris_rt_cbf_watchdog_scale` inside the 1 kHz `update_and_write_commands()` loop alongside raw RTPS v2.3 UDP / configurable SocketCAN CAN-FD (`--can-protocol`, `--can-nodes`) damping-stop transport. |
+| **R13 — Weighted CBF-QP & Floating-Base Dynamics** | Diagonal-weighted active-set/dual QP solver (`aetheris_rt_cbf_weighted_qp` / `NativeRTGateLib.weighted_qp_solve`) supporting hard vs. soft slack priorities, integrated with `FloatingBaseDynamicsAdapter` torque-feasibility bounds in `core/whole_body_safety_pipeline.py`. |
+| **R14 — `#![no_std]` Real-Time TCB (`aetheris-rt-core`)** | Zero-dependency `#![no_std]` crate ([`rust/aetheris-rt-core/`](rust/aetheris-rt-core/Cargo.toml)) isolating real-time math, CBF-QP (`rt_cbf.rs`), atomic Seqlock (`seqlock.rs`), 3D GJK/ESDF (`perception_3d.rs`), and formal Kani harnesses (`formal_proofs.rs`). |
 | **R15 — `#![no_std]` 3D GJK & ESDF Perception** | Zero-heap GJK convex-polytope distance/normal solver (`aetheris_rt_gjk_distance` / `NativeRTGateLib.gjk_distance`) and trilinear 3D ESDF distance + finite-difference gradient queries (`aetheris_rt_esdf_query` / `NativeRTGateLib.esdf_query`, `esdf_to_cbf_halfspace`). |
 | **R16 — Closed-Loop HIL MuJoCo / Analytical Benchmark** | `core/hil_robotics_bench.py`, [`examples/17_mujoco_lerobot_hil_benchmark.py`](examples/17_mujoco_lerobot_hil_benchmark.py), and `aetheris robo-hil-bench` evaluate `unitree_g1` (23-DoF), `unitree_go2` (12-DoF), and `franka_emika_panda` (7-DoF) under adversarial VLA chunks and packet drops (`mujoco` auto-detect + pure-stdlib `analytical_fallback`). |
+
+> [!NOTE]
+> **Transport & Kernel Boundary Notes:** `kernel_enforcer.py` exports an `ebpf_lsm_manifest` JSON spec (`"enforcement_mode": "export_spec"`) for external eBPF loaders (while `aetheris-gate sandbox` directly enforces Linux Landlock/cBPF seccomp + child-spawn denial, or Windows Job Objects), and raw RTPS `DATA` frames emitted by `rt_supervisor --transport rtps` do not implement full SPDP/SEDP participant discovery (receivers must allow static writer matching or run the standard UDP/CycloneDDS bridge).
 
 ### 🧮 Cost-Aware Metareasoning on Top of the Deterministic Core (H1)
 
@@ -1312,7 +1315,7 @@ The repository also includes standalone research modules (including the 18 neuro
 
 ## 🎯 Scope, Where It Fits & Alternatives
 
-* **Where Microbrains Fits:** A **pure-stdlib security core (86 modules with zero third-party runtime dependencies via `aetheris verify-core --strict`; optional `.[router]` adds `numpy` for Layer-2 routing)** for custom/local agents or harnesses that want polyglot AST diff checks, deferred-execution guards, secret brokering, allowlist-first `shlex` shell gating, Top-K tool narrowing, and robotics/cross-domain runtime envelopes without wiring separate cloud services.
+* **Where Microbrains Fits:** A **pure-stdlib security core (91 modules with zero third-party runtime dependencies via `aetheris verify-core --strict`; optional `.[router]` adds `numpy` for Layer-2 routing)** for custom/local agents or harnesses that want polyglot AST diff checks, deferred-execution guards, secret brokering, allowlist-first `shlex` shell gating, Top-K tool narrowing, and robotics/cross-domain runtime envelopes without wiring separate cloud services.
 * **Established Alternatives by Component:**
 
 | Capability | Microbrains Approach | Established Specialized Alternatives |

@@ -39,18 +39,24 @@ _SYSCALL_NUMBERS: Dict[str, Dict[str, int]] = {
     "x86_64": {
         "socket": 41,
         "connect": 42,
+        "clone": 56,
+        "fork": 57,
+        "vfork": 58,
         "execve": 59,
         "ptrace": 101,
         "mount": 165,
         "execveat": 322,
+        "clone3": 435,
     },
     "aarch64": {
         "mount": 40,
         "ptrace": 117,
         "socket": 198,
         "connect": 203,
+        "clone": 220,
         "execve": 221,
         "execveat": 281,
+        "clone3": 435,
     },
 }
 
@@ -215,11 +221,12 @@ def compile_capability_to_kernel_policy(
     if deny_net:
         blocked.extend(["socket", "connect"])
     if not allow_shell:
-        blocked.extend(["execve", "execveat"])
+        blocked.extend(["clone", "fork", "vfork", "clone3", "execve", "execveat"])
     blocked.extend(["ptrace", "mount"])
 
     seccomp_spec = _build_seccomp_bpf(arch=arch, blocked_syscalls=blocked)
     seccomp_spec["profile"] = profile
+    seccomp_spec["pre_exec_enforced_profile"] = profile
 
     gate_flags: List[str] = [
         "aetheris-gate",
@@ -237,6 +244,7 @@ def compile_capability_to_kernel_policy(
     allowed_paths = list(dict.fromkeys([*read_globs, *write_globs]))
     ebpf_lsm_manifest: Dict[str, Any] = {
         "version": 1,
+        "enforcement_mode": "export_spec",
         "arch": seccomp_spec["arch"],
         "lsm_hooks": ["bprm_check_security", "socket_connect", "file_open"],
         "allowed_paths": allowed_paths,

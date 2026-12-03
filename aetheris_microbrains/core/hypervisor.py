@@ -19,7 +19,7 @@ import os
 import tempfile
 import time
 from pathlib import Path
-from typing import Any, Dict, List, Mapping, Optional, Sequence, Tuple
+from typing import Any, Dict, List, Mapping, Optional, Sequence, Tuple, Union
 
 from .atomic import atomic_replace
 from .capability_enforcer import (
@@ -28,8 +28,11 @@ from .capability_enforcer import (
     extract_capability_token,
 )
 from .capability_tokens import CapabilityCaveat, attenuate_capability, mint_root_capability
+from .kernel_enforcer import compile_capability_to_kernel_policy
 from .meta_compute_router import DEFAULT_TIERS, MetaComputeRouter
+from .microkernel_client import MicrokernelClient
 from .os_sandbox import build_os_sandbox_command
+from .resource_governor import QuotaBudget, ResourceGovernor
 from .runtime_paths import file_lock, get_state_dir
 from .trajectory_engine import TrajectoryEngine
 
@@ -134,6 +137,25 @@ def _default_root_secret() -> str:
     return "aetheris-local-session-capability-secret"
 
 
+def _env_quota_budget() -> Optional[QuotaBudget]:
+    raw_tok = str(os.environ.get("AETHERIS_MAX_TOKENS") or "").strip()
+    raw_usd = str(os.environ.get("AETHERIS_MAX_SPEND_USD") or "").strip()
+    raw_dl = str(os.environ.get("AETHERIS_DEADLINE_MS") or "").strip()
+    raw_mem = str(os.environ.get("AETHERIS_MAX_MEMORY_MB") or "").strip()
+    if not (raw_tok or raw_usd or raw_dl or raw_mem):
+        return None
+    kwargs: Dict[str, Any] = {}
+    if raw_tok:
+        kwargs["max_tokens"] = max(0, int(raw_tok))
+    if raw_usd:
+        kwargs["max_spend_usd"] = max(0.0, float(raw_usd))
+    if raw_dl:
+        kwargs["deadline_ms"] = max(0.0, float(raw_dl))
+    if raw_mem:
+        kwargs["max_memory_mb"] = max(0.0, float(raw_mem))
+    return QuotaBudget(**kwargs)
+
+
 class AgentHypervisor:
     """Closed-loop hypervisor governing capabilities, sandboxing, checkpoints, and metareasoning."""
 
@@ -145,6 +167,8 @@ class AgentHypervisor:
         root_secret: Optional[str] = None,
         ledger_path: Optional[Path | str] = None,
         max_trajectory_actions: int = 200,
+        quota_budget: Optional[Union[QuotaBudget, Mapping[str, Any]]] = None,
+        use_kernel: Optional[bool] = None,
     ) -> None:
         self.session_id = str(session_id or "default").strip() or "default"
         base_dir = Path(state_dir) if state_dir is not None else (get_state_dir() / "hypervisor")
@@ -157,6 +181,32 @@ class AgentHypervisor:
         self.root_secret = root_secret if root_secret else _default_root_secret()
         self.ledger_path = ledger_path
         self.max_trajectory_actions = int(max_trajectory_actions)
+        if isinstance(quota_budget, QuotaBudget):
+            self.quota_budget: Optional[QuotaBudget] = quota_budget
+        elif isinstance(quota_budget, Mapping):
+            self.quota_budget = QuotaBudget.from_dict(quota_budget)
+        else:
+            self.quota_budget = _env_quota_budget()
+        self.use_kernel = bool(use_kernel) if use_kernel is not None else (
+            str(os.environ.get("AETHERIS_USE_KERNEL") or "").strip() == "1"
+        )
+        self._kernel_client: Optional[MicrokernelClient] = None
+        self._governor: Optional[ResourceGovernor] = None
+        if self.use_kernel:
+            self._kernel_client = MicrokernelClient(
+                state_dir=self.state_dir.parent,
+                root_secret=self.root_secret,
+                fallback_on_unavailable=True,
+                default_budget=self.quota_budget,
+            )
+            if self.quota_budget is not None:
+                self._kernel_client.quota_set(self.session_id, self.quota_budget)
+        elif self.quota_budget is not None:
+            self._governor = ResourceGovernor(
+                state_dir=self.state_dir.parent,
+                default_budget=self.quota_budget,
+            )
+            self._governor.set_budget(self.session_id, self.quota_budget)
 
     # ------------------------------------------------------------------ Router State
     def _load_router(self) -> MetaComputeRouter:
@@ -350,15 +400,30 @@ class AgentHypervisor:
         is_shell = bool(norm.get("tool") == "execute_shell" or tool_low in _SHELL_TOOLS)
 
         # 1) Cryptographic capability verification (always fail closed if token present)
-        cap_res = enforce_capability_for_hook(
-            payload,
-            root_secret=self.root_secret,
-            tool_name=tool_raw or str(norm.get("tool") or ""),
-            path=target_path,
-            is_write=is_write,
-            is_shell=is_shell,
-            env=env,
-        )
+        tok = extract_capability_token(payload, env=env)
+        if self._kernel_client is not None and tok is not None:
+            cap_res = self._kernel_client.verify_capability(
+                tok,
+                {
+                    "tool_name": tool_raw or str(norm.get("tool") or ""),
+                    "path": target_path,
+                    "is_write": is_write,
+                    "is_shell": is_shell,
+                },
+                root_secret=self.root_secret,
+            )
+            cap_res.setdefault("enforced", True)
+            cap_res.setdefault("allowed", bool(cap_res.get("authorized", False)))
+        else:
+            cap_res = enforce_capability_for_hook(
+                payload,
+                root_secret=self.root_secret,
+                tool_name=tool_raw or str(norm.get("tool") or ""),
+                path=target_path,
+                is_write=is_write,
+                is_shell=is_shell,
+                env=env,
+            )
         if cap_res.get("enforced") and not cap_res.get("allowed"):
             return {
                 "override_decision": "deny",
@@ -367,6 +432,25 @@ class AgentHypervisor:
                 "layer": 0,
                 "capability_enforced": True,
                 "capability_result": cap_res,
+            }
+
+        # 1a) Mini-OS ResourceGovernor / MicrokernelClient per-session quota check
+        quota_verdict: Optional[Dict[str, Any]] = None
+        if self._kernel_client is not None and (self.quota_budget is not None):
+            quota_verdict = self._kernel_client.quota_charge(self.session_id)
+        elif self._governor is not None:
+            quota_verdict = self._governor.charge(self.session_id)
+        if isinstance(quota_verdict, dict) and not quota_verdict.get("allowed", True):
+            exceeded = ",".join(str(x) for x in (quota_verdict.get("exceeded_dimensions") or []))
+            return {
+                "override_decision": "deny",
+                "reason_code": "quota_preempted",
+                "label": (
+                    f"Session resource quota exceeded ({exceeded or 'budget'}); "
+                    f"action={quota_verdict.get('preempt_action')}."
+                ),
+                "layer": 0,
+                "quota_verdict": quota_verdict,
             }
 
         # 1b) Optional Cross-Domain Safety Envelope evaluation & stateful projection
@@ -470,19 +554,29 @@ class AgentHypervisor:
         # 6) Transparent OS sandbox compilation (combining token caveats if present)
         eff_mode = sandbox_wrap if sandbox_wrap != "none" else ("auto" if auto_sandbox else "none")
         if eff_mode != "none" and is_shell and cmd_str:
-            tok = extract_capability_token(payload, env=env)
             deny_net = False
             strip_secrets = False
+            seccomp_profile: Optional[str] = None
+            max_mem_mb: Optional[int] = None
             if tok is not None:
                 sb_pol = compile_sandbox_policy_from_token(tok)
                 deny_net = bool(sb_pol.get("deny_net"))
                 strip_secrets = bool(sb_pol.get("strip_secrets"))
+                k_pol = compile_capability_to_kernel_policy(tok)
+                seccomp_profile = str((k_pol.get("seccomp_bpf") or {}).get("profile") or "") or None
+                raw_mem = (k_pol.get("ebpf_lsm_manifest") or {}).get("max_mem_mb")
+                if raw_mem is not None:
+                    max_mem_mb = int(raw_mem)
+            if max_mem_mb is None and self.quota_budget is not None:
+                max_mem_mb = int(self.quota_budget.max_memory_mb)
             wrapped = build_os_sandbox_command(
                 cmd_str,
                 sandbox_mode=eff_mode,
                 project_dir=cwd,
                 deny_net=deny_net,
                 strip_secrets=strip_secrets,
+                seccomp_profile=seccomp_profile,
+                max_mem_mb=max_mem_mb,
             )
             if wrapped:
                 out["updated_cmd"] = wrapped
@@ -565,6 +659,33 @@ class AgentHypervisor:
         )
         self._save_router(router)
 
+        quota_post: Optional[Dict[str, Any]] = None
+        if self._kernel_client is not None or self._governor is not None:
+            raw_tokens = payload.get("tokens") if payload.get("tokens") is not None else payload.get("token_delta", 0)
+            raw_spend = payload.get("spend_usd") if payload.get("spend_usd") is not None else payload.get("cost_usd", 0.0)
+            raw_cpu = payload.get("cpu_ms", 0.0)
+            try:
+                tok_delta = max(0, int(raw_tokens or 0))
+                usd_delta = max(0.0, float(raw_spend or 0.0))
+                cpu_delta = max(0.0, float(raw_cpu or 0.0))
+            except (TypeError, ValueError):
+                tok_delta, usd_delta, cpu_delta = 0, 0.0, 0.0
+            if self._kernel_client is not None and (self.quota_budget is not None or tok_delta or usd_delta or cpu_delta):
+                quota_post = self._kernel_client.quota_charge(
+                    self.session_id,
+                    cpu_ms=cpu_delta,
+                    tokens=tok_delta,
+                    spend_usd=usd_delta,
+                    elapsed_ms=None,
+                )
+            elif self._governor is not None and (tok_delta or usd_delta or cpu_delta):
+                quota_post = self._governor.charge(
+                    self.session_id,
+                    cpu_ms=cpu_delta,
+                    tokens=tok_delta,
+                    spend_usd=usd_delta,
+                )
+
         return {
             "tx_rolled_back": bool(rollback_info.get("tx_rolled_back")),
             "rollback_details": rollback_info,
@@ -575,6 +696,7 @@ class AgentHypervisor:
             "meta_success": success,
             "meta_expected_success": round(router.expected_success(ctx_key, tier), 4),
             "trajectory_post": traj_post,
+            "quota_verdict": quota_post,
         }
 
 

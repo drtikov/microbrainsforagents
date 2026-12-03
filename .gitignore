@@ -83,6 +83,7 @@ _rollback/
 .claude/settings.local.json
 target/
 rust/aetheris-gate/target/
+rust/aetheris-rt-core/Cargo.lock
 
 # ── Locally-managed neuro-brain artefacts ───────────────────────────────────
 # These files are created and mutated by the live Microbrains runtime (online

@@ -317,3 +317,118 @@ def test_r16_hil_benchmark_and_cli(capsys):
     assert captured["backend"] == "analytical_fallback"
     assert "unitree_g1" in captured["robots"]
     assert captured["collision_rate"] == 0.0
+
+
+def test_minios_hardening_and_hypervisor_wiring(tmp_path):
+    import concurrent.futures
+    import socket
+    from aetheris_microbrains.cli import main as cli_main
+    from aetheris_microbrains.core.capability_tokens import CapabilityCaveat, mint_root_capability
+    from aetheris_microbrains.core.hypervisor import AgentHypervisor
+    from aetheris_microbrains.core.microkernel_client import MicrokernelClient
+    from aetheris_microbrains.core.os_sandbox import build_os_sandbox_command
+    from aetheris_microbrains.core.resource_governor import QuotaBudget
+
+    # 1. os_sandbox seccomp_profile + max_mem_mb forwarding
+    wrapped = build_os_sandbox_command(
+        "echo hi",
+        sandbox_mode="aetheris-gate",
+        project_dir=str(tmp_path),
+        deny_net=True,
+        gate_bin="/tmp/aetheris-gate",
+        seccomp_profile="strict",
+        max_mem_mb=256,
+    )
+    assert wrapped is not None
+    assert "--seccomp-profile" in wrapped and "strict" in wrapped
+    assert "--max-mem-mb" in wrapped and "256" in wrapped
+
+    # 2. Live hardened aetheris-kernel: oversized RPC frame (>1 MiB) + CSPRNG auth + CLI --status
+    kbin = _find_rust_binary("aetheris-kernel")
+    k_state = tmp_path / "hardened_k"
+    k_state.mkdir(parents=True, exist_ok=True)
+    proc = subprocess.Popen(
+        [str(kbin), "--port", "0", "--state-dir", str(k_state), "--max-requests", "12"],
+        stdout=subprocess.PIPE,
+        stderr=subprocess.PIPE,
+        text=True,
+    )
+    try:
+        state_file = k_state / "aetheris_kernel.json"
+        for _ in range(50):
+            if state_file.is_file():
+                break
+            time.sleep(0.05)
+        assert state_file.is_file()
+        meta = json.loads(state_file.read_text(encoding="utf-8"))
+        assert len(str(meta["auth"])) == 32
+
+        # Live kernel-daemon --status CLI check
+        assert cli_main(["kernel-daemon", "--status", "--state-dir", str(k_state), "--json"]) == 0
+
+        # Oversized request (> 1 MiB) must be rejected cleanly without hanging daemon
+        with socket.create_connection(("127.0.0.1", int(meta["port"])), timeout=3.0) as sock:
+            sock.sendall(b"{" + b"a" * (1024 * 1024 + 64) + b"\n")
+            resp_raw = sock.recv(4096).decode("utf-8", errors="replace")
+        assert "request_too_large" in resp_raw
+
+        # Daemon remains responsive on concurrent connections & AgentHypervisor wires use_kernel + quota_budget
+        cli = MicrokernelClient(state_dir=k_state, fallback_on_unavailable=False)
+        with concurrent.futures.ThreadPoolExecutor(max_workers=3) as pool:
+            results = list(pool.map(lambda _: cli.ping()["ok"], range(3)))
+        assert results == [True, True, True]
+
+        hv_root = tmp_path / "hv_state"
+        hv_state = hv_root / "hypervisor"
+        hv = AgentHypervisor(
+            "hard-sess",
+            state_dir=hv_state,
+            root_secret="k-hv-secret",
+            quota_budget=QuotaBudget(max_tokens=10, max_memory_mb=128),
+            use_kernel=True,
+        )
+        # Ensure hypervisor points its kernel client at k_state / same root state when k_state matches parent
+        hv._kernel_client = MicrokernelClient(state_dir=k_state, root_secret="k-hv-secret", fallback_on_unavailable=False)
+        hv._kernel_client.quota_set("hard-sess", hv.quota_budget)
+        tok = mint_root_capability(
+            "k-hv-secret",
+            subject="sub",
+            caveat=CapabilityCaveat(allowed_tools=("read_file",), expires_at=time.time() + 120),
+        ).to_dict()
+        pre_ok = hv.pre_tool(
+            payload={"capability_token": tok},
+            tool_raw="read_file",
+            norm={"tool": "read_file", "path": "README.md"},
+            tool_input={"path": "README.md"},
+            cwd=str(tmp_path),
+            gate_decision="allow",
+        )
+        assert pre_ok["override_decision"] is None
+        assert pre_ok["capability_enforced"] is True
+
+        post_over = hv.post_tool(
+            payload={"tokens": 25},
+            tool_raw="read_file",
+            target_path="README.md",
+            cwd=str(tmp_path),
+            secrets_found=False,
+            injection_detected=False,
+        )
+        assert post_over["quota_verdict"]["preempted"] is True
+
+        pre_blocked = hv.pre_tool(
+            payload={"capability_token": tok},
+            tool_raw="read_file",
+            norm={"tool": "read_file", "path": "README.md"},
+            tool_input={"path": "README.md"},
+            cwd=str(tmp_path),
+            gate_decision="allow",
+        )
+        assert pre_blocked["override_decision"] == "deny"
+        assert pre_blocked["reason_code"] == "quota_preempted"
+    finally:
+        proc.terminate()
+        try:
+            proc.wait(timeout=3)
+        except subprocess.TimeoutExpired:
+            proc.kill()

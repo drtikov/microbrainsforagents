@@ -377,68 +377,62 @@ int32_t AetherisSafetyController::run_safety_filter(
   const double * u_min_ptr = u_min_.data();
   const double * u_max_ptr = u_max_.data();
   if (!is_effort_mode_) {
-    // In velocity mode, clamp command box simultaneously by [-dq_max, +dq_max].
+    // In velocity mode, clamp command box simultaneously by [-dq_max, +dq_max] into dedicated buffers.
     for (std::size_t i = 0; i < n_joints_; ++i) {
-      u_min_scaled_[i] = std::max(u_min_[i], -dq_max_[i]);
-      u_max_scaled_[i] = std::min(u_max_[i], dq_max_[i]);
+      u_min_eff_[i] = std::max(u_min_[i], -dq_max_[i]);
+      u_max_eff_[i] = std::min(u_max_[i], dq_max_[i]);
     }
-    u_min_ptr = u_min_scaled_.data();
-    u_max_ptr = u_max_scaled_.data();
+    u_min_ptr = u_min_eff_.data();
+    u_max_ptr = u_max_eff_.data();
   }
 
-  if (!use_weighted_qp_) {
-    return aetheris_rt_cbf_filter_or_brake(
+  if (use_weighted_qp_) {
+    // Minimize 0.5 * (u - u_nom)^T diag(W) (u - u_nom) == 0.5 * u^T W u - (W u_nom)^T u.
+    for (std::size_t i = 0; i < n_joints_; ++i) {
+      qp_c_vec_[i] = -qp_weights_[i] * u_nom_[i];
+    }
+    for (std::size_t r = 0; r < m_barriers; ++r) {
+      hard_flags_[r] = 1U;
+    }
+    double min_soft_slack = 0.0;
+    const int32_t wrc = aetheris_rt_cbf_weighted_qp(
+      qp_weights_.data(),
+      qp_c_vec_.data(),
       a_flat_.data(),
       b_vec_.data(),
+      hard_flags_.data(),
       m_barriers,
       n_joints_,
-      u_nom_.data(),
+      1.0e4,
       u_min_ptr,
       u_max_ptr,
-      q_dot_.data(),
-      simplex_kd_,
       cbf_max_iters_,
       cbf_tol_,
       u_safe_.data(),
       out_min_slack,
+      &min_soft_slack,
       out_iters);
-  }
-
-  // Exact diagonal weighted CBF-QP via change of variables z_i = sqrt(w_i) * u_i:
-  // min (u - u_nom)^T W (u - u_nom) == min ||z - z_nom||^2 s.t. (A W^{-1/2}) z >= b.
-  for (std::size_t i = 0; i < n_joints_; ++i) {
-    u_nom_scaled_[i] = w_sqrt_[i] * u_nom_[i];
-    u_min_scaled_[i] = w_sqrt_[i] * u_min_ptr[i];
-    u_max_scaled_[i] = w_sqrt_[i] * u_max_ptr[i];
-    q_dot_scaled_[i] = w_sqrt_[i] * q_dot_[i];
-  }
-  for (std::size_t r = 0; r < m_barriers; ++r) {
-    const std::size_t row_off = r * n_joints_;
-    for (std::size_t i = 0; i < n_joints_; ++i) {
-      a_scaled_flat_[row_off + i] = a_flat_[row_off + i] * w_inv_sqrt_[i];
+    if (wrc == AETHERIS_CBF_SAFE) {
+      return wrc;
     }
+    // Infeasible / error: fall back to Simplex braking CBF filter on the unweighted problem.
   }
 
-  const int32_t rc = aetheris_rt_cbf_filter_or_brake(
-    a_scaled_flat_.data(),
+  return aetheris_rt_cbf_filter_or_brake(
+    a_flat_.data(),
     b_vec_.data(),
     m_barriers,
     n_joints_,
-    u_nom_scaled_.data(),
-    u_min_scaled_.data(),
-    u_max_scaled_.data(),
-    q_dot_scaled_.data(),
+    u_nom_.data(),
+    u_min_ptr,
+    u_max_ptr,
+    q_dot_.data(),
     simplex_kd_,
     cbf_max_iters_,
     cbf_tol_,
-    u_out_scaled_.data(),
+    u_safe_.data(),
     out_min_slack,
     out_iters);
-
-  for (std::size_t i = 0; i < n_joints_; ++i) {
-    u_safe_[i] = u_out_scaled_[i] * w_inv_sqrt_[i];
-  }
-  return rc;
 }
 
 controller_interface::return_type AetherisSafetyController::update_and_write_commands(

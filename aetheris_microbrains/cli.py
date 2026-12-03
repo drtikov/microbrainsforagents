@@ -1074,6 +1074,15 @@ def main(argv: Optional[List[str]] = None) -> int:
     p_ifc.add_argument("--state-dir", default=None, help="Override Aetheris state directory")
     p_ifc.add_argument("--json", action="store_true", help="Output JSON result")
 
+    p_kd = sub.add_parser("kernel-daemon", help="Inspect or run the native Rust aetheris-kernel microkernel daemon")
+    p_kd.add_argument("--status", action="store_true", help="Ping running aetheris-kernel via aetheris_kernel.json and exit")
+    p_kd.add_argument("--port", type=int, default=0, help="Loopback TCP port to bind (default: 0 ephemeral)")
+    p_kd.add_argument("--uds", default=None, help="Optional Unix domain socket path")
+    p_kd.add_argument("--state-dir", default=None, help="Override Aetheris state directory")
+    p_kd.add_argument("--auth", default=None, help="Shared JSON-RPC auth token")
+    p_kd.add_argument("--max-requests", type=int, default=0, help="Exit after serving N requests (0 = unlimited)")
+    p_kd.add_argument("--json", action="store_true", help="Output JSON status")
+
     for passthrough in ("audit", "doctor", "mcp-proxy", "meta-proxy", "pr-gate"):
         sub.add_parser(passthrough, add_help=False, help=f"Forward arguments to {passthrough}")
 
@@ -1359,6 +1368,38 @@ def main(argv: Optional[List[str]] = None) -> int:
         else:
             print(f"declassified session={known.session} | remaining={rep.get('taints', [])}")
         return 0
+
+    if known.command == "kernel-daemon":
+        import subprocess
+        from .core.microkernel_client import MicrokernelClient
+        from .core.os_sandbox import find_aetheris_kernel_binary
+
+        if known.status:
+            client = MicrokernelClient(state_dir=known.state_dir, fallback_on_unavailable=True)
+            rep = client.ping()
+            if known.json:
+                print(json.dumps(rep, indent=2, ensure_ascii=False))
+            else:
+                print(f"kernel_alive={rep.get('alive', False)} | backend={rep.get('backend', 'aetheris-kernel')}")
+            return 0 if rep.get("alive") else 1
+
+        kbin = find_aetheris_kernel_binary()
+        if not kbin:
+            print(
+                "aetheris-kernel binary not found on PATH, _bin/, or rust/aetheris-gate/target/release.",
+                file=sys.stderr,
+            )
+            return 2
+        cmd = [kbin, "--port", str(int(known.port))]
+        if known.uds:
+            cmd.extend(["--uds", str(known.uds)])
+        if known.state_dir:
+            cmd.extend(["--state-dir", str(known.state_dir)])
+        if known.auth:
+            cmd.extend(["--auth", str(known.auth)])
+        if int(known.max_requests) > 0:
+            cmd.extend(["--max-requests", str(int(known.max_requests))])
+        return subprocess.call(cmd)
 
     if known.command == "install":
         if known.host == "auto":

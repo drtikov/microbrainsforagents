@@ -4,7 +4,7 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "aetheris-microbrains"
-version = "0.9.0"
+version = "0.9.5"
 description = "Deterministic, sub-2ms pre-flight policy engine and tool router for AI agents (zero-dep core, optional NumPy router & Rust/WASM kernel)."
 readme = "README.md"
 authors = [
