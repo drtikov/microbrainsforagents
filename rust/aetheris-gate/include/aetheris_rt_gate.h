@@ -203,6 +203,20 @@ double aetheris_rt_fk_tree_self_collision(
 );
 
 /**
+ * Zero-heap C-ABI branched kinematic-tree self-collision clearance with explicit rigid
+ * joint origins (`origins_ptr`) and sibling-collision checking (R6).
+ */
+double aetheris_rt_fk_tree_self_collision_with_origins(
+    const double *origins_ptr,
+    const double *link_vecs_ptr,
+    const double *axes_ptr,
+    const int32_t *parents_ptr,
+    const double *q_ptr,
+    const double *radii_ptr,
+    size_t n_joints
+);
+
+/**
  * Zero-heap C-ABI branched kinematic-tree obstacle clearance (R6).
  */
 double aetheris_rt_fk_tree_obstacle_clearance(

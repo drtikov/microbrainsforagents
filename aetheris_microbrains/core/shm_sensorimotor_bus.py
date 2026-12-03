@@ -14,6 +14,7 @@ and fixed-size binary ``struct`` slots protected by even/odd Seqlock sequence co
 from __future__ import annotations
 
 import ctypes
+import gc
 import math
 import struct
 import time
@@ -191,7 +192,7 @@ class SharedMemorySensorimotorBus:
             raw_view = (ctypes.c_uint8 * self.total_bytes).from_buffer(self._shm.buf)
             try:
                 res = native.asmb_atomic_write(
-                    raw_view,
+                    ctypes.addressof(raw_view),
                     self.total_bytes,
                     ts_ns,
                     slack_f,
@@ -277,7 +278,7 @@ class SharedMemorySensorimotorBus:
             raw_view = (ctypes.c_uint8 * self.total_bytes).from_buffer(self._shm.buf)
             try:
                 frame = native.asmb_atomic_read(
-                    raw_view,
+                    ctypes.addressof(raw_view),
                     self.total_bytes,
                     self.state_dim,
                     self.control_dim,
@@ -357,7 +358,11 @@ class SharedMemorySensorimotorBus:
     def close(self) -> None:
         """Close this handle to the shared-memory segment."""
         if not self._closed:
-            self._shm.close()
+            try:
+                self._shm.close()
+            except BufferError:
+                gc.collect()
+                self._shm.close()
             self._closed = True
 
     def unlink(self) -> None:

@@ -1166,6 +1166,66 @@ pub extern "C" fn aetheris_rt_fk_tree_self_collision(
     rt_fk::tree_self_collision_clearance(&offsets[..n_joints], &axes[..n_joints], parents, q_slice, r_slice)
 }
 
+/// Zero-heap C-ABI branched kinematic-tree self-collision clearance with explicit rigid `joint_origins`
+/// and non-coincident sibling collision checking (`R6`).
+#[no_mangle]
+pub extern "C" fn aetheris_rt_fk_tree_self_collision_with_origins(
+    origins_ptr: *const f64,
+    link_vecs_ptr: *const f64,
+    axes_ptr: *const f64,
+    parents_ptr: *const i32,
+    q_ptr: *const f64,
+    radii_ptr: *const f64,
+    n_joints: usize,
+) -> f64 {
+    if origins_ptr.is_null()
+        || link_vecs_ptr.is_null()
+        || axes_ptr.is_null()
+        || parents_ptr.is_null()
+        || q_ptr.is_null()
+        || radii_ptr.is_null()
+        || n_joints == 0
+        || n_joints > rt_fk::MAX_JOINTS
+    {
+        return f64::NAN;
+    }
+    let org_flat = unsafe { core::slice::from_raw_parts(origins_ptr, n_joints * 3) };
+    let vec_flat = unsafe { core::slice::from_raw_parts(link_vecs_ptr, n_joints * 3) };
+    let ax_flat = unsafe { core::slice::from_raw_parts(axes_ptr, n_joints * 3) };
+    let parents = unsafe { core::slice::from_raw_parts(parents_ptr, n_joints) };
+    let q_slice = unsafe { core::slice::from_raw_parts(q_ptr, n_joints) };
+    let r_slice = unsafe { core::slice::from_raw_parts(radii_ptr, n_joints) };
+    let mut origins = [[0.0_f64; 3]; rt_fk::MAX_JOINTS];
+    let mut link_vecs = [[0.0_f64; 3]; rt_fk::MAX_JOINTS];
+    let mut axes = [[0.0_f64; 3]; rt_fk::MAX_JOINTS];
+    for i in 0..n_joints {
+        let base = i * 3;
+        if !org_flat[base].is_finite()
+            || !org_flat[base + 1].is_finite()
+            || !org_flat[base + 2].is_finite()
+            || !vec_flat[base].is_finite()
+            || !vec_flat[base + 1].is_finite()
+            || !vec_flat[base + 2].is_finite()
+            || !ax_flat[base].is_finite()
+            || !ax_flat[base + 1].is_finite()
+            || !ax_flat[base + 2].is_finite()
+        {
+            return f64::NAN;
+        }
+        origins[i] = [org_flat[base], org_flat[base + 1], org_flat[base + 2]];
+        link_vecs[i] = [vec_flat[base], vec_flat[base + 1], vec_flat[base + 2]];
+        axes[i] = [ax_flat[base], ax_flat[base + 1], ax_flat[base + 2]];
+    }
+    rt_fk::tree_self_collision_clearance_with_origins(
+        &origins[..n_joints],
+        &link_vecs[..n_joints],
+        &axes[..n_joints],
+        parents,
+        q_slice,
+        r_slice,
+    )
+}
+
 /// Zero-heap C-ABI branched kinematic-tree obstacle clearance (`R6`).
 #[no_mangle]
 pub extern "C" fn aetheris_rt_fk_tree_obstacle_clearance(

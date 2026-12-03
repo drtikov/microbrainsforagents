@@ -379,6 +379,18 @@ def _configure_cdll_signatures(lib: ctypes.CDLL) -> ctypes.CDLL:
         ]
         lib.aetheris_rt_fk_tree_self_collision.restype = ctypes.c_double
 
+    if hasattr(lib, "aetheris_rt_fk_tree_self_collision_with_origins"):
+        lib.aetheris_rt_fk_tree_self_collision_with_origins.argtypes = [
+            _F64_PTR,
+            _F64_PTR,
+            _F64_PTR,
+            _I32_PTR,
+            _F64_PTR,
+            _F64_PTR,
+            ctypes.c_size_t,
+        ]
+        lib.aetheris_rt_fk_tree_self_collision_with_origins.restype = ctypes.c_double
+
     if hasattr(lib, "aetheris_rt_fk_tree_obstacle_clearance"):
         lib.aetheris_rt_fk_tree_obstacle_clearance.argtypes = [
             _F64_PTR,
@@ -1010,6 +1022,37 @@ class NativeRTGateLib:
             )
         )
         _ = (q_keep, r_keep, off_keep, ax_keep, par_buf)
+        return res
+
+    def fk_tree_self_collision_with_origins(
+        self,
+        joint_origins: Any,
+        link_vectors: Any,
+        axes: Any,
+        parents: Sequence[int],
+        q: Any,
+        link_radii: Any,
+    ) -> float:
+        """Compute branched kinematic-tree self-collision clearance with separated joint origins via native Rust C-ABI."""
+        if not hasattr(self._lib, "aetheris_rt_fk_tree_self_collision_with_origins"):
+            raise AttributeError("cdylib missing aetheris_rt_fk_tree_self_collision_with_origins; rebuild release cdylib")
+        q_ptr, n_joints, q_keep = _as_f64_vec(q)
+        r_ptr, r_len, r_keep = _as_f64_vec(link_radii)
+        if n_joints == 0 or r_len != n_joints or len(parents) != n_joints:
+            return float("nan")
+        org_ptr, org_rows, org_ok, org_keep = _as_f64_matrix(joint_origins, expected_dim=3, expected_m=n_joints)
+        vec_ptr, vec_rows, vec_ok, vec_keep = _as_f64_matrix(link_vectors, expected_dim=3, expected_m=n_joints)
+        ax_ptr, ax_rows, ax_ok, ax_keep = _as_f64_matrix(axes, expected_dim=3, expected_m=n_joints)
+        if not (org_ok and vec_ok and ax_ok and org_rows == n_joints and vec_rows == n_joints and ax_rows == n_joints):
+            return float("nan")
+        par_buf = (ctypes.c_int32 * n_joints)(*(int(p) for p in parents))
+        par_ptr = ctypes.cast(par_buf, _I32_PTR)
+        res = float(
+            self._lib.aetheris_rt_fk_tree_self_collision_with_origins(
+                org_ptr, vec_ptr, ax_ptr, par_ptr, q_ptr, r_ptr, ctypes.c_size_t(n_joints)
+            )
+        )
+        _ = (q_keep, r_keep, org_keep, vec_keep, ax_keep, par_buf)
         return res
 
     def fk_tree_obstacle_clearance(

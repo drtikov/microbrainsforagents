@@ -313,18 +313,21 @@ pub fn chain_min_floor_clearance(
     min_clr
 }
 
-/// Propagate branched kinematic-tree forward kinematics in zero-heap stack buffers.
+/// Propagate branched kinematic-tree forward kinematics with explicit rigid joint origins
+/// in the parent frame (`joint_origins[i]`) and rotating link vectors (`link_vectors[i]`).
 /// Each joint `i` attaches to `parents[i]` (`< 0` -> root origin/identity; `0 <= p < i` -> parent joint `p`).
-pub fn tree_fk_points(
-    offsets: &[[f64; 3]],
+pub fn tree_fk_points_with_origins(
+    joint_origins: &[[f64; 3]],
+    link_vectors: &[[f64; 3]],
     axes: &[[f64; 3]],
     parents: &[i32],
     q: &[f64],
     out_starts: &mut [[f64; 3]],
     out_ends: &mut [[f64; 3]],
 ) -> usize {
-    let n = offsets
+    let n = link_vectors
         .len()
+        .min(joint_origins.len())
         .min(axes.len())
         .min(parents.len())
         .min(q.len())
@@ -335,7 +338,17 @@ pub fn tree_fk_points(
     let mut link_pos = [[0.0_f64; 3]; MAX_JOINTS];
     let mut link_rot = [[[1.0, 0.0, 0.0], [0.0, 1.0, 0.0], [0.0, 0.0, 1.0]]; MAX_JOINTS];
     for i in 0..n {
-        if !q[i].is_finite() {
+        if !q[i].is_finite()
+            || !joint_origins[i][0].is_finite()
+            || !joint_origins[i][1].is_finite()
+            || !joint_origins[i][2].is_finite()
+            || !link_vectors[i][0].is_finite()
+            || !link_vectors[i][1].is_finite()
+            || !link_vectors[i][2].is_finite()
+            || !axes[i][0].is_finite()
+            || !axes[i][1].is_finite()
+            || !axes[i][2].is_finite()
+        {
             return 0;
         }
         let p = parents[i];
@@ -348,15 +361,39 @@ pub fn tree_fk_points(
             }
             (link_pos[pidx], link_rot[pidx])
         };
+        let joint_pos = add3(p_pos, mat3_vec(p_rot, joint_origins[i]));
         let r_joint = rot_axis_angle(axes[i], q[i]);
         let rot = mat3_mul(p_rot, r_joint);
-        let end_pos = add3(p_pos, mat3_vec(rot, offsets[i]));
+        let end_pos = add3(joint_pos, mat3_vec(rot, link_vectors[i]));
         link_pos[i] = end_pos;
         link_rot[i] = rot;
-        out_starts[i] = p_pos;
+        out_starts[i] = joint_pos;
         out_ends[i] = end_pos;
     }
     n
+}
+
+/// Propagate branched kinematic-tree forward kinematics in zero-heap stack buffers.
+/// Each joint `i` attaches directly at `p_pos` (zero joint origin offset).
+pub fn tree_fk_points(
+    offsets: &[[f64; 3]],
+    axes: &[[f64; 3]],
+    parents: &[i32],
+    q: &[f64],
+    out_starts: &mut [[f64; 3]],
+    out_ends: &mut [[f64; 3]],
+) -> usize {
+    let zero_origins = [[0.0_f64; 3]; MAX_JOINTS];
+    let n = offsets.len().min(MAX_JOINTS);
+    tree_fk_points_with_origins(
+        &zero_origins[..n],
+        offsets,
+        axes,
+        parents,
+        q,
+        out_starts,
+        out_ends,
+    )
 }
 
 /// Minimum signed obstacle clearance over all capsules in a branched kinematic tree.
@@ -401,28 +438,42 @@ pub fn tree_min_obstacle_clearance(
     min_clr
 }
 
-/// Minimum signed self-collision clearance across non-adjacent / non-sibling links
-/// in a branched kinematic tree (`parents[i] != j` and `parents[j] != i` and `parents[i] != parents[j]`).
-pub fn tree_self_collision_clearance(
-    offsets: &[[f64; 3]],
+/// Minimum signed self-collision clearance across non-adjacent links in a branched kinematic tree
+/// with explicit rigid `joint_origins` and rotating `link_vectors`.
+///
+/// Adjacent parent-child pairs are excluded. Sibling pairs (`parents[i] == parents[j]`) are excluded
+/// **only** when their capsule start points coincide (`||starts[i] - starts[j]||^2 <= 1e-18`), so
+/// spatially separated siblings (fingers on a palm, gripper jaws, left/right clavicles) are checked.
+pub fn tree_self_collision_clearance_with_origins(
+    joint_origins: &[[f64; 3]],
+    link_vectors: &[[f64; 3]],
     axes: &[[f64; 3]],
     parents: &[i32],
     q: &[f64],
     link_radii: &[f64],
 ) -> f64 {
-    if offsets.is_empty()
-        || offsets.len() != axes.len()
-        || offsets.len() != parents.len()
-        || offsets.len() != q.len()
-        || offsets.len() != link_radii.len()
-        || offsets.len() > MAX_JOINTS
+    if link_vectors.is_empty()
+        || joint_origins.len() != link_vectors.len()
+        || link_vectors.len() != axes.len()
+        || link_vectors.len() != parents.len()
+        || link_vectors.len() != q.len()
+        || link_vectors.len() != link_radii.len()
+        || link_vectors.len() > MAX_JOINTS
     {
         return f64::NAN;
     }
     let mut starts = [[0.0_f64; 3]; MAX_JOINTS];
     let mut ends = [[0.0_f64; 3]; MAX_JOINTS];
-    let n = tree_fk_points(offsets, axes, parents, q, &mut starts, &mut ends);
-    if n != offsets.len() {
+    let n = tree_fk_points_with_origins(
+        joint_origins,
+        link_vectors,
+        axes,
+        parents,
+        q,
+        &mut starts,
+        &mut ends,
+    );
+    if n != link_vectors.len() {
         return f64::NAN;
     }
     for &r_link in link_radii {
@@ -433,8 +484,14 @@ pub fn tree_self_collision_clearance(
     let mut min_clr = f64::INFINITY;
     for i in 0..n {
         for j in (i + 1)..n {
-            if parents[j] == i as i32 || parents[i] == j as i32 || parents[i] == parents[j] {
+            if parents[j] == i as i32 || parents[i] == j as i32 {
                 continue;
+            }
+            if parents[i] == parents[j] {
+                let d_start = sub3(starts[i], starts[j]);
+                if dot3(d_start, d_start) <= 1e-18 {
+                    continue;
+                }
             }
             let clr = capsule_pair_clearance(
                 starts[i],
@@ -450,6 +507,30 @@ pub fn tree_self_collision_clearance(
         }
     }
     min_clr
+}
+
+/// Minimum signed self-collision clearance across non-adjacent / coincident-origin-non-sibling links
+/// in a branched kinematic tree (legacy wrapper using zero `joint_origins`).
+pub fn tree_self_collision_clearance(
+    offsets: &[[f64; 3]],
+    axes: &[[f64; 3]],
+    parents: &[i32],
+    q: &[f64],
+    link_radii: &[f64],
+) -> f64 {
+    let n = offsets.len();
+    if n == 0 || n > MAX_JOINTS {
+        return f64::NAN;
+    }
+    let zero_origins = [[0.0_f64; 3]; MAX_JOINTS];
+    tree_self_collision_clearance_with_origins(
+        &zero_origins[..n],
+        offsets,
+        axes,
+        parents,
+        q,
+        link_radii,
+    )
 }
 
 #[cfg(test)]
@@ -540,5 +621,65 @@ mod tests {
             0.1,
         );
         assert!((clr_obs - (-0.15)).abs() < 1e-12);
+    }
+
+    #[test]
+    fn tree_fk_with_origins_checks_separated_siblings_and_clavicles() {
+        // 1) Palm (joint 0) with two separated sibling fingers (1 and 2, both parent = 0):
+        //    joint 1 mounts at [0, +0.04, 0], joint 2 mounts at [0, -0.04, 0] relative to palm end.
+        let origins = [
+            [0.0, 0.0, 0.0],
+            [0.0, 0.04, 0.0],
+            [0.0, -0.04, 0.0],
+        ];
+        let link_vecs = [
+            [0.10, 0.0, 0.0],
+            [0.08, 0.0, 0.0],
+            [0.08, 0.0, 0.0],
+        ];
+        let axes = [[0.0, 0.0, 1.0]; 3];
+        let parents = [-1, 0, 0];
+        let radii = [0.015, 0.012, 0.012];
+
+        // Parallel open fingers: 0.08m center separation minus 2*0.012 = 0.056m > 0
+        let clr_open = tree_self_collision_clearance_with_origins(
+            &origins,
+            &link_vecs,
+            &axes,
+            &parents,
+            &[0.0, 0.0, 0.0],
+            &radii,
+        );
+        assert!((clr_open - 0.056).abs() < 1e-9);
+
+        // Curled inward toward each other (-pi/2 and +pi/2): fingers cross -> negative clearance
+        let clr_pinch = tree_self_collision_clearance_with_origins(
+            &origins,
+            &link_vecs,
+            &axes,
+            &parents,
+            &[0.0, -core::f64::consts::FRAC_PI_2, core::f64::consts::FRAC_PI_2],
+            &radii,
+        );
+        assert!(clr_pinch < 0.0);
+
+        // 2) Separated clavicles (parents = [-1, -1]) do NOT start at [0,0,0]
+        let clav_origins = [[0.0, 0.25, 0.0], [0.0, -0.25, 0.0]];
+        let arm_vecs = [[0.5, 0.0, 0.0], [0.5, 0.0, 0.0]];
+        let mut starts = [[0.0; 3]; 2];
+        let mut ends = [[0.0; 3]; 2];
+        let n = tree_fk_points_with_origins(
+            &clav_origins,
+            &arm_vecs,
+            &[[0.0, 0.0, 1.0]; 2],
+            &[-1, -1],
+            &[0.0, 0.0],
+            &mut starts,
+            &mut ends,
+        );
+        assert_eq!(n, 2);
+        assert!((starts[0][1] - 0.25).abs() < 1e-12);
+        assert!((starts[1][1] - (-0.25)).abs() < 1e-12);
+        assert!((ends[0][0] - 0.5).abs() < 1e-12);
     }
 }

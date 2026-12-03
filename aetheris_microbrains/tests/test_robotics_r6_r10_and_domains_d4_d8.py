@@ -143,6 +143,16 @@ def test_r6_branched_kinematic_tree_rust_c_abi():
     )
     assert abs(clr_obs - (-0.15)) < 1e-9
 
+    if hasattr(lib._lib, "aetheris_rt_fk_tree_self_collision_with_origins"):
+        # Sibling fingers on shared palm (parent = 0) with separated origins MUST check collision
+        f_origins = [[0.0, 0.0, 0.0], [0.0, 0.04, 0.0], [0.0, -0.04, 0.0]]
+        f_vecs = [[0.10, 0.0, 0.0], [0.08, 0.0, 0.0], [0.08, 0.0, 0.0]]
+        f_axes = [[0.0, 0.0, 1.0]] * 3
+        f_parents = [-1, 0, 0]
+        f_radii = [0.015, 0.012, 0.012]
+        assert abs(lib.fk_tree_self_collision_with_origins(f_origins, f_vecs, f_axes, f_parents, [0.0, 0.0, 0.0], f_radii) - 0.056) < 1e-9
+        assert lib.fk_tree_self_collision_with_origins(f_origins, f_vecs, f_axes, f_parents, [0.0, -math.pi / 2, math.pi / 2], f_radii) < 0.0
+
 
 def test_r7_closed_loop_payload_contact_foothold_and_tactile():
     hm = TerrainHeightmap25D(np.zeros((20, 20), dtype=np.float64), origin_xy=(-0.5, -0.5), resolution=0.05)
@@ -177,6 +187,34 @@ def test_r7_closed_loop_payload_contact_foothold_and_tactile():
     assert step["safe_foothold"]["projected"] is True
     assert step["safe_hand_tau"] is not None
     assert float(step["safe_kp"]) < 20.0
+    assert float(step["effective_z_com"]) > 0.72
+
+    # Non-mutating active_feet: single-stance override on step 1 must revert cleanly to 2-foot stance on active_feet=None
+    base_balance_ref = pipe.balance_cbf
+    base_feet_ref = pipe.active_stance_feet
+    plan_q = {"q": list(spec.nominal_stand_q), "dq": [0.0] * spec.n_dof, "tau": [0.5] * spec.n_dof, "tilt_rad": 0.02}
+    swing_step = pipe.step(
+        plan_q,
+        state_observed_at_s=10.1,
+        now_s=10.105,
+        active_feet=((0.0, -0.10),),
+        dcm_state_xy_vxy=[0.0, 0.0, 0.0, 0.0],
+        nominal_zmp_xy=[0.0, 0.0],
+    )
+    assert swing_step["contact_feet_count"] == 1
+    assert pipe.balance_cbf is base_balance_ref
+    assert pipe.active_stance_feet == base_feet_ref
+
+    double_step = pipe.step(
+        plan_q,
+        state_observed_at_s=10.2,
+        now_s=10.205,
+        active_feet=None,
+        dcm_state_xy_vxy=[0.0, 0.0, 0.0, 0.0],
+        nominal_zmp_xy=[0.0, 0.0],
+    )
+    assert double_step["contact_feet_count"] == 2
+    assert float(double_step["effective_z_com"]) > 0.72
 
 
 def test_r8_vla_gating_esdf_occlusion_and_cvar_cbf():

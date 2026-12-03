@@ -374,6 +374,7 @@ class WholeBodySafetyPipeline:
         floating_base: Optional[FloatingBaseDynamicsAdapter] = None,
         nominal_mass_kg: float = 15.0,
         z_com: float = 0.35,
+        payload_z_m: Optional[float] = None,
         foot_half_size: Tuple[float, float] = (0.04, 0.04),
         initial_feet_xy: Optional[Sequence[Sequence[float]]] = None,
     ) -> None:
@@ -389,6 +390,7 @@ class WholeBodySafetyPipeline:
         self.floating_base = floating_base
         self.nominal_mass_kg = max(1e-3, float(nominal_mass_kg))
         self.z_com = max(0.1, float(z_com))
+        self.payload_z_m: Optional[float] = float(payload_z_m) if payload_z_m is not None else None
         self.foot_half_size = foot_half_size
         if initial_feet_xy is not None:
             self.active_stance_feet: Tuple[Tuple[float, float], ...] = tuple(
@@ -399,6 +401,21 @@ class WholeBodySafetyPipeline:
             self.active_stance_feet = ()
             self.contact_feet_count = 0
         self.estimated_payload_mass_kg: float = float(self.payload_sysid.last_projected.get("mass", 0.1))
+
+    def effective_z_com(self, payload_z_m: Optional[float] = None) -> float:
+        """Return composite CoM height blending nominal robot mass and held payload mass."""
+        m_p = max(0.0, float(self.estimated_payload_mass_kg))
+        if m_p <= 0.0:
+            return self.z_com
+        if payload_z_m is not None:
+            z_p = float(payload_z_m)
+        elif self.payload_z_m is not None:
+            z_p = float(self.payload_z_m)
+        elif "humanoid" in self.morphology:
+            z_p = self.z_com + 0.35
+        else:
+            z_p = self.z_com
+        return max(0.1, (self.nominal_mass_kg * self.z_com + m_p * z_p) / (self.nominal_mass_kg + m_p))
 
     @classmethod
     def for_quadruped(
@@ -546,6 +563,7 @@ class WholeBodySafetyPipeline:
         arm_v: Optional[Sequence[float]] = None,
         qdd: Optional[Sequence[float]] = None,
         f_contact: Optional[Sequence[float]] = None,
+        payload_z_m: Optional[float] = None,
     ) -> Dict[str, Any]:
         """Run unified RIL + closed-loop payload/contact/balance CBF + dynamics + bimanual + dexterous + passivity."""
         verdict = self.ril.review(
@@ -555,6 +573,13 @@ class WholeBodySafetyPipeline:
             now_s=now_s,
         )
         mass_ratio = self.nominal_mass_kg / (self.nominal_mass_kg + max(0.0, self.estimated_payload_mass_kg))
+        eff_feet: Tuple[Tuple[float, float], ...] = (
+            tuple((float(fp[0]), float(fp[1])) for fp in active_feet)
+            if (active_feet is not None and len(active_feet) >= 1)
+            else self.active_stance_feet
+        )
+        eff_contacts = len(eff_feet) if eff_feet else int(self.contact_feet_count)
+        eff_z_com = self.effective_z_com(payload_z_m)
         out: Dict[str, Any] = {
             "morphology": self.morphology,
             "admitted": verdict.admitted,
@@ -562,6 +587,7 @@ class WholeBodySafetyPipeline:
             "ril_reason": verdict.reason,
             "estimated_payload_mass_kg": round(self.estimated_payload_mass_kg, 4),
             "payload_accel_scale": round(mass_ratio, 4),
+            "effective_z_com": round(eff_z_com, 4),
             "safe_zmp": None,
             "safe_wrenches": None,
             "safe_foothold": None,
@@ -571,22 +597,24 @@ class WholeBodySafetyPipeline:
             "tank_energy": self.passivity_tank.tank_energy,
             "dynamics_tau_norm": None,
             "dynamics_feasible": None,
-            "contact_feet_count": int(self.contact_feet_count),
+            "contact_feet_count": eff_contacts,
         }
         if not verdict.admitted:
             return out
 
-        # R7/R13: dynamically update support polygon when swing/stance foot contacts change
-        if active_feet is not None and len(active_feet) >= 1:
-            if self.balance_cbf is not None:
-                self.update_stance_feet(
-                    active_feet,
-                    conformal_margin=max(0.0, 0.02 * (1.0 - mass_ratio)),
-                )
-            else:
-                self.active_stance_feet = tuple((float(fp[0]), float(fp[1])) for fp in active_feet)
-                self.contact_feet_count = len(self.active_stance_feet)
-            out["contact_feet_count"] = int(self.contact_feet_count)
+        # R7/R13: build step-local balance CBF non-destructively (do NOT mutate base self.balance_cbf
+        # or self.active_stance_feet when per-step swing-phase active_feet or payload z_com shifts occur).
+        eff_balance_cbf = self.balance_cbf
+        if self.balance_cbf is not None and eff_feet and (
+            active_feet is not None or self.estimated_payload_mass_kg > 0.0 or payload_z_m is not None
+        ):
+            eff_balance_cbf = SupportPolygonBalanceCBF.from_feet(
+                eff_feet,
+                foot_half_size=self.foot_half_size,
+                z_com=eff_z_com,
+                state_mode="lipm_2d",
+                conformal_margin=max(0.0, 0.02 * (1.0 - mass_ratio)),
+            )
 
         if self.floating_base is not None and "q" in plan_step and "dq" in plan_step:
             dyn_res = self.floating_base.torque_feasibility_bounds(
@@ -594,8 +622,8 @@ class WholeBodySafetyPipeline:
                 plan_step["dq"],
                 qdd=qdd,
                 f_contact=f_contact,
-                active_feet=active_feet if active_feet is not None else (self.active_stance_feet or None),
-                n_contacts=self.contact_feet_count,
+                active_feet=eff_feet or None,
+                n_contacts=eff_contacts,
             )
             out["dynamics_tau_norm"] = float(dyn_res["tau_norm"])
             out["dynamics_feasible"] = bool(dyn_res["feasible"])
@@ -607,8 +635,8 @@ class WholeBodySafetyPipeline:
             A_arm, b_arm = self.loco_manip_cbf.arm_balance_halfspaces(arm_q, arm_v)
             out["arm_balance_halfspaces"] = {"A": A_arm.tolist(), "b": b_arm.tolist()}
 
-        if self.balance_cbf is not None and dcm_state_xy_vxy is not None and nominal_zmp_xy is not None:
-            bal_res = self.balance_cbf.filter(
+        if eff_balance_cbf is not None and dcm_state_xy_vxy is not None and nominal_zmp_xy is not None:
+            bal_res = eff_balance_cbf.filter(
                 np.asarray(dcm_state_xy_vxy, dtype=np.float64),
                 np.asarray(nominal_zmp_xy, dtype=np.float64),
             )
