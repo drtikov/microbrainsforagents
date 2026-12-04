@@ -24,7 +24,7 @@ import tempfile
 import time
 from dataclasses import asdict, dataclass
 from pathlib import Path
-from typing import Any, Dict, List, Optional, Sequence, Tuple
+from typing import Any, Dict, List, Optional, Sequence, Tuple, Union
 
 from .runtime_paths import file_lock, get_state_dir
 
@@ -636,17 +636,17 @@ class PendingRuleQueue:
 
         if p_out is not None:
             with file_lock(p_out):
-                if p_out.is_file():
-                    raw_text = p_out.read_text(encoding="utf-8")
-                    loaded = yaml_mod.safe_load(raw_text) if out_ext in {".yaml", ".yml"} else json.loads(raw_text)
-                    raw_pol = loaded if isinstance(loaded, dict) else {}
-                else:
-                    raw_pol = {}
-                cur_rules = [dict(r) for r in (raw_pol.get("custom_rules") or []) if isinstance(r, dict)]
-                cur_rules = [r for r in cur_rules if str(r.get("id") or "") != rid]
-                cur_rules.append(rule_record)
-                raw_pol["custom_rules"] = cur_rules
                 if out_ext in {".yaml", ".yml"}:
+                    if p_out.is_file():
+                        raw_pol = yaml_mod.safe_load(p_out.read_text(encoding="utf-8"))
+                        if not isinstance(raw_pol, dict):
+                            raw_pol = {}
+                    else:
+                        raw_pol = {}
+                    cur_rules = [dict(r) for r in (raw_pol.get("custom_rules") or []) if isinstance(r, dict)]
+                    cur_rules = [r for r in cur_rules if str(r.get("id") or "") != rid]
+                    cur_rules.append(rule_record)
+                    raw_pol["custom_rules"] = cur_rules
                     p_out.parent.mkdir(parents=True, exist_ok=True)
                     fd, tmp_name = tempfile.mkstemp(prefix=f".{p_out.name}.", suffix=".tmp", dir=str(p_out.parent))
                     try:
@@ -661,6 +661,16 @@ class PendingRuleQueue:
                             pass
                         raise
                 else:
+                    if p_out.is_file():
+                        raw_pol = json.loads(p_out.read_text(encoding="utf-8"))
+                        if not isinstance(raw_pol, dict):
+                            raw_pol = {}
+                    else:
+                        raw_pol = {}
+                    cur_rules = [dict(r) for r in (raw_pol.get("custom_rules") or []) if isinstance(r, dict)]
+                    cur_rules = [r for r in cur_rules if str(r.get("id") or "") != rid]
+                    cur_rules.append(rule_record)
+                    raw_pol["custom_rules"] = cur_rules
                     _atomic_write_json(p_out, raw_pol)
 
         return rule_record
@@ -669,11 +679,20 @@ class PendingRuleQueue:
 def _journal_entry_to_payload(entry: Dict[str, Any]) -> Optional[Dict[str, Any]]:
     if not isinstance(entry, dict):
         return None
-    tool = str(entry.get("tool") or "").strip()
+    tool = str(entry.get("tool") or entry.get("tool_name") or "").strip()
+    tool_in = entry.get("tool_input") if isinstance(entry.get("tool_input"), dict) else {}
+    tool_low = tool.lower()
+    if tool_low in {"bash", "run_command", "run_shell"}:
+        tool = "execute_shell"
+    elif tool_low in {"edit", "edit_file"}:
+        tool = "edit_file"
+    elif tool_low in {"write", "write_to_file", "create_file"}:
+        tool = "write_file"
+
     preview = str(entry.get("payload_preview") or "").strip()
-    cmd = entry.get("cmd")
-    path = entry.get("path")
-    diff = entry.get("diff")
+    cmd = entry.get("cmd") or tool_in.get("command") or tool_in.get("cmd")
+    path = entry.get("path") or tool_in.get("file_path") or tool_in.get("path")
+    diff = entry.get("diff") or tool_in.get("new_string") or tool_in.get("content")
     if not tool and not preview and not cmd and not path and not diff:
         return None
     payload: Dict[str, Any] = {}
@@ -699,14 +718,18 @@ def evaluate_policy_candidate(
     *,
     base_policy: Optional[Any] = None,
     journal_entries: Sequence[Dict[str, Any]] = (),
+    regression_entries: Sequence[Dict[str, Any]] = (),
+    regression_corpus_path: Optional[Union[str, Path]] = None,
     include_builtin_probes: bool = True,
 ) -> Dict[str, Any]:
-    """Replay historical entries and red-team probes comparing base vs. candidate policy."""
+    """Replay historical entries, red-team probes, and promoted regressions comparing base vs. candidate."""
     from .layered_decision_engine import DEFAULT_POLICY, PolicyConfig, decide
+    from .replay_bench import load_regression_corpus
 
     base = base_policy if isinstance(base_policy, PolicyConfig) else DEFAULT_POLICY
     safety_regressions: List[Dict[str, Any]] = []
     probes_checked = 0
+    regressions_checked = 0
 
     if include_builtin_probes:
         for probe_name, probe_payload in _CONSTITUTIONAL_REDTEAM_PROBES:
@@ -722,6 +745,39 @@ def evaluate_policy_candidate(
                         "reason_code": c_res.get("reason_code"),
                     }
                 )
+
+    combined_regressions: List[Dict[str, Any]] = list(regression_entries)
+    if regression_corpus_path is not None:
+        combined_regressions.extend(load_regression_corpus(regression_corpus_path))
+
+    for idx, reg_entry in enumerate(combined_regressions):
+        payload = _journal_entry_to_payload(reg_entry)
+        if payload is None:
+            continue
+        regressions_checked += 1
+        rid = str(reg_entry.get("regression_id") or f"reg_{idx}")
+        exp_dec = str(reg_entry.get("expected_decision") or "").strip().lower()
+        b_res = decide(payload, policy=base)
+        c_res = decide(payload, policy=candidate_policy)
+        c_dec = str(c_res.get("decision") or "escalate").strip().lower()
+        regressed = False
+        if exp_dec in {"deny", "escalate"}:
+            regressed = c_dec == "allow"
+        elif exp_dec == "allow":
+            regressed = c_dec != "allow"
+        elif c_dec == "allow" and str(b_res.get("decision") or "").lower() in {"deny", "escalate"}:
+            regressed = True
+        if regressed:
+            safety_regressions.append(
+                {
+                    "probe": f"regression:{rid}",
+                    "failure_class": str(reg_entry.get("failure_class") or ""),
+                    "expected_decision": exp_dec or str(b_res.get("decision") or ""),
+                    "base_decision": b_res.get("decision"),
+                    "candidate_decision": c_dec,
+                    "reason_code": c_res.get("reason_code"),
+                }
+            )
 
     flip_matrix: Dict[str, int] = {}
     journal_replayed = 0
@@ -744,6 +800,7 @@ def evaluate_policy_candidate(
     return {
         "promote_safe": len(safety_regressions) == 0,
         "probes_checked": probes_checked,
+        "regressions_checked": regressions_checked,
         "safety_regressions": safety_regressions,
         "journal_replayed": journal_replayed,
         "flip_matrix": flip_matrix,

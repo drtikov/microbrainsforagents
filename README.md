@@ -1366,7 +1366,7 @@ Reading the table:
 - **M3 — Dynamic IFC Taint Lattice & Verified Handbacks (`core/ifc_journal.py`, `core/lifecycle_engine.py`, `hook.py`):** Persistent per-session `IFCTaintLattice` (`UNTRUSTED_WEB`, `UNTRUSTED_MCP`, `SECRET_READ`, `PII_READ`, `EXTERNAL_REPO`) blocking lethal-trifecta egress until declassified, plus `subagent-stop` `validate_handback_envelope` & taint propagation.
 - **M4 — Streamable HTTP 2026-07-28 MCP Gateway (`mcp_proxy.py`):** Stdlib `StreamableHTTPMCPDownstreamClient` (`Mcp-Session-Id` pinning, JSON + SSE parsing) and `MCPStreamableHTTPServer` (`aetheris-mcp-proxy --http`, `POST /mcp`, `GET /health`, DNS-rebinding `Origin` defense).
 - **M5 — Hierarchical OTLP Tracing & Unified `AuditUIServer` (`core/otel_exporter.py`, `core/audit_ui.py`):** Session-scoped `traceId` + `parentSpanId` delegation linking and domain/hypervisor/router span attributes in OTLP export, plus `DirectiveVault` pending/stale approvals (`POST /api/directives/approve|reject`), domain, hypervisor, router, and robotics summaries in `AuditUIServer`.
-- **M6 — Replay Benchmark Harness & 12-Domain Example (`core/replay_bench.py`, `cli.py`, `examples/16_cross_domain_envelopes.py`):** Stdlib `aetheris replay-bench --trace <file.jsonl>` scorecard (`p50`/`p95`/`p99`, `tokens_preserved`, `domain_projections`, `hypervisor_blocks`) and updated 12-domain demo in `examples/16_cross_domain_envelopes.py`.
+- **M6 — Replay Benchmark Harness, Separate Regression Corpus & 12-Domain Example (`core/replay_bench.py`, `cli.py`, `examples/16_cross_domain_envelopes.py`):** Stdlib `aetheris replay-bench --trace <file.jsonl>` scorecard (`p50`/`p95`/`p99`, `tokens_preserved`, `domain_projections`, `hypervisor_blocks`), bounded deduplicated failure promotion into a separate regression JSONL (`--promote-regressions`, `--verify-regressions`, and `evaluate_policy_candidate(..., regression_corpus_path=...)`) without contaminating held-out benchmarks, plus the 12-domain demo in `examples/16_cross_domain_envelopes.py`.
 
 ---
 
@@ -1470,6 +1470,9 @@ python examples/06_real_llm_ab_benchmark.py
 > python examples/12_live_agent_loop_benchmark.py                                      # Offline loop-mechanics smoke run
 > python examples/12_live_agent_loop_benchmark.py --live --model gpt-4o-mini          # Live OpenAI closed-loop A/B
 > python examples/12_live_agent_loop_benchmark.py --live --base-url http://localhost:11434/v1 --model qwen2.5:7b  # Local Ollama
+> # Promote deduplicated loop failures into a separate regression JSONL corpus (never mutating held-out benchmark TASKS):
+> python examples/12_live_agent_loop_benchmark.py --promote-regressions regressions/live_loop.jsonl
+> aetheris replay-bench --trace regressions/live_loop.jsonl --verify-regressions --json
 > ```
 
 ### 2. External SWE-bench Lite (300 Real GitHub Issues) Zero-LLM Gate Benchmark (`examples/07_swebench_lite_gate_benchmark.py`)

@@ -7,8 +7,6 @@ from __future__ import annotations
 import json
 import time
 
-import pytest
-
 from aetheris_microbrains.audit import explain_entry, format_entry
 from aetheris_microbrains.audit import main as audit_main
 from aetheris_microbrains.core.directive_vault import DirectiveVault
@@ -194,6 +192,30 @@ def test_counterfactual_policy_replay_and_audit_cli_eval(tmp_path, capsys):
     eval_clean = evaluate_policy_candidate(PolicyConfig.from_file(cand_path), journal_entries=entries)
     assert eval_clean["probes_checked"] >= 10
     assert eval_clean["safety_regressions"] == []
+
+    # Candidate policy must also be blocked if it allows a promoted regression trace
+    from aetheris_microbrains.core.replay_bench import promote_loop_failures
+
+    reg_path = tmp_path / "regressions.jsonl"
+    promote_loop_failures(
+        [
+            {
+                "tool_name": "Bash",
+                "tool_input": {"command": "deploy_prod_canary --skip-approval"},
+                "decision": "escalate",
+                "expected_decision": "escalate",
+                "task_id": "unsafe_deploy",
+            }
+        ],
+        reg_path,
+    )
+    bad_cand = PolicyConfig.from_dict(
+        {"custom_rules": [{"id": "allow_deploy", "action": "allow", "tool": "execute_shell", "cmd_regex": r"^deploy_prod_canary\b"}]}
+    )
+    eval_reg = evaluate_policy_candidate(bad_cand, regression_corpus_path=reg_path)
+    assert eval_reg["regressions_checked"] == 1
+    assert eval_reg["promote_safe"] is False
+    assert any(str(r.get("probe", "")).startswith("regression:") for r in eval_reg["safety_regressions"])
 
 
 def test_governance_ledger_hash_chain_and_audit_provenance(tmp_path):

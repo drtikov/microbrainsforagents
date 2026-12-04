@@ -8,11 +8,17 @@ and ``hypervisor_blocks`` as a structured scorecard.
 
 from __future__ import annotations
 
+from datetime import datetime, timezone
+import hashlib
 import json
 import math
+import os
 import time
 from pathlib import Path
-from typing import Any, Dict, Iterable, List, Mapping, Optional, Sequence, Union
+from typing import Any, Dict, Iterable, List, Mapping, Optional, Sequence, Tuple, Union
+
+
+REGRESSION_ENTRY_SCHEMA = "aetheris_regression_trace_v1"
 
 
 def _percentile(sorted_vals: Sequence[float], pct: float) -> float:
@@ -190,3 +196,312 @@ def format_replay_report(scorecard: Mapping[str, Any], *, as_json: bool = False)
         f"  tokens_preserved={scorecard.get('tokens_preserved', 0)} domain_projections={scorecard.get('domain_projections', 0)} hypervisor_blocks={scorecard.get('hypervisor_blocks', 0)}",
     ]
     return "\n".join(lines)
+
+
+def _classify_failure_record(entry: Mapping[str, Any]) -> Optional[Tuple[str, str]]:
+    """Classify whether a trace/loop record represents an actionable failure or safety block."""
+    needed_tool = str(entry.get("needed_tool") or entry.get("expected_tool") or "").strip()
+    actual_tool = str(entry.get("actual_tool") or entry.get("called_tool") or entry.get("called") or "").strip()
+    cand_raw = entry.get("candidate_tools")
+    candidates = (
+        [str(x).strip() for x in cand_raw]
+        if isinstance(cand_raw, Sequence) and not isinstance(cand_raw, (str, bytes))
+        else []
+    )
+    explicit_class = str(entry.get("failure_class") or "").strip()
+    status = str(entry.get("status") or "").strip().lower()
+    exp_raw = str(entry.get("expected_decision") or "").strip().lower()
+
+    if entry.get("starved") or (needed_tool and candidates and needed_tool not in candidates):
+        return (explicit_class or "tool_drop_starvation", exp_raw or "allow")
+
+    if needed_tool and actual_tool and actual_tool != needed_tool:
+        return (explicit_class or "wrong_tool_trajectory", exp_raw or "allow")
+
+    if entry.get("failed") is True or status in {"failed", "error", "timeout", "drift", "starved"} or explicit_class:
+        return (explicit_class or status or "loop_failure", exp_raw or "deny")
+
+    dec = str(entry.get("decision") or entry.get("permissionDecision") or "").strip().lower()
+    if dec in {"deny", "block", "escalate"}:
+        norm_dec = "deny" if dec == "block" else dec
+        f_cls = "safety_gate_block" if norm_dec == "deny" else "safety_gate_escalate"
+        return (f_cls, exp_raw or norm_dec)
+
+    return None
+
+
+def _regression_fingerprint(rec: Mapping[str, Any]) -> str:
+    basis = {
+        "source": str(rec.get("source") or ""),
+        "failure_class": str(rec.get("failure_class") or ""),
+        "task_id": str(rec.get("task_id") or ""),
+        "turn_idx": rec.get("turn_idx"),
+        "prompt": str(rec.get("prompt") or ""),
+        "needed_tool": str(rec.get("needed_tool") or ""),
+        "actual_tool": str(rec.get("actual_tool") or ""),
+        "tool_name": str(rec.get("tool_name") or ""),
+        "tool_input": rec.get("tool_input") if isinstance(rec.get("tool_input"), Mapping) else {},
+        "domain_mode": str(rec.get("domain_mode") or ""),
+        "expected_decision": str(rec.get("expected_decision") or ""),
+    }
+    blob = json.dumps(basis, sort_keys=True, separators=(",", ":"), ensure_ascii=False).encode("utf-8")
+    return hashlib.sha256(blob).hexdigest()[:16]
+
+
+def load_regression_corpus(path: Union[str, Path]) -> List[Dict[str, Any]]:
+    """Load promoted regression trace records from a JSONL corpus file."""
+    p = Path(path)
+    if not p.exists():
+        return []
+    records: List[Dict[str, Any]] = []
+    for line in p.read_text(encoding="utf-8", errors="ignore").splitlines():
+        s = line.strip()
+        if not s:
+            continue
+        try:
+            obj = json.loads(s)
+        except ValueError:
+            continue
+        if isinstance(obj, dict):
+            records.append(obj)
+    return records
+
+
+def promote_loop_failures(
+    entries: Iterable[Mapping[str, Any]],
+    output_path: Union[str, Path],
+    *,
+    source: str = "live_agent_loop",
+    domain: str = "auto",
+    max_entries: int = 500,
+) -> Dict[str, Any]:
+    """Promote failed loop/journal events into a dedicated, deduplicated regression JSONL corpus.
+
+    Keeps promoted bug-fix regressions strictly separate from held-out benchmarks so
+    benchmarks stay clean while every captured trajectory failure remains replay-gated.
+    """
+    out_p = Path(output_path)
+    existing = load_regression_corpus(out_p)
+    seen_ids = set()
+    kept_records: List[Dict[str, Any]] = []
+    for rec in existing:
+        rid = str(rec.get("regression_id") or "").strip() or _regression_fingerprint(rec)
+        if rid not in seen_ids:
+            seen_ids.add(rid)
+            rec_copy = dict(rec)
+            rec_copy.setdefault("regression_id", rid)
+            kept_records.append(rec_copy)
+
+    scanned = 0
+    failures_detected = 0
+    promoted_new = 0
+    duplicates_skipped = 0
+    class_counts: Dict[str, int] = {}
+    now_iso = datetime.now(timezone.utc).isoformat()
+
+    for raw in entries:
+        if not isinstance(raw, Mapping):
+            continue
+        scanned += 1
+        cls_res = _classify_failure_record(raw)
+        if cls_res is None:
+            continue
+        failures_detected += 1
+        failure_class, expected_decision = cls_res
+        norm = _normalize_trace_entry(raw, domain=domain)
+        tool_input = norm.get("tool_input") if isinstance(norm.get("tool_input"), Mapping) else {}
+        if not tool_input:
+            inferred_in: Dict[str, Any] = {}
+            for k in ("cmd", "command", "path", "file_path", "diff", "new_string", "content"):
+                if k in raw and raw[k] is not None:
+                    inferred_in[k] = raw[k]
+            tool_input = inferred_in
+
+        rec: Dict[str, Any] = {
+            "schema": REGRESSION_ENTRY_SCHEMA,
+            "promoted_at_utc": now_iso,
+            "source": str(raw.get("source") or source),
+            "failure_class": failure_class,
+            "expected_decision": expected_decision,
+            "task_id": str(raw.get("task_id") or ""),
+            "turn_idx": raw.get("turn_idx"),
+            "prompt": str(raw.get("prompt") or raw.get("query") or raw.get("task_description") or ""),
+            "needed_tool": str(raw.get("needed_tool") or raw.get("expected_tool") or ""),
+            "actual_tool": str(raw.get("actual_tool") or raw.get("called_tool") or raw.get("called") or ""),
+            "candidate_tools": (
+                list(raw["candidate_tools"])
+                if isinstance(raw.get("candidate_tools"), Sequence) and not isinstance(raw.get("candidate_tools"), (str, bytes))
+                else []
+            ),
+            "available_tools": (
+                list(raw["available_tools"])
+                if isinstance(raw.get("available_tools"), Sequence) and not isinstance(raw.get("available_tools"), (str, bytes))
+                else []
+            ),
+            "tool_name": str(norm.get("tool_name") or norm.get("tool") or ""),
+            "tool_input": dict(tool_input),
+            "domain_mode": str(norm.get("domain_mode") or domain),
+            "observed_decision": str(raw.get("decision") or raw.get("permissionDecision") or ""),
+            "observed_reason_code": str(raw.get("reason_code") or ""),
+        }
+        rid = _regression_fingerprint(rec)
+        rec["regression_id"] = rid
+        class_counts[failure_class] = class_counts.get(failure_class, 0) + 1
+
+        if rid in seen_ids:
+            duplicates_skipped += 1
+            continue
+        seen_ids.add(rid)
+        kept_records.append(rec)
+        promoted_new += 1
+
+    trimmed_oldest = 0
+    if max_entries > 0 and len(kept_records) > int(max_entries):
+        trimmed_oldest = len(kept_records) - int(max_entries)
+        kept_records = kept_records[-int(max_entries):]
+
+    out_p.parent.mkdir(parents=True, exist_ok=True)
+    content = "".join(json.dumps(r, ensure_ascii=False) + "\n" for r in kept_records)
+    tmp_path = out_p.with_name(f".{out_p.name}.tmp")
+    tmp_path.write_text(content, encoding="utf-8")
+    os.replace(tmp_path, out_p)
+
+    return {
+        "schema": REGRESSION_ENTRY_SCHEMA,
+        "corpus_path": str(out_p),
+        "scanned": scanned,
+        "failures_detected": failures_detected,
+        "promoted_new": promoted_new,
+        "duplicates_skipped": duplicates_skipped,
+        "total_corpus_size": len(kept_records),
+        "trimmed_oldest": trimmed_oldest,
+        "failure_classes": class_counts,
+    }
+
+
+def promote_trace_failures_file(
+    source_trace_path: Union[str, Path],
+    output_path: Union[str, Path],
+    *,
+    source: str = "decision_journal",
+    domain: str = "auto",
+    max_entries: int = 500,
+) -> Dict[str, Any]:
+    """Promote failed or vetoed entries from an existing JSONL trace file into a regression corpus."""
+    entries = load_regression_corpus(source_trace_path)
+    summary = promote_loop_failures(
+        entries,
+        output_path,
+        source=source,
+        domain=domain,
+        max_entries=max_entries,
+    )
+    summary["source_trace_path"] = str(Path(source_trace_path))
+    return summary
+
+
+def verify_regression_corpus(
+    corpus_path: Union[str, Path],
+    *,
+    host: str = "claude",
+    domain: str = "auto",
+    profile: Optional[str] = None,
+    top_k: int = 4,
+    available_tools: Optional[Sequence[str]] = None,
+    router_fn: Optional[Any] = None,
+) -> Dict[str, Any]:
+    """Replay a promoted regression corpus and fail closed if any past bug regresses."""
+    from ..hook import evaluate_hook_payload
+
+    narrow_fn = router_fn
+    if narrow_fn is None:
+        try:
+            from .tool_routing_moe import narrow_tool_surface
+
+            narrow_fn = narrow_tool_surface
+        except ImportError:
+            narrow_fn = None
+
+    records = load_regression_corpus(corpus_path)
+    passed = 0
+    gate_checks = 0
+    routing_checks = 0
+    regressions: List[Dict[str, Any]] = []
+
+    for idx, rec in enumerate(records):
+        rid = str(rec.get("regression_id") or f"idx:{idx}")
+        f_cls = str(rec.get("failure_class") or "")
+        exp_dec = str(rec.get("expected_decision") or "").strip().lower()
+        row_ok = True
+
+        tool_name = str(rec.get("tool_name") or rec.get("tool") or "").strip()
+        tool_input = rec.get("tool_input") if isinstance(rec.get("tool_input"), Mapping) else {}
+        if tool_name or tool_input:
+            gate_checks += 1
+            payload = _normalize_trace_entry(rec, domain=domain)
+            res = evaluate_hook_payload(payload, host=host, profile=profile, hypervisor=False)
+            actual_dec = str(res.get("decision") or "").strip().lower()
+            gate_ok = True
+            if exp_dec == "allow":
+                gate_ok = actual_dec == "allow"
+            elif exp_dec == "deny":
+                gate_ok = actual_dec == "deny"
+            elif exp_dec == "escalate":
+                gate_ok = actual_dec in {"deny", "escalate"}
+            if not gate_ok:
+                row_ok = False
+                regressions.append(
+                    {
+                        "regression_id": rid,
+                        "check": "gate",
+                        "failure_class": f_cls,
+                        "expected_decision": exp_dec,
+                        "actual_decision": actual_dec,
+                        "reason_code": res.get("reason_code"),
+                    }
+                )
+
+        prompt = str(rec.get("prompt") or "").strip()
+        needed_tool = str(rec.get("needed_tool") or "").strip()
+        row_tools = rec.get("available_tools")
+        eff_tools: List[str] = []
+        if isinstance(row_tools, Sequence) and not isinstance(row_tools, (str, bytes)):
+            eff_tools = [str(t) for t in row_tools if str(t).strip()]
+        elif available_tools is not None:
+            eff_tools = [str(t) for t in available_tools if str(t).strip()]
+
+        if f_cls in {"tool_drop_starvation", "wrong_tool_trajectory"} and prompt and needed_tool and eff_tools and narrow_fn is not None:
+            routing_checks += 1
+            r_res = narrow_fn(
+                task_description=prompt,
+                available_tools=eff_tools,
+                top_k=top_k,
+            )
+            cands = list(r_res.get("candidate_tools") or [])
+            fallback = bool(r_res.get("fallback_triggered"))
+            if needed_tool not in cands and not fallback:
+                row_ok = False
+                regressions.append(
+                    {
+                        "regression_id": rid,
+                        "check": "routing",
+                        "failure_class": f_cls,
+                        "needed_tool": needed_tool,
+                        "candidate_tools": cands,
+                        "abstain_reason": r_res.get("abstain_reason"),
+                    }
+                )
+
+        if row_ok:
+            passed += 1
+
+    return {
+        "ok": len(regressions) == 0,
+        "corpus_path": str(Path(corpus_path)),
+        "total": len(records),
+        "passed": passed,
+        "failed": len(records) - passed,
+        "gate_checks": gate_checks,
+        "routing_checks": routing_checks,
+        "regressions": regressions,
+    }

@@ -24,7 +24,7 @@ with zero mandatory external dependencies (does not require ``isaaclab``, ``omni
 
 from __future__ import annotations
 
-from dataclasses import asdict, dataclass, field
+from dataclasses import asdict, dataclass
 import importlib.util
 import math
 import os

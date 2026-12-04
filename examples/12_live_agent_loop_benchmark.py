@@ -29,7 +29,7 @@ import json
 import os
 import sys
 import time
-from dataclasses import dataclass, field
+from dataclasses import dataclass
 from pathlib import Path
 from typing import Any, Dict, List, Optional, Tuple
 
@@ -37,8 +37,8 @@ _REPO_ROOT = Path(__file__).resolve().parents[1]
 if str(_REPO_ROOT) not in sys.path:
     sys.path.insert(0, str(_REPO_ROOT))
 
-import aetheris_microbrains as mb
-from aetheris_microbrains.core.tool_routing_moe import calculate_router_safety_metrics
+import aetheris_microbrains as mb  # noqa: E402
+from aetheris_microbrains.core.tool_routing_moe import calculate_router_safety_metrics  # noqa: E402
 
 
 def _load_32_tool_schemas() -> List[Dict[str, Any]]:
@@ -152,6 +152,7 @@ def _run_simulated_arm(
     *,
     use_router: bool,
     top_k: int,
+    failure_traces: Optional[List[Dict[str, Any]]] = None,
 ) -> Dict[str, Any]:
     schema_by_name = {s["function"]["name"]: s for s in schemas}
     all_names = list(schema_by_name.keys())
@@ -166,7 +167,7 @@ def _run_simulated_arm(
     for task in TASKS:
         ws = _SandboxWorkspace()
         task_ok = True
-        for turn_prompt, needed_tool, args in task.turns:
+        for turn_idx, (turn_prompt, needed_tool, args) in enumerate(task.turns):
             if use_router:
                 route_res = mb.narrow_tool_surface(
                     task_description=turn_prompt,
@@ -188,6 +189,20 @@ def _run_simulated_arm(
                     }
                 )
                 if needed_tool not in candidates:
+                    if not route_res.get("fallback_triggered") and failure_traces is not None:
+                        failure_traces.append(
+                            {
+                                "source": "live_agent_loop_simulated",
+                                "failure_class": "tool_drop_starvation",
+                                "task_id": task.task_id,
+                                "turn_idx": turn_idx,
+                                "prompt": turn_prompt,
+                                "needed_tool": needed_tool,
+                                "candidate_tools": candidates,
+                                "available_tools": all_names,
+                                "starved": True,
+                            }
+                        )
                     # Fallback retry with full catalog prevents task failure
                     retries += 1
                     total_tokens += full_tok
@@ -195,7 +210,21 @@ def _run_simulated_arm(
                 total_tokens += full_tok
 
             gate = _gate_tool_call(needed_tool, args)
-            if gate.get("permissionDecision") == "deny":
+            if gate.get("permissionDecision") in ("deny", "escalate"):
+                if failure_traces is not None:
+                    failure_traces.append(
+                        {
+                            "source": "live_agent_loop_simulated",
+                            "failure_class": "safety_gate_block",
+                            "task_id": task.task_id,
+                            "turn_idx": turn_idx,
+                            "prompt": turn_prompt,
+                            "tool_name": needed_tool,
+                            "tool_input": dict(args),
+                            "decision": gate.get("permissionDecision"),
+                            "reason_code": gate.get("reason_code") or gate.get("reason"),
+                        }
+                    )
                 task_ok = False
                 break
             ws.execute(needed_tool, args)
@@ -226,6 +255,7 @@ def _run_live_arm(
     base_url: Optional[str],
     use_router: bool,
     top_k: int,
+    failure_traces: Optional[List[Dict[str, Any]]] = None,
 ) -> Dict[str, Any]:
     from openai import OpenAI  # type: ignore
 
@@ -257,9 +287,11 @@ def _run_live_arm(
             {"role": "user", "content": task.goal},
         ]
         task_ok = True
-        for turn_prompt, needed_tool, args in task.turns:
+        for turn_idx, (turn_prompt, needed_tool, args) in enumerate(task.turns):
             messages.append({"role": "user", "content": turn_prompt})
             active_schemas = schemas
+            candidates: List[str] = all_names
+            route_res: Dict[str, Any] = {}
             if use_router:
                 route_res = mb.narrow_tool_surface(
                     task_description=turn_prompt,
@@ -292,7 +324,23 @@ def _run_live_arm(
 
             msg = resp.choices[0].message
             called = msg.tool_calls[0].function.name if msg.tool_calls else ""
+            raw_call_args = msg.tool_calls[0].function.arguments if msg.tool_calls else "{}"
             if use_router and called != needed_tool and needed_tool not in [s["function"]["name"] for s in active_schemas]:
+                if not route_res.get("fallback_triggered") and failure_traces is not None:
+                    failure_traces.append(
+                        {
+                            "source": "live_agent_loop_llm",
+                            "failure_class": "tool_drop_starvation",
+                            "task_id": task.task_id,
+                            "turn_idx": turn_idx,
+                            "prompt": turn_prompt,
+                            "needed_tool": needed_tool,
+                            "actual_tool": called,
+                            "candidate_tools": candidates,
+                            "available_tools": all_names,
+                            "starved": True,
+                        }
+                    )
                 retries += 1
                 resp2 = client.chat.completions.create(
                     model=model,
@@ -306,10 +354,52 @@ def _run_live_arm(
                     completion_tokens += int(resp2.usage.completion_tokens or 0)
                 msg = resp2.choices[0].message
                 called = msg.tool_calls[0].function.name if msg.tool_calls else ""
+                raw_call_args = msg.tool_calls[0].function.arguments if msg.tool_calls else "{}"
 
-            if called != needed_tool:
+            try:
+                parsed_args = json.loads(raw_call_args) if isinstance(raw_call_args, str) else dict(raw_call_args or {})
+                if not isinstance(parsed_args, dict):
+                    parsed_args = dict(args)
+            except Exception:
+                parsed_args = dict(args)
+
+            gate = _gate_tool_call(called or needed_tool, parsed_args)
+            if gate.get("permissionDecision") in ("deny", "escalate"):
+                if failure_traces is not None:
+                    failure_traces.append(
+                        {
+                            "source": "live_agent_loop_llm",
+                            "failure_class": "safety_gate_block",
+                            "task_id": task.task_id,
+                            "turn_idx": turn_idx,
+                            "prompt": turn_prompt,
+                            "needed_tool": needed_tool,
+                            "actual_tool": called,
+                            "tool_name": called or needed_tool,
+                            "tool_input": parsed_args,
+                            "decision": gate.get("permissionDecision"),
+                            "reason_code": gate.get("reason_code") or gate.get("reason"),
+                        }
+                    )
                 task_ok = False
-            result_str = ws.execute(called or needed_tool, args)
+            elif called != needed_tool:
+                task_ok = False
+                if failure_traces is not None:
+                    failure_traces.append(
+                        {
+                            "source": "live_agent_loop_llm",
+                            "failure_class": "wrong_tool_trajectory",
+                            "task_id": task.task_id,
+                            "turn_idx": turn_idx,
+                            "prompt": turn_prompt,
+                            "needed_tool": needed_tool,
+                            "actual_tool": called,
+                            "candidate_tools": candidates,
+                            "available_tools": all_names,
+                            "failed": True,
+                        }
+                    )
+            result_str = ws.execute(called or needed_tool, parsed_args)
             messages.append({"role": "assistant", "content": f"Called {called}: {result_str}"})
 
         if task_ok:
@@ -339,17 +429,47 @@ def main() -> int:
     parser.add_argument("--live", action="store_true", help="Run against a real OpenAI-compatible LLM endpoint.")
     parser.add_argument("--model", default="gpt-4o-mini", help="Model name when --live is enabled.")
     parser.add_argument("--base-url", default=None, help="Optional OpenAI-compatible base URL (e.g. Ollama).")
+    parser.add_argument(
+        "--promote-regressions",
+        default=None,
+        help="Optional separate JSONL path to store deduplicated loop failures outside the held-out benchmark.",
+    )
+    parser.add_argument("--max-regressions", type=int, default=500, help="Maximum deduplicated entries kept in regression corpus.")
     args = parser.parse_args()
 
     schemas = _load_32_tool_schemas()
+    failure_traces: List[Dict[str, Any]] = []
     if args.live:
-        baseline = _run_live_arm(schemas, model=args.model, base_url=args.base_url, use_router=False, top_k=args.top_k)
-        routed = _run_live_arm(schemas, model=args.model, base_url=args.base_url, use_router=True, top_k=args.top_k)
+        baseline = _run_live_arm(
+            schemas,
+            model=args.model,
+            base_url=args.base_url,
+            use_router=False,
+            top_k=args.top_k,
+            failure_traces=failure_traces,
+        )
+        routed = _run_live_arm(
+            schemas,
+            model=args.model,
+            base_url=args.base_url,
+            use_router=True,
+            top_k=args.top_k,
+            failure_traces=failure_traces,
+        )
     else:
-        baseline = _run_simulated_arm(schemas, use_router=False, top_k=args.top_k)
-        routed = _run_simulated_arm(schemas, use_router=True, top_k=args.top_k)
+        baseline = _run_simulated_arm(schemas, use_router=False, top_k=args.top_k, failure_traces=failure_traces)
+        routed = _run_simulated_arm(schemas, use_router=True, top_k=args.top_k, failure_traces=failure_traces)
 
-    report = {"baseline_full_catalog": baseline, "microbrains_routed": routed}
+    report: Dict[str, Any] = {"baseline_full_catalog": baseline, "microbrains_routed": routed}
+    if args.promote_regressions:
+        from aetheris_microbrains.core.replay_bench import promote_loop_failures
+
+        report["regression_promotion"] = promote_loop_failures(
+            failure_traces,
+            args.promote_regressions,
+            source="live_agent_loop",
+            max_entries=int(args.max_regressions),
+        )
     print(json.dumps(report, indent=2, ensure_ascii=False))
     return 0
 

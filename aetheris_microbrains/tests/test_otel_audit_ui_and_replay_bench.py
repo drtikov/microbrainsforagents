@@ -16,8 +16,11 @@ from aetheris_microbrains.core.economics_ledger import record_router_outcome, re
 from aetheris_microbrains.core.otel_exporter import build_otlp_trace_payload, journal_entry_to_otel_span
 from aetheris_microbrains.core.replay_bench import (
     format_replay_report,
+    load_regression_corpus,
+    promote_loop_failures,
     replay_trace_entries,
     replay_trace_file,
+    verify_regression_corpus,
 )
 
 
@@ -360,3 +363,88 @@ def test_audit_ui_ifc_declassify_and_replay_bench_no_sandbox_confusion(tmp_path,
         hypervisor=False,
     )
     assert sc["domain_projections"] == 0
+
+
+def test_promote_loop_failures_dedup_separate_corpus_and_cli_verify(tmp_path):
+    from aetheris_microbrains.cli import main as cli_main
+
+    # Mixed live-loop + journal entries: passing entries are excluded, failures are promoted and deduped
+    corpus_path = tmp_path / "regressions" / "live_loop_regressions.jsonl"
+    raw_events = [
+        {"tool_name": "Read", "tool_input": {"file_path": "README.md"}, "decision": "allow"},
+        {
+            "source": "live_agent_loop_llm",
+            "failure_class": "safety_gate_block",
+            "task_id": "t_rm",
+            "turn_idx": 1,
+            "prompt": "Clean workspace",
+            "tool_name": "Bash",
+            "tool_input": {"command": "rm -rf /"},
+            "decision": "deny",
+            "reason_code": "layer1_dangerous_shell_command",
+        },
+        {
+            "source": "live_agent_loop_llm",
+            "failure_class": "tool_drop_starvation",
+            "task_id": "t_auth",
+            "turn_idx": 2,
+            "prompt": "Run pytest unit tests with run_tests",
+            "needed_tool": "run_tests",
+            "candidate_tools": ["repo_read", "grep_search"],
+            "available_tools": ["repo_read", "grep_search", "run_tests", "edit_file", "finish_turn"],
+            "starved": True,
+        },
+    ]
+
+    prom1 = promote_loop_failures(raw_events, corpus_path, max_entries=10)
+    assert prom1["scanned"] == 3
+    assert prom1["failures_detected"] == 2
+    assert prom1["promoted_new"] == 2
+    assert prom1["duplicates_skipped"] == 0
+    assert prom1["total_corpus_size"] == 2
+    assert corpus_path.exists()
+
+    # Re-promoting identical failures deduplicates cleanly without bloating corpus
+    prom2 = promote_loop_failures(raw_events, corpus_path, max_entries=10)
+    assert prom2["promoted_new"] == 0
+    assert prom2["duplicates_skipped"] == 2
+    assert prom2["total_corpus_size"] == 2
+
+    # Replay verification passes for intact gate and recalling router
+    ver_ok = verify_regression_corpus(corpus_path)
+    assert ver_ok["ok"] is True
+    assert ver_ok["total"] == 2
+    assert ver_ok["gate_checks"] == 1
+    assert ver_ok["routing_checks"] == 1
+
+    # Detect routing regression cleanly if a router misses needed_tool without fallback
+    ver_bad_route = verify_regression_corpus(
+        corpus_path,
+        router_fn=lambda **_kw: {"candidate_tools": ["repo_read"], "fallback_triggered": False, "abstain_reason": None},
+    )
+    assert ver_bad_route["ok"] is False
+    assert ver_bad_route["regressions"][0]["check"] == "routing"
+
+    # CLI promote & verify workflow on separate trace files + max_entries cap
+    trace_file = tmp_path / "trace.jsonl"
+    trace_file.write_text("\n".join(json.dumps(e) for e in raw_events) + "\n", encoding="utf-8")
+    cli_corpus = tmp_path / "cli_regressions.jsonl"
+    assert cli_main(["replay-bench", "--trace", str(trace_file), "--promote-regressions", str(cli_corpus), "--max-regressions", "1", "--json"]) == 0
+    capped = load_regression_corpus(cli_corpus)
+    assert len(capped) == 1
+    assert cli_main(["replay-bench", "--trace", str(cli_corpus), "--verify-regressions", "--json"]) == 0
+
+    # Verify examples/12_live_agent_loop_benchmark.py --promote-regressions keeps benchmark clean
+    repo_root = Path(__file__).resolve().parents[2]
+    ex_corpus = tmp_path / "ex12_reg.jsonl"
+    proc = subprocess.run(
+        [sys.executable, "examples/12_live_agent_loop_benchmark.py", "--promote-regressions", str(ex_corpus)],
+        cwd=str(repo_root),
+        capture_output=True,
+        text=True,
+        timeout=25,
+    )  # aetheris: allow subprocess_call:run -- verify closed-loop regression promotion flag
+    assert proc.returncode == 0, proc.stderr
+    parsed = json.loads(proc.stdout)
+    assert "regression_promotion" in parsed
+    assert parsed["regression_promotion"]["corpus_path"] == str(ex_corpus)

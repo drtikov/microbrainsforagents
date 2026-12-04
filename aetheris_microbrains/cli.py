@@ -1069,6 +1069,9 @@ def main(argv: Optional[List[str]] = None) -> int:
     p_rpb.add_argument("--host", default="claude", help="Hook host adapter")
     p_rpb.add_argument("--domain", default="auto", help="Cross-domain envelope mode")
     p_rpb.add_argument("--profile", default=None, help="Policy profile (strict|dev|guardrails)")
+    p_rpb.add_argument("--promote-regressions", default=None, help="Optional separate JSONL regression corpus path to promote failures into")
+    p_rpb.add_argument("--verify-regressions", action="store_true", help="Verify --trace as a promoted regression corpus and fail closed on regressions")
+    p_rpb.add_argument("--max-regressions", type=int, default=500, help="Maximum deduplicated entries kept in the regression corpus")
     p_rpb.add_argument("--json", action="store_true", help="Output scorecard as JSON")
 
     p_ifc = sub.add_parser("ifc-declassify", help="Clear Dynamic IFC session taint labels after operator review")
@@ -1377,7 +1380,46 @@ def main(argv: Optional[List[str]] = None) -> int:
         return 0 if rep.get("ok") else 2
 
     if known.command == "replay-bench":
-        from .core.replay_bench import format_replay_report, replay_trace_file
+        from .core.replay_bench import (
+            format_replay_report,
+            promote_trace_failures_file,
+            replay_trace_file,
+            verify_regression_corpus,
+        )
+
+        if known.verify_regressions:
+            rep = verify_regression_corpus(
+                known.trace,
+                host=known.host,
+                domain=known.domain,
+                profile=known.profile,
+            )
+            if known.json:
+                print(json.dumps(rep, indent=2, ensure_ascii=False))
+            else:
+                print(
+                    f"Aetheris Regression Verification ({rep.get('corpus_path')}) | "
+                    f"ok={rep.get('ok')} passed={rep.get('passed')}/{rep.get('total')} "
+                    f"gate_checks={rep.get('gate_checks')} routing_checks={rep.get('routing_checks')}"
+                )
+            return 0 if rep.get("ok") else 2
+
+        if known.promote_regressions:
+            rep = promote_trace_failures_file(
+                known.trace,
+                known.promote_regressions,
+                domain=known.domain,
+                max_entries=int(known.max_regressions),
+            )
+            if known.json:
+                print(json.dumps(rep, indent=2, ensure_ascii=False))
+            else:
+                print(
+                    f"Promoted regressions -> {rep.get('corpus_path')} | "
+                    f"detected={rep.get('failures_detected')} new={rep.get('promoted_new')} "
+                    f"dups_skipped={rep.get('duplicates_skipped')} total={rep.get('total_corpus_size')}"
+                )
+            return 0
 
         rep = replay_trace_file(
             known.trace,

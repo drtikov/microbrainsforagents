@@ -3,13 +3,11 @@
 from __future__ import annotations
 
 import asyncio
-import json
 from pathlib import Path
 
 import numpy as np
 import pytest
 
-import aetheris_microbrains as mb
 from aetheris_microbrains import (
     AnalyticalMicroTransformer,
     ContinualLearningPipeline,
