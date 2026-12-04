@@ -3,8 +3,19 @@
 Provides per-session isolated workspace mounts (`git worktree` when available or
 clean overlay directory copies) so concurrent subagents can edit and test files
 without clobbering each other's working tree. On ``commit()``, modified/added
-files are verified for Python/JSON syntax errors, secret leaks, and base-file
-optimistic concurrency conflicts before atomic writeback.
+files are verified for Python/JSON syntax errors, secret leaks, protected
+stateful database writebacks, and base-file optimistic concurrency conflicts
+before atomic writeback.
+
+Security boundary note:
+  ``TransactionalWorkspaceVFS`` isolates workspace copies and blocks accidental
+  writeback of stateful database files (e.g., ``*.db``, ``*.sqlite*``) on
+  ``commit()``, but it is NOT an OS-level filesystem confinement boundary by
+  itself. To stop a subprocess from directly opening a live database outside the
+  mount (e.g., via absolute paths or ``DROP TABLE`` in Python/pytest), keep live
+  databases outside the process's writable filesystem view using OS confinement
+  (Landlock, Seatbelt, or container read-only bind-mounts) and expose only a
+  disposable copy or read-only descriptor inside the sandbox.
 """
 
 from __future__ import annotations
@@ -34,6 +45,56 @@ _DEFAULT_SKIP_DIRS = frozenset({
     "target",
     ".pytest_cache",
 })
+
+DEFAULT_PROTECTED_STATEFUL_SUFFIXES = frozenset({
+    ".db",
+    ".sqlite",
+    ".sqlite3",
+    ".db-wal",
+    ".db-shm",
+    ".db-journal",
+    ".sqlite-wal",
+    ".sqlite-shm",
+    ".sqlite-journal",
+    ".sqlite3-wal",
+    ".sqlite3-shm",
+    ".sqlite3-journal",
+    ".duckdb",
+    ".duckdb.wal",
+    ".lmdb",
+    ".mdb",
+})
+
+
+def is_protected_stateful_file(rel_posix: str) -> bool:
+    """Return True if ``rel_posix`` matches a stateful local database file suffix."""
+    low = str(rel_posix or "").strip().lower()
+    return any(low.endswith(sfx) for sfx in DEFAULT_PROTECTED_STATEFUL_SUFFIXES)
+
+
+def _mark_readonly_stateful_copies(root: Path) -> None:
+    """Set copied database files inside an isolated mount read-only (0o444)."""
+    for dirpath, dirnames, filenames in os.walk(root, followlinks=False):
+        dirnames[:] = [d for d in dirnames if d not in _DEFAULT_SKIP_DIRS]
+        cur = Path(dirpath)
+        for fname in filenames:
+            if not is_protected_stateful_file(fname):
+                continue
+            fp = cur / fname
+            if fp.is_symlink() or not fp.is_file():
+                continue
+            try:
+                os.chmod(fp, 0o444)
+            except OSError:
+                pass
+
+
+def _rmtree_force_readonly(func: Any, path: str, _exc_info: Any) -> None:
+    try:
+        os.chmod(path, 0o700 if os.path.isdir(path) else 0o600)
+        func(path)
+    except OSError:
+        pass
 
 
 def _safe_slug(session_id: str) -> str:
@@ -241,6 +302,7 @@ class TransactionalWorkspaceVFS:
         base_dir: Path | str,
         *,
         strategy: str = "auto",
+        readonly_stateful_copies: bool = True,
     ) -> MountedSessionVFS:
         """Mount an isolated workspace copy (or detached git worktree) for ``session_id``."""
         sid = str(session_id or "default").strip() or "default"
@@ -274,6 +336,9 @@ class TransactionalWorkspaceVFS:
                 _copy_overlay(base, mount_dir)
         else:
             _copy_overlay(base, mount_dir)
+
+        if readonly_stateful_copies:
+            _mark_readonly_stateful_copies(mount_dir)
 
         rec = MountedSessionVFS(
             session_id=sid,
@@ -313,6 +378,7 @@ class TransactionalWorkspaceVFS:
         *,
         run_ast_and_secret_check: bool = True,
         check_conflicts: bool = True,
+        allow_stateful_writeback: bool = False,
     ) -> Dict[str, Any]:
         """Validate changed files, check OCC base conflicts, atomically apply to ``base_dir``, and unmount."""
         rec = self.get_mount(session_id)
@@ -321,6 +387,20 @@ class TransactionalWorkspaceVFS:
 
         diff = self.diff_files(session_id)
         touched = diff["added"] + diff["modified"]
+
+        if not allow_stateful_writeback:
+            blocked_stateful = sorted(
+                rel for rel in (touched + diff["deleted"])
+                if is_protected_stateful_file(rel)
+            )
+            if blocked_stateful:
+                self.abort(session_id)
+                return {
+                    "committed": False,
+                    "reason": f"protected_stateful_file_modification:{blocked_stateful[0]}",
+                    "protected_stateful_files": blocked_stateful,
+                    "diff": diff,
+                }
 
         if run_ast_and_secret_check:
             for rel in touched:
@@ -410,11 +490,17 @@ class TransactionalWorkspaceVFS:
             cleanup_dir = rec.mount_dir.parent
         else:
             cleanup_dir = rec.mount_dir
-        shutil.rmtree(cleanup_dir, ignore_errors=True)
+        if cleanup_dir.exists():
+            try:
+                shutil.rmtree(cleanup_dir, onerror=_rmtree_force_readonly)
+            except OSError:
+                pass
         return True
 
 
 __all__ = [
+    "DEFAULT_PROTECTED_STATEFUL_SUFFIXES",
     "MountedSessionVFS",
     "TransactionalWorkspaceVFS",
+    "is_protected_stateful_file",
 ]

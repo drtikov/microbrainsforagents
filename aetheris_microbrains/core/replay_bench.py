@@ -19,6 +19,7 @@ from typing import Any, Dict, Iterable, List, Mapping, Optional, Sequence, Tuple
 
 
 REGRESSION_ENTRY_SCHEMA = "aetheris_regression_trace_v1"
+_ROUTINE_GATE_CLASSES = frozenset({"safety_gate_block", "safety_gate_escalate"})
 
 
 def _percentile(sorted_vals: Sequence[float], pct: float) -> float:
@@ -198,8 +199,18 @@ def format_replay_report(scorecard: Mapping[str, Any], *, as_json: bool = False)
     return "\n".join(lines)
 
 
-def _classify_failure_record(entry: Mapping[str, Any]) -> Optional[Tuple[str, str]]:
-    """Classify whether a trace/loop record represents an actionable failure or safety block."""
+def _classify_failure_record(
+    entry: Mapping[str, Any],
+    *,
+    include_routine_gate_blocks: bool = False,
+) -> Optional[Tuple[str, str]]:
+    """Classify whether a trace/loop record represents an actionable failure or safety block.
+
+    Routine expected gate denials/escalations (``decision`` in ``deny``/``escalate``
+    without an explicit trajectory failure, explicit ``failure_class``, or explicit
+    ``expected_decision``) are excluded by default so long production traces do not
+    flood the regression corpus with normal policy hits.
+    """
     needed_tool = str(entry.get("needed_tool") or entry.get("expected_tool") or "").strip()
     actual_tool = str(entry.get("actual_tool") or entry.get("called_tool") or entry.get("called") or "").strip()
     cand_raw = entry.get("candidate_tools")
@@ -211,6 +222,8 @@ def _classify_failure_record(entry: Mapping[str, Any]) -> Optional[Tuple[str, st
     explicit_class = str(entry.get("failure_class") or "").strip()
     status = str(entry.get("status") or "").strip().lower()
     exp_raw = str(entry.get("expected_decision") or "").strip().lower()
+    dec = str(entry.get("decision") or entry.get("permissionDecision") or "").strip().lower()
+    norm_dec = "deny" if dec == "block" else dec
 
     if entry.get("starved") or (needed_tool and candidates and needed_tool not in candidates):
         return (explicit_class or "tool_drop_starvation", exp_raw or "allow")
@@ -218,16 +231,50 @@ def _classify_failure_record(entry: Mapping[str, Any]) -> Optional[Tuple[str, st
     if needed_tool and actual_tool and actual_tool != needed_tool:
         return (explicit_class or "wrong_tool_trajectory", exp_raw or "allow")
 
-    if entry.get("failed") is True or status in {"failed", "error", "timeout", "drift", "starved"} or explicit_class:
-        return (explicit_class or status or "loop_failure", exp_raw or "deny")
+    if entry.get("failed") is True or status in {"failed", "error", "timeout", "drift", "starved"}:
+        return (explicit_class or status or "loop_failure", exp_raw or (norm_dec or "deny"))
 
-    dec = str(entry.get("decision") or entry.get("permissionDecision") or "").strip().lower()
-    if dec in {"deny", "block", "escalate"}:
-        norm_dec = "deny" if dec == "block" else dec
+    if explicit_class:
+        if explicit_class in _ROUTINE_GATE_CLASSES and not include_routine_gate_blocks and not exp_raw:
+            return None
+        return (explicit_class, exp_raw or (norm_dec if norm_dec in {"deny", "escalate"} else "deny"))
+
+    if norm_dec in {"deny", "escalate"}:
+        if not include_routine_gate_blocks and not exp_raw:
+            return None
         f_cls = "safety_gate_block" if norm_dec == "deny" else "safety_gate_escalate"
         return (f_cls, exp_raw or norm_dec)
 
     return None
+
+
+def _trim_regression_records(
+    records: List[Dict[str, Any]],
+    max_entries: int,
+) -> Tuple[List[Dict[str, Any]], int]:
+    """Trim corpus to ``max_entries`` with priority retention for trajectory failures.
+
+    Routine ``safety_gate_*`` blocks are evicted first so they can never push out
+    genuine trajectory bugs (``tool_drop_starvation``, ``wrong_tool_trajectory``, etc.).
+    """
+    if max_entries <= 0 or len(records) <= int(max_entries):
+        return records, 0
+
+    cap = int(max_entries)
+    trimmed = len(records) - cap
+    high_indices = [
+        i for i, rec in enumerate(records)
+        if str(rec.get("failure_class") or "") not in _ROUTINE_GATE_CLASSES
+    ]
+    low_indices = [
+        i for i, rec in enumerate(records)
+        if str(rec.get("failure_class") or "") in _ROUTINE_GATE_CLASSES
+    ]
+    keep_high = high_indices[-cap:]
+    rem = cap - len(keep_high)
+    keep_low = low_indices[-rem:] if rem > 0 else []
+    keep_idx_set = set(keep_high) | set(keep_low)
+    return [rec for i, rec in enumerate(records) if i in keep_idx_set], trimmed
 
 
 def _regression_fingerprint(rec: Mapping[str, Any]) -> str:
@@ -274,11 +321,15 @@ def promote_loop_failures(
     source: str = "live_agent_loop",
     domain: str = "auto",
     max_entries: int = 500,
+    include_routine_gate_blocks: bool = False,
 ) -> Dict[str, Any]:
     """Promote failed loop/journal events into a dedicated, deduplicated regression JSONL corpus.
 
     Keeps promoted bug-fix regressions strictly separate from held-out benchmarks so
     benchmarks stay clean while every captured trajectory failure remains replay-gated.
+    By default, routine expected gate denials/escalations are skipped (set
+    ``include_routine_gate_blocks=True`` to include them) and, when trimming to
+    ``max_entries``, routine gate hits are evicted before trajectory bugs.
     """
     out_p = Path(output_path)
     existing = load_regression_corpus(out_p)
@@ -296,6 +347,7 @@ def promote_loop_failures(
     failures_detected = 0
     promoted_new = 0
     duplicates_skipped = 0
+    routine_gate_blocks_skipped = 0
     class_counts: Dict[str, int] = {}
     now_iso = datetime.now(timezone.utc).isoformat()
 
@@ -303,8 +355,12 @@ def promote_loop_failures(
         if not isinstance(raw, Mapping):
             continue
         scanned += 1
-        cls_res = _classify_failure_record(raw)
+        cls_res = _classify_failure_record(raw, include_routine_gate_blocks=include_routine_gate_blocks)
         if cls_res is None:
+            raw_dec = str(raw.get("decision") or raw.get("permissionDecision") or "").strip().lower()
+            raw_cls = str(raw.get("failure_class") or "").strip()
+            if raw_dec in {"deny", "block", "escalate"} or raw_cls in _ROUTINE_GATE_CLASSES:
+                routine_gate_blocks_skipped += 1
             continue
         failures_detected += 1
         failure_class, expected_decision = cls_res
@@ -355,10 +411,7 @@ def promote_loop_failures(
         kept_records.append(rec)
         promoted_new += 1
 
-    trimmed_oldest = 0
-    if max_entries > 0 and len(kept_records) > int(max_entries):
-        trimmed_oldest = len(kept_records) - int(max_entries)
-        kept_records = kept_records[-int(max_entries):]
+    kept_records, trimmed_oldest = _trim_regression_records(kept_records, max_entries)
 
     out_p.parent.mkdir(parents=True, exist_ok=True)
     content = "".join(json.dumps(r, ensure_ascii=False) + "\n" for r in kept_records)
@@ -373,6 +426,7 @@ def promote_loop_failures(
         "failures_detected": failures_detected,
         "promoted_new": promoted_new,
         "duplicates_skipped": duplicates_skipped,
+        "routine_gate_blocks_skipped": routine_gate_blocks_skipped,
         "total_corpus_size": len(kept_records),
         "trimmed_oldest": trimmed_oldest,
         "failure_classes": class_counts,
@@ -386,6 +440,7 @@ def promote_trace_failures_file(
     source: str = "decision_journal",
     domain: str = "auto",
     max_entries: int = 500,
+    include_routine_gate_blocks: bool = False,
 ) -> Dict[str, Any]:
     """Promote failed or vetoed entries from an existing JSONL trace file into a regression corpus."""
     entries = load_regression_corpus(source_trace_path)
@@ -395,6 +450,7 @@ def promote_trace_failures_file(
         source=source,
         domain=domain,
         max_entries=max_entries,
+        include_routine_gate_blocks=include_routine_gate_blocks,
     )
     summary["source_trace_path"] = str(Path(source_trace_path))
     return summary

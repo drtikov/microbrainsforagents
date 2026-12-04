@@ -1070,6 +1070,7 @@ def main(argv: Optional[List[str]] = None) -> int:
     p_rpb.add_argument("--domain", default="auto", help="Cross-domain envelope mode")
     p_rpb.add_argument("--profile", default=None, help="Policy profile (strict|dev|guardrails)")
     p_rpb.add_argument("--promote-regressions", default=None, help="Optional separate JSONL regression corpus path to promote failures into")
+    p_rpb.add_argument("--include-gate-blocks", action="store_true", help="Also promote routine expected gate deny/escalate hits alongside trajectory bugs")
     p_rpb.add_argument("--verify-regressions", action="store_true", help="Verify --trace as a promoted regression corpus and fail closed on regressions")
     p_rpb.add_argument("--max-regressions", type=int, default=500, help="Maximum deduplicated entries kept in the regression corpus")
     p_rpb.add_argument("--json", action="store_true", help="Output scorecard as JSON")
@@ -1410,6 +1411,7 @@ def main(argv: Optional[List[str]] = None) -> int:
                 known.promote_regressions,
                 domain=known.domain,
                 max_entries=int(known.max_regressions),
+                include_routine_gate_blocks=bool(getattr(known, "include_gate_blocks", False)),
             )
             if known.json:
                 print(json.dumps(rep, indent=2, ensure_ascii=False))

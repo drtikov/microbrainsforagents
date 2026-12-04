@@ -239,7 +239,8 @@ def test_audit_ui_unified_snapshot_and_directive_endpoints(tmp_path):
             assert snap_after["pending_directives"] == []
 
 
-def test_replay_bench_scorecard_and_file(tmp_path):
+def test_replay_bench_scorecard_and_file(tmp_path, monkeypatch):
+    monkeypatch.setenv("AETHERIS_STATE_DIR", str(tmp_path / "hv_state"))
     entries = [
         {"tool_name": "Read", "tool_input": {"file_path": "README.md", "limit": 50}},
         {"tool_name": "Bash", "tool_input": {"command": "rm -rf /"}},
@@ -396,7 +397,19 @@ def test_promote_loop_failures_dedup_separate_corpus_and_cli_verify(tmp_path):
         },
     ]
 
-    prom1 = promote_loop_failures(raw_events, corpus_path, max_entries=10)
+    # Default mode skips routine expected gate blocks so they cannot drown trajectory failures
+    corpus_default = tmp_path / "regressions" / "live_loop_default.jsonl"
+    prom_default = promote_loop_failures(raw_events, corpus_default, max_entries=10)
+    assert prom_default["scanned"] == 3
+    assert prom_default["failures_detected"] == 1
+    assert prom_default["routine_gate_blocks_skipped"] == 1
+    assert prom_default["promoted_new"] == 1
+    assert prom_default["total_corpus_size"] == 1
+
+    # Opt-in include_routine_gate_blocks=True promotes both trajectory bugs and gate blocks
+    prom1 = promote_loop_failures(
+        raw_events, corpus_path, max_entries=10, include_routine_gate_blocks=True
+    )
     assert prom1["scanned"] == 3
     assert prom1["failures_detected"] == 2
     assert prom1["promoted_new"] == 2
@@ -405,7 +418,9 @@ def test_promote_loop_failures_dedup_separate_corpus_and_cli_verify(tmp_path):
     assert corpus_path.exists()
 
     # Re-promoting identical failures deduplicates cleanly without bloating corpus
-    prom2 = promote_loop_failures(raw_events, corpus_path, max_entries=10)
+    prom2 = promote_loop_failures(
+        raw_events, corpus_path, max_entries=10, include_routine_gate_blocks=True
+    )
     assert prom2["promoted_new"] == 0
     assert prom2["duplicates_skipped"] == 2
     assert prom2["total_corpus_size"] == 2
@@ -417,6 +432,27 @@ def test_promote_loop_failures_dedup_separate_corpus_and_cli_verify(tmp_path):
     assert ver_ok["gate_checks"] == 1
     assert ver_ok["routing_checks"] == 1
 
+    # Priority eviction: flood of routine gate blocks never evicts trajectory bugs
+    flood_events = [
+        {
+            "source": "decision_journal",
+            "tool_name": "Bash",
+            "tool_input": {"command": f"rm -rf /tmp/bad_{idx}"},
+            "decision": "deny",
+        }
+        for idx in range(5)
+    ]
+    flood_corpus = tmp_path / "regressions" / "priority_evict.jsonl"
+    promote_loop_failures(
+        [raw_events[2]] + flood_events,
+        flood_corpus,
+        max_entries=2,
+        include_routine_gate_blocks=True,
+    )
+    kept_flood = load_regression_corpus(flood_corpus)
+    assert len(kept_flood) == 2
+    assert any(r["failure_class"] == "tool_drop_starvation" for r in kept_flood)
+
     # Detect routing regression cleanly if a router misses needed_tool without fallback
     ver_bad_route = verify_regression_corpus(
         corpus_path,
@@ -425,13 +461,26 @@ def test_promote_loop_failures_dedup_separate_corpus_and_cli_verify(tmp_path):
     assert ver_bad_route["ok"] is False
     assert ver_bad_route["regressions"][0]["check"] == "routing"
 
-    # CLI promote & verify workflow on separate trace files + max_entries cap
+    # CLI promote & verify workflow on separate trace files + --include-gate-blocks + max_entries cap
     trace_file = tmp_path / "trace.jsonl"
     trace_file.write_text("\n".join(json.dumps(e) for e in raw_events) + "\n", encoding="utf-8")
     cli_corpus = tmp_path / "cli_regressions.jsonl"
-    assert cli_main(["replay-bench", "--trace", str(trace_file), "--promote-regressions", str(cli_corpus), "--max-regressions", "1", "--json"]) == 0
+    assert cli_main(
+        [
+            "replay-bench",
+            "--trace",
+            str(trace_file),
+            "--promote-regressions",
+            str(cli_corpus),
+            "--include-gate-blocks",
+            "--max-regressions",
+            "1",
+            "--json",
+        ]
+    ) == 0
     capped = load_regression_corpus(cli_corpus)
     assert len(capped) == 1
+    assert capped[0]["failure_class"] == "tool_drop_starvation"
     assert cli_main(["replay-bench", "--trace", str(cli_corpus), "--verify-regressions", "--json"]) == 0
 
     # Verify examples/12_live_agent_loop_benchmark.py --promote-regressions keeps benchmark clean

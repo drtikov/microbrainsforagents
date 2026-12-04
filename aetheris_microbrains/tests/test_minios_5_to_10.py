@@ -530,3 +530,62 @@ def test_vfs_large_file_growth_worktree_deletions_and_wal_post_corrupt_recovery(
     finally:
         p3.terminate()
         p3.wait(timeout=5)
+
+
+def test_vfs_protects_stateful_db_files_readonly_and_blocks_writeback(tmp_path):
+    from aetheris_microbrains.core.workspace_vfs import (
+        TransactionalWorkspaceVFS,
+        is_protected_stateful_file,
+    )
+
+    assert is_protected_stateful_file("data/chat.db") is True
+    assert is_protected_stateful_file("chat.sqlite3-wal") is True
+    assert is_protected_stateful_file("src/app.py") is False
+
+    base = tmp_path / "repo"
+    base.mkdir()
+    chat_db = base / "chat.db"
+    original_db = b"SQLite format 3\x00initial_rows"
+    chat_db.write_bytes(original_db)
+    app_py = base / "app.py"
+    app_py.write_text("x = 1\n", encoding="utf-8")
+
+    vfs = TransactionalWorkspaceVFS(mount_root=tmp_path / "mounts")
+
+    # 1. Mounted DB copy is read-only; code edits commit cleanly without altering chat.db
+    m1 = vfs.mount("db-ro", base, strategy="overlay")
+    mounted_db = m1.mount_dir / "chat.db"
+    assert (mounted_db.stat().st_mode & 0o222) == 0
+    (m1.mount_dir / "app.py").write_text("x = 2\n", encoding="utf-8")
+    res1 = vfs.commit("db-ro")
+    assert res1["committed"] is True
+    assert app_py.read_text(encoding="utf-8") == "x = 2\n"
+    assert chat_db.read_bytes() == original_db
+
+    # 2. Even if chmod'd writable and overwritten (DROP TABLE / open(..., 'w')), commit aborts cleanly
+    m2 = vfs.mount("db-tamper", base, strategy="overlay")
+    mounted_db2 = m2.mount_dir / "chat.db"
+    mounted_db2.chmod(0o600)
+    mounted_db2.write_bytes(b"SQLite format 3\x00DROPPED")
+    res2 = vfs.commit("db-tamper")
+    assert res2["committed"] is False
+    assert res2["reason"] == "protected_stateful_file_modification:chat.db"
+    assert res2["protected_stateful_files"] == ["chat.db"]
+    assert chat_db.read_bytes() == original_db
+
+    # 3. Deletion of chat.db inside mount is also blocked on commit
+    m3 = vfs.mount("db-del", base, strategy="overlay")
+    mounted_db3 = m3.mount_dir / "chat.db"
+    mounted_db3.chmod(0o600)
+    mounted_db3.unlink()
+    res3 = vfs.commit("db-del")
+    assert res3["committed"] is False
+    assert res3["reason"] == "protected_stateful_file_modification:chat.db"
+    assert chat_db.read_bytes() == original_db
+
+    # 4. Explicit opt-in allow_stateful_writeback=True permits intentional migration commits
+    m4 = vfs.mount("db-opt", base, strategy="overlay", readonly_stateful_copies=False)
+    (m4.mount_dir / "chat.db").write_bytes(b"SQLite format 3\x00migrated")
+    res4 = vfs.commit("db-opt", allow_stateful_writeback=True)
+    assert res4["committed"] is True
+    assert chat_db.read_bytes() == b"SQLite format 3\x00migrated"
