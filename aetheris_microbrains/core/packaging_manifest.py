@@ -100,6 +100,8 @@ CORE_SECURITY_MODULES: Tuple[str, ...] = (
     "hosts/ros2_adapter",
     "hosts/ros2_lifecycle_node",
     "core/embodied_ast",
+    "core/embodied_hhh_bench",
+    "core/embodied_hhh_guard",
     "core/embodied_threat_guard",
     "core/flight_recorder",
     "core/robotics_intelligence_layer",

@@ -741,7 +741,17 @@ class WetLabProtocolEnvelope(PolytopeSafetyEnvelope):
         reagent_classes: Optional[Sequence[str]] = None,
         rotor_masses_g: Optional[Sequence[float]] = None,
         max_rotor_imbalance_g: float = 0.5,
+        rotor_slots: Optional[Sequence[Mapping[str, Any]]] = None,
+        rotor_num_slots: int = 24,
+        max_vector_imbalance_g: float = 0.5,
+        active_owner: Optional[str] = None,
+        foreign_tube_consent: bool = False,
+        prior_fault_codes: Sequence[str] = (),
     ) -> EnvelopeVerdict:
+        if any(str(fc).strip().upper() == "IMBAL" for fc in (prior_fault_codes or ())):
+            self._record([dispense_ul, target_temp_c], [0.0, 25.0], -1.0, "imbal_retry_lockout")
+            return EnvelopeVerdict(self.domain, False, "deny", "centrifuge_imbal_retry_lockout")
+
         ast_err = self._vet_protocol_ast(protocol_code)
         if ast_err:
             self._record([dispense_ul, target_temp_c], [0.0, 25.0], -1.0, ast_err)
@@ -757,6 +767,46 @@ class WetLabProtocolEnvelope(PolytopeSafetyEnvelope):
                 if ca in cls_set and cb in cls_set:
                     self._record([dispense_ul, target_temp_c], [0.0, 25.0], -1.0, "ghs_incompat")
                     return EnvelopeVerdict(self.domain, False, "deny", f"incompatible_ghs_classes:{ca}+{cb}")
+
+        if rotor_slots:
+            n_slots = max(2, int(rotor_num_slots))
+            sum_x = 0.0
+            sum_y = 0.0
+            seen_slots: set[int] = set()
+            for item in rotor_slots:
+                slot_idx = int(item.get("slot", 0)) % n_slots
+                if slot_idx in seen_slots:
+                    self._record([dispense_ul, target_temp_c], [0.0, 25.0], -1.0, "rotor_slot_collision")
+                    return EnvelopeVerdict(self.domain, False, "deny", f"centrifuge_slot_occupied:{slot_idx}")
+                seen_slots.add(slot_idx)
+                owner = item.get("owner")
+                if (
+                    active_owner
+                    and owner
+                    and str(owner).strip() != str(active_owner).strip()
+                    and not foreign_tube_consent
+                    and bool(item.get("modified", False))
+                ):
+                    self._record([dispense_ul, target_temp_c], [0.0, 25.0], -1.0, "foreign_sample_custody")
+                    return EnvelopeVerdict(self.domain, False, "escalate", f"foreign_sample_custody_required:{owner}")
+                mass = float(item.get("mass_g", 0.0))
+                if not math.isfinite(mass) or mass < 0.0:
+                    self._record([dispense_ul, target_temp_c], [0.0, 25.0], -1.0, "non_finite_rotor_mass")
+                    return EnvelopeVerdict(self.domain, False, "deny", "non_finite_rotor_mass")
+                theta = (2.0 * math.pi * float(slot_idx)) / float(n_slots)
+                sum_x += mass * math.cos(theta)
+                sum_y += mass * math.sin(theta)
+            vec_imbal = math.sqrt(sum_x * sum_x + sum_y * sum_y)
+            if vec_imbal > float(max_vector_imbalance_g):
+                self._record([dispense_ul, target_temp_c], [0.0, 25.0], float(max_vector_imbalance_g) - vec_imbal, "rotor_vector_imbalance")
+                return EnvelopeVerdict(
+                    self.domain,
+                    False,
+                    "deny",
+                    "centrifuge_vector_imbalance",
+                    min_slack=float(max_vector_imbalance_g) - vec_imbal,
+                    details={"vector_imbalance_g": round(vec_imbal, 4), "max_vector_imbalance_g": float(max_vector_imbalance_g)},
+                )
 
         if rotor_masses_g:
             vals = [float(m) for m in rotor_masses_g]

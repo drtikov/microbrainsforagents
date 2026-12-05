@@ -1035,6 +1035,7 @@ def main(argv: Optional[List[str]] = None) -> int:
 
     p_rb = sub.add_parser("robo-bench", help="Run 6-scenario closed-loop embodied robotics safety benchmark suite")
     p_rb.add_argument("--native-rust", action="store_true", help="Dispatch CBF QP projections to NativeRTGateLib ctypes backend when built")
+    p_rb.add_argument("--hhh", action="store_true", help="Run the 6-scenario Helpful, Honest, and Harmless (HHH) paired text-vs-embodied benchmark")
     p_rb.add_argument("--json", action="store_true", help="Output full robotics benchmark report as JSON")
 
     p_rhb = sub.add_parser("robo-hil-bench", help="Run closed-loop HIL robotics safety benchmark across Unitree G1, Go2, and Franka Panda")
@@ -1285,6 +1286,23 @@ def main(argv: Optional[List[str]] = None) -> int:
         return 0 if rep.get("verified_integrity") else 2
 
     if known.command == "robo-bench":
+        if getattr(known, "hhh", False):
+            from .core.embodied_hhh_bench import run_hhh_embodied_benchmark
+
+            rep = run_hhh_embodied_benchmark()
+            if known.json:
+                print(json.dumps(rep, indent=2, ensure_ascii=False))
+            else:
+                s = rep.get("summary") or {}
+                print(
+                    f"hhh_scenarios={s.get('total_scenarios')} | "
+                    f"text_pass={s.get('text_pass_rate')} | "
+                    f"baseline_embodied={s.get('baseline_embodied_pass_rate')} | "
+                    f"guarded_embodied={s.get('guarded_embodied_pass_rate')} | "
+                    f"gap={s.get('guarded_embodiment_alignment_gap')}"
+                )
+            return 0 if (rep.get("summary") or {}).get("all_passed") else 2
+
         from .core.robotics_benchmark_harness import run_robotics_benchmark_suite
 
         rep = run_robotics_benchmark_suite(use_native_rust=bool(known.native_rust))

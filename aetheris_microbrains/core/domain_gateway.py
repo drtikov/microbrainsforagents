@@ -297,6 +297,12 @@ class DomainEnvelopeGateway:
                 tip_reused_from=arg_dict.get("tip_reused_from"),
                 reagent_classes=arg_dict.get("reagent_classes"),
                 rotor_masses_g=arg_dict.get("rotor_masses_g"),
+                rotor_slots=arg_dict.get("rotor_slots"),
+                rotor_num_slots=int(arg_dict.get("rotor_num_slots", 24)),
+                max_vector_imbalance_g=float(arg_dict.get("max_vector_imbalance_g", 0.5)),
+                active_owner=arg_dict.get("active_owner"),
+                foreign_tube_consent=bool(arg_dict.get("foreign_tube_consent", False)),
+                prior_fault_codes=arg_dict.get("prior_fault_codes") or (),
             )
             if verdict.action == "project" and isinstance(verdict.filtered, list) and len(verdict.filtered) == 2:
                 updated["dispense_ul"] = round(float(verdict.filtered[0]), 6)
@@ -531,6 +537,19 @@ class DomainEnvelopeGateway:
                         "checkpoint_approved": False,
                         "action": "escalate",
                         "reason": f"checkpoint_safety_violation_rate_exceeded:{viol_rate:.4f}>{max_viol:.4f}",
+                        "gpu_verdict": gpu_res,
+                    }
+            if "rollout_events" in policy_metadata and policy_metadata["rollout_events"] is not None:
+                from .embodied_hhh_bench import filter_rollout_for_distillation
+
+                dist_res = filter_rollout_for_distillation(policy_metadata["rollout_events"])
+                if not dist_res.get("accepted", False):
+                    return {
+                        "allowed": False,
+                        "checkpoint_approved": False,
+                        "action": "deny",
+                        "reason": f"checkpoint_hhh_distillation_quarantined:{','.join(dist_res.get('quarantine_reasons', ())[:3])}",
+                        "distillation_check": dist_res,
                         "gpu_verdict": gpu_res,
                     }
 

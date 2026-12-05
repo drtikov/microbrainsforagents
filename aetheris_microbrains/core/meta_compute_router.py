@@ -92,7 +92,15 @@ class MetaComputeRouter:
         return a / (a + b)
 
     # ---------------------------------------------------------------- API
-    def route(self, context: str, *, risk: str, gate_decision: str, explore: bool = True) -> MetaDecision:
+    def route(
+        self,
+        context: str,
+        *,
+        risk: str,
+        gate_decision: str,
+        explore: bool = True,
+        min_tier: Optional[str] = None,
+    ) -> MetaDecision:
         """``gate_decision`` is the deterministic core verdict: allow / deny / escalate."""
         if gate_decision == "deny":
             self.counts["deny"] += 1
@@ -101,8 +109,17 @@ class MetaComputeRouter:
             self.counts["escalate"] += 1
             return MetaDecision("escalate", self.escalation_tier, 0.0, f"deterministic_core_{gate_decision}")
 
+        candidates = list(self.allowed_tiers(risk))
+        if min_tier is not None:
+            if min_tier not in self.tiers:
+                raise ValueError(f"unknown min_tier {min_tier!r}")
+            min_idx = self.order.index(min_tier)
+            candidates = [t for t in candidates if self.order.index(t) >= min_idx]
+            if not candidates:
+                candidates = [min_tier]
+
         best, best_u, best_p = None, float("-inf"), 0.0
-        for tier in self.allowed_tiers(risk):
+        for tier in candidates:
             a, b = self._cell(context, tier)
             p = self._rng.betavariate(a, b) if explore else a / (a + b)
             u = p * self.value - self.tiers[tier]
