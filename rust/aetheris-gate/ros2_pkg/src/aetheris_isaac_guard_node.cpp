@@ -9,6 +9,7 @@
 #include <cmath>
 #include <memory>
 #include <string>
+#include <unordered_map>
 #include <vector>
 
 #include "rclcpp/rclcpp.hpp"
@@ -21,6 +22,10 @@ public:
   AetherisIsaacGuardNode()
   : Node("aetheris_isaac_guard")
   {
+    joint_names_ = this->declare_parameter<std::vector<std::string>>("joint_names", std::vector<std::string>{});
+    for (size_t i = 0; i < joint_names_.size(); ++i) {
+      canonical_index_[joint_names_[i]] = i;
+    }
     q_min_ = this->declare_parameter<std::vector<double>>("q_min", std::vector<double>(AETHERIS_RT_CBF_MAX_DIM, -3.1416));
     q_max_ = this->declare_parameter<std::vector<double>>("q_max", std::vector<double>(AETHERIS_RT_CBF_MAX_DIM, 3.1416));
     ttl_ms_ = this->declare_parameter<double>("watchdog_ttl_ms", 50.0);
@@ -62,11 +67,27 @@ private:
   {
     last_state_time_ = this->now();
     has_state_ = true;
-    const size_t n = std::min<size_t>(msg.position.size(), AETHERIS_RT_CBF_MAX_DIM);
-    last_q_.assign(msg.position.begin(), msg.position.begin() + static_cast<std::ptrdiff_t>(n));
+    const size_t n = std::min<size_t>(
+      canonical_index_.empty() ? msg.position.size() : joint_names_.size(),
+      AETHERIS_RT_CBF_MAX_DIM);
+    if (canonical_index_.empty() || msg.name.size() != msg.position.size()) {
+      last_q_.assign(msg.position.begin(), msg.position.begin() + static_cast<std::ptrdiff_t>(n));
+      last_dq_.assign(n, 0.0);
+      for (size_t i = 0; i < std::min(n, msg.velocity.size()); ++i) {
+        last_dq_[i] = msg.velocity[i];
+      }
+      return;
+    }
+    last_q_.assign(n, 0.0);
     last_dq_.assign(n, 0.0);
-    for (size_t i = 0; i < std::min(n, msg.velocity.size()); ++i) {
-      last_dq_[i] = msg.velocity[i];
+    for (size_t i = 0; i < msg.name.size(); ++i) {
+      auto it = canonical_index_.find(msg.name[i]);
+      if (it != canonical_index_.end() && it->second < n) {
+        last_q_[it->second] = msg.position[i];
+        if (i < msg.velocity.size()) {
+          last_dq_[it->second] = msg.velocity[i];
+        }
+      }
     }
   }
 
@@ -153,18 +174,35 @@ private:
     std::array<double, AETHERIS_RT_CBF_MAX_DIM> q_dot{};
     std::array<double, AETHERIS_RT_CBF_MAX_DIM> u_safe{};
 
+    bool has_perm = false;
+    std::vector<size_t> msg_to_canon;
+    if (!canonical_index_.empty() && msg.name.size() == dim && joint_names_.size() >= dim) {
+      msg_to_canon.assign(dim, 0);
+      bool all_mapped = true;
+      for (size_t i = 0; i < dim; ++i) {
+        auto it = canonical_index_.find(msg.name[i]);
+        if (it == canonical_index_.end() || it->second >= dim) {
+          all_mapped = false;
+          break;
+        }
+        msg_to_canon[i] = it->second;
+      }
+      has_perm = all_mapped;
+    }
+
     bool all_finite = true;
     for (size_t i = 0; i < dim; ++i) {
-      const double q_hold = (i < last_q_.size()) ? last_q_[i] : 0.0;
+      const size_t c_idx = has_perm ? msg_to_canon[i] : i;
+      const double q_hold = (c_idx < last_q_.size()) ? last_q_[c_idx] : 0.0;
       const double raw_u = msg.position[i];
       if (!std::isfinite(raw_u) || !std::isfinite(q_hold)) {
         all_finite = false;
         break;
       }
-      u_nom[i] = q_hold + auth * (raw_u - q_hold);
+      u_nom[c_idx] = q_hold + auth * (raw_u - q_hold);
       u_min[i] = (i < q_min_.size()) ? q_min_[i] : -3.1416;
       u_max[i] = (i < q_max_.size()) ? q_max_[i] : 3.1416;
-      q_dot[i] = (i < last_dq_.size()) ? last_dq_[i] : 0.0;
+      q_dot[c_idx] = (c_idx < last_dq_.size()) ? last_dq_[c_idx] : 0.0;
     }
 
     if (!all_finite || auth <= 0.0) {
@@ -232,13 +270,16 @@ private:
 
     out.position.resize(dim);
     for (size_t i = 0; i < dim; ++i) {
+      const size_t c_idx = has_perm ? msg_to_canon[i] : i;
       out.position[i] = (rc == AETHERIS_CBF_SAFE || rc == AETHERIS_CBF_SIMPLEX_FALLBACK)
-        ? u_safe[i]
-        : ((i < last_q_.size()) ? last_q_[i] : 0.0);
+        ? u_safe[c_idx]
+        : ((c_idx < last_q_.size()) ? last_q_[c_idx] : 0.0);
     }
     pub_cmd_->publish(out);
   }
 
+  std::vector<std::string> joint_names_;
+  std::unordered_map<std::string, size_t> canonical_index_;
   std::vector<double> q_min_;
   std::vector<double> q_max_;
   double ttl_ms_{50.0};

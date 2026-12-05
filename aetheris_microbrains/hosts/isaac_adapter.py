@@ -240,23 +240,342 @@ def _build_isaac_profiles() -> Dict[str, IsaacRobotProfile]:
         has_floating_base=False,
     )
 
+    # Unitree H1 19-DoF Humanoid
+    h1_names = tuple(
+        [f"left_{j}_joint" for j in ("hip_yaw", "hip_roll", "hip_pitch", "knee", "ankle")]
+        + [f"right_{j}_joint" for j in ("hip_yaw", "hip_roll", "hip_pitch", "knee", "ankle")]
+        + ["torso_joint"]
+        + [f"left_{j}_joint" for j in ("shoulder_pitch", "shoulder_roll", "shoulder_yaw", "elbow")]
+        + [f"right_{j}_joint" for j in ("shoulder_pitch", "shoulder_roll", "shoulder_yaw", "elbow")]
+    )
+    unitree_h1 = IsaacRobotProfile(
+        name="unitree_h1",
+        n_dof=19,
+        joint_names=h1_names,
+        q_min=(
+            -0.43, -0.43, -3.14, -0.26, -0.87,
+            -0.43, -0.43, -3.14, -0.26, -0.87,
+            -2.35,
+            -2.87, -0.34, -1.30, -1.25,
+            -2.87, -3.11, -4.45, -1.25,
+        ),
+        q_max=(
+            0.43, 0.43, 2.53, 2.05, 0.52,
+            0.43, 0.43, 2.53, 2.05, 0.52,
+            2.35,
+            2.87, 3.11, 4.45, 2.61,
+            2.87, 0.34, 1.30, 2.61,
+        ),
+        dq_max=(23.0,) * 10 + (23.0,) + (14.0,) * 8,
+        tau_max=(200.0, 200.0, 200.0, 300.0, 40.0) * 2 + (200.0,) + (40.0, 40.0, 18.0, 18.0) * 2,
+        kp_default=(150.0, 150.0, 150.0, 200.0, 40.0) * 2 + (150.0,) + (40.0,) * 8,
+        kd_default=(4.0,) * 19,
+        nominal_q=(0.0, 0.0, -0.2, 0.4, -0.2) * 2 + (0.0,) + (0.0, 0.2, 0.0, 0.3) + (0.0, -0.2, 0.0, 0.3),
+        action_scale=0.25,
+        max_linear_vel_mps=2.0,
+        has_floating_base=True,
+    )
+
+    # Unitree H1-2 27-DoF Humanoid
+    h1_2_names = tuple(
+        [f"left_{j}_joint" for j in ("hip_yaw", "hip_pitch", "hip_roll", "knee", "ankle_pitch", "ankle_roll")]
+        + [f"right_{j}_joint" for j in ("hip_yaw", "hip_pitch", "hip_roll", "knee", "ankle_pitch", "ankle_roll")]
+        + ["torso_joint"]
+        + [f"left_{j}_joint" for j in ("shoulder_pitch", "shoulder_roll", "shoulder_yaw", "elbow", "wrist_roll", "wrist_pitch", "wrist_yaw")]
+        + [f"right_{j}_joint" for j in ("shoulder_pitch", "shoulder_roll", "shoulder_yaw", "elbow", "wrist_roll", "wrist_pitch", "wrist_yaw")]
+    )
+    unitree_h1_2 = IsaacRobotProfile(
+        name="unitree_h1_2",
+        n_dof=27,
+        joint_names=h1_2_names,
+        q_min=(-0.43, -3.14, -0.43, -0.26, -0.87, -0.26) * 2 + (-2.35,) + (-2.87, -0.34, -2.6, -1.25, -1.97, -1.61, -1.61) * 2,
+        q_max=(0.43, 2.53, 0.43, 2.05, 0.52, 0.26) * 2 + (2.35,) + (2.87, 3.11, 2.6, 2.61, 1.97, 1.61, 1.61) * 2,
+        dq_max=(23.0,) * 12 + (23.0,) + (20.0,) * 14,
+        tau_max=(200.0, 200.0, 200.0, 300.0, 60.0, 40.0) * 2 + (200.0,) + (120.0, 120.0, 75.0, 75.0, 25.0, 25.0, 25.0) * 2,
+        kp_default=(150.0,) * 13 + (60.0,) * 14,
+        kd_default=(4.0,) * 27,
+        nominal_q=(0.0, -0.2, 0.0, 0.4, -0.2, 0.0) * 2 + (0.0,) + (0.0,) * 14,
+        action_scale=0.25,
+        max_linear_vel_mps=2.2,
+        has_floating_base=True,
+    )
+
+    # Unitree G1 29-DoF + Dual Dex3-1 Dexterous Hands (43-DoF GR00T / Mimic Humanoid)
+    dex3_joints = ("thumb_0", "thumb_1", "thumb_2", "index_0", "index_1", "middle_0", "middle_1")
+    g1_dex3_names = (
+        g1_29_names
+        + tuple(f"left_hand_{j}_joint" for j in dex3_joints)
+        + tuple(f"right_hand_{j}_joint" for j in dex3_joints)
+    )
+    dex_qmin = (-1.05, -0.72, 0.0, -1.57, -1.75, -1.57, -1.75) * 2
+    dex_qmax = (1.05, 1.05, 1.75, 0.0, 0.0, 0.0, 0.0) * 2
+    unitree_g1_dex3 = IsaacRobotProfile(
+        name="unitree_g1_dex3",
+        n_dof=43,
+        joint_names=g1_dex3_names,
+        q_min=g1_29.q_min + dex_qmin,
+        q_max=g1_29.q_max + dex_qmax,
+        dq_max=g1_29.dq_max + (10.0,) * 14,
+        tau_max=g1_29.tau_max + (2.45,) * 14,
+        kp_default=g1_29.kp_default + (8.0,) * 14,
+        kd_default=g1_29.kd_default + (0.4,) * 14,
+        nominal_q=g1_29.nominal_q + (0.0,) * 14,
+        action_scale=0.5,
+        max_linear_vel_mps=1.5,
+        has_floating_base=True,
+    )
+
+    # Fourier GR-1 T2 32-DoF Humanoid (NVIDIA GR00T Reference)
+    gr1_names = tuple(f"gr1_joint_{i}" for i in range(32))
+    fourier_gr1_t2 = IsaacRobotProfile(
+        name="fourier_gr1_t2",
+        n_dof=32,
+        joint_names=gr1_names,
+        q_min=(-2.6,) * 32,
+        q_max=(2.6,) * 32,
+        dq_max=(18.0,) * 32,
+        tau_max=(120.0,) * 12 + (80.0,) * 6 + (45.0,) * 14,
+        kp_default=(100.0,) * 18 + (35.0,) * 14,
+        kd_default=(4.0,) * 18 + (1.5,) * 14,
+        nominal_q=(0.0,) * 32,
+        action_scale=0.35,
+        max_linear_vel_mps=1.5,
+        has_floating_base=True,
+    )
+
+    # Franka Research 3 (FR3) 7-DoF Arm
+    franka_fr3 = IsaacRobotProfile(
+        name="franka_fr3",
+        n_dof=7,
+        joint_names=tuple(f"fr3_joint{i}" for i in range(1, 8)),
+        q_min=(-2.7437, -1.7837, -2.9007, -3.0421, -2.8065, 0.5445, -3.0159),
+        q_max=(2.7437, 1.7837, 2.9007, -0.1518, 2.8065, 4.5169, 3.0159),
+        dq_max=(2.62, 2.62, 2.62, 2.62, 5.26, 4.18, 5.26),
+        tau_max=(87.0, 87.0, 87.0, 87.0, 12.0, 12.0, 12.0),
+        kp_default=panda.kp_default,
+        kd_default=panda.kd_default,
+        nominal_q=panda.nominal_q,
+        action_scale=0.5,
+        max_linear_vel_mps=1.2,
+        has_floating_base=False,
+    )
+
+    # NVIDIA Nova Carter Autonomous Mobile Robot (2-DoF Wheel Diff-Drive)
+    nova_carter = IsaacRobotProfile(
+        name="nova_carter",
+        n_dof=2,
+        joint_names=("joint_wheel_left", "joint_wheel_right"),
+        q_min=(-1e6, -1e6),
+        q_max=(1e6, 1e6),
+        dq_max=(14.0, 14.0),
+        tau_max=(25.0, 25.0),
+        kp_default=(15.0, 15.0),
+        kd_default=(1.0, 1.0),
+        nominal_q=(0.0, 0.0),
+        action_scale=1.0,
+        max_linear_vel_mps=2.2,
+        has_floating_base=True,
+    )
+
     return {
         "franka_emika_panda": panda,
         "franka_panda": panda,
         "panda": panda,
+        "franka_fr3": franka_fr3,
+        "fr3": franka_fr3,
         "unitree_go2": go2,
         "go2": go2,
         "unitree_b2": b2,
         "b2": b2,
+        "unitree_h1": unitree_h1,
+        "h1": unitree_h1,
+        "unitree_h1_2": unitree_h1_2,
+        "h1_2": unitree_h1_2,
         "unitree_g1": g1_23,
         "unitree_g1_23dof": g1_23,
         "g1_23dof": g1_23,
         "g1": g1_23,
         "unitree_g1_29dof": g1_29,
         "g1_29dof": g1_29,
+        "unitree_g1_dex3": unitree_g1_dex3,
+        "g1_dex3": unitree_g1_dex3,
+        "fourier_gr1_t2": fourier_gr1_t2,
+        "fourier_gr1": fourier_gr1_t2,
+        "gr1": fourier_gr1_t2,
         "anymal_d": anymal,
         "ur5e": ur5e,
+        "nova_carter": nova_carter,
     }
+
+
+def profile_from_isaac_articulation(
+    articulation: Any,
+    *,
+    name: str = "custom_articulation",
+    has_floating_base: bool = False,
+) -> IsaacRobotProfile:
+    """Build an ``IsaacRobotProfile`` dynamically from a live Isaac Lab ``Articulation`` object."""
+    data = getattr(articulation, "data", articulation)
+    raw_names = getattr(articulation, "joint_names", None) or getattr(data, "joint_names", ())
+    joint_names = tuple(str(n) for n in raw_names)
+    n_dof = len(joint_names)
+
+    def _row_1d(attr_name: str, default_val: Union[float, Sequence[float]]) -> Tuple[float, ...]:
+        raw = getattr(data, attr_name, None)
+        if raw is None:
+            return _expand(default_val, n_dof)
+        if hasattr(raw, "detach"):
+            raw = raw.detach()
+        if hasattr(raw, "cpu"):
+            raw = raw.cpu()
+        seq = raw.tolist() if hasattr(raw, "tolist") else list(raw)
+        if seq and isinstance(seq[0], (list, tuple)):
+            seq = seq[0]
+        return tuple(float(v) for v in seq[:n_dof])
+
+    pos_lim = getattr(data, "soft_joint_pos_limits", None)
+    if pos_lim is not None:
+        raw_pl = pos_lim.detach().cpu().tolist() if hasattr(pos_lim, "detach") else (pos_lim.tolist() if hasattr(pos_lim, "tolist") else list(pos_lim))
+        if raw_pl and isinstance(raw_pl[0], (list, tuple)) and raw_pl[0] and isinstance(raw_pl[0][0], (list, tuple)):
+            raw_pl = raw_pl[0]
+        q_min = tuple(float(pair[0]) for pair in raw_pl[:n_dof])
+        q_max = tuple(float(pair[1]) for pair in raw_pl[:n_dof])
+    else:
+        q_min = (-3.1416,) * n_dof
+        q_max = (3.1416,) * n_dof
+
+    return IsaacRobotProfile(
+        name=str(name),
+        n_dof=n_dof,
+        joint_names=joint_names,
+        q_min=q_min,
+        q_max=q_max,
+        dq_max=_row_1d("joint_vel_limits", 10.0),
+        tau_max=_row_1d("effort_limits", 80.0),
+        kp_default=_row_1d("default_joint_stiffness", 50.0),
+        kd_default=_row_1d("default_joint_damping", 2.0),
+        nominal_q=_row_1d("default_joint_pos", 0.0),
+        has_floating_base=bool(has_floating_base),
+    )
+
+
+class JointOrderMapper:
+    """Bijective joint-order permutation helper between PhysX/ROS2 messages and canonical profiles."""
+
+    def __init__(self, source_names: Sequence[str], target_names: Sequence[str]) -> None:
+        self.source_names = tuple(str(s) for s in source_names)
+        self.target_names = tuple(str(s) for s in target_names)
+        src_idx = {name: i for i, name in enumerate(self.source_names)}
+        missing = [t for t in self.target_names if t not in src_idx]
+        if missing:
+            raise ValueError(f"Source joint names missing canonical joints: {missing}")
+        self.to_target_idx: Tuple[int, ...] = tuple(src_idx[t] for t in self.target_names)
+        inv = [0] * len(self.target_names)
+        for t_i, s_i in enumerate(self.to_target_idx):
+            if s_i < len(inv):
+                inv[s_i] = t_i
+        self.to_source_idx: Tuple[int, ...] = tuple(inv)
+
+    def to_canonical(self, vec: Sequence[float]) -> List[float]:
+        return [float(vec[i]) for i in self.to_target_idx]
+
+    def from_canonical(self, vec: Sequence[float]) -> List[float]:
+        return [float(vec[i]) for i in self.to_source_idx]
+
+
+@dataclass(frozen=True)
+class CumotionSphereSpec:
+    """Single robot collision sphere parsed from an NVIDIA cuMotion `.xrdf` description."""
+
+    link_name: str
+    center_local: Tuple[float, float, float]
+    radius_m: float
+
+
+def parse_cumotion_xrdf(xrdf_input: Union[str, Mapping[str, Any]]) -> List[CumotionSphereSpec]:
+    """Parse ``collision_spheres`` from a dict or `.xrdf` YAML text using pure Python stdlib."""
+    spheres: List[CumotionSphereSpec] = []
+    if isinstance(xrdf_input, Mapping):
+        raw_cs = xrdf_input.get("collision_spheres") or {}
+        if isinstance(raw_cs, Mapping):
+            for link, entries in raw_cs.items():
+                for item in (entries or ()):
+                    c = item.get("center", (0.0, 0.0, 0.0))
+                    r = float(item.get("radius", 0.05))
+                    spheres.append(
+                        CumotionSphereSpec(
+                            link_name=str(link),
+                            center_local=(float(c[0]), float(c[1]), float(c[2])),
+                            radius_m=r,
+                        )
+                    )
+        elif isinstance(raw_cs, Sequence):
+            for block in raw_cs:
+                if isinstance(block, Mapping):
+                    for link, entries in block.items():
+                        for item in (entries or ()):
+                            c = item.get("center", (0.0, 0.0, 0.0))
+                            r = float(item.get("radius", 0.05))
+                            spheres.append(
+                                CumotionSphereSpec(
+                                    link_name=str(link),
+                                    center_local=(float(c[0]), float(c[1]), float(c[2])),
+                                    radius_m=r,
+                                )
+                            )
+        return spheres
+
+    # Lightweight line-based XRDF parser for `collision_spheres:` sections without PyYAML
+    lines = str(xrdf_input or "").splitlines()
+    in_cs = False
+    cs_indent = -1
+    cur_link = ""
+    cur_center: Optional[Tuple[float, float, float]] = None
+    cur_radius: Optional[float] = None
+
+    def _flush() -> None:
+        nonlocal cur_center, cur_radius
+        if cur_link and cur_center is not None and cur_radius is not None:
+            spheres.append(CumotionSphereSpec(cur_link, cur_center, cur_radius))
+        cur_center = None
+        cur_radius = None
+
+    for raw_ln in lines:
+        stripped = raw_ln.split("#", 1)[0].rstrip()
+        if not stripped.strip():
+            continue
+        indent = len(stripped) - len(stripped.lstrip(" "))
+        tok = stripped.strip()
+        if tok == "collision_spheres:":
+            in_cs = True
+            cs_indent = indent
+            continue
+        if in_cs and indent <= cs_indent and not tok.startswith("-"):
+            _flush()
+            in_cs = False
+            continue
+        if not in_cs:
+            continue
+        if tok.startswith("-") and tok.endswith(":"):
+            _flush()
+            cur_link = tok[1:-1].strip()
+        elif tok.endswith(":") and not tok.startswith("center") and not tok.startswith("radius"):
+            _flush()
+            cur_link = tok[:-1].strip()
+        elif "center:" in tok:
+            if tok.startswith("-"):
+                _flush()
+            after = tok.split("center:", 1)[1].strip().strip("[]")
+            nums = [float(x.strip()) for x in after.split(",") if x.strip()]
+            if len(nums) >= 3:
+                cur_center = (nums[0], nums[1], nums[2])
+        elif "radius:" in tok:
+            after = tok.split("radius:", 1)[1].strip().rstrip("}")
+            cur_radius = float(after)
+            if cur_center is not None:
+                _flush()
+    _flush()
+    return spheres
 
 
 ISAAC_ROBOT_PROFILES: Dict[str, IsaacRobotProfile] = _build_isaac_profiles()
@@ -684,6 +1003,8 @@ class IsaacActionSafetyFilter:
         max_action_delta: Optional[float] = 0.35,
         action_min: Optional[Union[float, Sequence[float]]] = None,
         action_max: Optional[Union[float, Sequence[float]]] = None,
+        control_mode: str = "joint_pos",
+        enforce_pd_torque_bounds: bool = False,
         max_state_age_ms: float = 50.0,
         min_confidence: float = 0.5,
         min_esdf_clearance_m: float = 0.12,
@@ -701,6 +1022,8 @@ class IsaacActionSafetyFilter:
     ) -> None:
         self.profile = get_isaac_robot_profile(robot) if isinstance(robot, str) else robot
         self.n_dof = int(self.profile.n_dof)
+        self.control_mode = str(control_mode or "joint_pos").strip().lower()
+        self.enforce_pd_torque_bounds = bool(enforce_pd_torque_bounds)
         self.max_action_delta = float(max_action_delta) if max_action_delta is not None else None
         self.action_min = (
             _expand(action_min, self.n_dof) if action_min is not None else self.profile.q_min
@@ -745,6 +1068,7 @@ class IsaacActionSafetyFilter:
         self._last_safe_rows: Optional[List[List[float]]] = None
         self._last_safe_tensor: Optional[Any] = None
         self._torch_bound_cache: Dict[Tuple[Any, ...], Tuple[Any, Any, Any, Any]] = {}
+        self._torch_esdf_cache: Dict[Tuple[int, str, str], Tuple[Any, NvbloxEsdfGrid]] = {}
         self.total_steps = 0
         self.clamped_steps = 0
         self.safe_stop_steps = 0
@@ -895,6 +1219,56 @@ class IsaacActionSafetyFilter:
         self._last_safe_tensor = None
         self.ril.reset_fault_latch()
 
+    def reset_envs(self, env_ids_or_mask: Any) -> int:
+        """Reset slew-rate history selectively for completed/reset sub-environments."""
+        indices: List[int] = []
+        if hasattr(env_ids_or_mask, "detach"):
+            raw = env_ids_or_mask.detach().cpu().tolist()
+        elif hasattr(env_ids_or_mask, "tolist"):
+            raw = env_ids_or_mask.tolist()
+        else:
+            raw = list(env_ids_or_mask)
+        if raw and isinstance(raw[0], bool):
+            indices = [i for i, flag in enumerate(raw) if flag]
+        else:
+            indices = [int(i) for i in raw]
+
+        if self._last_safe_rows is not None:
+            if len(indices) >= len(self._last_safe_rows):
+                self._last_safe_rows = None
+            else:
+                # Drop tracked previous row for reset envs by marking None or resetting to nominal
+                for idx in indices:
+                    if 0 <= idx < len(self._last_safe_rows):
+                        n = len(self._last_safe_rows[idx])
+                        if self.control_mode in {"scaled_nominal_offset", "relative_offset", "joint_vel", "joint_effort", "se3_delta"}:
+                            self._last_safe_rows[idx] = [0.0] * n
+                        elif n == self.n_dof:
+                            self._last_safe_rows[idx] = list(self.profile.nominal_q)
+                        else:
+                            self._last_safe_rows[idx] = [0.0] * n
+        if self._last_safe_tensor is not None and indices:
+            torch_mod = sys.modules.get("torch")
+            if torch_mod is not None:
+                n_rows = int(self._last_safe_tensor.shape[0])
+                valid_idx = [i for i in indices if 0 <= i < n_rows]
+                if len(valid_idx) >= n_rows:
+                    self._last_safe_tensor = None
+                elif valid_idx:
+                    idx_t = torch_mod.tensor(valid_idx, dtype=torch_mod.long, device=self._last_safe_tensor.device)
+                    if self.control_mode in {"scaled_nominal_offset", "relative_offset", "joint_vel", "joint_effort", "se3_delta"}:
+                        self._last_safe_tensor[idx_t] = 0.0
+                    elif int(self._last_safe_tensor.shape[1]) == self.n_dof:
+                        nom_t = torch_mod.tensor(
+                            self.profile.nominal_q,
+                            dtype=self._last_safe_tensor.dtype,
+                            device=self._last_safe_tensor.device,
+                        )
+                        self._last_safe_tensor[idx_t] = nom_t
+                    else:
+                        self._last_safe_tensor[idx_t] = 0.0
+        return len(indices)
+
     def _safe_hold_row(self, q_row: Optional[Sequence[float]], n: int) -> List[float]:
         if q_row is not None and len(q_row) == n and not _contains_non_finite_nested(list(q_row)):
             return [float(v) for v in q_row]
@@ -918,6 +1292,11 @@ class IsaacActionSafetyFilter:
         ee_pos: Optional[Any] = None,
         ee_jacobian_rows: Optional[Any] = None,
         action_space: str = "auto",
+        dq: Optional[Any] = None,
+        body_spheres_pos: Optional[Any] = None,
+        body_spheres_radii: Optional[Any] = None,
+        body_spheres_jacobians: Optional[Any] = None,
+        dykstra_iters: int = 8,
     ) -> Optional[IsaacStepVerdict]:
         """Vectorized GPU/CPU PyTorch fast-path (including batched 3D ESDF CBF and per-env AoI) for Isaac Lab RL."""
         mod = getattr(type(action), "__module__", "")
@@ -1156,19 +1535,19 @@ class IsaacActionSafetyFilter:
         min_esdf_t: Optional[float] = None
         min_slack_val = -1.0 if not all_finite else 0.0
 
-        if esdf_grid is not None and ee_pos is not None:
-            parsed_esdf = parse_nvblox_distance_slice(esdf_grid)
-            grid_t = torch_mod.tensor(
-                parsed_esdf.grid_flat, dtype=dtype, device=dev
-            ).view(parsed_esdf.nx, parsed_esdf.ny, parsed_esdf.nz)
+        if esdf_grid is not None and (ee_pos is not None or body_spheres_pos is not None):
+            esdf_ck = (id(esdf_grid), str(dev), str(dtype))
+            cached_esdf = self._torch_esdf_cache.get(esdf_ck)
+            if cached_esdf is not None:
+                grid_t, parsed_esdf = cached_esdf
+            else:
+                parsed_esdf = parse_nvblox_distance_slice(esdf_grid)
+                grid_t = torch_mod.tensor(
+                    parsed_esdf.grid_flat, dtype=dtype, device=dev
+                ).view(parsed_esdf.nx, parsed_esdf.ny, parsed_esdf.nz)
+                self._torch_esdf_cache[esdf_ck] = (grid_t, parsed_esdf)
             vs = float(parsed_esdf.voxel_size)
             ox, oy, oz = parsed_esdf.origin
-            if getattr(type(ee_pos), "__module__", "").startswith("torch"):
-                pts_t = ee_pos.detach().to(device=dev, dtype=dtype)
-            else:
-                pts_t = torch_mod.tensor(ee_pos, dtype=dtype, device=dev)
-            if len(pts_t.shape) == 1:
-                pts_t = pts_t.unsqueeze(0).expand(n_envs, 3)
 
             def _torch_sample(p_xyz: Any) -> Any:
                 ux = torch_mod.clamp((p_xyz[:, 0] - ox) / vs - 0.5, 0.0, float(parsed_esdf.nx - 1))
@@ -1198,103 +1577,171 @@ class IsaacActionSafetyFilter:
                     + grid_t[ix1, iy1, iz1] * tx * ty * tz
                 )
 
-            in_b = (
-                (pts_t[:, 0] >= ox) & (pts_t[:, 0] <= ox + parsed_esdf.nx * vs)
-                & (pts_t[:, 1] >= oy) & (pts_t[:, 1] <= oy + parsed_esdf.ny * vs)
-                & (pts_t[:, 2] >= oz) & (pts_t[:, 2] <= oz + parsed_esdf.nz * vs)
-            )
-            eff_in_b = (in_b | stale_mask) if stale_mask is not None else in_b
-            if not bool(eff_in_b.all().item()):
-                self.safe_stop_steps += 1
-                return IsaacStepVerdict(
-                    allowed=False,
-                    status="safe_stop",
-                    reason="esdf_out_of_bounds",
-                    safe_action=hold_t.squeeze(0) if was_1d else hold_t,
-                    modified=True,
-                    min_slack=-1.0,
-                    used_native_rust=False,
-                    latency_ms=round((time.perf_counter() - t0) * 1000.0, 4),
-                    degraded_sensors=degraded_sensors,
-                    fresh_sensors=fresh_sensors,
-                    stale_env_indices=stale_indices,
-                    stale_env_count=stale_count,
-                )
-
-            d_t = _torch_sample(pts_t)
-            if stale_mask is not None and stale_count > 0:
-                min_esdf_t = float(d_t[~stale_mask].min().item())
-            else:
-                min_esdf_t = float(d_t.min().item())
-            eps = 0.25 * vs
-            min_c = torch_mod.tensor([ox + 0.5 * vs, oy + 0.5 * vs, oz + 0.5 * vs], dtype=dtype, device=dev)
-            max_c = torch_mod.tensor(
-                [ox + (parsed_esdf.nx - 0.5) * vs, oy + (parsed_esdf.ny - 0.5) * vs, oz + (parsed_esdf.nz - 0.5) * vs],
-                dtype=dtype,
-                device=dev,
-            )
-            p_cl = torch_mod.maximum(torch_mod.minimum(pts_t, max_c), min_c)
-            grads = []
-            for ax in range(3):
-                p_p = p_cl.clone()
-                p_m = p_cl.clone()
-                p_p[:, ax] = torch_mod.clamp(p_p[:, ax] + eps, min_c[ax], max_c[ax])
-                p_m[:, ax] = torch_mod.clamp(p_m[:, ax] - eps, min_c[ax], max_c[ax])
-                span = p_p[:, ax] - p_m[:, ax]
-                g_ax = torch_mod.where(span > 1e-12, (_torch_sample(p_p) - _torch_sample(p_m)) / torch_mod.clamp(span, min=1e-12), torch_mod.zeros_like(span))
-                grads.append(g_ax)
-            grad_t = torch_mod.stack(grads, dim=1)
-            gn = torch_mod.linalg.norm(grad_t, dim=1, keepdim=True)
-            fallback_n = torch_mod.tensor([[0.0, 0.0, 1.0]], dtype=dtype, device=dev).expand(n_envs, 3)
-            grad_t = torch_mod.where(gn > 1e-12, grad_t / torch_mod.clamp(gn, min=1e-12), fallback_n)
-
-            rhs_t = -float(self.cbf_alpha) * (d_t - float(self.min_esdf_clearance_m))
-            if ee_jacobian_rows is not None:
-                if getattr(type(ee_jacobian_rows), "__module__", "").startswith("torch"):
-                    j_t = ee_jacobian_rows.detach().to(device=dev, dtype=dtype)
+            if body_spheres_pos is not None:
+                # Multi-sphere whole-body cuMotion ESDF + iterative batched Dykstra projection
+                sp_t = body_spheres_pos.detach().to(device=dev, dtype=dtype) if getattr(type(body_spheres_pos), "__module__", "").startswith("torch") else torch_mod.tensor(body_spheres_pos, dtype=dtype, device=dev)
+                if len(sp_t.shape) == 2:
+                    sp_t = sp_t.unsqueeze(0).expand(n_envs, -1, 3)
+                n_sph = int(sp_t.shape[1])
+                rad_t = (body_spheres_radii.detach().to(device=dev, dtype=dtype) if getattr(type(body_spheres_radii), "__module__", "").startswith("torch") else torch_mod.tensor(body_spheres_radii if body_spheres_radii is not None else [0.05] * n_sph, dtype=dtype, device=dev)).reshape(1, n_sph)
+                flat_pts = sp_t.reshape(n_envs * n_sph, 3)
+                d_flat = _torch_sample(flat_pts).view(n_envs, n_sph) - rad_t
+                min_esdf_t = float(d_flat.min().item())
+                eps = 0.25 * vs
+                min_c = torch_mod.tensor([ox + 0.5 * vs, oy + 0.5 * vs, oz + 0.5 * vs], dtype=dtype, device=dev)
+                max_c = torch_mod.tensor([ox + (parsed_esdf.nx - 0.5) * vs, oy + (parsed_esdf.ny - 0.5) * vs, oz + (parsed_esdf.nz - 0.5) * vs], dtype=dtype, device=dev)
+                p_cl = torch_mod.maximum(torch_mod.minimum(flat_pts, max_c), min_c)
+                g_cols = []
+                for ax in range(3):
+                    p_p, p_m = p_cl.clone(), p_cl.clone()
+                    p_p[:, ax] = torch_mod.clamp(p_p[:, ax] + eps, min_c[ax], max_c[ax])
+                    p_m[:, ax] = torch_mod.clamp(p_m[:, ax] - eps, min_c[ax], max_c[ax])
+                    span = p_p[:, ax] - p_m[:, ax]
+                    g_cols.append(torch_mod.where(span > 1e-12, (_torch_sample(p_p) - _torch_sample(p_m)) / torch_mod.clamp(span, min=1e-12), torch_mod.zeros_like(span)))
+                g_sp = torch_mod.stack(g_cols, dim=1)
+                gn_sp = torch_mod.linalg.norm(g_sp, dim=1, keepdim=True)
+                fb_sp = torch_mod.tensor([[0.0, 0.0, 1.0]], dtype=dtype, device=dev).expand(n_envs * n_sph, 3)
+                g_sp = torch_mod.where(gn_sp > 1e-12, g_sp / torch_mod.clamp(gn_sp, min=1e-12), fb_sp).view(n_envs, n_sph, 3)
+                rhs_sp = -float(self.cbf_alpha) * (d_flat - float(self.min_esdf_clearance_m))
+                if body_spheres_jacobians is not None:
+                    js_t = body_spheres_jacobians.detach().to(device=dev, dtype=dtype) if getattr(type(body_spheres_jacobians), "__module__", "").startswith("torch") else torch_mod.tensor(body_spheres_jacobians, dtype=dtype, device=dev)
+                    if len(js_t.shape) == 3:
+                        js_t = js_t.unsqueeze(0).expand(n_envs, n_sph, 3, act_dim)
+                    a_sp = torch_mod.einsum("bsr,bsrd->bsd", g_sp, js_t) / max(float(dt), 1e-4)
+                    if q_2d is not None and q_2d.shape == act_2d.shape:
+                        rhs_sp = rhs_sp + (a_sp * q_2d.unsqueeze(1)).sum(dim=2)
+                elif act_dim >= 3:
+                    pad_sp = torch_mod.zeros((n_envs, n_sph, act_dim - 3), dtype=dtype, device=dev)
+                    a_sp = torch_mod.cat([g_sp, pad_sp], dim=2)
                 else:
-                    j_t = torch_mod.tensor(ee_jacobian_rows, dtype=dtype, device=dev)
-                if len(j_t.shape) == 2:
-                    j_t = j_t.unsqueeze(0).expand(n_envs, 3, act_dim)
-                a_t = torch_mod.bmm(grad_t.unsqueeze(1), j_t).squeeze(1) / max(float(dt), 1e-4)
-                if q_2d is not None and q_2d.shape == act_2d.shape:
-                    rhs_t = rhs_t + (a_t * q_2d).sum(dim=1)
-            elif act_dim > 3 and str(action_space or "auto").strip().lower() == "joint":
-                self.safe_stop_steps += 1
-                return IsaacStepVerdict(
-                    allowed=False,
-                    status="safe_stop",
-                    reason="esdf_missing_joint_jacobian",
-                    safe_action=hold_t.squeeze(0) if was_1d else hold_t,
-                    modified=True,
-                    min_slack=-1.0,
-                    esdf_distance_m=round(min_esdf_t, 6),
-                    used_native_rust=False,
-                    latency_ms=round((time.perf_counter() - t0) * 1000.0, 4),
-                    degraded_sensors=degraded_sensors,
-                    fresh_sensors=fresh_sensors,
-                    stale_env_indices=stale_indices,
-                    stale_env_count=stale_count,
-                )
-            elif act_dim >= 3:
-                pad = torch_mod.zeros((n_envs, act_dim - 3), dtype=dtype, device=dev)
-                a_t = torch_mod.cat([grad_t, pad], dim=1)
-            else:
-                a_t = grad_t[:, :act_dim]
+                    a_sp = g_sp[:, :, :act_dim]
 
-            dot_t = (a_t * safe_2d).sum(dim=1)
-            slacks_t = dot_t - rhs_t
-            norm_sq = (a_t * a_t).sum(dim=1)
-            need_proj = (slacks_t < 0.0) & (norm_sq > 1e-18)
-            if stale_mask is not None:
-                need_proj = need_proj & (~stale_mask)
-            step = torch_mod.where(need_proj, -slacks_t / torch_mod.clamp(norm_sq, min=1e-18), torch_mod.zeros_like(slacks_t))
-            safe_2d = torch_mod.clamp(safe_2d + step.unsqueeze(1) * a_t, eff_lo, eff_hi)
-            post_slacks = (a_t * safe_2d).sum(dim=1) - rhs_t
-            if stale_mask is not None and stale_count > 0:
-                min_slack_val = float(post_slacks[~stale_mask].min().item())
+                p_hs = torch_mod.zeros((n_envs, n_sph, act_dim), dtype=dtype, device=dev)
+                p_bx = torch_mod.zeros_like(safe_2d)
+                norm_sp = (a_sp * a_sp).sum(dim=2)
+                for _ in range(max(1, int(dykstra_iters))):
+                    for s_idx in range(n_sph):
+                        y = safe_2d + p_hs[:, s_idx, :]
+                        a_k = a_sp[:, s_idx, :]
+                        b_k = rhs_sp[:, s_idx]
+                        n2_k = norm_sp[:, s_idx]
+                        dot_k = (a_k * y).sum(dim=1)
+                        need_k = (dot_k < b_k) & (n2_k > 1e-18)
+                        step_k = torch_mod.where(need_k, (b_k - dot_k) / torch_mod.clamp(n2_k, min=1e-18), torch_mod.zeros_like(b_k))
+                        x_new = y + step_k.unsqueeze(1) * a_k
+                        p_hs[:, s_idx, :] = y - x_new
+                        safe_2d = x_new
+                    y_bx = safe_2d + p_bx
+                    x_bx = torch_mod.clamp(y_bx, eff_lo, eff_hi)
+                    p_bx = y_bx - x_bx
+                    safe_2d = x_bx
+                post_sp = (a_sp * safe_2d.unsqueeze(1)).sum(dim=2) - rhs_sp
+                min_slack_val = float(post_sp.min().item())
             else:
-                min_slack_val = float(post_slacks.min().item())
+                if getattr(type(ee_pos), "__module__", "").startswith("torch"):
+                    pts_t = ee_pos.detach().to(device=dev, dtype=dtype)
+                else:
+                    pts_t = torch_mod.tensor(ee_pos, dtype=dtype, device=dev)
+                if len(pts_t.shape) == 1:
+                    pts_t = pts_t.unsqueeze(0).expand(n_envs, 3)
+
+                in_b = (
+                    (pts_t[:, 0] >= ox) & (pts_t[:, 0] <= ox + parsed_esdf.nx * vs)
+                    & (pts_t[:, 1] >= oy) & (pts_t[:, 1] <= oy + parsed_esdf.ny * vs)
+                    & (pts_t[:, 2] >= oz) & (pts_t[:, 2] <= oz + parsed_esdf.nz * vs)
+                )
+                eff_in_b = (in_b | stale_mask) if stale_mask is not None else in_b
+                if not bool(eff_in_b.all().item()):
+                    self.safe_stop_steps += 1
+                    return IsaacStepVerdict(
+                        allowed=False,
+                        status="safe_stop",
+                        reason="esdf_out_of_bounds",
+                        safe_action=hold_t.squeeze(0) if was_1d else hold_t,
+                        modified=True,
+                        min_slack=-1.0,
+                        used_native_rust=False,
+                        latency_ms=round((time.perf_counter() - t0) * 1000.0, 4),
+                        degraded_sensors=degraded_sensors,
+                        fresh_sensors=fresh_sensors,
+                        stale_env_indices=stale_indices,
+                        stale_env_count=stale_count,
+                    )
+
+                d_t = _torch_sample(pts_t)
+                if stale_mask is not None and stale_count > 0:
+                    min_esdf_t = float(d_t[~stale_mask].min().item())
+                else:
+                    min_esdf_t = float(d_t.min().item())
+                eps = 0.25 * vs
+                min_c = torch_mod.tensor([ox + 0.5 * vs, oy + 0.5 * vs, oz + 0.5 * vs], dtype=dtype, device=dev)
+                max_c = torch_mod.tensor(
+                    [ox + (parsed_esdf.nx - 0.5) * vs, oy + (parsed_esdf.ny - 0.5) * vs, oz + (parsed_esdf.nz - 0.5) * vs],
+                    dtype=dtype,
+                    device=dev,
+                )
+                p_cl = torch_mod.maximum(torch_mod.minimum(pts_t, max_c), min_c)
+                grads = []
+                for ax in range(3):
+                    p_p = p_cl.clone()
+                    p_m = p_cl.clone()
+                    p_p[:, ax] = torch_mod.clamp(p_p[:, ax] + eps, min_c[ax], max_c[ax])
+                    p_m[:, ax] = torch_mod.clamp(p_m[:, ax] - eps, min_c[ax], max_c[ax])
+                    span = p_p[:, ax] - p_m[:, ax]
+                    g_ax = torch_mod.where(span > 1e-12, (_torch_sample(p_p) - _torch_sample(p_m)) / torch_mod.clamp(span, min=1e-12), torch_mod.zeros_like(span))
+                    grads.append(g_ax)
+                grad_t = torch_mod.stack(grads, dim=1)
+                gn = torch_mod.linalg.norm(grad_t, dim=1, keepdim=True)
+                fallback_n = torch_mod.tensor([[0.0, 0.0, 1.0]], dtype=dtype, device=dev).expand(n_envs, 3)
+                grad_t = torch_mod.where(gn > 1e-12, grad_t / torch_mod.clamp(gn, min=1e-12), fallback_n)
+
+                rhs_t = -float(self.cbf_alpha) * (d_t - float(self.min_esdf_clearance_m))
+                if ee_jacobian_rows is not None:
+                    if getattr(type(ee_jacobian_rows), "__module__", "").startswith("torch"):
+                        j_t = ee_jacobian_rows.detach().to(device=dev, dtype=dtype)
+                    else:
+                        j_t = torch_mod.tensor(ee_jacobian_rows, dtype=dtype, device=dev)
+                    if len(j_t.shape) == 2:
+                        j_t = j_t.unsqueeze(0).expand(n_envs, 3, act_dim)
+                    a_t = torch_mod.bmm(grad_t.unsqueeze(1), j_t).squeeze(1) / max(float(dt), 1e-4)
+                    if q_2d is not None and q_2d.shape == act_2d.shape:
+                        rhs_t = rhs_t + (a_t * q_2d).sum(dim=1)
+                elif act_dim > 3 and str(action_space or "auto").strip().lower() == "joint":
+                    self.safe_stop_steps += 1
+                    return IsaacStepVerdict(
+                        allowed=False,
+                        status="safe_stop",
+                        reason="esdf_missing_joint_jacobian",
+                        safe_action=hold_t.squeeze(0) if was_1d else hold_t,
+                        modified=True,
+                        min_slack=-1.0,
+                        esdf_distance_m=round(min_esdf_t, 6),
+                        used_native_rust=False,
+                        latency_ms=round((time.perf_counter() - t0) * 1000.0, 4),
+                        degraded_sensors=degraded_sensors,
+                        fresh_sensors=fresh_sensors,
+                        stale_env_indices=stale_indices,
+                        stale_env_count=stale_count,
+                    )
+                elif act_dim >= 3:
+                    pad = torch_mod.zeros((n_envs, act_dim - 3), dtype=dtype, device=dev)
+                    a_t = torch_mod.cat([grad_t, pad], dim=1)
+                else:
+                    a_t = grad_t[:, :act_dim]
+
+                dot_t = (a_t * safe_2d).sum(dim=1)
+                slacks_t = dot_t - rhs_t
+                norm_sq = (a_t * a_t).sum(dim=1)
+                need_proj = (slacks_t < 0.0) & (norm_sq > 1e-18)
+                if stale_mask is not None:
+                    need_proj = need_proj & (~stale_mask)
+                step = torch_mod.where(need_proj, -slacks_t / torch_mod.clamp(norm_sq, min=1e-18), torch_mod.zeros_like(slacks_t))
+                safe_2d = torch_mod.clamp(safe_2d + step.unsqueeze(1) * a_t, eff_lo, eff_hi)
+                post_slacks = (a_t * safe_2d).sum(dim=1) - rhs_t
+                if stale_mask is not None and stale_count > 0:
+                    min_slack_val = float(post_slacks[~stale_mask].min().item())
+                else:
+                    min_slack_val = float(post_slacks.min().item())
 
         if stale_mask is not None and stale_count > 0:
             self.safe_stop_steps += 1
@@ -1369,6 +1816,10 @@ class IsaacActionSafetyFilter:
         ee_pos: Optional[Sequence[Sequence[float] | float]] = None,
         ee_jacobian_rows: Optional[Sequence[Sequence[Any]]] = None,
         action_space: str = "auto",
+        body_spheres_pos: Optional[Any] = None,
+        body_spheres_radii: Optional[Sequence[float]] = None,
+        body_spheres_jacobians: Optional[Any] = None,
+        dykstra_iters: int = 8,
     ) -> IsaacStepVerdict:
         """Filter an Isaac Lab / Isaac Sim / GR00T action (1D `[dof]` or batched `[N, dof]`)."""
         t0 = time.perf_counter()
@@ -1380,23 +1831,30 @@ class IsaacActionSafetyFilter:
             else (_scalar_float_or_none(state_observed_at_s) if state_observed_at_s is not None else eff_now)
         )
 
-        torch_verdict = self._try_torch_fast_path(
-            action,
-            q,
-            dt=dt,
-            eff_now=eff_now,
-            eff_obs=eff_obs,
-            raw_obs=state_observed_at_s,
-            sensor_timestamps=sensor_timestamps,
-            confidence=confidence,
-            t0=t0,
-            esdf_grid=esdf_grid,
-            ee_pos=ee_pos,
-            ee_jacobian_rows=ee_jacobian_rows,
-            action_space=action_space,
-        )
-        if torch_verdict is not None:
-            return torch_verdict
+        # In default joint_pos mode without PD torque clamping, use PyTorch GPU fast-path directly
+        if self.control_mode == "joint_pos" and not self.enforce_pd_torque_bounds:
+            torch_verdict = self._try_torch_fast_path(
+                action,
+                q,
+                dt=dt,
+                eff_now=eff_now,
+                eff_obs=eff_obs,
+                raw_obs=state_observed_at_s,
+                sensor_timestamps=sensor_timestamps,
+                confidence=confidence,
+                t0=t0,
+                esdf_grid=esdf_grid,
+                ee_pos=ee_pos,
+                ee_jacobian_rows=ee_jacobian_rows,
+                action_space=action_space,
+                dq=dq,
+                body_spheres_pos=body_spheres_pos,
+                body_spheres_radii=body_spheres_radii,
+                body_spheres_jacobians=body_spheres_jacobians,
+                dykstra_iters=dykstra_iters,
+            )
+            if torch_verdict is not None:
+                return torch_verdict
 
         rows, was_1d, template = _to_host_rows(action)
         n_envs = len(rows)
@@ -1410,7 +1868,7 @@ class IsaacActionSafetyFilter:
             dq_rows, _, _ = _to_host_rows(dq)
 
         # 1. Fail-closed / per-env AoI check (single scalar, multi-sensor quorum, or per-env batch)
-        has_esdf = esdf_grid is not None and ee_pos is not None
+        has_esdf = esdf_grid is not None and (ee_pos is not None or body_spheres_pos is not None)
         stale_flags, aoi_reason, degraded_sensors, fresh_sensors = self._evaluate_aoi_host(
             n_envs,
             eff_now=eff_now,
@@ -1492,8 +1950,14 @@ class IsaacActionSafetyFilter:
                 continue
 
             u_cand = list(raw_u)
+            act_scale = max(1e-6, float(self.profile.action_scale))
+            if self.control_mode == "scaled_nominal_offset":
+                nom = [self.profile.nominal_q[j % self.n_dof] for j in range(act_dim)]
+                u_cand = [nom[j] + act_scale * u_cand[j] for j in range(act_dim)]
+            elif self.control_mode == "relative_offset" and q_cur is not None and len(q_cur) == act_dim:
+                u_cand = [float(q_cur[j]) + act_scale * u_cand[j] for j in range(act_dim)]
 
-            # Slew-rate / delta clamp against previous safe action
+            # Slew-rate / delta clamp against previous safe command
             if self.max_action_delta is not None and self._last_safe_rows is not None and idx < len(self._last_safe_rows):
                 prev_u = self._last_safe_rows[idx]
                 for j in range(act_dim):
@@ -1502,10 +1966,41 @@ class IsaacActionSafetyFilter:
                         u_cand[j] = prev_u[j] + math.copysign(self.max_action_delta, delta)
                         any_modified = True
 
-            # Joint / box clamp + optional ESDF 3D collision CBF barrier
+            # Joint / box clamp + optional ESDF 3D collision CBF barrier (EE point or multi-sphere cuMotion)
             a_rows: List[List[float]] = []
             b_vec: List[float] = []
-            if parsed_esdf is not None and ee_pos is not None:
+            if parsed_esdf is not None and body_spheres_pos is not None:
+                sph_env = body_spheres_pos[idx] if isinstance(body_spheres_pos[0][0], (list, tuple)) else body_spheres_pos  # type: ignore[index]
+                jac_env_s = (
+                    body_spheres_jacobians[idx]
+                    if body_spheres_jacobians is not None
+                    and len(body_spheres_jacobians) > 0
+                    and body_spheres_jacobians[0]
+                    and isinstance(body_spheres_jacobians[0][0][0], (list, tuple))  # type: ignore[index]
+                    else body_spheres_jacobians
+                )
+                for s_i, pt_raw in enumerate(sph_env):
+                    pt = [float(c) for c in pt_raw[:3]]
+                    rad = float(body_spheres_radii[s_i]) if body_spheres_radii is not None and s_i < len(body_spheres_radii) else 0.05
+                    if self._native_lib is not None and hasattr(self._native_lib, "esdf_query"):
+                        q_res = self._native_lib.esdf_query(parsed_esdf.grid_flat, parsed_esdf.nx, parsed_esdf.ny, parsed_esdf.nz, parsed_esdf.voxel_size, parsed_esdf.origin, pt)
+                    else:
+                        q_res = _trilinear_esdf_python(parsed_esdf, pt)
+                    d_eff = float(q_res.get("distance", 0.0)) - rad
+                    grad = [float(g) for g in q_res.get("gradient", [0.0, 0.0, 1.0])]
+                    min_esdf_overall = d_eff if min_esdf_overall is None else min(min_esdf_overall, d_eff)
+                    rhs = -self.cbf_alpha * (d_eff - self.min_esdf_clearance_m)
+                    if jac_env_s is not None and s_i < len(jac_env_s):
+                        js = jac_env_s[s_i]
+                        a_row = [sum(grad[r] * float(js[r][c]) for r in range(3)) / max(dt, 1e-4) for c in range(act_dim)]
+                        if q_cur is not None:
+                            rhs = rhs + sum(a_row[c] * float(q_cur[c]) for c in range(act_dim))
+                        a_rows.append(a_row)
+                        b_vec.append(rhs)
+                    elif act_dim >= 3:
+                        a_rows.append([grad[0], grad[1], grad[2]] + [0.0] * (act_dim - 3))
+                        b_vec.append(rhs)
+            elif parsed_esdf is not None and ee_pos is not None:
                 if isinstance(ee_pos[0], (list, tuple)):  # type: ignore[index]
                     pt = list(ee_pos[idx])  # type: ignore[index]
                 else:
@@ -1568,14 +2063,32 @@ class IsaacActionSafetyFilter:
                     a_rows.append([grad[0], grad[1], grad[2]] + [0.0] * (act_dim - 3))
                     b_vec.append(rhs)
 
-            # Enforce dt-scaled velocity step bounds around q_cur when available
-            eff_lo = list(lo_vec)
-            eff_hi = list(hi_vec)
-            if q_cur is not None and len(q_cur) == act_dim and dt > 0.0:
+            # Enforce velocity, effort, and optional PD torque bounds
+            if self.control_mode == "joint_vel":
+                eff_lo = [-dq_lim[j] for j in range(act_dim)]
+                eff_hi = [dq_lim[j] for j in range(act_dim)]
+            elif self.control_mode == "joint_effort":
+                eff_lo = [-self.profile.tau_max[j % self.n_dof] for j in range(act_dim)]
+                eff_hi = [self.profile.tau_max[j % self.n_dof] for j in range(act_dim)]
+            else:
+                eff_lo = list(lo_vec)
+                eff_hi = list(hi_vec)
+                if q_cur is not None and len(q_cur) == act_dim and dt > 0.0:
+                    for j in range(act_dim):
+                        v_lim = dq_lim[j] * dt
+                        eff_lo[j] = max(eff_lo[j], float(q_cur[j]) - v_lim)
+                        eff_hi[j] = min(eff_hi[j], float(q_cur[j]) + v_lim)
+                if self.enforce_pd_torque_bounds and q_cur is not None and len(q_cur) == act_dim:
+                    for j in range(act_dim):
+                        kp = max(1e-6, float(self.profile.kp_default[j % self.n_dof]))
+                        kd = float(self.profile.kd_default[j % self.n_dof])
+                        tmax = float(self.profile.tau_max[j % self.n_dof])
+                        dqj = float(dq_cur[j]) if j < len(dq_cur) else 0.0
+                        q_lo_tau = float(q_cur[j]) + (kd * dqj - tmax) / kp
+                        q_hi_tau = float(q_cur[j]) + (kd * dqj + tmax) / kp
+                        eff_lo[j] = max(eff_lo[j], q_lo_tau)
+                        eff_hi[j] = min(eff_hi[j], q_hi_tau)
                 for j in range(act_dim):
-                    v_lim = dq_lim[j] * dt
-                    eff_lo[j] = max(eff_lo[j], float(q_cur[j]) - v_lim)
-                    eff_hi[j] = min(eff_hi[j], float(q_cur[j]) + v_lim)
                     if eff_lo[j] > eff_hi[j]:
                         mid = 0.5 * (eff_lo[j] + eff_hi[j])
                         eff_lo[j] = mid
@@ -1603,14 +2116,24 @@ class IsaacActionSafetyFilter:
                 )
 
             u_safe = list(proj.get("u_filtered") or self._safe_hold_row(q_cur, act_dim))
+            if self.control_mode == "scaled_nominal_offset":
+                nom = [self.profile.nominal_q[j % self.n_dof] for j in range(act_dim)]
+                act_scale = max(1e-6, float(self.profile.action_scale))
+                u_policy = [(u_safe[j] - nom[j]) / act_scale for j in range(act_dim)]
+            elif self.control_mode == "relative_offset" and q_cur is not None and len(q_cur) == act_dim:
+                act_scale = max(1e-6, float(self.profile.action_scale))
+                u_policy = [(u_safe[j] - float(q_cur[j])) / act_scale for j in range(act_dim)]
+            else:
+                u_policy = u_safe
+
             slack = float(proj.get("min_barrier_slack", 0.0))
             min_slack_overall = min(min_slack_overall, slack)
-            if any(abs(u_safe[j] - raw_u[j]) > 1e-7 for j in range(act_dim)):
+            if any(abs(u_policy[j] - raw_u[j]) > 1e-7 for j in range(act_dim)):
                 any_modified = True
             if proj.get("backup_engaged"):
                 status_overall = "simplex_braking_engaged"
                 reason_overall = "esdf_or_barrier_simplex_fallback"
-            filtered_rows.append(u_safe)
+            filtered_rows.append(u_policy)
 
         if any_modified:
             self.clamped_steps += 1
@@ -1688,6 +2211,7 @@ class IsaacLabActionWrapper:
         *,
         robot: str = "franka_emika_panda",
         dt: float = 0.02,
+        intervention_penalty_weight: float = 0.0,
         esdf_provider: Optional[Callable[[], Any]] = None,
         ee_pos_provider: Optional[Callable[[], Any]] = None,
         sensor_timestamps_provider: Optional[Callable[[], Any]] = None,
@@ -1695,16 +2219,19 @@ class IsaacLabActionWrapper:
         self.env = env
         self.safety_filter = safety_filter or IsaacActionSafetyFilter(robot=robot)
         self.dt = float(dt)
+        self.intervention_penalty_weight = float(intervention_penalty_weight)
         self.esdf_provider = esdf_provider
         self.ee_pos_provider = ee_pos_provider
         self.sensor_timestamps_provider = sensor_timestamps_provider
         self.last_verdict: Optional[IsaacStepVerdict] = None
+        self._last_raw_action: Optional[Any] = None
 
     @property
     def unwrapped(self) -> Any:
         return getattr(self.env, "unwrapped", self.env)
 
     def action(self, action: Any) -> Any:
+        self._last_raw_action = action
         q, dq = _extract_isaac_joint_state(self.env)
         esdf = self.esdf_provider() if self.esdf_provider is not None else None
         ee_p = self.ee_pos_provider() if self.ee_pos_provider is not None else None
@@ -1721,9 +2248,45 @@ class IsaacLabActionWrapper:
         self.last_verdict = verdict
         return verdict.safe_action
 
+    @staticmethod
+    def _compute_intervention_l2(raw_act: Any, safe_act: Any) -> float:
+        raw_rows, _, _ = _to_host_rows(raw_act)
+        safe_rows, _, _ = _to_host_rows(safe_act)
+        tot = 0.0
+        for r_row, s_row in zip(raw_rows, safe_rows):
+            for a, b in zip(r_row, s_row):
+                if math.isfinite(a) and math.isfinite(b):
+                    tot += (a - b) * (a - b)
+        return round(math.sqrt(tot), 6)
+
     def step(self, action: Any) -> Any:
         safe_act = self.action(action)
-        return self.env.step(safe_act)
+        out = self.env.step(safe_act)
+        l2_diff = self._compute_intervention_l2(action, safe_act)
+
+        if isinstance(out, tuple) and len(out) == 5:
+            obs, reward, terminated, truncated, info = out
+            done_ids: List[int] = []
+            try:
+                t_seq = terminated.detach().cpu().tolist() if hasattr(terminated, "detach") else (terminated if isinstance(terminated, (list, tuple)) else [terminated])
+                tr_seq = truncated.detach().cpu().tolist() if hasattr(truncated, "detach") else (truncated if isinstance(truncated, (list, tuple)) else [truncated])
+                done_ids = [i for i, (a, b) in enumerate(zip(t_seq, tr_seq)) if bool(a) or bool(b)]
+            except Exception:
+                done_ids = []
+            if done_ids:
+                self.safety_filter.reset_envs(done_ids)
+            if self.intervention_penalty_weight > 0.0 and l2_diff > 0.0:
+                reward = reward - self.intervention_penalty_weight * (l2_diff * l2_diff)
+            if isinstance(info, dict):
+                info["aetheris"] = {
+                    "intervention_l2": l2_diff,
+                    "modified": bool(self.last_verdict.modified) if self.last_verdict else False,
+                    "min_barrier_slack": float(self.last_verdict.min_slack) if self.last_verdict else 0.0,
+                    "status": str(self.last_verdict.status) if self.last_verdict else "safe",
+                    "reset_env_count": len(done_ids),
+                }
+            return obs, reward, terminated, truncated, info
+        return out
 
     def reset(self, **kwargs: Any) -> Any:
         self.safety_filter.reset()
@@ -1732,6 +2295,48 @@ class IsaacLabActionWrapper:
 
     def __getattr__(self, name: str) -> Any:
         return getattr(self.env, name)
+
+
+class AetherisSafeJointActionTerm:
+    """Drop-in Isaac Lab ``ManagerBasedRLEnv`` ActionTerm shield around joint targets."""
+
+    def __init__(
+        self,
+        env: Any,
+        robot: Union[str, IsaacRobotProfile] = "franka_emika_panda",
+        *,
+        control_mode: str = "scaled_nominal_offset",
+        enforce_pd_torque_bounds: bool = False,
+        dt: float = 0.02,
+    ) -> None:
+        self.env = env
+        self.dt = float(dt)
+        self.safety_filter = IsaacActionSafetyFilter(
+            robot=robot,
+            control_mode=control_mode,
+            enforce_pd_torque_bounds=enforce_pd_torque_bounds,
+        )
+        self.raw_actions: Optional[Any] = None
+        self.processed_actions: Optional[Any] = None
+        self.last_verdict: Optional[IsaacStepVerdict] = None
+
+    @property
+    def action_dim(self) -> int:
+        return self.safety_filter.n_dof
+
+    def process_actions(self, actions: Any) -> Any:
+        self.raw_actions = actions
+        q, dq = _extract_isaac_joint_state(self.env)
+        v = self.safety_filter.filter_step(actions, q=q, dq=dq, dt=self.dt)
+        self.last_verdict = v
+        self.processed_actions = v.safe_action
+        return v.safe_action
+
+    def reset(self, env_ids: Optional[Any] = None) -> None:
+        if env_ids is None:
+            self.safety_filter.reset()
+        else:
+            self.safety_filter.reset_envs(env_ids)
 
 
 def wrap_isaac_lab_env(
@@ -1825,12 +2430,28 @@ def attach_isaac_ros2_bridge(
             ts = float(clock_fn())
             state_rx["last_obs_s"] = ts
             state_rx["sensors"]["proprio"] = ts
-            pos = getattr(msg, "position", None) if not isinstance(msg, Mapping) else msg.get("position")
-            vel = getattr(msg, "velocity", None) if not isinstance(msg, Mapping) else msg.get("velocity")
-            if pos is not None:
-                state_rx["q"] = [float(x) for x in pos]
-            if vel is not None:
-                state_rx["dq"] = [float(x) for x in vel]
+            pos_raw = getattr(msg, "position", None) if not isinstance(msg, Mapping) else msg.get("position")
+            vel_raw = getattr(msg, "velocity", None) if not isinstance(msg, Mapping) else msg.get("velocity")
+            names_raw = getattr(msg, "name", None) if not isinstance(msg, Mapping) else msg.get("name")
+            if pos_raw is not None:
+                pos_list = [float(x) for x in pos_raw]
+                if names_raw and len(names_raw) == len(pos_list) and tuple(names_raw) != safety_filter.profile.joint_names:
+                    try:
+                        mapper = JointOrderMapper(list(names_raw), safety_filter.profile.joint_names)
+                        pos_list = mapper.to_canonical(pos_list)
+                        if vel_raw is not None and len(vel_raw) == len(names_raw):
+                            vel_list = mapper.to_canonical([float(x) for x in vel_raw])
+                        else:
+                            vel_list = None
+                    except ValueError:
+                        vel_list = [float(x) for x in vel_raw] if vel_raw is not None else None
+                else:
+                    vel_list = [float(x) for x in vel_raw] if vel_raw is not None else None
+                state_rx["q"] = pos_list
+                if vel_list is not None:
+                    state_rx["dq"] = vel_list
+            elif vel_raw is not None:
+                state_rx["dq"] = [float(x) for x in vel_raw]
 
         def _on_lidar(_msg: Any) -> None:
             state_rx["sensors"]["lidar"] = float(clock_fn())
@@ -1852,11 +2473,22 @@ def attach_isaac_ros2_bridge(
                 eff = getattr(msg, "effort", None)
                 names = list(getattr(msg, "name", safety_filter.profile.joint_names))
 
+            cmd_mapper: Optional[JointOrderMapper] = None
+            eval_pos = pos
+            eval_names = names
+            if names and len(names) == len(pos) and tuple(names) != safety_filter.profile.joint_names:
+                try:
+                    cmd_mapper = JointOrderMapper(names, safety_filter.profile.joint_names)
+                    eval_pos = cmd_mapper.to_canonical(pos)
+                    eval_names = list(safety_filter.profile.joint_names)
+                except ValueError:
+                    cmd_mapper = None
+
             fc = lifecycle.filter_joint_command(
-                pos,
+                eval_pos,
                 velocities=vel,
                 efforts=eff,
-                names=names,
+                names=eval_names,
                 q_min=safety_filter.profile.q_min,
                 q_max=safety_filter.profile.q_max,
                 state_observed_at_s=obs_s,
@@ -1867,7 +2499,7 @@ def attach_isaac_ros2_bridge(
                 sensor_map = dict(state_rx["sensors"])
                 sensor_map.setdefault("proprio", obs_s)
             if not fc.allowed:
-                hold = safety_filter._safe_hold_row(state_rx["q"], len(pos) or safety_filter.n_dof)
+                hold = safety_filter._safe_hold_row(state_rx["q"], len(eval_pos) or safety_filter.n_dof)
                 verdict = IsaacStepVerdict(
                     allowed=False,
                     status="safe_stop",
@@ -1879,17 +2511,20 @@ def attach_isaac_ros2_bridge(
                 )
             else:
                 verdict = safety_filter.filter_step(
-                    pos,
+                    eval_pos,
                     q=state_rx["q"],
                     dq=state_rx["dq"],
                     state_observed_at_s=obs_s,
                     sensor_timestamps=sensor_map,
                     now_s=now_val,
                 )
+            pub_positions = list(verdict.safe_action)
+            if cmd_mapper is not None and len(pub_positions) == len(safety_filter.profile.joint_names):
+                pub_positions = cmd_mapper.from_canonical(pub_positions)
             pub_jcmd.publish(
                 {
                     "name": names,
-                    "position": list(verdict.safe_action),
+                    "position": pub_positions,
                     "allowed": verdict.allowed,
                     "status": verdict.status,
                     "reason": verdict.reason,
@@ -1956,15 +2591,20 @@ def isaac_diagnostics(robot: str = "franka_emika_panda") -> Dict[str, Any]:
 
 
 __all__ = [
+    "AetherisSafeJointActionTerm",
+    "CumotionSphereSpec",
     "ISAAC_ROBOT_PROFILES",
     "IsaacActionSafetyFilter",
     "IsaacLabActionWrapper",
     "IsaacRobotProfile",
     "IsaacStepVerdict",
+    "JointOrderMapper",
     "NvbloxEsdfGrid",
     "attach_isaac_ros2_bridge",
     "get_isaac_robot_profile",
     "isaac_diagnostics",
+    "parse_cumotion_xrdf",
     "parse_nvblox_distance_slice",
+    "profile_from_isaac_articulation",
     "wrap_isaac_lab_env",
 ]

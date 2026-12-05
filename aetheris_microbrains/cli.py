@@ -1059,8 +1059,15 @@ def main(argv: Optional[List[str]] = None) -> int:
     p_ud.add_argument("--json", action="store_true", help="Output diagnostic report as JSON")
 
     p_id = sub.add_parser("isaac-doctor", help="Inspect NVIDIA Isaac Lab/Sim/ROS/nvblox readiness and Microbrains RT profile limits")
-    p_id.add_argument("--robot", default="franka_emika_panda", help="Isaac robot profile (franka_emika_panda, unitree_go2, unitree_g1_23dof, unitree_g1_29dof, unitree_b2, anymal_d, ur5e)")
+    p_id.add_argument("--robot", default="franka_emika_panda", help="Isaac robot profile (franka_emika_panda, franka_fr3, unitree_go2, unitree_b2, unitree_h1, unitree_h1_2, unitree_g1_23dof, unitree_g1_29dof, unitree_g1_dex3, fourier_gr1_t2, anymal_d, ur5e, nova_carter)")
     p_id.add_argument("--json", action="store_true", help="Output diagnostic report as JSON")
+
+    p_icd = sub.add_parser("isaac-certify-dataset", help="Certify Isaac Lab Mimic / GR00T-Mimic trajectories against physical & HHH limits")
+    p_icd.add_argument("--dataset", required=True, help="Path to JSONL or HDF5 trajectory dataset")
+    p_icd.add_argument("--robot", default="franka_emika_panda", help="Isaac robot profile name")
+    p_icd.add_argument("--dt", type=float, default=0.02, help="Control timestep in seconds (default: 0.02)")
+    p_icd.add_argument("--repair-clamp", action="store_true", help="Emit clamped repair trajectories for quarantined episodes")
+    p_icd.add_argument("--json", action="store_true", help="Output full dataset certification report as JSON")
 
     p_ir = sub.add_parser("policy-ir-check", help="Verify single-source policy_ir.json parity across Python and Rust")
     p_ir.add_argument("--json", action="store_true", help="Output parity report as JSON")
@@ -1387,6 +1394,24 @@ def main(argv: Optional[List[str]] = None) -> int:
                 f"cuda={rep['cuda_available']} | native_rt={rep['native_rt_cdylib_found']}"
             )
         return 0
+
+    if known.command == "isaac-certify-dataset":
+        from .hosts.isaac_groot_mimic import certify_isaac_mimic_dataset
+
+        rep = certify_isaac_mimic_dataset(
+            known.dataset,
+            robot=str(known.robot),
+            dt=float(known.dt),
+            repair_clamp=bool(known.repair_clamp),
+        )
+        if known.json:
+            print(json.dumps(rep, indent=2, ensure_ascii=False))
+        else:
+            print(
+                f"robot={rep['robot']} | certified={rep['certified_count']}/{rep['total_episodes']} | "
+                f"quarantined={rep['quarantined_count']} | sha256={rep['dataset_sha256'][:16]}"
+            )
+        return 0 if rep.get("quarantined_count", 0) == 0 else 2
 
     if known.command == "policy-ir-check":
         from .core.policy_ir import verify_policy_ir_parity

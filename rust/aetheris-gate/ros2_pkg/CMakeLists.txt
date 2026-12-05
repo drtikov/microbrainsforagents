@@ -27,5 +27,16 @@ ament_target_dependencies(aetheris_isaac_guard_node rclcpp sensor_msgs geometry_
 target_link_libraries(aetheris_isaac_guard_node "${AETHERIS_GATE_LIB}")
 target_compile_features(aetheris_isaac_guard_node PUBLIC cxx_std_17)
 
+find_package(controller_interface QUIET)
+find_package(hardware_interface QUIET)
+if(controller_interface_FOUND AND hardware_interface_FOUND)
+  add_library(aetheris_ros2_control_shield SHARED src/aetheris_ros2_control_shield.cpp)
+  target_include_directories(aetheris_ros2_control_shield PRIVATE "${AETHERIS_INCLUDE_DIR}")
+  ament_target_dependencies(aetheris_ros2_control_shield controller_interface hardware_interface rclcpp_lifecycle)
+  target_link_libraries(aetheris_ros2_control_shield "${AETHERIS_GATE_LIB}")
+  target_compile_features(aetheris_ros2_control_shield PUBLIC cxx_std_17)
+  install(TARGETS aetheris_ros2_control_shield DESTINATION lib)
+endif()
+
 install(TARGETS aetheris_isaac_guard_node DESTINATION lib/${PROJECT_NAME})
 ament_package()
