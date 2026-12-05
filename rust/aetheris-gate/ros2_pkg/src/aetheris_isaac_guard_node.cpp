@@ -13,6 +13,8 @@
 
 #include "rclcpp/rclcpp.hpp"
 #include "sensor_msgs/msg/joint_state.hpp"
+#include "std_msgs/msg/float64.hpp"
+#include "std_msgs/msg/float64_multi_array.hpp"
 
 class AetherisIsaacGuardNode : public rclcpp::Node {
 public:
@@ -24,6 +26,15 @@ public:
     ttl_ms_ = this->declare_parameter<double>("watchdog_ttl_ms", 50.0);
     ramp_ms_ = this->declare_parameter<double>("watchdog_ramp_ms", 50.0);
     kd_brake_ = this->declare_parameter<double>("simplex_kd", 2.0);
+    dt_s_ = this->declare_parameter<double>("control_dt_s", 0.02);
+    min_esdf_clearance_m_ = this->declare_parameter<double>("min_esdf_clearance_m", 0.12);
+    cbf_alpha_ = this->declare_parameter<double>("cbf_alpha", 4.0);
+    esdf_voxel_size_ = this->declare_parameter<double>("esdf_voxel_size", 0.1);
+    esdf_origin_ = this->declare_parameter<std::vector<double>>("esdf_origin", {0.0, 0.0, 0.0});
+    esdf_dims_ = this->declare_parameter<std::vector<int64_t>>("esdf_dims", {0, 0, 0});
+    ee_jacobian_ = this->declare_parameter<std::vector<double>>("ee_jacobian", std::vector<double>{});
+    lidar_ttl_ms_ = this->declare_parameter<double>("lidar_ttl_ms", 50.0);
+    camera_ttl_ms_ = this->declare_parameter<double>("camera_ttl_ms", 100.0);
 
     pub_cmd_ = this->create_publisher<sensor_msgs::msg::JointState>("/joint_command", 10);
     sub_state_ = this->create_subscription<sensor_msgs::msg::JointState>(
@@ -32,6 +43,18 @@ public:
     sub_cmd_ = this->create_subscription<sensor_msgs::msg::JointState>(
       "/joint_command_raw", 10,
       [this](const sensor_msgs::msg::JointState::SharedPtr msg) { on_joint_command(*msg); });
+    sub_esdf_ = this->create_subscription<std_msgs::msg::Float64MultiArray>(
+      "/nvblox_esdf_flat", 10,
+      [this](const std_msgs::msg::Float64MultiArray::SharedPtr msg) { on_esdf_slice(*msg); });
+    sub_ee_ = this->create_subscription<std_msgs::msg::Float64MultiArray>(
+      "/ee_pos", 10,
+      [this](const std_msgs::msg::Float64MultiArray::SharedPtr msg) { on_ee_pos(*msg); });
+    sub_lidar_stamp_ = this->create_subscription<std_msgs::msg::Float64>(
+      "/lidar_stamp", 10,
+      [this](const std_msgs::msg::Float64::SharedPtr msg) { on_lidar_stamp(*msg); });
+    sub_camera_stamp_ = this->create_subscription<std_msgs::msg::Float64>(
+      "/camera_stamp", 10,
+      [this](const std_msgs::msg::Float64::SharedPtr msg) { on_camera_stamp(*msg); });
   }
 
 private:
@@ -47,6 +70,44 @@ private:
     }
   }
 
+  void on_esdf_slice(const std_msgs::msg::Float64MultiArray & msg)
+  {
+    esdf_grid_ = msg.data;
+    last_lidar_time_ = this->now();
+    has_lidar_ = true;
+  }
+
+  void on_ee_pos(const std_msgs::msg::Float64MultiArray & msg)
+  {
+    if (msg.data.size() >= 3) {
+      ee_pos_ = {msg.data[0], msg.data[1], msg.data[2]};
+      has_ee_pos_ = true;
+    }
+  }
+
+  void on_lidar_stamp(const std_msgs::msg::Float64 & /*msg*/)
+  {
+    last_lidar_time_ = this->now();
+    has_lidar_ = true;
+  }
+
+  void on_camera_stamp(const std_msgs::msg::Float64 & /*msg*/)
+  {
+    last_camera_time_ = this->now();
+    has_camera_ = true;
+  }
+
+  void publish_hold(const sensor_msgs::msg::JointState & msg, size_t dim)
+  {
+    sensor_msgs::msg::JointState out = msg;
+    out.header.stamp = this->now();
+    out.position.resize(dim);
+    for (size_t i = 0; i < dim; ++i) {
+      out.position[i] = (i < last_q_.size() && std::isfinite(last_q_[i])) ? last_q_[i] : 0.0;
+    }
+    pub_cmd_->publish(out);
+  }
+
   void on_joint_command(const sensor_msgs::msg::JointState & msg)
   {
     const size_t dim = std::min<size_t>(msg.position.size(), AETHERIS_RT_CBF_MAX_DIM);
@@ -54,11 +115,37 @@ private:
       return;
     }
 
-    double age_ms = ttl_ms_ + ramp_ms_ + 1.0;
+    const rclcpp::Time now_t = this->now();
+    double state_age_ms = ttl_ms_ + ramp_ms_ + 1.0;
     if (has_state_) {
-      age_ms = (this->now() - last_state_time_).seconds() * 1000.0;
+      state_age_ms = (now_t - last_state_time_).seconds() * 1000.0;
     }
-    const double auth = aetheris_rt_cbf_watchdog_scale(age_ms, ttl_ms_, ramp_ms_);
+    double auth = aetheris_rt_cbf_watchdog_scale(state_age_ms, ttl_ms_, ramp_ms_);
+
+    const bool esdf_active =
+      !esdf_grid_.empty() &&
+      esdf_dims_.size() == 3 &&
+      esdf_dims_[0] > 0 &&
+      esdf_dims_[1] > 0 &&
+      esdf_dims_[2] > 0 &&
+      has_ee_pos_;
+
+    if (esdf_active || has_lidar_) {
+      double lidar_age_ms = lidar_ttl_ms_ + ramp_ms_ + 1.0;
+      if (has_lidar_) {
+        lidar_age_ms = (now_t - last_lidar_time_).seconds() * 1000.0;
+      }
+      auth = std::min(auth, aetheris_rt_cbf_watchdog_scale(lidar_age_ms, lidar_ttl_ms_, ramp_ms_));
+    }
+    if (has_camera_) {
+      const double cam_age_ms = (now_t - last_camera_time_).seconds() * 1000.0;
+      if (cam_age_ms > camera_ttl_ms_) {
+        RCLCPP_WARN_THROTTLE(
+          this->get_logger(), *this->get_clock(), 1000,
+          "Auxiliary camera stream lagging (%.1f ms > %.1f ms); continuing with lidar+proprio quorum",
+          cam_age_ms, camera_ttl_ms_);
+      }
+    }
 
     std::array<double, AETHERIS_RT_CBF_MAX_DIM> u_nom{};
     std::array<double, AETHERIS_RT_CBF_MAX_DIM> u_min{};
@@ -80,21 +167,65 @@ private:
       q_dot[i] = (i < last_dq_.size()) ? last_dq_[i] : 0.0;
     }
 
-    sensor_msgs::msg::JointState out = msg;
-    out.header.stamp = this->now();
     if (!all_finite || auth <= 0.0) {
-      out.position.resize(dim);
-      for (size_t i = 0; i < dim; ++i) {
-        out.position[i] = (i < last_q_.size() && std::isfinite(last_q_[i])) ? last_q_[i] : 0.0;
-      }
-      pub_cmd_->publish(out);
+      publish_hold(msg, dim);
       return;
     }
 
+    std::array<double, AETHERIS_RT_CBF_MAX_DIM> a_row{};
+    double rhs = 0.0;
+    size_t m_barriers = 0;
+
+    if (esdf_active) {
+      const size_t nx = static_cast<size_t>(esdf_dims_[0]);
+      const size_t ny = static_cast<size_t>(esdf_dims_[1]);
+      const size_t nz = static_cast<size_t>(esdf_dims_[2]);
+      if (esdf_grid_.size() < nx * ny * nz || esdf_origin_.size() < 3) {
+        publish_hold(msg, dim);
+        return;
+      }
+      double esdf_dist = 0.0;
+      std::array<double, 3> grad{};
+      int32_t in_bounds = 0;
+      const int32_t q_rc = aetheris_rt_esdf_query(
+        esdf_grid_.data(), nx, ny, nz, esdf_voxel_size_,
+        esdf_origin_.data(), ee_pos_.data(),
+        &esdf_dist, grad.data(), &in_bounds);
+      if (q_rc != 0 || in_bounds == 0) {
+        publish_hold(msg, dim);
+        return;
+      }
+      rhs = -cbf_alpha_ * (esdf_dist - min_esdf_clearance_m_);
+      if (ee_jacobian_.size() >= 3 * dim) {
+        const double dt_safe = std::max(dt_s_, 1e-4);
+        for (size_t c = 0; c < dim; ++c) {
+          const double g_j =
+            grad[0] * ee_jacobian_[0 * dim + c] +
+            grad[1] * ee_jacobian_[1 * dim + c] +
+            grad[2] * ee_jacobian_[2 * dim + c];
+          a_row[c] = g_j / dt_safe;
+          if (c < last_q_.size() && std::isfinite(last_q_[c])) {
+            rhs += a_row[c] * last_q_[c];
+          }
+        }
+        m_barriers = 1;
+      } else if (dim >= 3) {
+        a_row[0] = grad[0];
+        a_row[1] = grad[1];
+        a_row[2] = grad[2];
+        m_barriers = 1;
+      }
+    }
+
+    sensor_msgs::msg::JointState out = msg;
+    out.header.stamp = now_t;
     double min_slack = 0.0;
     size_t iters = 0;
     const int32_t rc = aetheris_rt_cbf_filter_or_brake(
-      nullptr, nullptr, 0, dim,
+      m_barriers > 0 ? a_row.data() : nullptr,
+      m_barriers > 0 ? &rhs : nullptr,
+      m_barriers,
+      dim,
       u_nom.data(), u_min.data(), u_max.data(), q_dot.data(),
       kd_brake_, 200, 1e-9,
       u_safe.data(), &min_slack, &iters);
@@ -113,13 +244,33 @@ private:
   double ttl_ms_{50.0};
   double ramp_ms_{50.0};
   double kd_brake_{2.0};
+  double dt_s_{0.02};
+  double min_esdf_clearance_m_{0.12};
+  double cbf_alpha_{4.0};
+  double esdf_voxel_size_{0.1};
+  std::vector<double> esdf_origin_{0.0, 0.0, 0.0};
+  std::vector<int64_t> esdf_dims_{0, 0, 0};
+  std::vector<double> ee_jacobian_;
+  double lidar_ttl_ms_{50.0};
+  double camera_ttl_ms_{100.0};
   bool has_state_{false};
+  bool has_lidar_{false};
+  bool has_camera_{false};
+  bool has_ee_pos_{false};
   rclcpp::Time last_state_time_{0, 0, RCL_ROS_TIME};
+  rclcpp::Time last_lidar_time_{0, 0, RCL_ROS_TIME};
+  rclcpp::Time last_camera_time_{0, 0, RCL_ROS_TIME};
   std::vector<double> last_q_;
   std::vector<double> last_dq_;
+  std::vector<double> esdf_grid_;
+  std::array<double, 3> ee_pos_{0.0, 0.0, 0.0};
   rclcpp::Publisher<sensor_msgs::msg::JointState>::SharedPtr pub_cmd_;
   rclcpp::Subscription<sensor_msgs::msg::JointState>::SharedPtr sub_state_;
   rclcpp::Subscription<sensor_msgs::msg::JointState>::SharedPtr sub_cmd_;
+  rclcpp::Subscription<std_msgs::msg::Float64MultiArray>::SharedPtr sub_esdf_;
+  rclcpp::Subscription<std_msgs::msg::Float64MultiArray>::SharedPtr sub_ee_;
+  rclcpp::Subscription<std_msgs::msg::Float64>::SharedPtr sub_lidar_stamp_;
+  rclcpp::Subscription<std_msgs::msg::Float64>::SharedPtr sub_camera_stamp_;
 };
 
 int main(int argc, char ** argv)

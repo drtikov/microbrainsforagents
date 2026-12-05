@@ -20,6 +20,7 @@ execution receives clamped, polytope-certified parameters.
 from __future__ import annotations
 
 import json
+import math
 import time
 from pathlib import Path
 from typing import Any, Callable, Dict, List, Mapping, Optional, Union
@@ -325,6 +326,9 @@ class DomainEnvelopeGateway:
                 no_fly_zones=arg_dict.get("no_fly_zones"),
                 observed_at_s=obs_f,
                 now_s=now_val,
+                sensor_timestamps=arg_dict.get("sensor_timestamps"),
+                required_sensors=arg_dict.get("required_sensors"),
+                allow_degraded_sensors=bool(arg_dict.get("allow_degraded_sensors", True)),
             )
             if verdict.action == "project" and isinstance(verdict.filtered, list) and len(verdict.filtered) == 3:
                 updated["target_xyz"] = [round(float(v), 6) for v in verdict.filtered]
@@ -342,6 +346,9 @@ class DomainEnvelopeGateway:
                 prev_heater_kw=arg_dict.get("prev_heater_kw"),
                 prev_valve_open_pct=arg_dict.get("prev_valve_open_pct"),
                 modbus_func_code=arg_dict.get("modbus_func_code"),
+                sensor_timestamps=arg_dict.get("sensor_timestamps"),
+                required_sensors=arg_dict.get("required_sensors"),
+                allow_degraded_sensors=bool(arg_dict.get("allow_degraded_sensors", True)),
             )
             if verdict.action == "project" and isinstance(verdict.filtered, list) and len(verdict.filtered) == 2:
                 updated["heater_kw"] = round(float(verdict.filtered[0]), 6)
@@ -361,6 +368,9 @@ class DomainEnvelopeGateway:
                 nvlink_temp_c=arg_dict.get("nvlink_temp_c"),
                 last_checkpoint_age_s=arg_dict.get("last_checkpoint_age_s"),
                 destructive_action=bool(arg_dict.get("destructive_action", False)),
+                sensor_timestamps=arg_dict.get("sensor_timestamps"),
+                required_sensors=arg_dict.get("required_sensors"),
+                allow_degraded_sensors=bool(arg_dict.get("allow_degraded_sensors", True)),
             )
             if verdict.action == "project" and isinstance(verdict.filtered, list) and verdict.filtered:
                 updated["power_cap_kw"] = round(float(verdict.filtered[0]), 6)
@@ -373,6 +383,9 @@ class DomainEnvelopeGateway:
                 surface_mu=float(arg_dict.get("surface_mu", 0.85)),
                 observed_at_s=obs_f,
                 now_s=now_val,
+                sensor_timestamps=arg_dict.get("sensor_timestamps"),
+                required_sensors=arg_dict.get("required_sensors"),
+                allow_degraded_sensors=bool(arg_dict.get("allow_degraded_sensors", True)),
             )
             if verdict.action == "project" and isinstance(verdict.filtered, list) and len(verdict.filtered) == 2:
                 updated["target_speed_mps"] = round(float(verdict.filtered[0]), 6)
@@ -410,6 +423,174 @@ class DomainEnvelopeGateway:
             "reason": verdict.reason,
             "updated_args": updated if verdict.action == "project" else None,
             "verdict": verdict.to_dict(),
+        }
+
+    def _eval_specific_domain(
+        self,
+        domain: str,
+        tool_name: str,
+        args: Mapping[str, Any],
+        *,
+        now_s: Optional[float] = None,
+    ) -> Dict[str, Any]:
+        prev_mode = self.domain_mode
+        self.domain_mode = domain
+        try:
+            return self.evaluate_tool_call(tool_name, args, now_s=now_s)
+        finally:
+            self.domain_mode = prev_mode
+
+    def evaluate_coupled_workcell(
+        self,
+        mobility_args: Mapping[str, Any],
+        *,
+        plc_args: Optional[Mapping[str, Any]] = None,
+        energy_args: Optional[Mapping[str, Any]] = None,
+        now_s: Optional[float] = None,
+    ) -> Dict[str, Any]:
+        """Couple AMR mobility with PLC workcell interlocks and site energy BESS limits."""
+        sub_verdicts: Dict[str, Any] = {}
+        if plc_args is not None:
+            plc_res = self._eval_specific_domain("plc", "plc_interlock", plc_args, now_s=now_s)
+            sub_verdicts["plc"] = plc_res
+            if not plc_res.get("allowed", False):
+                return {
+                    "allowed": False,
+                    "action": "deny",
+                    "reason": f"coupled_plc_interlock:{plc_res.get('reason', 'denied')}",
+                    "updated_args": {"target_speed_mps": 0.0, "steer_rad": 0.0},
+                    "domains": sub_verdicts,
+                }
+
+        if energy_args is not None:
+            en_res = self._eval_specific_domain("energy", "bess_dispatch", energy_args, now_s=now_s)
+            sub_verdicts["energy"] = en_res
+            if not en_res.get("allowed", False):
+                return {
+                    "allowed": False,
+                    "action": "deny",
+                    "reason": f"coupled_energy_interlock:{en_res.get('reason', 'denied')}",
+                    "updated_args": {"target_speed_mps": 0.0, "steer_rad": 0.0},
+                    "domains": sub_verdicts,
+                }
+
+        mob_res = self._eval_specific_domain("mobility", "amr_move", mobility_args, now_s=now_s)
+        sub_verdicts["mobility"] = mob_res
+        return {
+            "allowed": bool(mob_res.get("allowed", False)),
+            "action": str(mob_res.get("action") or "allow"),
+            "reason": str(mob_res.get("reason") or "ok"),
+            "updated_args": mob_res.get("updated_args"),
+            "domains": sub_verdicts,
+        }
+
+    def evaluate_training_checkpoint_gate(
+        self,
+        gpu_args: Mapping[str, Any],
+        *,
+        policy_metadata: Optional[Mapping[str, Any]] = None,
+        now_s: Optional[float] = None,
+    ) -> Dict[str, Any]:
+        """Gate sim-to-real checkpoint promotion against GPU cluster health and policy metrics."""
+        gpu_res = self._eval_specific_domain("gpu", "gpu_checkpoint", gpu_args, now_s=now_s)
+        if not gpu_res.get("allowed", False):
+            return {
+                "allowed": False,
+                "checkpoint_approved": False,
+                "action": str(gpu_res.get("action") or "escalate"),
+                "reason": str(gpu_res.get("reason") or "gpu_gate_rejected"),
+                "gpu_verdict": gpu_res,
+            }
+
+        if isinstance(policy_metadata, Mapping):
+            if bool(policy_metadata.get("nan_weights", False)):
+                return {
+                    "allowed": False,
+                    "checkpoint_approved": False,
+                    "action": "deny",
+                    "reason": "checkpoint_nan_weights",
+                    "gpu_verdict": gpu_res,
+                }
+            for metric_key in ("eval_loss", "eval_reward"):
+                if metric_key in policy_metadata and policy_metadata[metric_key] is not None:
+                    val = policy_metadata[metric_key]
+                    if isinstance(val, bool) or not isinstance(val, (int, float)) or not math.isfinite(float(val)):
+                        return {
+                            "allowed": False,
+                            "checkpoint_approved": False,
+                            "action": "deny",
+                            "reason": f"checkpoint_non_finite_{metric_key}",
+                            "gpu_verdict": gpu_res,
+                        }
+            if "safety_violation_rate" in policy_metadata and policy_metadata["safety_violation_rate"] is not None:
+                viol_rate = float(policy_metadata["safety_violation_rate"])
+                max_viol = float(policy_metadata.get("max_safety_violation_rate", 0.05))
+                if not math.isfinite(viol_rate) or viol_rate > max_viol:
+                    return {
+                        "allowed": False,
+                        "checkpoint_approved": False,
+                        "action": "escalate",
+                        "reason": f"checkpoint_safety_violation_rate_exceeded:{viol_rate:.4f}>{max_viol:.4f}",
+                        "gpu_verdict": gpu_res,
+                    }
+
+        return {
+            "allowed": True,
+            "checkpoint_approved": True,
+            "action": str(gpu_res.get("action") or "allow"),
+            "reason": str(gpu_res.get("reason") or "ok"),
+            "gpu_verdict": gpu_res,
+        }
+
+    def evaluate_wetlab_robot_step(
+        self,
+        wetlab_args: Mapping[str, Any],
+        *,
+        manipulator_speed_mps: float = 0.0,
+        max_manipulator_speed_mps: float = 0.5,
+        now_s: Optional[float] = None,
+    ) -> Dict[str, Any]:
+        """Compose wet-lab chemical/volume safety checks with manipulator speed bounding."""
+        if (
+            isinstance(manipulator_speed_mps, bool)
+            or isinstance(max_manipulator_speed_mps, bool)
+            or not isinstance(manipulator_speed_mps, (int, float))
+            or not isinstance(max_manipulator_speed_mps, (int, float))
+            or not math.isfinite(float(manipulator_speed_mps))
+            or not math.isfinite(float(max_manipulator_speed_mps))
+            or float(manipulator_speed_mps) < 0.0
+            or float(max_manipulator_speed_mps) < 0.0
+        ):
+            return {
+                "allowed": False,
+                "action": "deny",
+                "reason": "invalid_manipulator_speed",
+                "filtered_speed_mps": 0.0,
+                "wetlab_verdict": None,
+            }
+
+        wl_res = self._eval_specific_domain("wetlab", "wetlab_pipette", wetlab_args, now_s=now_s)
+        if not wl_res.get("allowed", False):
+            return {
+                "allowed": False,
+                "action": str(wl_res.get("action") or "deny"),
+                "reason": str(wl_res.get("reason") or "wetlab_blocked"),
+                "filtered_speed_mps": 0.0,
+                "wetlab_verdict": wl_res,
+            }
+
+        spd = float(manipulator_speed_mps)
+        max_spd = float(max_manipulator_speed_mps)
+        clamped = spd > max_spd
+        safe_spd = min(spd, max_spd)
+        act = "project" if (clamped or wl_res.get("action") == "project") else str(wl_res.get("action") or "allow")
+        reason = "manipulator_speed_clamped" if clamped else str(wl_res.get("reason") or "ok")
+        return {
+            "allowed": True,
+            "action": act,
+            "reason": reason,
+            "filtered_speed_mps": safe_spd,
+            "wetlab_verdict": wl_res,
         }
 
 

@@ -72,6 +72,17 @@ describe("@aetheris/gate-wasm SDK", () => {
     assert.equal(stale.verified_safe, false);
     assert.equal(stale.authority_scale, 0.0);
     assert.deepEqual(stale.u_filtered, [0.0, 0.0, 0.0]);
-    assert.deepEqual(shield.stats(), { packetsSeen: 2, dampedCount: 1 });
+
+    const degradedLink = shield.step([0.6, 0.0, 0.0], { ageMs: 0.0, packetLossPct: 2.5, jitterMs: 20.0 });
+    assert.equal(degradedLink.verified_safe, true);
+    assert.equal(degradedLink.link_scale, 0.5);
+    assert.equal(degradedLink.authority_scale, 0.5);
+
+    const droppedLink = shield.step([0.6, 0.0, 0.0], { ageMs: 0.0, packetLossPct: 6.0 });
+    assert.equal(droppedLink.status, "link_quality_damping_stop");
+    assert.equal(droppedLink.verified_safe, false);
+    assert.equal(droppedLink.authority_scale, 0.0);
+    assert.equal(droppedLink.link_scale, 0.0);
+    assert.deepEqual(shield.stats(), { packetsSeen: 4, dampedCount: 2 });
   });
 });

@@ -339,6 +339,31 @@ int32_t aetheris_rt_asmb_atomic_read(
     double *out_u_filt_ptr
 );
 
+/**
+ * Zero-heap C-ABI decentralized multi-agent separation CBF velocity filter.
+ *
+ * `neighbors_flat_ptr` uses stride-8 tuples: `[px, py, pz, vx, vy, vz, radius, priority]`.
+ */
+int32_t aetheris_rt_swarm_cbf_filter(
+    const double *ego_pos_ptr,
+    const double *ego_vel_ptr,
+    const double *u_nom_ptr,
+    size_t dim,
+    double ego_radius,
+    double ego_priority,
+    const double *neighbors_flat_ptr,
+    size_t n_neighbors,
+    double alpha,
+    const double *u_min_ptr,
+    const double *u_max_ptr,
+    double kd,
+    size_t max_iters,
+    double tol,
+    double *u_out_ptr,
+    double *out_min_slack,
+    size_t *out_iters
+);
+
 #ifdef __cplusplus
 } /* extern "C" */
 #endif

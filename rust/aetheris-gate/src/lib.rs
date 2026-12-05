@@ -1497,6 +1497,83 @@ pub extern "C" fn aetheris_rt_esdf_query(
     0
 }
 
+/// Zero-heap C-ABI decentralized multi-agent separation CBF velocity filter.
+#[no_mangle]
+#[allow(clippy::too_many_arguments)]
+pub extern "C" fn aetheris_rt_swarm_cbf_filter(
+    ego_pos_ptr: *const f64,
+    ego_vel_ptr: *const f64,
+    u_nom_ptr: *const f64,
+    dim: usize,
+    ego_radius: f64,
+    ego_priority: f64,
+    neighbors_flat_ptr: *const f64,
+    n_neighbors: usize,
+    alpha: f64,
+    u_min_ptr: *const f64,
+    u_max_ptr: *const f64,
+    kd: f64,
+    max_iters: usize,
+    tol: f64,
+    u_out_ptr: *mut f64,
+    out_min_slack: *mut f64,
+    out_iters: *mut usize,
+) -> i32 {
+    if ego_pos_ptr.is_null() || ego_vel_ptr.is_null() || u_nom_ptr.is_null() || u_out_ptr.is_null() {
+        return -1;
+    }
+    if (dim != 2 && dim != 3) || (n_neighbors > 0 && neighbors_flat_ptr.is_null()) {
+        return -2;
+    }
+    let ego_pos = unsafe { core::slice::from_raw_parts(ego_pos_ptr, dim) };
+    let ego_vel = unsafe { core::slice::from_raw_parts(ego_vel_ptr, dim) };
+    let u_nom = unsafe { core::slice::from_raw_parts(u_nom_ptr, dim) };
+    let neighbors = if n_neighbors > 0 {
+        unsafe { core::slice::from_raw_parts(neighbors_flat_ptr, n_neighbors * 8) }
+    } else {
+        &[]
+    };
+    let u_min = if u_min_ptr.is_null() {
+        None
+    } else {
+        Some(unsafe { core::slice::from_raw_parts(u_min_ptr, dim) })
+    };
+    let u_max = if u_max_ptr.is_null() {
+        None
+    } else {
+        Some(unsafe { core::slice::from_raw_parts(u_max_ptr, dim) })
+    };
+
+    let res = aetheris_rt_core::rt_cbf::rt_swarm_cbf_filter(
+        ego_pos,
+        ego_vel,
+        u_nom,
+        ego_radius,
+        ego_priority,
+        neighbors,
+        n_neighbors,
+        alpha,
+        u_min,
+        u_max,
+        kd,
+        max_iters,
+        tol,
+    );
+    let u_out = unsafe { core::slice::from_raw_parts_mut(u_out_ptr, dim) };
+    u_out.copy_from_slice(&res.u_filtered[..dim]);
+    if !out_min_slack.is_null() {
+        unsafe {
+            *out_min_slack = res.min_barrier_slack;
+        }
+    }
+    if !out_iters.is_null() {
+        unsafe {
+            *out_iters = res.iterations;
+        }
+    }
+    res.status.to_c_code()
+}
+
 /// Lock-free C-ABI atomic Seqlock writer for 8-byte-aligned ASMB shared-memory buffers (`R11`).
 #[no_mangle]
 pub extern "C" fn aetheris_rt_asmb_atomic_write(
@@ -1823,6 +1900,38 @@ mod tests {
             ),
             -1
         );
+
+        // Swarm separation CBF C-ABI check
+        let ego_pos = [0.0_f64, 0.0_f64];
+        let ego_vel = [1.0_f64, 0.0_f64];
+        let u_nom_2 = [1.0_f64, 0.0_f64];
+        let u_min_2 = [-2.0_f64, -2.0_f64];
+        let u_max_2 = [2.0_f64, 2.0_f64];
+        let neigh = [0.6_f64, 0.0, 0.0, -1.0, 0.0, 0.0, 0.3, 4.0];
+        let mut sw_out = [0.0_f64; 2];
+        let mut sw_slack = 0.0_f64;
+        let rc_sw = aetheris_rt_swarm_cbf_filter(
+            ego_pos.as_ptr(),
+            ego_vel.as_ptr(),
+            u_nom_2.as_ptr(),
+            2,
+            0.3,
+            1.0,
+            neigh.as_ptr(),
+            1,
+            2.0,
+            u_min_2.as_ptr(),
+            u_max_2.as_ptr(),
+            1.5,
+            200,
+            1e-9,
+            sw_out.as_mut_ptr(),
+            &mut sw_slack as *mut f64,
+            core::ptr::null_mut(),
+        );
+        assert_eq!(rc_sw, 0);
+        assert!(sw_out[0] < 1.0);
+        assert!(sw_slack >= -1e-6);
     }
 
     #[test]

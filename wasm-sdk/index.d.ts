@@ -112,4 +112,45 @@ declare const _default: {
   resolveDefaultWasmPath: typeof resolveDefaultWasmPath;
 };
 
+export interface TeleopShieldOptions {
+  maxSpeed?: number;
+  ttlMs?: number;
+  rampMs?: number;
+  maxPacketLossPct?: number;
+  maxJitterMs?: number;
+  A?: ArrayLike<ArrayLike<number>>;
+  b?: ArrayLike<number>;
+  uMin?: ArrayLike<number>;
+  uMax?: ArrayLike<number>;
+}
+
+export interface TeleopShieldStepOptions {
+  ageMs?: number;
+  qDot?: ArrayLike<number> | null;
+  kd?: number;
+  packetLossPct?: number;
+  jitterMs?: number;
+}
+
+export interface TeleopShieldStepResult {
+  status: string;
+  verified_safe: boolean;
+  authority_scale: number;
+  link_scale: number;
+  u_filtered: number[];
+  haptic_force: number[];
+  haptic_intensity: number;
+  barrier_proximity: number;
+  min_barrier_slack?: number;
+  iterations?: number;
+}
+
+export function createWebXRTeleopShield(
+  wasmGate: AetherisWasmGate,
+  options?: TeleopShieldOptions,
+): {
+  step(uNominal: ArrayLike<number>, stepOptions?: TeleopShieldStepOptions): TeleopShieldStepResult;
+  stats(): { packetsSeen: number; dampedCount: number };
+};
+
 export default _default;

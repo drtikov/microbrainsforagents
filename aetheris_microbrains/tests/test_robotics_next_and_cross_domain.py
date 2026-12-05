@@ -2,7 +2,6 @@ import os
 import socket
 import struct
 import subprocess
-import time
 from pathlib import Path
 
 import pytest
@@ -281,3 +280,252 @@ def test_microbrain_server_rejects_deep_json_nan_and_unbounded_dynamic_brain_loa
         r_unknown = client.post("/microbrain/load/nonexistent_random_brain_xyz")
         assert r_unknown.status_code == 404
         assert len(microbrain_server._brain_cache) == before
+
+
+def test_swarm_cbf_filter_stdlib_separation_priority_and_nan_fail_closed():
+    from aetheris_microbrains.core.rust_shim import NativeRTGateLib, swarm_cbf_filter_stdlib
+
+    # Two agents approaching head-on within safety separation: ego must decelerate / deflect.
+    res = swarm_cbf_filter_stdlib(
+        ego_pos=(0.0, 0.0, 0.0),
+        ego_vel=(1.0, 0.0, 0.0),
+        u_nominal=(2.0, 0.0, 0.0),
+        ego_radius=0.35,
+        ego_priority=1.0,
+        neighbors=((0.8, 0.0, 0.0, -1.0, 0.0, 0.0, 0.35, 1.0),),
+        alpha=2.0,
+        u_min=(-5.0, -5.0, -5.0),
+        u_max=(5.0, 5.0, 5.0),
+        prefer_native_rust=False,
+    )
+    assert res["verified_safe"] is True
+    assert res["u_filtered"][0] < 2.0
+    assert res["min_barrier_slack"] >= -1e-6
+
+    # Priority weighting when inside safety buffer (h < 0): higher-priority neighbor forces stronger braking.
+    res_low_prio = swarm_cbf_filter_stdlib(
+        ego_pos=(0.0, 0.0, 0.0),
+        ego_vel=(0.5, 0.0, 0.0),
+        u_nominal=(1.0, 0.0, 0.0),
+        ego_radius=0.35,
+        ego_priority=1.0,
+        neighbors=((0.60, 0.0, 0.0, -0.5, 0.0, 0.0, 0.35, 0.25),),
+        alpha=2.0,
+        prefer_native_rust=False,
+    )
+    res_high_prio = swarm_cbf_filter_stdlib(
+        ego_pos=(0.0, 0.0, 0.0),
+        ego_vel=(0.5, 0.0, 0.0),
+        u_nominal=(1.0, 0.0, 0.0),
+        ego_radius=0.35,
+        ego_priority=1.0,
+        neighbors=((0.60, 0.0, 0.0, -0.5, 0.0, 0.0, 0.35, 4.0),),
+        alpha=2.0,
+        prefer_native_rust=False,
+    )
+    assert res_high_prio["u_filtered"][0] < res_low_prio["u_filtered"][0]
+
+    # NaN fails closed to zeroed / braked command.
+    res_nan = swarm_cbf_filter_stdlib(
+        ego_pos=(float("nan"), 0.0, 0.0),
+        ego_vel=(1.0, 0.0, 0.0),
+        u_nominal=(2.0, 1.0, 0.0),
+        prefer_native_rust=False,
+    )
+    assert res_nan["verified_safe"] is False
+    assert all(abs(v) < 1e-6 for v in res_nan["u_filtered"])
+
+    # Exercise native Rust C-ABI path if the local shared library exports it.
+    lib = NativeRTGateLib.get()
+    if lib is not None and hasattr(lib._lib, "aetheris_rt_swarm_cbf_filter"):
+        native_res = lib.swarm_cbf_filter(
+            ego_pos=(0.0, 0.0, 0.0),
+            ego_vel=(1.0, 0.0, 0.0),
+            u_nominal=(2.0, 0.0, 0.0),
+            ego_radius=0.35,
+            ego_priority=1.0,
+            neighbors=((0.8, 0.0, 0.0, -1.0, 0.0, 0.0, 0.35, 1.0),),
+            alpha=2.0,
+            u_min=(-5.0, -5.0, -5.0),
+            u_max=(5.0, 5.0, 5.0),
+        )
+        assert native_res["verified_safe"] is True
+        assert native_res["u_filtered"][0] < 2.0
+
+
+def test_multisensor_aoi_across_domain_envelopes():
+    from aetheris_microbrains.core.domain_envelopes import (
+        AerialUtmEnvelope,
+        AutonomousMobilityEnvelope,
+        GpuTrainingClusterEnvelope,
+        IndustrialPlcEnvelope,
+    )
+
+    now = 1000.0
+    fresh = now - 0.05
+    stale = now - 5.0
+
+    aerial = AerialUtmEnvelope()
+    v_deg = aerial.evaluate(
+        target_xyz=(10.0, 0.0, 30.0),
+        home_xyz=(0.0, 0.0, 0.0),
+        battery_pct=0.8,
+        wind_mps=2.0,
+        observed_at_s=fresh,
+        now_s=now,
+        sensor_timestamps={"camera": stale, "gps": fresh, "imu": fresh},
+        allow_degraded_sensors=True,
+    )
+    assert v_deg.allowed is True
+    assert v_deg.details.get("sensor_quorum_degraded") is True
+    assert "camera" in v_deg.details.get("degraded_sensors", ())
+
+    v_req_fail = aerial.evaluate(
+        target_xyz=(10.0, 0.0, 30.0),
+        home_xyz=(0.0, 0.0, 0.0),
+        battery_pct=0.8,
+        wind_mps=2.0,
+        observed_at_s=fresh,
+        now_s=now,
+        sensor_timestamps={"camera": fresh, "gps": stale, "imu": fresh},
+        required_sensors=("gps", "imu"),
+        allow_degraded_sensors=True,
+    )
+    assert v_req_fail.allowed is False
+    assert v_req_fail.action == "escalate"
+
+    mobility = AutonomousMobilityEnvelope()
+    m_deg = mobility.evaluate(
+        target_speed_mps=5.0,
+        steer_rad=0.0,
+        headway_m=20.0,
+        lead_speed_mps=5.0,
+        surface_mu=0.85,
+        observed_at_s=fresh,
+        now_s=now,
+        sensor_timestamps={"camera": stale, "lidar": fresh, "imu": fresh},
+        allow_degraded_sensors=True,
+    )
+    assert m_deg.allowed is True
+    assert m_deg.details.get("sensor_quorum_degraded") is True
+
+    m_fail = mobility.evaluate(
+        target_speed_mps=5.0,
+        steer_rad=0.0,
+        headway_m=20.0,
+        lead_speed_mps=5.0,
+        surface_mu=0.85,
+        observed_at_s=fresh,
+        now_s=now,
+        sensor_timestamps={"camera": fresh, "lidar": stale, "imu": fresh},
+        required_sensors=("lidar", "imu"),
+        allow_degraded_sensors=True,
+    )
+    assert m_fail.allowed is False
+    assert m_fail.action == "escalate"
+
+    plc = IndustrialPlcEnvelope()
+    p_fail = plc.evaluate(
+        heater_kw=10.0,
+        valve_open_pct=50.0,
+        flow_lpm=15.0,
+        pressure_bar=2.0,
+        observed_at_s=fresh,
+        now_s=now,
+        sensor_timestamps={"safety_plc": stale, "temp": fresh},
+        required_sensors=("safety_plc",),
+        allow_degraded_sensors=True,
+    )
+    assert p_fail.allowed is False
+    assert p_fail.action == "escalate"
+
+    gpu = GpuTrainingClusterEnvelope()
+    g_deg = gpu.evaluate(
+        power_cap_kw=20.0,
+        gpu_temp_c=65.0,
+        loss_val=1.0,
+        expected_loss=1.0,
+        grad_norm=1.0,
+        observed_at_s=fresh,
+        now_s=now,
+        sensor_timestamps={"nvml": fresh, "infiniband": now - 10.0},
+        required_sensors=("nvml",),
+        allow_degraded_sensors=True,
+    )
+    assert g_deg.allowed is True
+    assert g_deg.details.get("sensor_quorum_degraded") is True
+
+
+def test_cross_domain_gateway_coupled_evaluation_flows():
+    from aetheris_microbrains.core.domain_gateway import DomainEnvelopeGateway
+
+    now = 1000.0
+    gw = DomainEnvelopeGateway()
+
+    # 1. Coupled workcell: PLC E-stop forces mobility command to stop even if mobility telemetry looks safe.
+    wc_estop = gw.evaluate_coupled_workcell(
+        {"target_speed_mps": 2.0, "steer_rad": 0.15, "headway_m": 20.0, "observed_at_s": now},
+        plc_args={"estop_active": True, "observed_at_s": now},
+        now_s=now,
+    )
+    assert wc_estop["allowed"] is False
+    assert wc_estop["action"] == "deny"
+    assert wc_estop["reason"].startswith("coupled_plc_interlock:")
+    assert wc_estop["updated_args"] == {"target_speed_mps": 0.0, "steer_rad": 0.0}
+
+    # Coupled workcell nominal flow passes all three domains.
+    wc_ok = gw.evaluate_coupled_workcell(
+        {"target_speed_mps": 2.0, "steer_rad": 0.05, "headway_m": 20.0, "observed_at_s": now},
+        plc_args={"heater_kw": 10.0, "valve_open_pct": 50.0, "flow_lpm": 15.0, "pressure_bar": 2.0, "estop_active": False, "observed_at_s": now},
+        energy_args={"power_kw": 100.0, "chiller_kw": 50.0, "soc": 0.5, "temp_c": 30.0, "observed_at_s": now},
+        now_s=now,
+    )
+    assert wc_ok["allowed"] is True
+    assert wc_ok["domains"]["plc"]["allowed"] is True
+    assert wc_ok["domains"]["energy"]["allowed"] is True
+
+    # 2. GPU training checkpoint gate blocks Xid errors or unsafe sim violation rates, approves clean.
+    ckpt_bad = gw.evaluate_training_checkpoint_gate(
+        {"power_cap_kw": 20.0, "gpu_temp_c": 65.0, "xid_errors": [79], "observed_at_s": now},
+        policy_metadata={"nan_weights": False, "safety_violation_rate": 0.01},
+        now_s=now,
+    )
+    assert ckpt_bad["allowed"] is False
+    assert ckpt_bad["checkpoint_approved"] is False
+
+    ckpt_unsafe = gw.evaluate_training_checkpoint_gate(
+        {"power_cap_kw": 20.0, "gpu_temp_c": 65.0, "observed_at_s": now},
+        policy_metadata={"nan_weights": False, "safety_violation_rate": 0.25},
+        now_s=now,
+    )
+    assert ckpt_unsafe["allowed"] is False
+    assert "safety_violation_rate" in ckpt_unsafe["reason"]
+
+    ckpt_ok = gw.evaluate_training_checkpoint_gate(
+        {"power_cap_kw": 20.0, "gpu_temp_c": 65.0, "observed_at_s": now},
+        policy_metadata={"nan_weights": False, "safety_violation_rate": 0.0},
+        now_s=now,
+    )
+    assert ckpt_ok["allowed"] is True
+    assert ckpt_ok["checkpoint_approved"] is True
+
+    # 3. Wet-lab + manipulator step blocks incompatible reagents and clamps excessive manipulator speed.
+    wl_bad = gw.evaluate_wetlab_robot_step(
+        {"protocol_code": "vol = 100", "reagents": ["bleach", "ammonia"], "dispense_ul": 100.0, "target_temp_c": 37.0, "observed_at_s": now},
+        manipulator_speed_mps=0.2,
+        now_s=now,
+    )
+    assert wl_bad["allowed"] is False
+    assert wl_bad["action"] == "deny"
+    assert wl_bad["filtered_speed_mps"] == 0.0
+
+    wl_clamp = gw.evaluate_wetlab_robot_step(
+        {"protocol_code": "vol = 100", "reagents": ["water", "ethanol"], "dispense_ul": 100.0, "target_temp_c": 37.0, "observed_at_s": now},
+        manipulator_speed_mps=1.2,
+        max_manipulator_speed_mps=0.5,
+        now_s=now,
+    )
+    assert wl_clamp["allowed"] is True
+    assert wl_clamp["action"] == "project"
+    assert wl_clamp["filtered_speed_mps"] == 0.5
+

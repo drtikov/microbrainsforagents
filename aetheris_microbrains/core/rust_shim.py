@@ -499,6 +499,30 @@ def _configure_cdll_signatures(lib: ctypes.CDLL) -> ctypes.CDLL:
     except AttributeError:
         pass
 
+    try:
+        lib.aetheris_rt_swarm_cbf_filter.argtypes = [
+            _F64_PTR,
+            _F64_PTR,
+            _F64_PTR,
+            ctypes.c_size_t,
+            ctypes.c_double,
+            ctypes.c_double,
+            _F64_PTR,
+            ctypes.c_size_t,
+            ctypes.c_double,
+            _F64_PTR,
+            _F64_PTR,
+            ctypes.c_double,
+            ctypes.c_size_t,
+            ctypes.c_double,
+            _F64_PTR,
+            _F64_PTR,
+            _USIZE_PTR,
+        ]
+        lib.aetheris_rt_swarm_cbf_filter.restype = ctypes.c_int32
+    except AttributeError:
+        pass
+
     return lib
 
 
@@ -1460,6 +1484,239 @@ class NativeRTGateLib:
             "u_nominal": [float(out_unom[i]) for i in range(cdim)],
             "u_filtered": [float(out_ufilt[i]) for i in range(cdim)],
         }
+
+    def swarm_cbf_filter(
+        self,
+        ego_pos: Sequence[float],
+        ego_vel: Sequence[float],
+        u_nominal: Sequence[float],
+        *,
+        ego_radius: float = 0.25,
+        ego_priority: float = 1.0,
+        neighbors: Sequence[Sequence[float]] = (),
+        alpha: float = 2.0,
+        u_min: Optional[Sequence[float]] = None,
+        u_max: Optional[Sequence[float]] = None,
+        kd: float = 2.0,
+        max_iters: int = 200,
+        tol: float = 1e-9,
+    ) -> Dict[str, Any]:
+        """Invoke native ``aetheris_rt_swarm_cbf_filter`` when exported by the cdylib."""
+        if not hasattr(self._lib, "aetheris_rt_swarm_cbf_filter"):
+            return swarm_cbf_filter_stdlib(
+                ego_pos,
+                ego_vel,
+                u_nominal,
+                ego_radius=ego_radius,
+                ego_priority=ego_priority,
+                neighbors=neighbors,
+                alpha=alpha,
+                u_min=u_min,
+                u_max=u_max,
+                kd=kd,
+                max_iters=max_iters,
+                tol=tol,
+            )
+        dim = len(ego_pos)
+        if dim not in (2, 3) or len(ego_vel) != dim or len(u_nominal) != dim:
+            raise ValueError(f"ego_pos/ego_vel/u_nominal must share dimension 2 or 3, got {dim}")
+        n_neigh = len(neighbors)
+        flat_n: List[float] = []
+        for row in neighbors:
+            vals = [float(x) for x in row]
+            if len(vals) == 8:
+                flat_n.extend(vals)
+            elif len(vals) == 6 and dim == 2:
+                flat_n.extend([vals[0], vals[1], 0.0, vals[2], vals[3], 0.0, vals[4], vals[5]])
+            else:
+                raise ValueError(f"Each neighbor row must have 8 floats (or 6 for 2D), got {len(vals)}")
+        pos_arr = (ctypes.c_double * dim)(*(float(x) for x in ego_pos))
+        vel_arr = (ctypes.c_double * dim)(*(float(x) for x in ego_vel))
+        unom_arr = (ctypes.c_double * dim)(*(float(x) for x in u_nominal))
+        n_arr = (ctypes.c_double * len(flat_n))(*flat_n) if flat_n else None
+        umin_arr = (ctypes.c_double * dim)(*(float(x) for x in u_min)) if u_min is not None else None
+        umax_arr = (ctypes.c_double * dim)(*(float(x) for x in u_max)) if u_max is not None else None
+        uout_arr = (ctypes.c_double * dim)()
+        out_slack = ctypes.c_double(0.0)
+        out_iters = ctypes.c_size_t(0)
+        rc = int(
+            self._lib.aetheris_rt_swarm_cbf_filter(
+                ctypes.cast(pos_arr, _F64_PTR),
+                ctypes.cast(vel_arr, _F64_PTR),
+                ctypes.cast(unom_arr, _F64_PTR),
+                ctypes.c_size_t(dim),
+                ctypes.c_double(float(ego_radius)),
+                ctypes.c_double(float(ego_priority)),
+                ctypes.cast(n_arr, _F64_PTR) if n_arr is not None else _F64_PTR(),
+                ctypes.c_size_t(n_neigh),
+                ctypes.c_double(float(alpha)),
+                ctypes.cast(umin_arr, _F64_PTR) if umin_arr is not None else _F64_PTR(),
+                ctypes.cast(umax_arr, _F64_PTR) if umax_arr is not None else _F64_PTR(),
+                ctypes.c_double(float(kd)),
+                ctypes.c_size_t(int(max_iters)),
+                ctypes.c_double(float(tol)),
+                ctypes.cast(uout_arr, _F64_PTR),
+                ctypes.byref(out_slack),
+                ctypes.byref(out_iters),
+            )
+        )
+        return {
+            "status": _STATUS_CODE_TO_STR.get(rc, "invalid_input"),
+            "status_code": rc,
+            "verified_safe": rc == 0,
+            "u_filtered": [float(uout_arr[i]) for i in range(dim)],
+            "min_barrier_slack": float(out_slack.value),
+            "iterations": int(out_iters.value),
+            "used_native_rust": True,
+        }
+
+
+def swarm_cbf_filter_stdlib(
+    ego_pos: Sequence[float],
+    ego_vel: Sequence[float],
+    u_nominal: Sequence[float],
+    *,
+    ego_radius: float = 0.25,
+    ego_priority: float = 1.0,
+    neighbors: Sequence[Sequence[float]] = (),
+    alpha: float = 2.0,
+    u_min: Optional[Sequence[float]] = None,
+    u_max: Optional[Sequence[float]] = None,
+    kd: float = 2.0,
+    max_iters: int = 200,
+    tol: float = 1e-9,
+    prefer_native_rust: bool = False,
+) -> Dict[str, Any]:
+    """Pure-stdlib zero-NumPy decentralized swarm separation CBF velocity filter."""
+    import math
+
+    if prefer_native_rust:
+        lib = NativeRTGateLib.get()
+        if lib is not None and hasattr(lib._lib, "aetheris_rt_swarm_cbf_filter"):
+            return lib.swarm_cbf_filter(
+                ego_pos,
+                ego_vel,
+                u_nominal,
+                ego_radius=ego_radius,
+                ego_priority=ego_priority,
+                neighbors=neighbors,
+                alpha=alpha,
+                u_min=u_min,
+                u_max=u_max,
+                kd=kd,
+                max_iters=max_iters,
+                tol=tol,
+            )
+
+    dim = len(ego_pos)
+    if dim not in (2, 3) or len(ego_vel) != dim or len(u_nominal) != dim:
+        return {"status": "dim_mismatch", "status_code": -2, "verified_safe": False, "u_filtered": [0.0] * len(u_nominal), "min_barrier_slack": -1.0, "iterations": 0, "used_native_rust": False}
+
+    def _finite_seq(seq: Sequence[float]) -> bool:
+        return all(not isinstance(x, bool) and math.isfinite(float(x)) for x in seq)
+
+    scalars = (ego_radius, ego_priority, alpha, kd, tol)
+    if (
+        not _finite_seq(ego_pos)
+        or not _finite_seq(ego_vel)
+        or not _finite_seq(u_nominal)
+        or any(isinstance(x, bool) or not math.isfinite(float(x)) for x in scalars)
+        or float(ego_radius) < 0.0
+        or float(ego_priority) <= 0.0
+        or float(alpha) <= 0.0
+        or float(kd) < 0.0
+        or float(tol) < 0.0
+    ):
+        return {"status": "invalid_input", "status_code": -1, "verified_safe": False, "u_filtered": [0.0] * dim, "min_barrier_slack": -1.0, "iterations": 0, "used_native_rust": False}
+
+    pos = [float(x) for x in ego_pos]
+    vel = [float(x) for x in ego_vel]
+    u0 = [float(x) for x in u_nominal]
+    lo = [float(x) for x in u_min] if u_min is not None else [-1e9] * dim
+    hi = [float(x) for x in u_max] if u_max is not None else [1e9] * dim
+    if len(lo) != dim or len(hi) != dim or any(lo[i] > hi[i] for i in range(dim)):
+        return {"status": "invalid_input", "status_code": -1, "verified_safe": False, "u_filtered": [0.0] * dim, "min_barrier_slack": -1.0, "iterations": 0, "used_native_rust": False}
+
+    a_rows: List[List[float]] = []
+    b_vec: List[float] = []
+    for raw_n in neighbors:
+        vals = [float(x) for x in raw_n]
+        if len(vals) == 6 and dim == 2:
+            vals = [vals[0], vals[1], 0.0, vals[2], vals[3], 0.0, vals[4], vals[5]]
+        elif len(vals) != 8:
+            return {"status": "dim_mismatch", "status_code": -2, "verified_safe": False, "u_filtered": [0.0] * dim, "min_barrier_slack": -1.0, "iterations": 0, "used_native_rust": False}
+        if not _finite_seq(vals) or vals[6] < 0.0 or vals[7] <= 0.0:
+            return {"status": "invalid_input", "status_code": -1, "verified_safe": False, "u_filtered": [0.0] * dim, "min_barrier_slack": -1.0, "iterations": 0, "used_native_rust": False}
+        dp = [pos[c] - vals[c] for c in range(dim)]
+        dist_sq = sum(d * d for d in dp)
+        r_safe = float(ego_radius) + vals[6]
+        omega = vals[7] / (float(ego_priority) + vals[7])
+        if dist_sq <= 1e-18:
+            a_rows.append([1.0] + [0.0] * (dim - 1))
+            b_vec.append(float(alpha) * omega * r_safe * r_safe)
+        else:
+            dp_v = sum(dp[c] * vals[3 + c] for c in range(dim))
+            a_rows.append([2.0 * dp[c] for c in range(dim)])
+            b_vec.append(-float(alpha) * omega * (dist_sq - r_safe * r_safe) + 2.0 * dp_v)
+
+    m = len(a_rows)
+    x = [max(lo[c], min(hi[c], u0[c])) for c in range(dim)]
+    p_hs = [[0.0] * dim for _ in range(m)]
+    p_box = [0.0] * dim
+    iters_done = 0
+    for it in range(1, max(1, int(max_iters)) + 1):
+        iters_done = it
+        max_delta = 0.0
+        for j in range(m):
+            a = a_rows[j]
+            b = b_vec[j]
+            y = [x[c] + p_hs[j][c] for c in range(dim)]
+            n2 = sum(a[c] * a[c] for c in range(dim))
+            dot = sum(a[c] * y[c] for c in range(dim))
+            if n2 > 1e-18 and dot < b:
+                step = (b - dot) / n2
+                x_new = [y[c] + step * a[c] for c in range(dim)]
+            else:
+                x_new = y
+            for c in range(dim):
+                p_hs[j][c] = y[c] - x_new[c]
+                max_delta = max(max_delta, abs(x_new[c] - x[c]))
+            x = x_new
+        y_box = [x[c] + p_box[c] for c in range(dim)]
+        x_box = [max(lo[c], min(hi[c], y_box[c])) for c in range(dim)]
+        for c in range(dim):
+            p_box[c] = y_box[c] - x_box[c]
+            max_delta = max(max_delta, abs(x_box[c] - x[c]))
+        x = x_box
+        if max_delta <= float(tol):
+            break
+
+    min_slack = math.inf
+    for j in range(m):
+        min_slack = min(min_slack, sum(a_rows[j][c] * x[c] for c in range(dim)) - b_vec[j])
+    for c in range(dim):
+        min_slack = min(min_slack, x[c] - lo[c], hi[c] - x[c])
+    feasible = math.isfinite(min_slack) and min_slack >= -1e-6
+    if feasible:
+        return {
+            "status": "safe",
+            "status_code": 0,
+            "verified_safe": True,
+            "u_filtered": x,
+            "min_barrier_slack": float(min_slack),
+            "iterations": iters_done,
+            "used_native_rust": False,
+        }
+    u_brake = [max(lo[c], min(hi[c], -float(kd) * vel[c])) for c in range(dim)]
+    return {
+        "status": "simplex_braking_engaged",
+        "status_code": 2,
+        "verified_safe": False,
+        "u_filtered": u_brake,
+        "min_barrier_slack": float(min_slack) if math.isfinite(min_slack) else -1.0,
+        "iterations": iters_done,
+        "used_native_rust": False,
+    }
 
 
 def get_native_rt_gate_lib(repo_root: Optional[Path] = None) -> Optional[NativeRTGateLib]:

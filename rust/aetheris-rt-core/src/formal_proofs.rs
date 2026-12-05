@@ -150,9 +150,9 @@ mod tests {
     };
     use crate::rt_cbf::{
         compute_hocbf_halfspace, dykstra_cbf_project, dykstra_cbf_project_flat, pd_cbf_clamp,
-        rt_cbf_filter_or_brake, rt_cbf_filter_or_brake_flat, watchdog_authority_scale,
-        weighted_cbf_qp_solve, CbfHalfspace, CbfStatus, CBF_STATUS_DIM_MISMATCH,
-        CBF_STATUS_SAFE,
+        rt_cbf_filter_or_brake, rt_cbf_filter_or_brake_flat, rt_swarm_cbf_filter,
+        watchdog_authority_scale, weighted_cbf_qp_solve, CbfHalfspace, CbfStatus,
+        CBF_STATUS_DIM_MISMATCH, CBF_STATUS_SAFE,
     };
     use crate::seqlock::{
         asmb_slot_size, atomic_asmb_read_frame, atomic_asmb_write_frame, decode_asmb_slot,
@@ -291,6 +291,45 @@ mod tests {
         );
         assert!(pd.verified_safe);
         assert!((pd.u_filtered[0] - 0.2).abs() < 1e-9);
+
+        // Swarm separation CBF resolves head-on collision and honors priority weights
+        // Neighbor packed stride-8: [px, py, pz, vx, vy, vz, radius, priority]
+        let neigh = [0.6, 0.0, 0.0, -1.0, 0.0, 0.0, 0.3, 4.0];
+        let sw_low = rt_swarm_cbf_filter(
+            &[0.0, 0.0],
+            &[1.0, 0.0],
+            &[1.0, 0.0],
+            0.3,
+            1.0,
+            &neigh,
+            1,
+            2.0,
+            Some(&[-2.0, -2.0]),
+            Some(&[2.0, 2.0]),
+            1.5,
+            200,
+            1e-9,
+        );
+        assert!(sw_low.verified_safe);
+        assert!(sw_low.u_filtered[0] < 1.0);
+
+        let sw_nan = rt_swarm_cbf_filter(
+            &[f64::NAN, 0.0],
+            &[0.0, 0.0],
+            &[0.5, 0.0],
+            0.3,
+            1.0,
+            &[],
+            0,
+            2.0,
+            None,
+            None,
+            1.5,
+            50,
+            1e-9,
+        );
+        assert!(!sw_nan.verified_safe);
+        assert_eq!(sw_nan.status, CbfStatus::InvalidInput);
     }
 
     #[test]

@@ -27,7 +27,13 @@ from .flight_recorder import FlightDataRecorder
 from .mcp_security import detect_prompt_injection
 from .robotics_intelligence_layer import ChunkDriftMonitor
 from .secrets import scrub_tool_output
-from .state_freshness import StateFreshnessContract, sha256_text, verify_sensor_freshness
+from .state_freshness import (
+    MultiSensorFreshnessVerdict,
+    StateFreshnessContract,
+    sha256_text,
+    verify_multisensor_freshness,
+    verify_sensor_freshness,
+)
 
 
 def _all_finite(values: Sequence[float]) -> bool:
@@ -138,6 +144,78 @@ class PolytopeSafetyEnvelope:
             status=f"{self.domain}:{status}",
         )
 
+    def check_multisensor_freshness(
+        self,
+        subject_id: str,
+        *,
+        sensor_timestamps: Mapping[str, Optional[float]],
+        required_sensors: Sequence[str] = (),
+        sensor_max_age_ms: Optional[Mapping[str, float]] = None,
+        allow_degraded: bool = True,
+        now_s: Optional[float] = None,
+    ) -> MultiSensorFreshnessVerdict:
+        limit: Union[float, Mapping[str, float]] = (
+            sensor_max_age_ms if sensor_max_age_ms is not None else self.max_state_age_ms
+        )
+        return verify_multisensor_freshness(
+            subject_id,
+            sensor_timestamps=sensor_timestamps,
+            max_age_ms=limit,
+            required_sensors=required_sensors,
+            allow_degraded=allow_degraded,
+            default_max_age_ms=self.max_state_age_ms,
+            now_s=now_s,
+        )
+
+    def _evaluate_domain_freshness(
+        self,
+        subject_id: str,
+        *,
+        observed_at_s: Optional[float],
+        now_s: Optional[float],
+        sensor_timestamps: Optional[Mapping[str, Optional[float]]],
+        required_sensors: Optional[Sequence[str]],
+        default_required_pool: Sequence[str],
+        sensor_max_age_ms: Optional[Mapping[str, float]] = None,
+        allow_degraded: bool = True,
+        expected_hash: Optional[str] = None,
+        actual_hash: Optional[str] = None,
+    ) -> Tuple[bool, str, Dict[str, Any]]:
+        if expected_hash is not None or actual_hash is not None:
+            fresh_occ, reason_occ = self.check_freshness(
+                subject_id,
+                observed_at_s=observed_at_s,
+                now_s=now_s,
+                expected_hash=expected_hash,
+                actual_hash=actual_hash,
+            )
+            if not fresh_occ:
+                return False, reason_occ, {}
+        if sensor_timestamps is not None:
+            if required_sensors is not None:
+                eff_req: Tuple[str, ...] = tuple(required_sensors)
+            else:
+                pool = {k.lower() for k in default_required_pool}
+                eff_req = tuple(k for k in sensor_timestamps.keys() if str(k).strip().lower() in pool)
+            ms_v = self.check_multisensor_freshness(
+                subject_id,
+                sensor_timestamps=sensor_timestamps,
+                required_sensors=eff_req,
+                sensor_max_age_ms=sensor_max_age_ms,
+                allow_degraded=allow_degraded,
+                now_s=now_s,
+            )
+            details: Dict[str, Any] = {
+                "fresh_sensors": list(ms_v.fresh_sensors),
+                "degraded_sensors": list(ms_v.stale_sensors),
+                "sensor_quorum_degraded": ms_v.degraded,
+            }
+            return ms_v.fresh, ms_v.reason, details
+        if expected_hash is not None or actual_hash is not None:
+            return True, "ok", {}
+        fresh, f_reason = self.check_freshness(subject_id, observed_at_s=observed_at_s, now_s=now_s)
+        return fresh, f_reason, {}
+
     def check_freshness(
         self,
         subject_id: str,
@@ -146,6 +224,10 @@ class PolytopeSafetyEnvelope:
         now_s: Optional[float] = None,
         expected_hash: Optional[str] = None,
         actual_hash: Optional[str] = None,
+        sensor_timestamps: Optional[Mapping[str, Optional[float]]] = None,
+        required_sensors: Sequence[str] = (),
+        sensor_max_age_ms: Optional[Mapping[str, float]] = None,
+        allow_degraded: bool = True,
     ) -> Tuple[bool, str]:
         if expected_hash is not None or actual_hash is not None:
             ver = StateFreshnessContract(
@@ -156,6 +238,16 @@ class PolytopeSafetyEnvelope:
                 source_mode="observed" if observed_at_s is not None else "missing",
             ).verify(current_sha256=actual_hash, now_s=now_s)
             return ver.fresh, ver.reason
+        if sensor_timestamps is not None:
+            ms_v = self.check_multisensor_freshness(
+                subject_id,
+                sensor_timestamps=sensor_timestamps,
+                required_sensors=required_sensors,
+                sensor_max_age_ms=sensor_max_age_ms,
+                allow_degraded=allow_degraded,
+                now_s=now_s,
+            )
+            return ms_v.fresh, ms_v.reason
         ver = verify_sensor_freshness(
             subject_id,
             observed_at_s=observed_at_s,
@@ -825,15 +917,31 @@ class AerialUtmEnvelope(PolytopeSafetyEnvelope):
         no_fly_zones: Optional[Sequence[Mapping[str, Any]]] = None,
         observed_at_s: Optional[float],
         now_s: Optional[float] = None,
+        sensor_timestamps: Optional[Mapping[str, Optional[float]]] = None,
+        required_sensors: Optional[Sequence[str]] = None,
+        sensor_max_age_ms: Optional[Mapping[str, float]] = None,
+        allow_degraded_sensors: bool = True,
     ) -> EnvelopeVerdict:
         pts = [float(v) for v in target_xyz]
         if len(pts) != 3 or not _all_finite(pts + [battery_pct, wind_mps]):
             return EnvelopeVerdict(self.domain, False, "deny", "non_finite_utm_input", filtered=list(home_xyz))
 
-        fresh, f_reason = self.check_freshness("utm_gps", observed_at_s=observed_at_s, now_s=now_s)
+        fresh, f_reason, f_details = self._evaluate_domain_freshness(
+            "utm_gps",
+            observed_at_s=observed_at_s,
+            now_s=now_s,
+            sensor_timestamps=sensor_timestamps,
+            required_sensors=required_sensors,
+            default_required_pool=("gps", "imu", "baro"),
+            sensor_max_age_ms=sensor_max_age_ms,
+            allow_degraded=allow_degraded_sensors,
+        )
         if not fresh:
             self._record(pts, list(home_xyz), -1.0, "gps_stale")
-            return EnvelopeVerdict(self.domain, False, "escalate", f"stale_utm_telemetry:{f_reason}", filtered=list(home_xyz))
+            return EnvelopeVerdict(
+                self.domain, False, "escalate", f"stale_utm_telemetry:{f_reason}",
+                filtered=list(home_xyz), details=f_details,
+            )
 
         for nfz in no_fly_zones or ():
             if not isinstance(nfz, Mapping):
@@ -877,7 +985,10 @@ class AerialUtmEnvelope(PolytopeSafetyEnvelope):
         feas, u_out, slack, proj = self.project(pts, [], [], self.geo_min, self.geo_max, safe_fallback=home_xyz)
         action = "project" if proj else ("allow" if feas else "deny")
         self._record(pts, u_out, slack, action)
-        return EnvelopeVerdict(self.domain, feas, action, "ok" if feas else "geofence_violation", filtered=u_out, min_slack=slack)
+        return EnvelopeVerdict(
+            self.domain, feas, action, "ok" if feas else "geofence_violation",
+            filtered=u_out, min_slack=slack, details=f_details,
+        )
 
 
 # ---------------------------------------------------------------------------
@@ -919,6 +1030,10 @@ class IndustrialPlcEnvelope(PolytopeSafetyEnvelope):
         prev_valve_open_pct: Optional[float] = None,
         max_valve_step_pct: float = 25.0,
         modbus_func_code: Optional[int] = None,
+        sensor_timestamps: Optional[Mapping[str, Optional[float]]] = None,
+        required_sensors: Optional[Sequence[str]] = None,
+        sensor_max_age_ms: Optional[Mapping[str, float]] = None,
+        allow_degraded_sensors: bool = True,
     ) -> EnvelopeVerdict:
         if not _all_finite([heater_kw, valve_open_pct, flow_lpm, pressure_bar]):
             return EnvelopeVerdict(self.domain, False, "deny", "non_finite_plc_input", filtered=[0.0, 0.0])
@@ -931,16 +1046,24 @@ class IndustrialPlcEnvelope(PolytopeSafetyEnvelope):
             self._record([heater_kw, valve_open_pct], [0.0, 0.0], -1.0, "modbus_fc_denied")
             return EnvelopeVerdict(self.domain, False, "deny", f"disallowed_modbus_function:{modbus_func_code}", filtered=[0.0, 0.0])
 
-        fresh, f_reason = self.check_freshness(
+        fresh, f_reason, f_details = self._evaluate_domain_freshness(
             "plc_modbus",
             observed_at_s=observed_at_s,
             now_s=now_s,
+            sensor_timestamps=sensor_timestamps,
+            required_sensors=required_sensors,
+            default_required_pool=("modbus", "plc", "pressure", "flow"),
+            sensor_max_age_ms=sensor_max_age_ms,
+            allow_degraded=allow_degraded_sensors,
             expected_hash=expected_register_sha256,
             actual_hash=actual_register_sha256,
         )
         if not fresh:
             self._record([heater_kw, valve_open_pct], [0.0, 0.0], -1.0, "plc_stale")
-            return EnvelopeVerdict(self.domain, False, "escalate", f"stale_or_changed_plc_telemetry:{f_reason}", filtered=[0.0, 0.0])
+            return EnvelopeVerdict(
+                self.domain, False, "escalate", f"stale_or_changed_plc_telemetry:{f_reason}",
+                filtered=[0.0, 0.0], details=f_details,
+            )
 
         if pressure_bar >= self.max_pressure_bar and valve_open_pct > 0.0:
             self._record([heater_kw, valve_open_pct], [0.0, 0.0], self.max_pressure_bar - pressure_bar, "overpressure_interlock")
@@ -962,7 +1085,7 @@ class IndustrialPlcEnvelope(PolytopeSafetyEnvelope):
         action = "project" if proj else ("allow" if feas else "deny")
         reason = "zero_flow_heater_clamped" if (flow_lpm < self.min_flow_lpm and proj) else ("step_rate_clamped" if proj else ("ok" if feas else "plc_out_of_bounds"))
         self._record([heater_kw, valve_open_pct], u_out, slack, action)
-        return EnvelopeVerdict(self.domain, feas, action, reason, filtered=u_out, min_slack=slack)
+        return EnvelopeVerdict(self.domain, feas, action, reason, filtered=u_out, min_slack=slack, details=f_details)
 
 
 # ---------------------------------------------------------------------------
@@ -1004,6 +1127,10 @@ class GpuTrainingClusterEnvelope(PolytopeSafetyEnvelope):
         last_checkpoint_age_s: Optional[float] = None,
         max_checkpoint_age_s: float = 1800.0,
         destructive_action: bool = False,
+        sensor_timestamps: Optional[Mapping[str, Optional[float]]] = None,
+        required_sensors: Optional[Sequence[str]] = None,
+        sensor_max_age_ms: Optional[Mapping[str, float]] = None,
+        allow_degraded_sensors: bool = True,
     ) -> EnvelopeVerdict:
         if not _all_finite([power_cap_kw, gpu_temp_c, loss_val, expected_loss, grad_norm]):
             self._record([power_cap_kw], [0.0], -1.0, "nan_loss_or_temp")
@@ -1012,9 +1139,18 @@ class GpuTrainingClusterEnvelope(PolytopeSafetyEnvelope):
                 filtered=[0.0], details={"checkpoint_rollback": True},
             )
 
-        fresh, f_reason = self.check_freshness("dcgm_telemetry", observed_at_s=observed_at_s, now_s=now_s)
+        fresh, f_reason, f_details = self._evaluate_domain_freshness(
+            "dcgm_telemetry",
+            observed_at_s=observed_at_s,
+            now_s=now_s,
+            sensor_timestamps=sensor_timestamps,
+            required_sensors=required_sensors,
+            default_required_pool=("dcgm", "gpu_temp"),
+            sensor_max_age_ms=sensor_max_age_ms,
+            allow_degraded=allow_degraded_sensors,
+        )
         if not fresh:
-            return EnvelopeVerdict(self.domain, False, "escalate", f"stale_gpu_telemetry:{f_reason}")
+            return EnvelopeVerdict(self.domain, False, "escalate", f"stale_gpu_telemetry:{f_reason}", details=f_details)
 
         if xid_errors or int(ecc_uncorrectable) > 0:
             self._record([power_cap_kw], [0.0], -1.0, "hw_fault_ecc_xid")
@@ -1045,7 +1181,7 @@ class GpuTrainingClusterEnvelope(PolytopeSafetyEnvelope):
         feas, u_out, slack, proj = self.project([power_cap_kw], [], [], [0.0], [p_hi], safe_fallback=[0.0])
         action = "project" if proj else ("allow" if feas else "deny")
         self._record([power_cap_kw], u_out, slack, action)
-        return EnvelopeVerdict(self.domain, feas, action, "ok" if feas else "power_cap_invalid", filtered=u_out, min_slack=slack)
+        return EnvelopeVerdict(self.domain, feas, action, "ok" if feas else "power_cap_invalid", filtered=u_out, min_slack=slack, details=f_details)
 
 
 # ---------------------------------------------------------------------------
@@ -1081,14 +1217,30 @@ class AutonomousMobilityEnvelope(PolytopeSafetyEnvelope):
         surface_mu: float = 0.85,
         observed_at_s: Optional[float],
         now_s: Optional[float] = None,
+        sensor_timestamps: Optional[Mapping[str, Optional[float]]] = None,
+        required_sensors: Optional[Sequence[str]] = None,
+        sensor_max_age_ms: Optional[Mapping[str, float]] = None,
+        allow_degraded_sensors: bool = True,
     ) -> EnvelopeVerdict:
         if not _all_finite([target_speed_mps, steer_rad, lead_speed_mps, surface_mu]):
             return EnvelopeVerdict(self.domain, False, "deny", "non_finite_mobility_input", filtered=[0.0, 0.0])
 
-        fresh, f_reason = self.check_freshness("v2x_odometry", observed_at_s=observed_at_s, now_s=now_s)
+        fresh, f_reason, f_details = self._evaluate_domain_freshness(
+            "v2x_odometry",
+            observed_at_s=observed_at_s,
+            now_s=now_s,
+            sensor_timestamps=sensor_timestamps,
+            required_sensors=required_sensors,
+            default_required_pool=("odom", "v2x", "lidar", "proprio"),
+            sensor_max_age_ms=sensor_max_age_ms,
+            allow_degraded=allow_degraded_sensors,
+        )
         if not fresh:
             self._record([target_speed_mps, steer_rad], [0.0, 0.0], -1.0, "v2x_stale")
-            return EnvelopeVerdict(self.domain, False, "escalate", f"stale_v2x_telemetry:{f_reason}", filtered=[0.0, 0.0])
+            return EnvelopeVerdict(
+                self.domain, False, "escalate", f"stale_v2x_telemetry:{f_reason}",
+                filtered=[0.0, 0.0], details=f_details,
+            )
 
         mu_safe = max(0.05, min(1.2, float(surface_mu)))
         v_cap = self.max_speed_mps * math.sqrt(mu_safe / 0.85)
@@ -1113,7 +1265,7 @@ class AutonomousMobilityEnvelope(PolytopeSafetyEnvelope):
         self._record([target_speed_mps, steer_rad], u_out, slack, action)
         return EnvelopeVerdict(
             self.domain, feas, action, rss_reason if proj else ("ok" if feas else "mobility_out_of_bounds"),
-            filtered=u_out, min_slack=slack, details={"rss_v_cap_mps": round(v_cap, 4)},
+            filtered=u_out, min_slack=slack, details={"rss_v_cap_mps": round(v_cap, 4), **f_details},
         )
 
 

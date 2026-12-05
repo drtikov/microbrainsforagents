@@ -970,3 +970,115 @@ pub fn watchdog_authority_scale(age_ms: f64, ttl_ms: f64, ramp_ms: f64) -> f64 {
     let raw = 1.0 - excess / ramp_ms;
     clamp_f64(raw, 0.0, 1.0)
 }
+
+/// Zero-heap `#![no_std]` decentralized multi-agent separation CBF velocity filter.
+///
+/// Packs pairwise squared-distance CBF halfspaces for `n_neighbors` neighbors given as
+/// stride-8 tuples `[px, py, pz, vx, vy, vz, radius, priority]` with priority-weighted
+/// responsibility share `omega = neigh_priority / (ego_priority + neigh_priority)`.
+#[allow(clippy::too_many_arguments)]
+pub fn rt_swarm_cbf_filter(
+    ego_pos: &[f64],
+    ego_vel: &[f64],
+    u_nom: &[f64],
+    ego_radius: f64,
+    ego_priority: f64,
+    neighbors_flat: &[f64],
+    n_neighbors: usize,
+    alpha: f64,
+    u_min: Option<&[f64]>,
+    u_max: Option<&[f64]>,
+    kd: f64,
+    max_iters: usize,
+    tol: f64,
+) -> CbfFilterResult {
+    let dim = ego_pos.len();
+    if (dim != 2 && dim != 3) || ego_vel.len() != dim || u_nom.len() != dim || n_neighbors > MAX_BARRIERS {
+        return CbfFilterResult::error(CbfStatus::DimMismatch, dim, u_nom);
+    }
+    if !is_finite_f64(ego_radius)
+        || ego_radius < 0.0
+        || !is_finite_f64(ego_priority)
+        || ego_priority <= 0.0
+        || !is_finite_f64(alpha)
+        || alpha <= 0.0
+        || !is_finite_f64(kd)
+        || kd < 0.0
+        || !is_finite_f64(tol)
+        || tol < 0.0
+    {
+        return CbfFilterResult::error(CbfStatus::InvalidInput, dim, u_nom);
+    }
+    let mut k = 0usize;
+    while k < dim {
+        if !is_finite_f64(ego_pos[k]) || !is_finite_f64(ego_vel[k]) || !is_finite_f64(u_nom[k]) {
+            return CbfFilterResult::error(CbfStatus::InvalidInput, dim, u_nom);
+        }
+        k += 1;
+    }
+
+    let mut hs_buf = [CbfHalfspace {
+        a: [0.0_f64; MAX_DIM],
+        b: 0.0,
+    }; MAX_BARRIERS];
+
+    if n_neighbors > 0 {
+        let needed = n_neighbors * 8;
+        if neighbors_flat.len() < needed {
+            return CbfFilterResult::error(CbfStatus::DimMismatch, dim, u_nom);
+        }
+        let mut j = 0usize;
+        while j < n_neighbors {
+            let off = j * 8;
+            let mut m = 0usize;
+            while m < 8 {
+                if !is_finite_f64(neighbors_flat[off + m]) {
+                    return CbfFilterResult::error(CbfStatus::InvalidInput, dim, u_nom);
+                }
+                m += 1;
+            }
+            let neigh_rad = neighbors_flat[off + 6];
+            let neigh_prio = neighbors_flat[off + 7];
+            if neigh_rad < 0.0 || neigh_prio <= 0.0 {
+                return CbfFilterResult::error(CbfStatus::InvalidInput, dim, u_nom);
+            }
+
+            let mut dp = [0.0_f64; 3];
+            let mut dist_sq = 0.0_f64;
+            let mut dp_v = 0.0_f64;
+            let mut c = 0usize;
+            while c < dim {
+                dp[c] = ego_pos[c] - neighbors_flat[off + c];
+                dist_sq += dp[c] * dp[c];
+                dp_v += dp[c] * neighbors_flat[off + 3 + c];
+                c += 1;
+            }
+
+            let r_safe = ego_radius + neigh_rad;
+            let omega = neigh_prio / (ego_priority + neigh_prio);
+            if dist_sq <= 1e-18 {
+                hs_buf[j].a[0] = 1.0;
+                hs_buf[j].b = alpha * omega * r_safe * r_safe;
+            } else {
+                let mut c2 = 0usize;
+                while c2 < dim {
+                    hs_buf[j].a[c2] = 2.0 * dp[c2];
+                    c2 += 1;
+                }
+                hs_buf[j].b = -alpha * omega * (dist_sq - r_safe * r_safe) + 2.0 * dp_v;
+            }
+            j += 1;
+        }
+    }
+
+    rt_cbf_filter_or_brake(
+        u_nom,
+        ego_vel,
+        &hs_buf[..n_neighbors],
+        u_min,
+        u_max,
+        kd,
+        max_iters,
+        tol,
+    )
+}
