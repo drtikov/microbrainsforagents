@@ -588,16 +588,57 @@ class MicrokernelClient:
         args: Sequence[str] = (),
         *,
         cwd: Optional[str] = None,
+        capability_token: Optional[Mapping[str, Any]] = None,
+        sandbox: bool = False,
+        strip_secrets: Optional[bool] = None,
+        capture_stdio: bool = False,
+        max_mem_mb: Optional[int] = None,
+        max_cpu_pct: Optional[int] = None,
+        deny_net: bool = False,
     ) -> Dict[str, Any]:
-        """Spawn a kernel-tracked child process bound to ``session_id`` quota preemption."""
+        """Spawn a kernel-tracked (and optionally capability-sandboxed) child process."""
         params: Dict[str, Any] = {
             "session_id": str(session_id),
             "program": str(program),
             "args": [str(a) for a in args],
+            "sandbox": bool(sandbox),
+            "capture_stdio": bool(capture_stdio),
+            "deny_net": bool(deny_net),
         }
         if cwd:
             params["cwd"] = str(cwd)
+        if capability_token is not None:
+            params["capability_token"] = dict(capability_token)
+        if strip_secrets is not None:
+            params["strip_secrets"] = bool(strip_secrets)
+        if max_mem_mb is not None:
+            params["max_mem_mb"] = int(max_mem_mb)
+        if max_cpu_pct is not None:
+            params["max_cpu_pct"] = int(max_cpu_pct)
         return self._rpc_call("proc_spawn", params)
+
+    def proc_read_stdio(
+        self,
+        proc_id: str,
+        *,
+        wait_exit: bool = True,
+        wait_ms: int = 1000,
+        max_bytes: int = 65536,
+    ) -> Dict[str, Any]:
+        """Read captured stdout/stderr for a process spawned with ``capture_stdio=True``."""
+        return self._rpc_call(
+            "proc_read_stdio",
+            {
+                "proc_id": str(proc_id),
+                "wait_exit": bool(wait_exit),
+                "wait_ms": int(wait_ms),
+                "max_bytes": int(max_bytes),
+            },
+        )
+
+    def proc_reap_telemetry(self) -> Dict[str, Any]:
+        """Sample OS resource telemetry for managed procs, bill quotas, and preempt overruns."""
+        return self._rpc_call("proc_reap_telemetry", {})
 
     def proc_poll(self, proc_id: str) -> Dict[str, Any]:
         """Poll running/exit status of a kernel-tracked child process."""
@@ -630,18 +671,206 @@ class MicrokernelClient:
         """Scrub any kernel-registered secrets from ``text``."""
         return self._rpc_call("secret_scrub", {"text": str(text)})
 
+    def secret_resolve_headers(
+        self,
+        session_id: str,
+        url: str,
+        headers: Mapping[str, str],
+        *,
+        allowed_domains: Optional[Sequence[str]] = None,
+        resolve_dns: bool = False,
+        taint_on_egress: bool = True,
+    ) -> Dict[str, Any]:
+        """Substitute ``$SECRET:<NAME>`` header placeholders after egress, domain, session & IFC checks."""
+        params: Dict[str, Any] = {
+            "session_id": str(session_id),
+            "url": str(url),
+            "headers": {str(k): str(v) for k, v in headers.items()},
+            "resolve_dns": bool(resolve_dns),
+            "taint_on_egress": bool(taint_on_egress),
+        }
+        if allowed_domains is not None:
+            params["allowed_domains"] = [str(d) for d in allowed_domains]
+        return self._rpc_call("secret_resolve_headers", params)
+
     def egress_check(
         self,
         session_id: str,
         url: str,
         *,
         allowed_domains: Optional[Sequence[str]] = None,
+        resolve_dns: bool = False,
     ) -> Dict[str, Any]:
-        """Evaluate outbound URL against kernel IFC lethal-trifecta and domain allowlist."""
-        params: Dict[str, Any] = {"session_id": str(session_id), "url": str(url)}
+        """Evaluate outbound URL against kernel IFC lethal-trifecta, domain allowlist, and optional DNS pinning."""
+        params: Dict[str, Any] = {
+            "session_id": str(session_id),
+            "url": str(url),
+            "resolve_dns": bool(resolve_dns),
+        }
         if allowed_domains is not None:
             params["allowed_domains"] = [str(d) for d in allowed_domains]
         return self._rpc_call("egress_check", params)
+
+    def wal_compact(self) -> Dict[str, Any]:
+        """Write a Merkle-attested WAL state checkpoint inside ``aetheris-kernel``."""
+        return self._rpc_call("wal_compact", {})
+
+    def session_checkpoint(self, session_id: str, *, vfs_root_hash: str = "") -> Dict[str, Any]:
+        """Capture a Merkle-attested session checkpoint for speculative branching or restore."""
+        return self._rpc_call(
+            "session_checkpoint",
+            {"session_id": str(session_id), "vfs_root_hash": str(vfs_root_hash)},
+        )
+
+    def session_branch(
+        self,
+        checkpoint_id: str,
+        branch_session_id: str,
+        *,
+        budget: Optional[Union[QuotaBudget, Mapping[str, Any]]] = None,
+    ) -> Dict[str, Any]:
+        """Fork a speculative branch session from an existing ``checkpoint_id``."""
+        params: Dict[str, Any] = {
+            "checkpoint_id": str(checkpoint_id),
+            "branch_session_id": str(branch_session_id),
+        }
+        if budget is not None:
+            qb = budget if isinstance(budget, QuotaBudget) else QuotaBudget.from_dict(budget)
+            params["budget"] = qb.to_dict()
+        return self._rpc_call("session_branch", params)
+
+    def session_restore(self, checkpoint_id: str, *, session_id: Optional[str] = None) -> Dict[str, Any]:
+        """Restore session IFC/scheduler/parent state from ``checkpoint_id``."""
+        params: Dict[str, Any] = {"checkpoint_id": str(checkpoint_id)}
+        if session_id is not None:
+            params["session_id"] = str(session_id)
+        return self._rpc_call("session_restore", params)
+
+    def chan_create(
+        self,
+        channel: str,
+        *,
+        topic: str = "default",
+        allowed_senders: Sequence[str] = (),
+        allowed_receivers: Sequence[str] = (),
+        max_msg_bytes: int = 65536,
+    ) -> Dict[str, Any]:
+        """Create a capability-scoped typed IPC channel."""
+        return self._rpc_call(
+            "chan_create",
+            {
+                "channel": str(channel),
+                "topic": str(topic),
+                "allowed_senders": [str(s) for s in allowed_senders],
+                "allowed_receivers": [str(r) for r in allowed_receivers],
+                "max_msg_bytes": int(max_msg_bytes),
+            },
+        )
+
+    def chan_send(self, channel: str, from_session: str, payload: Any) -> Dict[str, Any]:
+        """Send a payload over a typed IPC channel with automatic sender IFC taint tagging."""
+        return self._rpc_call(
+            "chan_send",
+            {"channel": str(channel), "from_session": str(from_session), "payload": payload},
+        )
+
+    def chan_recv(self, channel: str, session_id: str, *, limit: int = 16) -> Dict[str, Any]:
+        """Receive messages from a typed IPC channel and merge sender IFC taints."""
+        return self._rpc_call(
+            "chan_recv",
+            {"channel": str(channel), "session_id": str(session_id), "limit": int(limit)},
+        )
+
+    def sched_set_class(
+        self,
+        session_id: str,
+        sched_class: str,
+        *,
+        rt_pressure_pct: Optional[int] = None,
+        rt0_active: Optional[int] = None,
+    ) -> Dict[str, Any]:
+        """Assign scheduling tier (``rt0`` | ``syscall1`` | ``batch2``) and optional load hints."""
+        params: Dict[str, Any] = {"session_id": str(session_id), "class": str(sched_class)}
+        if rt_pressure_pct is not None:
+            params["rt_pressure_pct"] = int(rt_pressure_pct)
+        if rt0_active is not None:
+            params["rt0_active"] = int(rt0_active)
+        return self._rpc_call("sched_set_class", params)
+
+    def sched_admit(
+        self,
+        session_id: str,
+        *,
+        sched_class: Optional[str] = None,
+        rt_pressure_pct: Optional[int] = None,
+        rt0_active: Optional[int] = None,
+    ) -> Dict[str, Any]:
+        """Query multi-criticality scheduler admission decision."""
+        params: Dict[str, Any] = {"session_id": str(session_id)}
+        if sched_class is not None:
+            params["class"] = str(sched_class)
+        if rt_pressure_pct is not None:
+            params["rt_pressure_pct"] = int(rt_pressure_pct)
+        if rt0_active is not None:
+            params["rt0_active"] = int(rt0_active)
+        return self._rpc_call("sched_admit", params)
+
+    def dev_register(self, device: str) -> Dict[str, Any]:
+        """Register a kernel ``devfs`` actuator or hardware device node."""
+        return self._rpc_call("dev_register", {"device": str(device)})
+
+    def dev_lease(
+        self,
+        device: str,
+        session_id: str,
+        *,
+        role: Optional[str] = None,
+        priority: Optional[int] = None,
+        now_ms: int = 0,
+        ttl_ms: int = 500,
+    ) -> Dict[str, Any]:
+        """Acquire or preempt an exclusive writer lease on ``device``."""
+        params: Dict[str, Any] = {
+            "device": str(device),
+            "session_id": str(session_id),
+            "now_ms": int(now_ms),
+            "ttl_ms": int(ttl_ms),
+        }
+        if role is not None:
+            params["role"] = str(role)
+        if priority is not None:
+            params["priority"] = int(priority)
+        return self._rpc_call("dev_lease", params)
+
+    def dev_heartbeat(self, device: str, session_id: str, *, now_ms: int = 0, ttl_ms: int = 500) -> Dict[str, Any]:
+        """Renew an active ``devfs`` lease."""
+        return self._rpc_call(
+            "dev_heartbeat",
+            {"device": str(device), "session_id": str(session_id), "now_ms": int(now_ms), "ttl_ms": int(ttl_ms)},
+        )
+
+    def dev_write(self, device: str, session_id: str, *, now_ms: int = 0) -> Dict[str, Any]:
+        """Authorize a device write against single-writer ownership, lease TTL, and E-stop."""
+        return self._rpc_call(
+            "dev_write",
+            {"device": str(device), "session_id": str(session_id), "now_ms": int(now_ms)},
+        )
+
+    def dev_estop(self, device: str, *, clear: bool = False) -> Dict[str, Any]:
+        """Latch or clear E-stop safe-harbor mode on ``device``."""
+        return self._rpc_call("dev_estop", {"device": str(device), "clear": bool(clear)})
+
+    def dev_status(self, device: str) -> Dict[str, Any]:
+        """Inspect ``devfs`` slot state (E-stop, safe harbor, priority, lease TTL)."""
+        return self._rpc_call("dev_status", {"device": str(device)})
+
+    def vfs_register_mount(self, session_id: str, mount_path: str) -> Dict[str, Any]:
+        """Bind ``session_id`` processes spawned via ``proc_spawn`` to ``mount_path``."""
+        return self._rpc_call("vfs_register_mount", {"session_id": str(session_id), "mount_path": str(mount_path)})
+
+    def vfs_unregister_mount(self, session_id: str) -> Dict[str, Any]:
+        """Remove kernel VFS mount confinement mapping for ``session_id``."""
+        return self._rpc_call("vfs_unregister_mount", {"session_id": str(session_id)})
 
 
 __all__ = [

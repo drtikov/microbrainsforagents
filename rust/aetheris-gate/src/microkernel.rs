@@ -5,6 +5,11 @@
 use std::collections::{HashMap, HashSet, VecDeque};
 use std::path::PathBuf;
 
+use aetheris_rt_core::micro_os::{
+    wal_aead_decrypt, wal_aead_encrypt, CriticalityScheduler, DevLeaseArbiter, LeaseOutcome,
+    SchedClass, SchedDecision, WriteAuth, PRIO_ESTOP, PRIO_SAFETY_SUPERVISOR, PRIO_SUBAGENT,
+    PRIO_TELEOP_SHIELD, PRIO_VLA_POLICY,
+};
 use aetheris_rt_core::security_tcb::sha256_zero_heap;
 
 use crate::capability::verify_macaroon_json;
@@ -215,6 +220,7 @@ fn is_writeish_mcp_segment(seg: &str) -> bool {
 const MAX_IPC_MAILBOX: usize = 64;
 const MAX_MANAGED_PROCS: usize = 64;
 const MAX_KERNEL_MAP_ENTRIES: usize = 16384;
+const MAX_SESSION_CHECKPOINTS: usize = 512;
 
 #[derive(Debug, Clone)]
 pub struct IpcMessage {
@@ -222,6 +228,26 @@ pub struct IpcMessage {
     pub to_session: String,
     pub payload: JsonValue,
     pub propagated_taints: Vec<String>,
+}
+
+#[derive(Debug, Clone)]
+pub struct TypedChannel {
+    pub topic: String,
+    pub allowed_senders: Vec<String>,
+    pub allowed_receivers: Vec<String>,
+    pub max_msg_bytes: usize,
+    pub queue: VecDeque<IpcMessage>,
+}
+
+#[derive(Debug, Clone)]
+pub struct SessionCheckpoint {
+    pub checkpoint_id: String,
+    pub session_id: String,
+    pub ifc_taints: Vec<String>,
+    pub vfs_root_hash: String,
+    pub sched_class: u8,
+    pub parent_session: Option<String>,
+    pub merkle_root: String,
 }
 
 #[derive(Debug, Clone)]
@@ -238,17 +264,31 @@ struct ManagedProc {
     command: String,
     child: std::process::Child,
     killed_reason: Option<String>,
+    started_at: std::time::Instant,
+    last_billed_ms: u64,
+    sandboxed: bool,
+    capture_stdio: bool,
+    #[cfg(windows)]
+    job_guard: Option<crate::sandbox::win_job::JobGuard>,
 }
 
 #[derive(Debug)]
 pub struct MicrokernelState {
     pub ifc_taints: HashMap<String, Vec<String>>,
     pub revoked_tokens: HashSet<String>,
+    pub revoked_order: VecDeque<String>,
     pub quotas: QuotaTracker,
     pub default_root_secret: String,
     pub session_parents: HashMap<String, String>,
     pub session_children: HashMap<String, Vec<String>>,
     pub mailboxes: HashMap<String, VecDeque<IpcMessage>>,
+    pub channels: HashMap<String, TypedChannel>,
+    pub session_checkpoints: HashMap<String, SessionCheckpoint>,
+    pub scheduler: CriticalityScheduler,
+    pub sched_classes: HashMap<String, u8>,
+    pub dev_arbiter: DevLeaseArbiter<64>,
+    pub dev_names: HashMap<u64, String>,
+    pub session_vfs_mounts: HashMap<String, String>,
     pub secrets: HashMap<String, KernelSecret>,
     pub wal_path: Option<PathBuf>,
     pub wal_entries: u64,
@@ -257,6 +297,7 @@ pub struct MicrokernelState {
     pub wal_corrupted_entries: usize,
     pub replaying_wal: bool,
     proc_seq: u64,
+    ckpt_seq: u64,
     #[cfg(not(target_arch = "wasm32"))]
     procs: HashMap<String, ManagedProc>,
 }
@@ -276,6 +317,54 @@ fn sha256_hex(bytes: &[u8]) -> String {
     out
 }
 
+fn os_random_nonce_16(fallback_seq: u64) -> [u8; 16] {
+    let mut buf = [0u8; 16];
+    #[cfg(all(unix, not(target_arch = "wasm32")))]
+    {
+        use std::io::Read;
+        if let Ok(mut f) = std::fs::File::open("/dev/urandom") {
+            if f.read_exact(&mut buf).is_ok() {
+                return buf;
+            }
+        }
+    }
+    #[cfg(windows)]
+    {
+        #[link(name = "bcrypt")]
+        extern "system" {
+            fn BCryptGenRandom(
+                h_algorithm: *mut core::ffi::c_void,
+                pb_buffer: *mut u8,
+                cb_buffer: u32,
+                dw_flags: u32,
+            ) -> i32;
+        }
+        let status = unsafe {
+            BCryptGenRandom(
+                core::ptr::null_mut(),
+                buf.as_mut_ptr(),
+                buf.len() as u32,
+                0x0000_0002,
+            )
+        };
+        if status == 0 {
+            return buf;
+        }
+    }
+    let seed = format!("fallback-nonce-{fallback_seq}-{}", std::process::id());
+    let h = sha256_zero_heap(seed.as_bytes());
+    buf.copy_from_slice(&h[..16]);
+    buf
+}
+
+fn wal_master_key(root_secret: &str) -> &[u8] {
+    if root_secret.is_empty() {
+        b"aetheris-wal-ephemeral-key"
+    } else {
+        root_secret.as_bytes()
+    }
+}
+
 fn wal_secret_keystream_xor(root_secret: &str, nonce: &str, input: &[u8]) -> Vec<u8> {
     let key = if root_secret.is_empty() {
         "aetheris-wal-ephemeral-key"
@@ -291,6 +380,66 @@ fn wal_secret_keystream_xor(root_secret: &str, nonce: &str, input: &[u8]) -> Vec
         }
     }
     out
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+fn is_forbidden_ip_addr(ip: std::net::IpAddr) -> bool {
+    match ip {
+        std::net::IpAddr::V4(v4) => {
+            let o = v4.octets();
+            let is_cgnat = o[0] == 100 && (o[1] & 0b1100_0000) == 64;
+            v4.is_loopback()
+                || v4.is_private()
+                || v4.is_link_local()
+                || v4.is_multicast()
+                || v4.is_broadcast()
+                || v4.is_unspecified()
+                || is_cgnat
+        }
+        std::net::IpAddr::V6(v6) => {
+            if let Some(mapped) = v6.to_ipv4_mapped() {
+                return is_forbidden_ip_addr(std::net::IpAddr::V4(mapped));
+            }
+            let seg0 = v6.segments()[0];
+            let is_ula = (seg0 & 0xfe00) == 0xfc00;
+            let is_link_local = (seg0 & 0xffc0) == 0xfe80;
+            v6.is_loopback() || v6.is_unspecified() || v6.is_multicast() || is_ula || is_link_local
+        }
+    }
+}
+
+fn parse_sched_class(raw: &str) -> Option<SchedClass> {
+    match raw.trim().to_ascii_lowercase().as_str() {
+        "rt0" | "rt-0" | "realtime" | "0" => Some(SchedClass::Rt0),
+        "syscall1" | "syscall-1" | "interactive" | "1" => Some(SchedClass::Syscall1),
+        "batch2" | "batch-2" | "batch" | "background" | "2" => Some(SchedClass::Batch2),
+        _ => None,
+    }
+}
+
+fn sched_class_name(cls: u8) -> &'static str {
+    match cls {
+        0 => "rt0",
+        1 => "syscall1",
+        _ => "batch2",
+    }
+}
+
+fn parse_device_priority(params: &JsonValue) -> u8 {
+    if let Some(n) = params.get("priority").and_then(|v| v.as_i64()) {
+        return n.clamp(1, 255) as u8;
+    }
+    if let Some(role) = params.get("role").and_then(|v| v.as_str()) {
+        match role.trim().to_ascii_lowercase().as_str() {
+            "estop" | "e-stop" => return PRIO_ESTOP,
+            "teleop" | "teleop_shield" => return PRIO_TELEOP_SHIELD,
+            "supervisor" | "safety_supervisor" => return PRIO_SAFETY_SUPERVISOR,
+            "vla" | "policy" | "vla_policy" => return PRIO_VLA_POLICY,
+            "subagent" | "planner" => return PRIO_SUBAGENT,
+            _ => {}
+        }
+    }
+    PRIO_SUBAGENT
 }
 
 fn bytes_to_hex(bytes: &[u8]) -> String {
@@ -380,11 +529,19 @@ impl MicrokernelState {
         let mut st = Self {
             ifc_taints: HashMap::new(),
             revoked_tokens: HashSet::new(),
+            revoked_order: VecDeque::new(),
             quotas: QuotaTracker::new(),
             default_root_secret,
             session_parents: HashMap::new(),
             session_children: HashMap::new(),
             mailboxes: HashMap::new(),
+            channels: HashMap::new(),
+            session_checkpoints: HashMap::new(),
+            scheduler: CriticalityScheduler::new(),
+            sched_classes: HashMap::new(),
+            dev_arbiter: DevLeaseArbiter::new(),
+            dev_names: HashMap::new(),
+            session_vfs_mounts: HashMap::new(),
             secrets: HashMap::new(),
             wal_path: wal_path.clone(),
             wal_entries: 0,
@@ -393,6 +550,7 @@ impl MicrokernelState {
             wal_corrupted_entries: 0,
             replaying_wal: false,
             proc_seq: 0,
+            ckpt_seq: 0,
             #[cfg(not(target_arch = "wasm32"))]
             procs: HashMap::new(),
         };
@@ -493,40 +651,78 @@ impl MicrokernelState {
                 "quota_charge" => self.rpc_quota_charge(&data).map(|_| ()),
                 "revoke_capability" => self.rpc_revoke_capability(&data).map(|_| ()),
                 "session_fork" => self.rpc_session_fork(&data).map(|_| ()),
-                "secret_register_enc" => {
-                    if let (Some(name), Some(nonce), Some(chex)) = (
+                "secret_register_enc" | "secret_register_aead" => {
+                    let dec_opt: Option<String> = if let (Some(name), Some(nonce_hex), Some(chex), Some(tag_hex)) = (
+                        data.get("name").and_then(|v| v.as_str()),
+                        data.get("nonce_hex").and_then(|v| v.as_str()),
+                        data.get("cipher_hex").and_then(|v| v.as_str()),
+                        data.get("tag_hex").and_then(|v| v.as_str()),
+                    ) {
+                        (|| -> Option<String> {
+                            let nonce = hex_to_bytes(nonce_hex)?;
+                            let cipher = hex_to_bytes(chex)?;
+                            let tag_vec = hex_to_bytes(tag_hex)?;
+                            if tag_vec.len() != 32 {
+                                return None;
+                            }
+                            let mut tag_arr = [0u8; 32];
+                            tag_arr.copy_from_slice(&tag_vec);
+                            let mut plain = vec![0u8; cipher.len()];
+                            if !wal_aead_decrypt(
+                                wal_master_key(&self.default_root_secret),
+                                &nonce,
+                                name.as_bytes(),
+                                &cipher,
+                                &tag_arr,
+                                &mut plain,
+                            ) {
+                                return None;
+                            }
+                            String::from_utf8(plain).ok()
+                        })()
+                    } else if let (Some(_name), Some(nonce), Some(chex)) = (
                         data.get("name").and_then(|v| v.as_str()),
                         data.get("nonce").and_then(|v| v.as_str()),
                         data.get("cipher_hex").and_then(|v| v.as_str()),
                     ) {
-                        if let Some(cipher) = hex_to_bytes(chex) {
+                        hex_to_bytes(chex).and_then(|cipher| {
                             let plain = wal_secret_keystream_xor(&self.default_root_secret, nonce, &cipher);
-                            if let Ok(val) = String::from_utf8(plain) {
-                                let allowed_domains: Vec<String> = match data.get("allowed_domains") {
-                                    Some(JsonValue::Array(items)) => items
-                                        .iter()
-                                        .filter_map(|v| v.as_str().map(|s| s.to_string()))
-                                        .collect(),
-                                    _ => Vec::new(),
-                                };
-                                let allowed_sessions: Vec<String> = match data.get("allowed_sessions") {
-                                    Some(JsonValue::Array(items)) => items
-                                        .iter()
-                                        .filter_map(|v| v.as_str().map(|s| s.to_string()))
-                                        .collect(),
-                                    _ => Vec::new(),
-                                };
-                                if self.secrets.contains_key(name) || self.secrets.len() < MAX_KERNEL_MAP_ENTRIES {
-                                    self.secrets.insert(
-                                        name.to_string(),
-                                        KernelSecret {
-                                            value: val,
-                                            allowed_domains,
-                                            allowed_sessions,
-                                        },
-                                    );
-                                }
+                            String::from_utf8(plain).ok()
+                        })
+                    } else {
+                        Some(String::new())
+                    };
+                    if let Some(name) = data.get("name").and_then(|v| v.as_str()) {
+                        if let Some(val) = dec_opt {
+                            let allowed_domains: Vec<String> = match data.get("allowed_domains") {
+                                Some(JsonValue::Array(items)) => items
+                                    .iter()
+                                    .filter_map(|v| v.as_str().map(|s| s.to_string()))
+                                    .collect(),
+                                _ => Vec::new(),
+                            };
+                            let allowed_sessions: Vec<String> = match data.get("allowed_sessions") {
+                                Some(JsonValue::Array(items)) => items
+                                    .iter()
+                                    .filter_map(|v| v.as_str().map(|s| s.to_string()))
+                                    .collect(),
+                                _ => Vec::new(),
+                            };
+                            if self.secrets.contains_key(name) || self.secrets.len() < MAX_KERNEL_MAP_ENTRIES {
+                                self.secrets.insert(
+                                    name.to_string(),
+                                    KernelSecret {
+                                        value: val,
+                                        allowed_domains,
+                                        allowed_sessions,
+                                    },
+                                );
                             }
+                        } else {
+                            self.wal_integrity_ok = false;
+                            self.wal_corrupted_entries += 1;
+                            corrupted = true;
+                            break;
                         }
                     }
                     Ok(())
@@ -676,6 +872,7 @@ impl MicrokernelState {
                     JsonValue::Number(self.wal_corrupted_entries as f64),
                 ),
             ])),
+            "wal_compact" => self.rpc_wal_compact(params),
             "eval_domain" => self.rpc_eval_domain(params),
             "ifc_observe" => self.rpc_ifc_observe(params),
             "ifc_check" => self.rpc_ifc_check(params),
@@ -683,16 +880,35 @@ impl MicrokernelState {
             "quota_set" => self.rpc_quota_set(params),
             "quota_charge" => self.rpc_quota_charge(params),
             "session_fork" => self.rpc_session_fork(params),
+            "session_checkpoint" => self.rpc_session_checkpoint(params),
+            "session_branch" => self.rpc_session_branch(params),
+            "session_restore" => self.rpc_session_restore(params),
             "ipc_send" => self.rpc_ipc_send(params),
             "ipc_recv" => self.rpc_ipc_recv(params),
+            "chan_create" => self.rpc_chan_create(params),
+            "chan_send" => self.rpc_chan_send(params),
+            "chan_recv" => self.rpc_chan_recv(params),
             "proc_spawn" => self.rpc_proc_spawn(params),
             "proc_poll" => self.rpc_proc_poll(params),
+            "proc_read_stdio" => self.rpc_proc_read_stdio(params),
+            "proc_reap_telemetry" => self.rpc_proc_reap_telemetry(params),
             "proc_kill" => self.rpc_proc_kill(params),
             "secret_register" => self.rpc_secret_register(params),
             "secret_scrub" => self.rpc_secret_scrub(params),
+            "secret_resolve_headers" => self.rpc_secret_resolve_headers(params),
             "egress_check" => self.rpc_egress_check(params),
             "verify_capability" => self.rpc_verify_capability(params),
             "revoke_capability" => self.rpc_revoke_capability(params),
+            "sched_set_class" => self.rpc_sched_set_class(params),
+            "sched_admit" => self.rpc_sched_admit(params),
+            "dev_register" => self.rpc_dev_register(params),
+            "dev_lease" => self.rpc_dev_lease(params),
+            "dev_heartbeat" => self.rpc_dev_heartbeat(params),
+            "dev_write" => self.rpc_dev_write(params),
+            "dev_estop" => self.rpc_dev_estop(params),
+            "dev_status" => self.rpc_dev_status(params),
+            "vfs_register_mount" => self.rpc_vfs_register_mount(params),
+            "vfs_unregister_mount" => self.rpc_vfs_unregister_mount(params),
             _ => Err((-32601, format!("method not found: {method}"))),
         }
     }
@@ -1218,6 +1434,31 @@ impl MicrokernelState {
         ]))
     }
 
+    fn push_dead_letter(&mut self, child_sid: &str, event: &str, reason: &str) {
+        let Some(parent_sid) = self.session_parents.get(child_sid).cloned() else {
+            return;
+        };
+        if !self.mailboxes.contains_key(&parent_sid) && self.mailboxes.len() >= MAX_KERNEL_MAP_ENTRIES {
+            return;
+        }
+        let box_q = self.mailboxes.entry(parent_sid.clone()).or_default();
+        if box_q.len() >= MAX_IPC_MAILBOX {
+            box_q.pop_front();
+        }
+        let child_taints = self.ifc_taints.get(child_sid).cloned().unwrap_or_default();
+        box_q.push_back(IpcMessage {
+            from_session: child_sid.to_string(),
+            to_session: parent_sid,
+            payload: obj(vec![
+                ("kind", JsonValue::Str("dead_letter".to_string())),
+                ("event", JsonValue::Str(event.to_string())),
+                ("reason", JsonValue::Str(reason.to_string())),
+                ("session_id", JsonValue::Str(child_sid.to_string())),
+            ]),
+            propagated_taints: child_taints,
+        });
+    }
+
     #[cfg(not(target_arch = "wasm32"))]
     fn rpc_proc_spawn(&mut self, params: &JsonValue) -> Result<JsonValue, (i32, String)> {
         let sid = Self::normalize_session_id(params.get("session_id").and_then(|v| v.as_str()));
@@ -1229,6 +1470,42 @@ impl MicrokernelState {
                 ]));
             }
         }
+        let program = params
+            .get("program")
+            .and_then(|v| v.as_str())
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .ok_or_else(|| (-32602, "missing program".to_string()))?
+            .to_string();
+
+        if let Some(tok_val) = params.get("capability_token") {
+            let cap_req = obj(vec![
+                ("token", tok_val.clone()),
+                (
+                    "action",
+                    obj(vec![
+                        ("tool_name", JsonValue::Str("proc_spawn".to_string())),
+                        ("path", JsonValue::Str(program.clone())),
+                        ("is_write", JsonValue::Bool(false)),
+                        ("is_shell", JsonValue::Bool(true)),
+                    ]),
+                ),
+            ]);
+            let ver = self.rpc_verify_capability(&cap_req)?;
+            if ver.get("authorized").and_then(|v| v.as_bool()) != Some(true) {
+                let reason = ver
+                    .get("reason")
+                    .and_then(|v| v.as_str())
+                    .unwrap_or("capability_denied")
+                    .to_string();
+                return Ok(obj(vec![
+                    ("ok", JsonValue::Bool(false)),
+                    ("reason", JsonValue::Str(reason)),
+                    ("capability_verdict", ver),
+                ]));
+            }
+        }
+
         if self.procs.len() >= MAX_MANAGED_PROCS {
             let dead: Vec<String> = self
                 .procs
@@ -1248,13 +1525,63 @@ impl MicrokernelState {
                 return Err((-32000, "max_managed_procs_reached".to_string()));
             }
         }
-        let program = params
-            .get("program")
+
+        let sandbox = params.get("sandbox").and_then(|v| v.as_bool()).unwrap_or(false);
+        let strip_secrets = params
+            .get("strip_secrets")
+            .and_then(|v| v.as_bool())
+            .unwrap_or(sandbox);
+        let capture_stdio = params
+            .get("capture_stdio")
+            .and_then(|v| v.as_bool())
+            .unwrap_or(false);
+        let max_mem_mb = params
+            .get("max_mem_mb")
+            .and_then(|v| v.as_i64())
+            .filter(|&n| n > 0)
+            .map(|n| n as u64);
+        let max_cpu_pct = params
+            .get("max_cpu_pct")
+            .and_then(|v| v.as_i64())
+            .filter(|&n| n > 0 && n <= 100)
+            .map(|n| n as u32);
+        let deny_net = params
+            .get("deny_net")
+            .and_then(|v| v.as_bool())
+            .unwrap_or(false);
+
+        let vfs_mount = self.session_vfs_mounts.get(&sid).cloned();
+        let req_cwd = params
+            .get("cwd")
             .and_then(|v| v.as_str())
             .map(str::trim)
             .filter(|s| !s.is_empty())
-            .ok_or_else(|| (-32602, "missing program".to_string()))?
-            .to_string();
+            .map(String::from);
+
+        let effective_cwd = match (&vfs_mount, req_cwd) {
+            (Some(m), Some(c)) => {
+                if sandbox {
+                    let mp = PathBuf::from(m)
+                        .canonicalize()
+                        .unwrap_or_else(|_| PathBuf::from(m));
+                    let cp = PathBuf::from(&c)
+                        .canonicalize()
+                        .unwrap_or_else(|_| PathBuf::from(&c));
+                    if !cp.starts_with(&mp) {
+                        return Ok(obj(vec![
+                            ("ok", JsonValue::Bool(false)),
+                            ("reason", JsonValue::Str("vfs_confinement_violation".to_string())),
+                            ("vfs_mount", JsonValue::Str(m.clone())),
+                        ]));
+                    }
+                }
+                Some(c)
+            }
+            (Some(m), None) => Some(m.clone()),
+            (None, Some(c)) => Some(c),
+            (None, None) => None,
+        };
+
         let args: Vec<String> = match params.get("args") {
             Some(JsonValue::Array(items)) => items
                 .iter()
@@ -1264,16 +1591,70 @@ impl MicrokernelState {
         };
         let mut cmd = std::process::Command::new(&program);
         cmd.args(&args);
-        if let Some(cwd) = params.get("cwd").and_then(|v| v.as_str()).filter(|s| !s.trim().is_empty()) {
+        if let Some(ref cwd) = effective_cwd {
             cmd.current_dir(cwd);
         }
-        cmd.stdin(std::process::Stdio::null())
-            .stdout(std::process::Stdio::null())
-            .stderr(std::process::Stdio::null());
+        if strip_secrets {
+            crate::sandbox::strip_secret_env_vars(&mut cmd, &HashSet::new());
+            cmd.env("AETHERIS_SANDBOX_ACTIVE", "1");
+        }
+        if deny_net {
+            cmd.env("AETHERIS_SANDBOX_DENY_NET", "1");
+        }
+        if capture_stdio {
+            cmd.stdin(std::process::Stdio::null())
+                .stdout(std::process::Stdio::piped())
+                .stderr(std::process::Stdio::piped());
+        } else {
+            cmd.stdin(std::process::Stdio::null())
+                .stdout(std::process::Stdio::null())
+                .stderr(std::process::Stdio::null());
+        }
+
+        #[cfg(target_os = "linux")]
+        if sandbox {
+            use std::os::unix::process::CommandExt;
+            let rw = effective_cwd
+                .as_ref()
+                .map(|c| vec![PathBuf::from(c)])
+                .unwrap_or_default();
+            let eff_seccomp = if deny_net {
+                Some("net-deny".to_string())
+            } else {
+                None
+            };
+            unsafe {
+                cmd.pre_exec(move || {
+                    crate::sandbox::linux_landlock::apply(
+                        &rw,
+                        eff_seccomp.as_deref(),
+                        max_mem_mb,
+                        max_cpu_pct,
+                        false,
+                        deny_net,
+                        true,
+                    )
+                    .map_err(std::io::Error::from_raw_os_error)
+                });
+            }
+        }
+
+        #[cfg(windows)]
+        let job_guard = if sandbox || max_mem_mb.is_some() || max_cpu_pct.is_some() {
+            crate::sandbox::win_job::JobGuard::create(max_mem_mb, max_cpu_pct).ok()
+        } else {
+            None
+        };
+
         let child = cmd.spawn().map_err(|e| (-32000, format!("spawn_failed: {e}")))?;
+        #[cfg(windows)]
+        if let Some(ref jg) = job_guard {
+            let _ = jg.assign(&child);
+        }
         let pid = child.id();
         self.proc_seq += 1;
         let proc_id = format!("proc-{}", self.proc_seq);
+        let is_sandboxed = sandbox || vfs_mount.is_some();
         self.procs.insert(
             proc_id.clone(),
             ManagedProc {
@@ -1281,6 +1662,12 @@ impl MicrokernelState {
                 command: program.clone(),
                 child,
                 killed_reason: None,
+                started_at: std::time::Instant::now(),
+                last_billed_ms: 0,
+                sandboxed: is_sandboxed,
+                capture_stdio,
+                #[cfg(windows)]
+                job_guard,
             },
         );
         Ok(obj(vec![
@@ -1289,6 +1676,11 @@ impl MicrokernelState {
             ("pid", JsonValue::Number(pid as f64)),
             ("session_id", JsonValue::Str(sid)),
             ("program", JsonValue::Str(program)),
+            ("sandboxed", JsonValue::Bool(is_sandboxed)),
+            (
+                "vfs_mount",
+                vfs_mount.map(JsonValue::Str).unwrap_or(JsonValue::Null),
+            ),
         ]))
     }
 
@@ -1307,11 +1699,30 @@ impl MicrokernelState {
             return Err((-32602, format!("unknown proc_id: {proc_id}")));
         };
         let status = rec.child.try_wait().map_err(|e| (-32000, format!("try_wait: {e}")))?;
+        #[cfg(windows)]
+        let peak_mem_bytes = rec
+            .job_guard
+            .as_ref()
+            .and_then(|j| j.query_peak_memory_bytes());
+        #[cfg(not(windows))]
+        let peak_mem_bytes: Option<u64> = None;
+
         Ok(obj(vec![
             ("proc_id", JsonValue::Str(proc_id.to_string())),
             ("session_id", JsonValue::Str(rec.session_id.clone())),
             ("program", JsonValue::Str(rec.command.clone())),
             ("running", JsonValue::Bool(status.is_none())),
+            ("sandboxed", JsonValue::Bool(rec.sandboxed)),
+            (
+                "elapsed_ms",
+                JsonValue::Number(rec.started_at.elapsed().as_millis() as f64),
+            ),
+            (
+                "peak_memory_mb",
+                peak_mem_bytes
+                    .map(|b| JsonValue::Number((b as f64) / (1024.0 * 1024.0)))
+                    .unwrap_or(JsonValue::Null),
+            ),
             (
                 "exit_code",
                 status
@@ -1335,6 +1746,157 @@ impl MicrokernelState {
     }
 
     #[cfg(not(target_arch = "wasm32"))]
+    fn rpc_proc_read_stdio(&mut self, params: &JsonValue) -> Result<JsonValue, (i32, String)> {
+        use std::io::Read;
+        let proc_id = params
+            .get("proc_id")
+            .and_then(|v| v.as_str())
+            .ok_or_else(|| (-32602, "missing proc_id".to_string()))?;
+        let wait_exit = params
+            .get("wait_exit")
+            .and_then(|v| v.as_bool())
+            .unwrap_or(false);
+        let wait_ms = params
+            .get("wait_ms")
+            .and_then(|v| v.as_i64())
+            .unwrap_or(500)
+            .clamp(0, 5000) as u64;
+        let max_bytes = params
+            .get("max_bytes")
+            .and_then(|v| v.as_i64())
+            .unwrap_or(65536)
+            .clamp(64, 512 * 1024) as u64;
+
+        let Some(rec) = self.procs.get_mut(proc_id) else {
+            return Err((-32602, format!("unknown proc_id: {proc_id}")));
+        };
+        let mut status = rec
+            .child
+            .try_wait()
+            .map_err(|e| (-32000, format!("try_wait: {e}")))?;
+        if wait_exit && status.is_none() {
+            let deadline = std::time::Instant::now() + std::time::Duration::from_millis(wait_ms);
+            while std::time::Instant::now() < deadline {
+                status = rec
+                    .child
+                    .try_wait()
+                    .map_err(|e| (-32000, format!("try_wait: {e}")))?;
+                if status.is_some() {
+                    break;
+                }
+                std::thread::sleep(std::time::Duration::from_millis(10));
+            }
+        }
+        if status.is_none() || !rec.capture_stdio {
+            return Ok(obj(vec![
+                ("ok", JsonValue::Bool(true)),
+                ("proc_id", JsonValue::Str(proc_id.to_string())),
+                ("running", JsonValue::Bool(status.is_none())),
+                ("capture_stdio", JsonValue::Bool(rec.capture_stdio)),
+                ("stdout", JsonValue::Str(String::new())),
+                ("stderr", JsonValue::Str(String::new())),
+            ]));
+        }
+
+        let mut stdout_buf = Vec::new();
+        if let Some(mut out) = rec.child.stdout.take() {
+            let _ = (&mut out).take(max_bytes).read_to_end(&mut stdout_buf);
+        }
+        let mut stderr_buf = Vec::new();
+        if let Some(mut err) = rec.child.stderr.take() {
+            let _ = (&mut err).take(max_bytes).read_to_end(&mut stderr_buf);
+        }
+        Ok(obj(vec![
+            ("ok", JsonValue::Bool(true)),
+            ("proc_id", JsonValue::Str(proc_id.to_string())),
+            ("running", JsonValue::Bool(false)),
+            (
+                "exit_code",
+                status
+                    .and_then(|s| s.code())
+                    .map(|c| JsonValue::Number(c as f64))
+                    .unwrap_or(JsonValue::Null),
+            ),
+            (
+                "stdout",
+                JsonValue::Str(String::from_utf8_lossy(&stdout_buf).to_string()),
+            ),
+            (
+                "stderr",
+                JsonValue::Str(String::from_utf8_lossy(&stderr_buf).to_string()),
+            ),
+        ]))
+    }
+
+    #[cfg(target_arch = "wasm32")]
+    fn rpc_proc_read_stdio(&mut self, _params: &JsonValue) -> Result<JsonValue, (i32, String)> {
+        Err((-32601, "proc_read_stdio unsupported on wasm32".to_string()))
+    }
+
+    #[cfg(not(target_arch = "wasm32"))]
+    fn rpc_proc_reap_telemetry(&mut self, _params: &JsonValue) -> Result<JsonValue, (i32, String)> {
+        let keys: Vec<String> = self.procs.keys().cloned().collect();
+        let mut preempted_list: Vec<JsonValue> = Vec::new();
+        let mut reaped = 0usize;
+        let mut pending_dl: Vec<(String, String, String)> = Vec::new();
+
+        for proc_id in keys {
+            let (sid, delta_ms, peak_mb, running) = {
+                let Some(rec) = self.procs.get_mut(&proc_id) else {
+                    continue;
+                };
+                let elapsed = rec.started_at.elapsed().as_millis() as u64;
+                let delta = elapsed.saturating_sub(rec.last_billed_ms);
+                rec.last_billed_ms = elapsed;
+                #[cfg(windows)]
+                let peak = rec
+                    .job_guard
+                    .as_ref()
+                    .and_then(|j| j.query_peak_memory_bytes())
+                    .map(|b| (b as f64) / (1024.0 * 1024.0))
+                    .unwrap_or(0.0);
+                #[cfg(not(windows))]
+                let peak = 0.0;
+                let run = rec.child.try_wait().ok().flatten().is_none();
+                (rec.session_id.clone(), delta as f64, peak, run)
+            };
+
+            let verdict = self.quotas.charge(&sid, 0.0, peak_mb, 0, 0.0, delta_ms);
+            let allowed = verdict.as_ref().map(|v| v.allowed).unwrap_or(false);
+            if !allowed && running {
+                if let Some(rec) = self.procs.get_mut(&proc_id) {
+                    let _ = rec.child.kill();
+                    let _ = rec.child.wait();
+                    rec.killed_reason = Some("quota_telemetry_preemption".to_string());
+                    reaped += 1;
+                    preempted_list.push(JsonValue::Str(proc_id.clone()));
+                    pending_dl.push((
+                        sid.clone(),
+                        "quota_telemetry_preemption".to_string(),
+                        proc_id.clone(),
+                    ));
+                }
+            }
+        }
+
+        for (sid, ev, pid_str) in pending_dl {
+            self.push_dead_letter(&sid, &ev, &pid_str);
+        }
+
+        Ok(obj(vec![
+            ("ok", JsonValue::Bool(true)),
+            ("preempted_count", JsonValue::Number(reaped as f64)),
+            ("preempted_procs", JsonValue::Array(preempted_list)),
+            ("tracked_procs", JsonValue::Number(self.procs.len() as f64)),
+        ]))
+    }
+
+    #[cfg(target_arch = "wasm32")]
+    fn rpc_proc_reap_telemetry(&mut self, _params: &JsonValue) -> Result<JsonValue, (i32, String)> {
+        Err((-32601, "proc_reap_telemetry unsupported on wasm32".to_string()))
+    }
+
+    #[cfg(not(target_arch = "wasm32"))]
     fn rpc_proc_kill(&mut self, params: &JsonValue) -> Result<JsonValue, (i32, String)> {
         let proc_id = params
             .get("proc_id")
@@ -1345,15 +1907,21 @@ impl MicrokernelState {
             .and_then(|v| v.as_str())
             .unwrap_or("operator_kill")
             .to_string();
-        let Some(rec) = self.procs.get_mut(proc_id) else {
-            return Err((-32602, format!("unknown proc_id: {proc_id}")));
+        let (killed, sid) = {
+            let Some(rec) = self.procs.get_mut(proc_id) else {
+                return Err((-32602, format!("unknown proc_id: {proc_id}")));
+            };
+            let mut k = false;
+            if rec.child.try_wait().ok().flatten().is_none() {
+                let _ = rec.child.kill();
+                let _ = rec.child.wait();
+                rec.killed_reason = Some(reason.clone());
+                k = true;
+            }
+            (k, rec.session_id.clone())
         };
-        let mut killed = false;
-        if rec.child.try_wait().ok().flatten().is_none() {
-            let _ = rec.child.kill();
-            let _ = rec.child.wait();
-            rec.killed_reason = Some(reason.clone());
-            killed = true;
+        if killed {
+            self.push_dead_letter(&sid, "proc_killed", &reason);
         }
         Ok(obj(vec![
             ("proc_id", JsonValue::Str(proc_id.to_string())),
@@ -1408,28 +1976,34 @@ impl MicrokernelState {
                 allowed_sessions: allowed_sessions.clone(),
             },
         );
-        let nonce = format!("s{}", self.wal_entries + 1);
-        let cipher_hex = bytes_to_hex(&wal_secret_keystream_xor(
-            &self.default_root_secret,
+        let nonce = os_random_nonce_16(self.wal_entries + 1);
+        let mut cipher = vec![0u8; value.len()];
+        if let Some(tag) = wal_aead_encrypt(
+            wal_master_key(&self.default_root_secret),
             &nonce,
+            name.as_bytes(),
             value.as_bytes(),
-        ));
-        self.append_wal(
-            "secret_register_enc",
-            obj(vec![
-                ("name", JsonValue::Str(name.clone())),
-                ("nonce", JsonValue::Str(nonce)),
-                ("cipher_hex", JsonValue::Str(cipher_hex)),
-                (
-                    "allowed_domains",
-                    JsonValue::Array(allowed_domains.iter().cloned().map(JsonValue::Str).collect()),
-                ),
-                (
-                    "allowed_sessions",
-                    JsonValue::Array(allowed_sessions.into_iter().map(JsonValue::Str).collect()),
-                ),
-            ]),
-        );
+            &mut cipher,
+        ) {
+            self.append_wal(
+                "secret_register_enc",
+                obj(vec![
+                    ("name", JsonValue::Str(name.clone())),
+                    ("nonce_hex", JsonValue::Str(bytes_to_hex(&nonce))),
+                    ("cipher_hex", JsonValue::Str(bytes_to_hex(&cipher))),
+                    ("tag_hex", JsonValue::Str(bytes_to_hex(&tag))),
+                    ("aead", JsonValue::Bool(true)),
+                    (
+                        "allowed_domains",
+                        JsonValue::Array(allowed_domains.iter().cloned().map(JsonValue::Str).collect()),
+                    ),
+                    (
+                        "allowed_sessions",
+                        JsonValue::Array(allowed_sessions.into_iter().map(JsonValue::Str).collect()),
+                    ),
+                ]),
+            );
+        }
         Ok(obj(vec![
             ("ok", JsonValue::Bool(true)),
             ("name", JsonValue::Str(name)),
@@ -1467,6 +2041,33 @@ impl MicrokernelState {
                 ("host", JsonValue::Str(host)),
             ]));
         }
+        let resolve_dns = params
+            .get("resolve_dns")
+            .and_then(|v| v.as_bool())
+            .unwrap_or(false);
+        #[cfg(not(target_arch = "wasm32"))]
+        if resolve_dns {
+            use std::net::ToSocketAddrs;
+            match format!("{host}:443").to_socket_addrs() {
+                Ok(addrs) => {
+                    let resolved: Vec<std::net::IpAddr> = addrs.map(|a| a.ip()).collect();
+                    if resolved.is_empty() || resolved.iter().any(|ip| is_forbidden_ip_addr(*ip)) {
+                        return Ok(obj(vec![
+                            ("allowed", JsonValue::Bool(false)),
+                            ("reason", JsonValue::Str("egress_dns_resolved_forbidden_ip".to_string())),
+                            ("host", JsonValue::Str(host)),
+                        ]));
+                    }
+                }
+                Err(_) => {
+                    return Ok(obj(vec![
+                        ("allowed", JsonValue::Bool(false)),
+                        ("reason", JsonValue::Str("egress_dns_resolution_failed".to_string())),
+                        ("host", JsonValue::Str(host)),
+                    ]));
+                }
+            }
+        }
         let taints = self.ifc_taints.get(&sid).cloned().unwrap_or_default();
         let has_untrusted = taints.iter().any(|t| UNTRUSTED_INPUT_TAINTS.contains(&t.as_str()));
         let has_sensitive = taints.iter().any(|t| SENSITIVE_DATA_TAINTS.contains(&t.as_str()));
@@ -1497,6 +2098,107 @@ impl MicrokernelState {
         ]))
     }
 
+    fn rpc_secret_resolve_headers(&mut self, params: &JsonValue) -> Result<JsonValue, (i32, String)> {
+        let sid = Self::normalize_session_id(params.get("session_id").and_then(|v| v.as_str()));
+        let url = params.get("url").and_then(|v| v.as_str()).unwrap_or("").trim();
+        let eg_res = self.rpc_egress_check(params)?;
+        if eg_res.get("allowed").and_then(|v| v.as_bool()) != Some(true) {
+            return Ok(obj(vec![
+                ("allowed", JsonValue::Bool(false)),
+                (
+                    "reason",
+                    eg_res
+                        .get("reason")
+                        .cloned()
+                        .unwrap_or_else(|| JsonValue::Str("egress_denied".to_string())),
+                ),
+            ]));
+        }
+        let host = extract_url_host(url);
+        let mut resolved_headers: Vec<(String, JsonValue)> = Vec::new();
+        let mut injected: Vec<String> = Vec::new();
+
+        if let Some(hdrs) = params.get("headers").and_then(|v| v.as_object()) {
+            for (k, v) in hdrs {
+                let raw_val = v.as_str().unwrap_or("");
+                let mut cur = raw_val.to_string();
+                let mut start = 0usize;
+                while let Some(pos) = cur[start..].find("$SECRET:") {
+                    let abs = start + pos;
+                    let rest = &cur[abs + 8..];
+                    let end = rest
+                        .find(|c: char| !(c.is_ascii_alphanumeric() || c == '_'))
+                        .unwrap_or(rest.len());
+                    let sec_name = rest[..end].to_string();
+                    if sec_name.is_empty() {
+                        return Ok(obj(vec![
+                            ("allowed", JsonValue::Bool(false)),
+                            ("reason", JsonValue::Str("invalid_secret_placeholder".to_string())),
+                        ]));
+                    }
+                    let Some(sec) = self.secrets.get(&sec_name) else {
+                        return Ok(obj(vec![
+                            ("allowed", JsonValue::Bool(false)),
+                            (
+                                "reason",
+                                JsonValue::Str(format!("unknown_secret:{sec_name}")),
+                            ),
+                        ]));
+                    };
+                    if !sec.allowed_sessions.is_empty()
+                        && !sec.allowed_sessions.iter().any(|s| s == &sid)
+                    {
+                        return Ok(obj(vec![
+                            ("allowed", JsonValue::Bool(false)),
+                            (
+                                "reason",
+                                JsonValue::Str(format!("secret_session_denied:{sec_name}")),
+                            ),
+                        ]));
+                    }
+                    if !sec.allowed_domains.is_empty()
+                        && !domain_matches_allowlist(&host, &sec.allowed_domains)
+                    {
+                        return Ok(obj(vec![
+                            ("allowed", JsonValue::Bool(false)),
+                            (
+                                "reason",
+                                JsonValue::Str(format!("secret_domain_denied:{sec_name}")),
+                            ),
+                        ]));
+                    }
+                    let secret_val = sec.value.clone();
+                    let next_end = abs + 8 + end;
+                    cur.replace_range(abs..next_end, &secret_val);
+                    start = abs + secret_val.len();
+                    if !injected.iter().any(|n| n == &sec_name) {
+                        injected.push(sec_name);
+                    }
+                }
+                resolved_headers.push((k.clone(), JsonValue::Str(cur)));
+            }
+        }
+
+        if params
+            .get("taint_on_egress")
+            .and_then(|v| v.as_bool())
+            .unwrap_or(true)
+        {
+            self.add_taint_labels(&sid, &["UNTRUSTED_WEB".to_string()]);
+        }
+
+        Ok(obj(vec![
+            ("allowed", JsonValue::Bool(true)),
+            ("reason", JsonValue::Str("ok".to_string())),
+            ("host", JsonValue::Str(host)),
+            ("headers", JsonValue::Object(resolved_headers)),
+            (
+                "injected_secrets",
+                JsonValue::Array(injected.into_iter().map(JsonValue::Str).collect()),
+            ),
+        ]))
+    }
+
     fn rpc_revoke_capability(&mut self, params: &JsonValue) -> Result<JsonValue, (i32, String)> {
         let token_id = params
             .get("token_id")
@@ -1504,12 +2206,28 @@ impl MicrokernelState {
             .map(str::trim)
             .filter(|s| !s.is_empty())
             .ok_or_else(|| (-32602, "missing token_id".to_string()))?;
-        if !self.revoked_tokens.contains(token_id) && self.revoked_tokens.len() >= MAX_KERNEL_MAP_ENTRIES {
-            if let Some(oldest) = self.revoked_tokens.iter().next().cloned() {
+        if !self.revoked_tokens.contains(token_id) {
+            while self.revoked_tokens.len() >= MAX_KERNEL_MAP_ENTRIES {
+                let Some(oldest) = self.revoked_order.pop_front() else {
+                    break;
+                };
                 self.revoked_tokens.remove(&oldest);
             }
+            self.revoked_tokens.insert(token_id.to_string());
+            self.revoked_order.push_back(token_id.to_string());
         }
-        self.revoked_tokens.insert(token_id.to_string());
+        let mut dev_revoked = 0usize;
+        if let Some(owner_sid) = params
+            .get("session_id")
+            .or_else(|| params.get("owner_id"))
+            .and_then(|v| v.as_str())
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+        {
+            let owner_h = DevLeaseArbiter::<64>::hash_id(owner_sid.as_bytes());
+            dev_revoked = self.dev_arbiter.revoke_owner(owner_h);
+            self.push_dead_letter(owner_sid, "capability_revoked", token_id);
+        }
         self.append_wal(
             "revoke_capability",
             obj(vec![("token_id", JsonValue::Str(token_id.to_string()))]),
@@ -1518,6 +2236,635 @@ impl MicrokernelState {
             ("ok", JsonValue::Bool(true)),
             ("token_id", JsonValue::Str(token_id.to_string())),
             ("revoked", JsonValue::Bool(true)),
+            ("dev_leases_revoked", JsonValue::Number(dev_revoked as f64)),
+        ]))
+    }
+
+    fn compute_state_merkle_root(&self) -> String {
+        let state_obj = obj(vec![
+            ("wal_entries", JsonValue::Number(self.wal_entries as f64)),
+            ("wal_head_hash", JsonValue::Str(self.wal_head_hash.clone())),
+            (
+                "revoked_count",
+                JsonValue::Number(self.revoked_order.len() as f64),
+            ),
+            (
+                "taint_sessions",
+                JsonValue::Number(self.ifc_taints.len() as f64),
+            ),
+        ]);
+        sha256_hex(to_json_string(&state_obj).as_bytes())
+    }
+
+    #[cfg(not(target_arch = "wasm32"))]
+    fn rpc_wal_compact(&self, _params: &JsonValue) -> Result<JsonValue, (i32, String)> {
+        let Some(ref wal_path) = self.wal_path else {
+            return Ok(obj(vec![
+                ("ok", JsonValue::Bool(false)),
+                ("reason", JsonValue::Str("wal_disabled".to_string())),
+            ]));
+        };
+        let ckpt_path = PathBuf::from(format!("{}.ckpt.json", wal_path.to_string_lossy()));
+        let merkle = self.compute_state_merkle_root();
+        let taint_entries: Vec<(String, JsonValue)> = self
+            .ifc_taints
+            .iter()
+            .map(|(k, v)| {
+                (
+                    k.clone(),
+                    JsonValue::Array(v.iter().cloned().map(JsonValue::Str).collect()),
+                )
+            })
+            .collect();
+        let ckpt_json = to_json_string(&obj(vec![
+            ("wal_entries", JsonValue::Number(self.wal_entries as f64)),
+            ("wal_head_hash", JsonValue::Str(self.wal_head_hash.clone())),
+            ("state_merkle_root", JsonValue::Str(merkle.clone())),
+            ("ifc_taints", JsonValue::Object(taint_entries)),
+            (
+                "revoked_tokens",
+                JsonValue::Array(
+                    self.revoked_order
+                        .iter()
+                        .cloned()
+                        .map(JsonValue::Str)
+                        .collect(),
+                ),
+            ),
+        ]));
+        std::fs::write(&ckpt_path, format!("{ckpt_json}\n"))
+            .map_err(|e| (-32000, format!("wal_compact_write_failed: {e}")))?;
+        Ok(obj(vec![
+            ("ok", JsonValue::Bool(true)),
+            (
+                "checkpoint_path",
+                JsonValue::Str(ckpt_path.to_string_lossy().to_string()),
+            ),
+            ("state_merkle_root", JsonValue::Str(merkle)),
+            ("compacted_entries", JsonValue::Number(self.wal_entries as f64)),
+        ]))
+    }
+
+    #[cfg(target_arch = "wasm32")]
+    fn rpc_wal_compact(&self, _params: &JsonValue) -> Result<JsonValue, (i32, String)> {
+        Err((-32601, "wal_compact unsupported on wasm32".to_string()))
+    }
+
+    fn rpc_session_checkpoint(&mut self, params: &JsonValue) -> Result<JsonValue, (i32, String)> {
+        let sid = Self::normalize_session_id(params.get("session_id").and_then(|v| v.as_str()));
+        let vfs_root_hash = params
+            .get("vfs_root_hash")
+            .and_then(|v| v.as_str())
+            .unwrap_or("")
+            .to_string();
+        let taints = self.ifc_taints.get(&sid).cloned().unwrap_or_default();
+        let sched_class = self.sched_classes.get(&sid).copied().unwrap_or(1);
+        let parent_session = self.session_parents.get(&sid).cloned();
+        self.ckpt_seq += 1;
+        let merkle_in = format!(
+            "{}:{}:{}:{}:{}:{}",
+            sid,
+            self.ckpt_seq,
+            taints.join(","),
+            vfs_root_hash,
+            sched_class,
+            self.wal_head_hash
+        );
+        let merkle_root = sha256_hex(merkle_in.as_bytes());
+        let ckpt_id = format!("ckpt-{}-{}", self.ckpt_seq, &merkle_root[..12]);
+        if self.session_checkpoints.len() >= MAX_SESSION_CHECKPOINTS {
+            if let Some(first_k) = self.session_checkpoints.keys().next().cloned() {
+                self.session_checkpoints.remove(&first_k);
+            }
+        }
+        self.session_checkpoints.insert(
+            ckpt_id.clone(),
+            SessionCheckpoint {
+                checkpoint_id: ckpt_id.clone(),
+                session_id: sid.clone(),
+                ifc_taints: taints.clone(),
+                vfs_root_hash: vfs_root_hash.clone(),
+                sched_class,
+                parent_session,
+                merkle_root: merkle_root.clone(),
+            },
+        );
+        Ok(obj(vec![
+            ("ok", JsonValue::Bool(true)),
+            ("checkpoint_id", JsonValue::Str(ckpt_id)),
+            ("session_id", JsonValue::Str(sid)),
+            ("merkle_root", JsonValue::Str(merkle_root)),
+            ("vfs_root_hash", JsonValue::Str(vfs_root_hash)),
+            (
+                "sched_class",
+                JsonValue::Str(sched_class_name(sched_class).to_string()),
+            ),
+        ]))
+    }
+
+    fn rpc_session_branch(&mut self, params: &JsonValue) -> Result<JsonValue, (i32, String)> {
+        let ckpt_id = params
+            .get("checkpoint_id")
+            .and_then(|v| v.as_str())
+            .ok_or_else(|| (-32602, "missing checkpoint_id".to_string()))?;
+        let branch_sid =
+            Self::normalize_session_id(params.get("branch_session_id").and_then(|v| v.as_str()));
+        let Some(ckpt) = self.session_checkpoints.get(ckpt_id).cloned() else {
+            return Err((-32602, format!("unknown checkpoint_id: {ckpt_id}")));
+        };
+        if !ckpt.ifc_taints.is_empty() {
+            self.add_taint_labels(&branch_sid, &ckpt.ifc_taints);
+        }
+        self.sched_classes.insert(branch_sid.clone(), ckpt.sched_class);
+        self.session_parents
+            .insert(branch_sid.clone(), ckpt.session_id.clone());
+        self.session_children
+            .entry(ckpt.session_id.clone())
+            .or_default()
+            .push(branch_sid.clone());
+        if let Some(budget_val) = params.get("budget") {
+            let b = QuotaBudget::from_json(budget_val).map_err(|e| (-32602, e))?;
+            self.quotas.set_budget(&branch_sid, b);
+        }
+        Ok(obj(vec![
+            ("ok", JsonValue::Bool(true)),
+            ("checkpoint_id", JsonValue::Str(ckpt_id.to_string())),
+            ("parent_session_id", JsonValue::Str(ckpt.session_id)),
+            ("branch_session_id", JsonValue::Str(branch_sid)),
+            ("merkle_root", JsonValue::Str(ckpt.merkle_root)),
+            ("vfs_root_hash", JsonValue::Str(ckpt.vfs_root_hash)),
+        ]))
+    }
+
+    fn rpc_session_restore(&mut self, params: &JsonValue) -> Result<JsonValue, (i32, String)> {
+        let ckpt_id = params
+            .get("checkpoint_id")
+            .and_then(|v| v.as_str())
+            .ok_or_else(|| (-32602, "missing checkpoint_id".to_string()))?;
+        let Some(ckpt) = self.session_checkpoints.get(ckpt_id).cloned() else {
+            return Err((-32602, format!("unknown checkpoint_id: {ckpt_id}")));
+        };
+        let target_sid = params
+            .get("session_id")
+            .and_then(|v| v.as_str())
+            .map(|s| Self::normalize_session_id(Some(s)))
+            .unwrap_or_else(|| ckpt.session_id.clone());
+        self.ifc_taints.insert(target_sid.clone(), ckpt.ifc_taints.clone());
+        self.sched_classes.insert(target_sid.clone(), ckpt.sched_class);
+        if let Some(p) = ckpt.parent_session {
+            self.session_parents.insert(target_sid.clone(), p);
+        }
+        Ok(obj(vec![
+            ("ok", JsonValue::Bool(true)),
+            ("checkpoint_id", JsonValue::Str(ckpt_id.to_string())),
+            ("session_id", JsonValue::Str(target_sid)),
+            ("merkle_root", JsonValue::Str(ckpt.merkle_root)),
+            ("vfs_root_hash", JsonValue::Str(ckpt.vfs_root_hash)),
+        ]))
+    }
+
+    fn rpc_chan_create(&mut self, params: &JsonValue) -> Result<JsonValue, (i32, String)> {
+        let name = params
+            .get("channel")
+            .and_then(|v| v.as_str())
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .ok_or_else(|| (-32602, "missing channel".to_string()))?
+            .to_string();
+        if !self.channels.contains_key(&name) && self.channels.len() >= MAX_KERNEL_MAP_ENTRIES {
+            return Err((-32000, "channel capacity limit exceeded".to_string()));
+        }
+        let topic = params
+            .get("topic")
+            .and_then(|v| v.as_str())
+            .unwrap_or("default")
+            .to_string();
+        let allowed_senders: Vec<String> = match params.get("allowed_senders") {
+            Some(JsonValue::Array(items)) => items
+                .iter()
+                .filter_map(|v| v.as_str().map(String::from))
+                .collect(),
+            _ => Vec::new(),
+        };
+        let allowed_receivers: Vec<String> = match params.get("allowed_receivers") {
+            Some(JsonValue::Array(items)) => items
+                .iter()
+                .filter_map(|v| v.as_str().map(String::from))
+                .collect(),
+            _ => Vec::new(),
+        };
+        let max_msg_bytes = params
+            .get("max_msg_bytes")
+            .and_then(|v| v.as_i64())
+            .unwrap_or(65536)
+            .clamp(64, 1024 * 1024) as usize;
+        self.channels.insert(
+            name.clone(),
+            TypedChannel {
+                topic: topic.clone(),
+                allowed_senders,
+                allowed_receivers,
+                max_msg_bytes,
+                queue: VecDeque::new(),
+            },
+        );
+        Ok(obj(vec![
+            ("ok", JsonValue::Bool(true)),
+            ("channel", JsonValue::Str(name)),
+            ("topic", JsonValue::Str(topic)),
+        ]))
+    }
+
+    fn rpc_chan_send(&mut self, params: &JsonValue) -> Result<JsonValue, (i32, String)> {
+        let name = params
+            .get("channel")
+            .and_then(|v| v.as_str())
+            .ok_or_else(|| (-32602, "missing channel".to_string()))?;
+        let from_sid =
+            Self::normalize_session_id(params.get("from_session").and_then(|v| v.as_str()));
+        let payload = params.get("payload").cloned().unwrap_or(JsonValue::Null);
+        let serialized = to_json_string(&payload);
+        let sender_taints = self.ifc_taints.get(&from_sid).cloned().unwrap_or_default();
+        let Some(chan) = self.channels.get_mut(name) else {
+            return Err((-32602, format!("unknown channel: {name}")));
+        };
+        if !chan.allowed_senders.is_empty() && !chan.allowed_senders.iter().any(|s| s == &from_sid) {
+            return Ok(obj(vec![
+                ("ok", JsonValue::Bool(false)),
+                ("reason", JsonValue::Str("channel_sender_denied".to_string())),
+            ]));
+        }
+        if serialized.len() > chan.max_msg_bytes {
+            return Ok(obj(vec![
+                ("ok", JsonValue::Bool(false)),
+                ("reason", JsonValue::Str("channel_message_too_large".to_string())),
+            ]));
+        }
+        if chan.queue.len() >= MAX_IPC_MAILBOX {
+            chan.queue.pop_front();
+        }
+        chan.queue.push_back(IpcMessage {
+            from_session: from_sid,
+            to_session: name.to_string(),
+            payload,
+            propagated_taints: sender_taints.clone(),
+        });
+        Ok(obj(vec![
+            ("ok", JsonValue::Bool(true)),
+            ("channel", JsonValue::Str(name.to_string())),
+            ("queued", JsonValue::Number(chan.queue.len() as f64)),
+            (
+                "propagated_taints",
+                JsonValue::Array(sender_taints.into_iter().map(JsonValue::Str).collect()),
+            ),
+        ]))
+    }
+
+    fn rpc_chan_recv(&mut self, params: &JsonValue) -> Result<JsonValue, (i32, String)> {
+        let name = params
+            .get("channel")
+            .and_then(|v| v.as_str())
+            .ok_or_else(|| (-32602, "missing channel".to_string()))?;
+        let receiver_sid = Self::normalize_session_id(
+            params
+                .get("session_id")
+                .or_else(|| params.get("receiver_session"))
+                .and_then(|v| v.as_str()),
+        );
+        let limit = params
+            .get("limit")
+            .and_then(|v| v.as_i64())
+            .unwrap_or(16)
+            .clamp(1, MAX_IPC_MAILBOX as i64) as usize;
+        let mut msgs = Vec::new();
+        let mut all_taints = Vec::new();
+        {
+            let Some(chan) = self.channels.get_mut(name) else {
+                return Err((-32602, format!("unknown channel: {name}")));
+            };
+            if !chan.allowed_receivers.is_empty()
+                && !chan.allowed_receivers.iter().any(|s| s == &receiver_sid)
+            {
+                return Ok(obj(vec![
+                    ("ok", JsonValue::Bool(false)),
+                    ("reason", JsonValue::Str("channel_receiver_denied".to_string())),
+                ]));
+            }
+            for _ in 0..limit {
+                let Some(m) = chan.queue.pop_front() else {
+                    break;
+                };
+                for t in &m.propagated_taints {
+                    if !all_taints.contains(t) {
+                        all_taints.push(t.clone());
+                    }
+                }
+                msgs.push(obj(vec![
+                    ("from_session", JsonValue::Str(m.from_session)),
+                    ("payload", m.payload),
+                    (
+                        "taints",
+                        JsonValue::Array(
+                            m.propagated_taints
+                                .into_iter()
+                                .map(JsonValue::Str)
+                                .collect(),
+                        ),
+                    ),
+                ]));
+            }
+        }
+        let (_, receiver_taints) = if !all_taints.is_empty() {
+            self.add_taint_labels(&receiver_sid, &all_taints)
+        } else {
+            (
+                Vec::new(),
+                self.ifc_taints
+                    .get(&receiver_sid)
+                    .cloned()
+                    .unwrap_or_default(),
+            )
+        };
+        Ok(obj(vec![
+            ("ok", JsonValue::Bool(true)),
+            ("channel", JsonValue::Str(name.to_string())),
+            ("session_id", JsonValue::Str(receiver_sid)),
+            ("messages", JsonValue::Array(msgs)),
+            (
+                "taints",
+                JsonValue::Array(receiver_taints.into_iter().map(JsonValue::Str).collect()),
+            ),
+        ]))
+    }
+
+    fn rpc_sched_set_class(&mut self, params: &JsonValue) -> Result<JsonValue, (i32, String)> {
+        let sid = Self::normalize_session_id(params.get("session_id").and_then(|v| v.as_str()));
+        let cls_str = params
+            .get("class")
+            .and_then(|v| v.as_str())
+            .ok_or_else(|| (-32602, "missing class".to_string()))?;
+        let Some(cls) = parse_sched_class(cls_str) else {
+            return Err((-32602, format!("invalid sched class: {cls_str}")));
+        };
+        let code = cls as u8;
+        self.sched_classes.insert(sid.clone(), code);
+        if let Some(p) = params.get("rt_pressure_pct").and_then(|v| v.as_i64()) {
+            self.scheduler.rt_pressure_pct = p.clamp(0, 100) as u8;
+        }
+        if let Some(r) = params.get("rt0_active").and_then(|v| v.as_i64()) {
+            self.scheduler.rt0_active = r.max(0) as u32;
+        }
+        Ok(obj(vec![
+            ("ok", JsonValue::Bool(true)),
+            ("session_id", JsonValue::Str(sid)),
+            ("class", JsonValue::Str(sched_class_name(code).to_string())),
+        ]))
+    }
+
+    fn rpc_sched_admit(&mut self, params: &JsonValue) -> Result<JsonValue, (i32, String)> {
+        let sid = Self::normalize_session_id(params.get("session_id").and_then(|v| v.as_str()));
+        if let Some(p) = params.get("rt_pressure_pct").and_then(|v| v.as_i64()) {
+            self.scheduler.rt_pressure_pct = p.clamp(0, 100) as u8;
+        }
+        if let Some(r) = params.get("rt0_active").and_then(|v| v.as_i64()) {
+            self.scheduler.rt0_active = r.max(0) as u32;
+        }
+        let cls_code = params
+            .get("class")
+            .and_then(|v| v.as_str())
+            .and_then(parse_sched_class)
+            .map(|c| c as u8)
+            .unwrap_or_else(|| self.sched_classes.get(&sid).copied().unwrap_or(1));
+        let cls = match cls_code {
+            0 => SchedClass::Rt0,
+            1 => SchedClass::Syscall1,
+            _ => SchedClass::Batch2,
+        };
+        let dec = self.scheduler.admit(cls);
+        Ok(obj(vec![
+            ("admitted", JsonValue::Bool(dec == SchedDecision::Admit)),
+            ("session_id", JsonValue::Str(sid)),
+            (
+                "class",
+                JsonValue::Str(sched_class_name(cls_code).to_string()),
+            ),
+            (
+                "decision",
+                JsonValue::Str(
+                    if dec == SchedDecision::Admit {
+                        "admit"
+                    } else {
+                        "yield_backpressure"
+                    }
+                    .to_string(),
+                ),
+            ),
+            (
+                "rt_pressure_pct",
+                JsonValue::Number(self.scheduler.rt_pressure_pct as f64),
+            ),
+            (
+                "rt0_active",
+                JsonValue::Number(self.scheduler.rt0_active as f64),
+            ),
+        ]))
+    }
+
+    fn rpc_dev_register(&mut self, params: &JsonValue) -> Result<JsonValue, (i32, String)> {
+        let dev = params
+            .get("device")
+            .and_then(|v| v.as_str())
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .ok_or_else(|| (-32602, "missing device".to_string()))?
+            .to_string();
+        let dev_h = DevLeaseArbiter::<64>::hash_id(dev.as_bytes());
+        let ok = self.dev_arbiter.register_device(dev_h);
+        if ok {
+            self.dev_names.insert(dev_h, dev.clone());
+        }
+        Ok(obj(vec![
+            ("ok", JsonValue::Bool(ok)),
+            ("device", JsonValue::Str(dev)),
+        ]))
+    }
+
+    fn rpc_dev_lease(&mut self, params: &JsonValue) -> Result<JsonValue, (i32, String)> {
+        let dev = params
+            .get("device")
+            .and_then(|v| v.as_str())
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .ok_or_else(|| (-32602, "missing device".to_string()))?
+            .to_string();
+        let sid = Self::normalize_session_id(params.get("session_id").and_then(|v| v.as_str()));
+        let prio = parse_device_priority(params);
+        let now_ms = params.get("now_ms").and_then(|v| v.as_i64()).unwrap_or(0).max(0) as u64;
+        let ttl_ms = params
+            .get("ttl_ms")
+            .and_then(|v| v.as_i64())
+            .unwrap_or(500)
+            .max(0) as u64;
+        let dev_h = DevLeaseArbiter::<64>::hash_id(dev.as_bytes());
+        let owner_h = DevLeaseArbiter::<64>::hash_id(sid.as_bytes());
+        let out = self
+            .dev_arbiter
+            .acquire_lease(dev_h, owner_h, prio, now_ms, ttl_ms);
+        self.dev_names.insert(dev_h, dev.clone());
+        let granted = matches!(
+            out,
+            LeaseOutcome::Granted | LeaseOutcome::PreemptedPrevious | LeaseOutcome::Renewed
+        );
+        let status_str = match out {
+            LeaseOutcome::Granted => "granted",
+            LeaseOutcome::PreemptedPrevious => "preempted_previous",
+            LeaseOutcome::Renewed => "renewed",
+            LeaseOutcome::DeniedLowerPriority => "denied_lower_priority",
+            LeaseOutcome::DeniedEstopLatched => "denied_estop_latched",
+            LeaseOutcome::TableFull => "table_full",
+            LeaseOutcome::InvalidTtl => "invalid_ttl",
+        };
+        Ok(obj(vec![
+            ("granted", JsonValue::Bool(granted)),
+            ("status", JsonValue::Str(status_str.to_string())),
+            ("device", JsonValue::Str(dev)),
+            ("session_id", JsonValue::Str(sid)),
+            ("priority", JsonValue::Number(prio as f64)),
+        ]))
+    }
+
+    fn rpc_dev_heartbeat(&mut self, params: &JsonValue) -> Result<JsonValue, (i32, String)> {
+        let dev = params
+            .get("device")
+            .and_then(|v| v.as_str())
+            .ok_or_else(|| (-32602, "missing device".to_string()))?;
+        let sid = Self::normalize_session_id(params.get("session_id").and_then(|v| v.as_str()));
+        let now_ms = params.get("now_ms").and_then(|v| v.as_i64()).unwrap_or(0).max(0) as u64;
+        let ttl_ms = params
+            .get("ttl_ms")
+            .and_then(|v| v.as_i64())
+            .unwrap_or(500)
+            .max(0) as u64;
+        let dev_h = DevLeaseArbiter::<64>::hash_id(dev.as_bytes());
+        let owner_h = DevLeaseArbiter::<64>::hash_id(sid.as_bytes());
+        let ok = self.dev_arbiter.heartbeat(dev_h, owner_h, now_ms, ttl_ms);
+        Ok(obj(vec![
+            ("ok", JsonValue::Bool(ok)),
+            ("device", JsonValue::Str(dev.to_string())),
+            ("session_id", JsonValue::Str(sid)),
+        ]))
+    }
+
+    fn rpc_dev_write(&mut self, params: &JsonValue) -> Result<JsonValue, (i32, String)> {
+        let dev = params
+            .get("device")
+            .and_then(|v| v.as_str())
+            .ok_or_else(|| (-32602, "missing device".to_string()))?;
+        let sid = Self::normalize_session_id(params.get("session_id").and_then(|v| v.as_str()));
+        let now_ms = params.get("now_ms").and_then(|v| v.as_i64()).unwrap_or(0).max(0) as u64;
+        let dev_h = DevLeaseArbiter::<64>::hash_id(dev.as_bytes());
+        let owner_h = DevLeaseArbiter::<64>::hash_id(sid.as_bytes());
+        let auth = self.dev_arbiter.authorize_write(dev_h, owner_h, now_ms);
+        let (allowed, reason) = match auth {
+            WriteAuth::Allowed => (true, "ok"),
+            WriteAuth::DeniedNoDevice => (false, "denied_no_device"),
+            WriteAuth::DeniedEstopLatched => (false, "denied_estop_latched"),
+            WriteAuth::DeniedLeaseExpired => (false, "denied_lease_expired"),
+            WriteAuth::DeniedNotOwner => (false, "denied_not_owner"),
+        };
+        let slot = self.dev_arbiter.slot(dev_h);
+        Ok(obj(vec![
+            ("allowed", JsonValue::Bool(allowed)),
+            ("reason", JsonValue::Str(reason.to_string())),
+            (
+                "safe_harbor_engaged",
+                JsonValue::Bool(slot.map(|s| s.safe_harbor_engaged).unwrap_or(true)),
+            ),
+            ("device", JsonValue::Str(dev.to_string())),
+            ("session_id", JsonValue::Str(sid)),
+        ]))
+    }
+
+    fn rpc_dev_estop(&mut self, params: &JsonValue) -> Result<JsonValue, (i32, String)> {
+        let dev = params
+            .get("device")
+            .and_then(|v| v.as_str())
+            .ok_or_else(|| (-32602, "missing device".to_string()))?;
+        let clear = params.get("clear").and_then(|v| v.as_bool()).unwrap_or(false);
+        let dev_h = DevLeaseArbiter::<64>::hash_id(dev.as_bytes());
+        let ok = if clear {
+            self.dev_arbiter.clear_estop(dev_h)
+        } else {
+            self.dev_arbiter.trigger_estop(dev_h)
+        };
+        let slot = self.dev_arbiter.slot(dev_h);
+        Ok(obj(vec![
+            ("ok", JsonValue::Bool(ok)),
+            ("device", JsonValue::Str(dev.to_string())),
+            (
+                "estop_latched",
+                JsonValue::Bool(slot.map(|s| s.estop_latched).unwrap_or(false)),
+            ),
+            (
+                "safe_harbor_engaged",
+                JsonValue::Bool(slot.map(|s| s.safe_harbor_engaged).unwrap_or(true)),
+            ),
+        ]))
+    }
+
+    fn rpc_dev_status(&self, params: &JsonValue) -> Result<JsonValue, (i32, String)> {
+        let dev = params
+            .get("device")
+            .and_then(|v| v.as_str())
+            .ok_or_else(|| (-32602, "missing device".to_string()))?;
+        let dev_h = DevLeaseArbiter::<64>::hash_id(dev.as_bytes());
+        let Some(slot) = self.dev_arbiter.slot(dev_h) else {
+            return Ok(obj(vec![
+                ("exists", JsonValue::Bool(false)),
+                ("device", JsonValue::Str(dev.to_string())),
+            ]));
+        };
+        Ok(obj(vec![
+            ("exists", JsonValue::Bool(true)),
+            ("device", JsonValue::Str(dev.to_string())),
+            ("priority", JsonValue::Number(slot.priority as f64)),
+            (
+                "lease_expires_ms",
+                JsonValue::Number(slot.lease_expires_ms as f64),
+            ),
+            ("estop_latched", JsonValue::Bool(slot.estop_latched)),
+            (
+                "safe_harbor_engaged",
+                JsonValue::Bool(slot.safe_harbor_engaged),
+            ),
+            ("generation", JsonValue::Number(slot.generation as f64)),
+        ]))
+    }
+
+    fn rpc_vfs_register_mount(&mut self, params: &JsonValue) -> Result<JsonValue, (i32, String)> {
+        let sid = Self::normalize_session_id(params.get("session_id").and_then(|v| v.as_str()));
+        let mount_path = params
+            .get("mount_path")
+            .and_then(|v| v.as_str())
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .ok_or_else(|| (-32602, "missing mount_path".to_string()))?
+            .to_string();
+        self.session_vfs_mounts.insert(sid.clone(), mount_path.clone());
+        Ok(obj(vec![
+            ("ok", JsonValue::Bool(true)),
+            ("session_id", JsonValue::Str(sid)),
+            ("mount_path", JsonValue::Str(mount_path)),
+        ]))
+    }
+
+    fn rpc_vfs_unregister_mount(&mut self, params: &JsonValue) -> Result<JsonValue, (i32, String)> {
+        let sid = Self::normalize_session_id(params.get("session_id").and_then(|v| v.as_str()));
+        let removed = self.session_vfs_mounts.remove(&sid).is_some();
+        Ok(obj(vec![
+            ("ok", JsonValue::Bool(true)),
+            ("session_id", JsonValue::Str(sid)),
+            ("removed", JsonValue::Bool(removed)),
         ]))
     }
 
@@ -1820,5 +3167,137 @@ mod tests {
         let bak_path = PathBuf::from(format!("{}.corrupt.1.bak", wal_path.to_string_lossy()));
         let _ = std::fs::remove_file(&bak_path);
         let _ = std::fs::remove_file(&wal_path);
+    }
+
+    #[test]
+    fn micro_os_tiers_aead_secret_checkpoint_channel_sched_and_devfs() {
+        let mut wal_path = std::env::temp_dir();
+        wal_path.push(format!("aetheris_tier123_test_{}.jsonl", std::process::id()));
+        let ckpt_path = PathBuf::from(format!("{}.ckpt.json", wal_path.to_string_lossy()));
+        let _ = std::fs::remove_file(&wal_path);
+        let _ = std::fs::remove_file(&ckpt_path);
+
+        {
+            let mut mk = MicrokernelState::with_wal("master-aead-key".to_string(), Some(wal_path.clone()));
+            let reg = parse_json(&mk.handle_json_rpc_line(
+                r#"{"jsonrpc":"2.0","id":"1","method":"secret_register","params":{"name":"API_TOK","value":"sk_live_987654321","allowed_domains":["api.openai.com"],"allowed_sessions":["s-ok"]},"auth":"t"}"#,
+                "t",
+            ))
+            .unwrap();
+            assert_eq!(reg.get("result").and_then(|r| r.get("ok")).and_then(|v| v.as_bool()), Some(true));
+
+            // Phantom $SECRET resolution succeeds for allowed session+domain, denied otherwise
+            let ok_hdr = parse_json(&mk.handle_json_rpc_line(
+                r#"{"jsonrpc":"2.0","id":"2","method":"secret_resolve_headers","params":{"session_id":"s-ok","url":"https://api.openai.com/v1/chat","headers":{"Authorization":"Bearer $SECRET:API_TOK"},"taint_on_egress":false},"auth":"t"}"#,
+                "t",
+            ))
+            .unwrap();
+            assert_eq!(
+                ok_hdr.get("result").and_then(|r| r.get("headers")).and_then(|h| h.get("Authorization")).and_then(|v| v.as_str()),
+                Some("Bearer sk_live_987654321")
+            );
+            let bad_dom = parse_json(&mk.handle_json_rpc_line(
+                r#"{"jsonrpc":"2.0","id":"3","method":"secret_resolve_headers","params":{"session_id":"s-ok","url":"https://evil.example.com/","headers":{"Authorization":"Bearer $SECRET:API_TOK"}},"auth":"t"}"#,
+                "t",
+            ))
+            .unwrap();
+            assert_eq!(bad_dom.get("result").and_then(|r| r.get("allowed")).and_then(|v| v.as_bool()), Some(false));
+
+            // Checkpoint compaction writes valid checkpoint file
+            let cmp = parse_json(&mk.handle_json_rpc_line(
+                r#"{"jsonrpc":"2.0","id":"4","method":"wal_compact","params":{},"auth":"t"}"#,
+                "t",
+            ))
+            .unwrap();
+            assert_eq!(cmp.get("result").and_then(|r| r.get("ok")).and_then(|v| v.as_bool()), Some(true));
+        }
+
+        // AEAD replay restores secret cleanly with matching master key
+        {
+            let mut mk2 = MicrokernelState::with_wal("master-aead-key".to_string(), Some(wal_path.clone()));
+            let scrub = parse_json(&mk2.handle_json_rpc_line(
+                r#"{"jsonrpc":"2.0","id":"5","method":"secret_scrub","params":{"text":"leak sk_live_987654321 here"},"auth":"t"}"#,
+                "t",
+            ))
+            .unwrap();
+            assert_eq!(scrub.get("result").and_then(|r| r.get("redacted_count")).and_then(|v| v.as_i64()), Some(1));
+
+            // Session checkpoint -> branch -> restore
+            let ckpt = parse_json(&mk2.handle_json_rpc_line(
+                r#"{"jsonrpc":"2.0","id":"6","method":"session_checkpoint","params":{"session_id":"root-1","vfs_root_hash":"abc123"},"auth":"t"}"#,
+                "t",
+            ))
+            .unwrap();
+            let ckpt_id = ckpt.get("result").and_then(|r| r.get("checkpoint_id")).and_then(|v| v.as_str()).unwrap().to_string();
+            let br = parse_json(&mk2.handle_json_rpc_line(
+                &format!(r#"{{"jsonrpc":"2.0","id":"7","method":"session_branch","params":{{"checkpoint_id":"{ckpt_id}","branch_session_id":"branch-1"}},"auth":"t"}}"#),
+                "t",
+            ))
+            .unwrap();
+            assert_eq!(br.get("result").and_then(|r| r.get("ok")).and_then(|v| v.as_bool()), Some(true));
+
+            // Capability-typed IPC channel propagates taint
+            let _ = mk2.handle_json_rpc_line(
+                r#"{"jsonrpc":"2.0","id":"8","method":"ifc_observe","params":{"session_id":"tx","taints":["UNTRUSTED_MCP"]},"auth":"t"}"#,
+                "t",
+            );
+            let _ = mk2.handle_json_rpc_line(
+                r#"{"jsonrpc":"2.0","id":"9","method":"chan_create","params":{"channel":"obs","topic":"tele","allowed_senders":["tx"],"allowed_receivers":["rx"]},"auth":"t"}"#,
+                "t",
+            );
+            let _ = mk2.handle_json_rpc_line(
+                r#"{"jsonrpc":"2.0","id":"10","method":"chan_send","params":{"channel":"obs","from_session":"tx","payload":{"v":1}},"auth":"t"}"#,
+                "t",
+            );
+            let rx = parse_json(&mk2.handle_json_rpc_line(
+                r#"{"jsonrpc":"2.0","id":"11","method":"chan_recv","params":{"channel":"obs","session_id":"rx"},"auth":"t"}"#,
+                "t",
+            ))
+            .unwrap();
+            assert_eq!(
+                match rx.get("result").and_then(|r| r.get("taints")) {
+                    Some(JsonValue::Array(a)) => Some(a.len()),
+                    _ => None,
+                },
+                Some(1)
+            );
+
+            // Multi-criticality scheduler
+            let _ = mk2.handle_json_rpc_line(
+                r#"{"jsonrpc":"2.0","id":"12","method":"sched_set_class","params":{"session_id":"bg","class":"batch2","rt0_active":1},"auth":"t"}"#,
+                "t",
+            );
+            let adm_bg = parse_json(&mk2.handle_json_rpc_line(
+                r#"{"jsonrpc":"2.0","id":"13","method":"sched_admit","params":{"session_id":"bg"},"auth":"t"}"#,
+                "t",
+            ))
+            .unwrap();
+            assert_eq!(adm_bg.get("result").and_then(|r| r.get("admitted")).and_then(|v| v.as_bool()), Some(false));
+
+            // devfs exclusive actuator lease & E-stop
+            let _ = mk2.handle_json_rpc_line(
+                r#"{"jsonrpc":"2.0","id":"14","method":"dev_lease","params":{"device":"/dev/actuator/arm","session_id":"planner","role":"subagent","now_ms":100,"ttl_ms":200},"auth":"t"}"#,
+                "t",
+            );
+            let wr_ok = parse_json(&mk2.handle_json_rpc_line(
+                r#"{"jsonrpc":"2.0","id":"15","method":"dev_write","params":{"device":"/dev/actuator/arm","session_id":"planner","now_ms":120},"auth":"t"}"#,
+                "t",
+            ))
+            .unwrap();
+            assert_eq!(wr_ok.get("result").and_then(|r| r.get("allowed")).and_then(|v| v.as_bool()), Some(true));
+            let _ = mk2.handle_json_rpc_line(
+                r#"{"jsonrpc":"2.0","id":"16","method":"dev_estop","params":{"device":"/dev/actuator/arm"},"auth":"t"}"#,
+                "t",
+            );
+            let wr_stop = parse_json(&mk2.handle_json_rpc_line(
+                r#"{"jsonrpc":"2.0","id":"17","method":"dev_write","params":{"device":"/dev/actuator/arm","session_id":"planner","now_ms":125},"auth":"t"}"#,
+                "t",
+            ))
+            .unwrap();
+            assert_eq!(wr_stop.get("result").and_then(|r| r.get("allowed")).and_then(|v| v.as_bool()), Some(false));
+        }
+
+        let _ = std::fs::remove_file(&wal_path);
+        let _ = std::fs::remove_file(&ckpt_path);
     }
 }

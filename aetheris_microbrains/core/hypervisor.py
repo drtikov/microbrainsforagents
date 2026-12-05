@@ -884,5 +884,81 @@ class AgentHypervisor:
             return self._kernel_client.revoke_capability(token_id)
         return {"ok": True, "token_id": str(token_id), "revoked": True, "backend": "local"}
 
+    def secret_resolve_headers(
+        self,
+        url: str,
+        headers: Mapping[str, str],
+        *,
+        allowed_domains: Optional[Sequence[str]] = None,
+        resolve_dns: bool = False,
+        taint_on_egress: bool = True,
+    ) -> Dict[str, Any]:
+        """Resolve ``$SECRET:<NAME>`` headers inside ``aetheris-kernel`` after egress/IFC verification."""
+        if self._kernel_client is None:
+            return {"ok": False, "allowed": False, "reason": "kernel_unavailable"}
+        return self._kernel_client.secret_resolve_headers(
+            self.session_id,
+            url,
+            headers,
+            allowed_domains=allowed_domains,
+            resolve_dns=resolve_dns,
+            taint_on_egress=taint_on_egress,
+        )
+
+    def checkpoint_session(self, *, vfs_root_hash: str = "") -> Dict[str, Any]:
+        """Snapshot current session IFC/scheduler/VFS state inside ``aetheris-kernel``."""
+        if self._kernel_client is None:
+            return {"ok": False, "reason": "kernel_unavailable"}
+        return self._kernel_client.session_checkpoint(self.session_id, vfs_root_hash=vfs_root_hash)
+
+    def branch_session(
+        self,
+        checkpoint_id: str,
+        branch_session_id: str,
+        *,
+        budget_slice: Optional[Union[QuotaBudget, Mapping[str, Any]]] = None,
+    ) -> Dict[str, Any]:
+        """Fork a speculative branch session from ``checkpoint_id``."""
+        if self._kernel_client is None:
+            return {"ok": False, "reason": "kernel_unavailable"}
+        return self._kernel_client.session_branch(checkpoint_id, branch_session_id, budget=budget_slice)
+
+    def restore_session(self, checkpoint_id: str) -> Dict[str, Any]:
+        """Restore current session state from ``checkpoint_id``."""
+        if self._kernel_client is None:
+            return {"ok": False, "reason": "kernel_unavailable"}
+        return self._kernel_client.session_restore(checkpoint_id, session_id=self.session_id)
+
+    def acquire_device_lease(
+        self,
+        device: str,
+        *,
+        role: str = "subagent",
+        now_ms: int = 0,
+        ttl_ms: int = 500,
+    ) -> Dict[str, Any]:
+        """Acquire or preempt a kernel ``devfs`` exclusive writer lease for ``self.session_id``."""
+        if self._kernel_client is None:
+            return {"ok": False, "granted": False, "reason": "kernel_unavailable"}
+        return self._kernel_client.dev_lease(
+            device,
+            self.session_id,
+            role=role,
+            now_ms=now_ms,
+            ttl_ms=ttl_ms,
+        )
+
+    def write_device(self, device: str, *, now_ms: int = 0) -> Dict[str, Any]:
+        """Authorize an actuator/device write against active ``devfs`` ownership and E-stop."""
+        if self._kernel_client is None:
+            return {"ok": False, "allowed": False, "reason": "kernel_unavailable"}
+        return self._kernel_client.dev_write(device, self.session_id, now_ms=now_ms)
+
+    def trigger_device_estop(self, device: str, *, clear: bool = False) -> Dict[str, Any]:
+        """Latch or clear E-stop safe-harbor state on a kernel ``devfs`` device."""
+        if self._kernel_client is None:
+            return {"ok": False, "reason": "kernel_unavailable"}
+        return self._kernel_client.dev_estop(device, clear=clear)
+
 
 __all__ = ["AgentHypervisor"]

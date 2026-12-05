@@ -134,6 +134,60 @@ mod kani_proofs {
             assert!(!q.charge_and_check(0.0, 0.0, 0, 0.0, 0.0));
         }
     }
+
+    #[kani::proof]
+    fn proof_dev_lease_exclusivity_and_estop_dominance() {
+        use crate::micro_os::{
+            DevLeaseArbiter, LeaseOutcome, WriteAuth, PRIO_ESTOP, PRIO_SUBAGENT,
+            PRIO_TELEOP_SHIELD,
+        };
+        let mut arb = DevLeaseArbiter::<4>::new();
+        let dev = 0x1111_u64;
+        let sub = 0x2222_u64;
+        let tele = 0x3333_u64;
+        assert_eq!(arb.acquire_lease(dev, sub, PRIO_SUBAGENT, 100, 50), LeaseOutcome::Granted);
+        assert_eq!(arb.authorize_write(dev, sub, 120), WriteAuth::Allowed);
+        assert_eq!(arb.authorize_write(dev, tele, 120), WriteAuth::DeniedNotOwner);
+        assert_eq!(
+            arb.acquire_lease(dev, tele, PRIO_TELEOP_SHIELD, 125, 50),
+            LeaseOutcome::PreemptedPrevious
+        );
+        assert_eq!(arb.authorize_write(dev, sub, 130), WriteAuth::DeniedNotOwner);
+        assert_eq!(arb.authorize_write(dev, tele, 130), WriteAuth::Allowed);
+        assert!(arb.trigger_estop(dev));
+        assert_eq!(arb.authorize_write(dev, tele, 131), WriteAuth::DeniedEstopLatched);
+        let p: u8 = kani::any();
+        if p < PRIO_ESTOP {
+            assert_eq!(arb.acquire_lease(dev, sub, p, 132, 50), LeaseOutcome::DeniedEstopLatched);
+        }
+    }
+
+    #[kani::proof]
+    fn proof_revocation_ring_deterministic_and_complete() {
+        use crate::micro_os::RevocationRing;
+        let mut ring = RevocationRing::<2>::new();
+        ring.revoke(b"tok_exp", 100, 150);
+        ring.revoke(b"tok_long", 100, 5000);
+        // At t=200, tok_exp is expired and must be evicted before tok_long.
+        ring.revoke(b"tok_new", 200, 6000);
+        assert!(ring.is_revoked(b"tok_long"));
+        assert!(ring.is_revoked(b"tok_new"));
+        assert!(!ring.is_revoked(b"tok_exp"));
+    }
+
+    #[kani::proof]
+    fn proof_scheduler_rt0_non_starvation() {
+        use crate::micro_os::{CriticalityScheduler, SchedClass, SchedDecision};
+        let mut s = CriticalityScheduler::new();
+        let pressure: u8 = kani::any();
+        let rt0: u32 = kani::any();
+        s.rt_pressure_pct = pressure;
+        s.rt0_active = rt0;
+        assert_eq!(s.admit(SchedClass::Rt0), SchedDecision::Admit);
+        if rt0 > 0 || pressure >= 70 {
+            assert_eq!(s.admit(SchedClass::Batch2), SchedDecision::YieldBackpressure);
+        }
+    }
 }
 
 #[cfg(test)]
@@ -638,5 +692,112 @@ mod tests {
         assert!(!qa.charge_and_check(f64::NAN, 0.0, 0, 0.0, 0.0));
         assert!(qa.preempted);
         assert!(!qa.charge_and_check(0.0, 0.0, 0, 0.0, 0.0));
+    }
+
+    #[test]
+    fn micro_os_devfs_revocation_scheduler_syscall_ring_and_wal_aead() {
+        use crate::micro_os::{
+            wal_aead_decrypt, wal_aead_encrypt, CriticalityScheduler, DevLeaseArbiter,
+            LeaseOutcome, RevocationRing, SchedClass, SchedDecision, SyscallFrame, SyscallRing,
+            WriteAuth, PRIO_ESTOP, PRIO_SUBAGENT, PRIO_TELEOP_SHIELD,
+        };
+
+        // 1. Exclusive device lease + preemption + E-Stop + owner revocation
+        let mut arb = DevLeaseArbiter::<8>::new();
+        let dev = DevLeaseArbiter::<8>::hash_id(b"/dev/actuator/go2_lowcmd");
+        let sub = DevLeaseArbiter::<8>::hash_id(b"subagent-1");
+        let tele = DevLeaseArbiter::<8>::hash_id(b"teleop-shield");
+        assert!(arb.register_device(dev));
+        assert_eq!(
+            arb.acquire_lease(dev, sub, PRIO_SUBAGENT, 1000, 100),
+            LeaseOutcome::Granted
+        );
+        assert_eq!(arb.authorize_write(dev, sub, 1050), WriteAuth::Allowed);
+        assert_eq!(arb.authorize_write(dev, tele, 1050), WriteAuth::DeniedNotOwner);
+        assert_eq!(
+            arb.acquire_lease(dev, tele, PRIO_TELEOP_SHIELD, 1050, 200),
+            LeaseOutcome::PreemptedPrevious
+        );
+        assert_eq!(arb.authorize_write(dev, sub, 1060), WriteAuth::DeniedNotOwner);
+        assert_eq!(arb.authorize_write(dev, tele, 1060), WriteAuth::Allowed);
+        assert!(arb.heartbeat(dev, tele, 1200, 200));
+        assert_eq!(arb.authorize_write(dev, tele, 1450), WriteAuth::DeniedLeaseExpired);
+        assert!(arb.slot(dev).unwrap().safe_harbor_engaged);
+
+        assert_eq!(
+            arb.acquire_lease(dev, sub, PRIO_SUBAGENT, 1500, 200),
+            LeaseOutcome::Granted
+        );
+        assert_eq!(arb.revoke_owner(sub), 1);
+        assert!(arb.slot(dev).unwrap().safe_harbor_engaged);
+
+        assert!(arb.trigger_estop(dev));
+        assert_eq!(
+            arb.acquire_lease(dev, tele, PRIO_TELEOP_SHIELD, 1600, 100),
+            LeaseOutcome::DeniedEstopLatched
+        );
+        assert_eq!(
+            arb.acquire_lease(dev, tele, PRIO_ESTOP, 1600, 100),
+            LeaseOutcome::Granted
+        );
+        assert!(arb.clear_estop(dev));
+
+        // 2. Deterministic revocation ring (expiry-first, then FIFO)
+        let mut ring = RevocationRing::<2>::new();
+        ring.revoke(b"tok_exp", 100, 150);
+        ring.revoke(b"tok_keep", 100, 5000);
+        ring.revoke(b"tok_new", 200, 6000);
+        assert_eq!(ring.active_count(), 2);
+        assert!(!ring.is_revoked(b"tok_exp"));
+        assert!(ring.is_revoked(b"tok_keep"));
+        assert!(ring.is_revoked(b"tok_new"));
+
+        // 3. Multi-criticality scheduler
+        let mut sched = CriticalityScheduler::new();
+        assert_eq!(sched.admit(SchedClass::Batch2), SchedDecision::Admit);
+        sched.rt0_active = 1;
+        assert_eq!(sched.admit(SchedClass::Rt0), SchedDecision::Admit);
+        assert_eq!(sched.admit(SchedClass::Syscall1), SchedDecision::Admit);
+        assert_eq!(sched.admit(SchedClass::Batch2), SchedDecision::YieldBackpressure);
+        sched.rt_pressure_pct = 96;
+        assert_eq!(sched.admit(SchedClass::Rt0), SchedDecision::Admit);
+        assert_eq!(sched.admit(SchedClass::Syscall1), SchedDecision::YieldBackpressure);
+
+        // 4. Lock-free Seqlock SyscallRing
+        let sring = SyscallRing::<4>::new();
+        let frame = SyscallFrame {
+            op: 7,
+            flags: 1,
+            sched_class: SchedClass::Rt0 as u8,
+            reserved: [0; 3],
+            session_hash: 0xdead_beef,
+            arg0: 11,
+            arg1: 22,
+            arg2: 33,
+            arg3: 44,
+            result: -5,
+            seq_tag: 99,
+        };
+        let seq = sring.write_slot(2, &frame).unwrap();
+        assert_eq!(seq, 2);
+        let (rseq, decoded) = sring.read_slot(2, 4).unwrap();
+        assert_eq!(rseq, 2);
+        assert_eq!(decoded, frame);
+
+        // 5. Zero-heap Encrypt-then-MAC WAL secret protection
+        let key = b"master-root-key";
+        let nonce = b"0123456789abcdef";
+        let aad = b"STRIPE_KEY";
+        let pt = b"sk_live_very_secret_payload_12345";
+        let mut ct = [0u8; 33];
+        let mut dec = [0u8; 33];
+        let tag = wal_aead_encrypt(key, nonce, aad, pt, &mut ct).unwrap();
+        assert_ne!(&ct, pt);
+        assert!(wal_aead_decrypt(key, nonce, aad, &ct, &tag, &mut dec));
+        assert_eq!(&dec, pt);
+        let mut bad_tag = tag;
+        bad_tag[0] ^= 0xff;
+        assert!(!wal_aead_decrypt(key, nonce, aad, &ct, &bad_tag, &mut dec));
+        assert!(dec.iter().all(|&b| b == 0));
     }
 }

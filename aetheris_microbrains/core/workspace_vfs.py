@@ -21,7 +21,8 @@ Security boundary note:
 from __future__ import annotations
 
 import ast
-from dataclasses import dataclass
+from dataclasses import dataclass, field
+import difflib
 import hashlib
 import json
 import os
@@ -30,7 +31,7 @@ import re
 import shutil
 import subprocess
 import tempfile
-from typing import Any, Dict, List, Optional
+from typing import Any, Dict, List, Optional, Tuple
 
 from .atomic import atomic_replace
 from .runtime_paths import get_state_dir
@@ -203,6 +204,96 @@ def _check_file_safety(path: Path, rel_posix: str) -> Optional[str]:
     return None
 
 
+def _snapshot_text_contents(root: Path, *, max_file_bytes: int = 512 * 1024) -> Dict[str, str]:
+    """Capture bounded UTF-8 text contents for 3-way merge base tracking (skips DBs & binary files)."""
+    out: Dict[str, str] = {}
+    for dirpath, dirnames, filenames in os.walk(root, followlinks=False):
+        dirnames[:] = [d for d in dirnames if d not in _DEFAULT_SKIP_DIRS]
+        cur = Path(dirpath)
+        for fname in filenames:
+            if fname in _DEFAULT_SKIP_DIRS or is_protected_stateful_file(fname):
+                continue
+            fp = cur / fname
+            if fp.is_symlink() or not fp.is_file():
+                continue
+            try:
+                if fp.stat().st_size > max_file_bytes:
+                    continue
+                raw = fp.read_bytes()
+                if b"\x00" in raw[:4096]:
+                    continue
+                rel = fp.relative_to(root).as_posix()
+                out[rel] = raw.decode("utf-8", errors="replace")
+            except OSError:
+                continue
+    return out
+
+
+def merge_three_way(base_text: str, head_text: str, mount_text: str) -> Tuple[bool, str, List[str]]:
+    """Deterministic pure-stdlib line-level 3-way merge using ``difflib.SequenceMatcher``.
+
+    Returns ``(ok, merged_text, conflict_ranges)``. Disjoint edits relative to ``base_text``
+    are merged cleanly; overlapping edits or divergent same-point insertions report conflicts.
+    """
+    base_lines = base_text.replace("\r\n", "\n").splitlines(keepends=True)
+    head_lines = head_text.replace("\r\n", "\n").splitlines(keepends=True)
+    mount_lines = mount_text.replace("\r\n", "\n").splitlines(keepends=True)
+
+    def _collect_edits(side: List[str], tag_side: str) -> List[Tuple[int, int, List[str], str]]:
+        sm = difflib.SequenceMatcher(None, base_lines, side, autojunk=False)
+        edits: List[Tuple[int, int, List[str], str]] = []
+        for op, i1, i2, j1, j2 in sm.get_opcodes():
+            if op != "equal":
+                edits.append((i1, i2, side[j1:j2], tag_side))
+        return edits
+
+    e_head = _collect_edits(head_lines, "head")
+    e_mount = _collect_edits(mount_lines, "mount")
+
+    # Detect overlaps between head and mount edits
+    conflicts: List[str] = []
+    for h1, h2, h_rep, _ in e_head:
+        for m1, m2, m_rep, _ in e_mount:
+            if h1 == h2 and m1 == m2 and h1 == m1:
+                if h_rep != m_rep:
+                    conflicts.append(f"L{h1 + 1}")
+            elif h1 < m2 and m1 < h2:
+                conflicts.append(f"L{max(h1, m1) + 1}-L{max(h2, m2)}")
+            elif h1 == h2 and m1 < h1 < m2:
+                conflicts.append(f"L{h1 + 1}")
+            elif m1 == m2 and h1 < m1 < h2:
+                conflicts.append(f"L{m1 + 1}")
+    if conflicts:
+        return False, "", conflicts
+
+    # Combine disjoint edits (deduplicating identical same-point insertions)
+    merged_edits: List[Tuple[int, int, List[str]]] = []
+    seen_same_point = set()
+    for h1, h2, h_rep, _ in e_head:
+        matched_identical = any(
+            h1 == h2 == m1 == m2 and h_rep == m_rep for m1, m2, m_rep, _ in e_mount
+        )
+        if matched_identical:
+            seen_same_point.add((h1, h2))
+        merged_edits.append((h1, h2, h_rep))
+    for m1, m2, m_rep, _ in e_mount:
+        if (m1, m2) in seen_same_point:
+            continue
+        merged_edits.append((m1, m2, m_rep))
+
+    merged_edits.sort(key=lambda e: (e[0], e[1]))
+    out_lines: List[str] = []
+    cursor = 0
+    for i1, i2, rep, in merged_edits:
+        if cursor < i1:
+            out_lines.extend(base_lines[cursor:i1])
+        out_lines.extend(rep)
+        cursor = max(cursor, i2)
+    if cursor < len(base_lines):
+        out_lines.extend(base_lines[cursor:])
+    return True, "".join(out_lines), []
+
+
 @dataclass
 class MountedSessionVFS:
     session_id: str
@@ -210,6 +301,7 @@ class MountedSessionVFS:
     mount_dir: Path
     strategy: str
     base_hashes: Dict[str, str]
+    base_contents: Dict[str, str] = field(default_factory=dict)
 
 
 class TransactionalWorkspaceVFS:
@@ -252,6 +344,7 @@ class TransactionalWorkspaceVFS:
             "mount_dir": str(rec.mount_dir),
             "strategy": rec.strategy,
             "base_hashes": rec.base_hashes,
+            "base_contents": rec.base_contents,
         })
         fd, tmp_name = tempfile.mkstemp(prefix=f".{mp.name}.", dir=str(self.mount_root))
         try:
@@ -292,6 +385,7 @@ class TransactionalWorkspaceVFS:
             mount_dir=mount_dir,
             strategy=str(data.get("strategy") or "overlay"),
             base_hashes=dict(data.get("base_hashes") or {}),
+            base_contents=dict(data.get("base_contents") or {}),
         )
         self._mounts[rec.session_id] = rec
         return rec
@@ -346,6 +440,7 @@ class TransactionalWorkspaceVFS:
             mount_dir=mount_dir,
             strategy=used_strategy,
             base_hashes=base_hashes,
+            base_contents=_snapshot_text_contents(base),
         )
         self._mounts[sid] = rec
         self._save_manifest(rec)
@@ -372,6 +467,38 @@ class TransactionalWorkspaceVFS:
         modified = sorted(p for p in cur_hashes if p in rec.base_hashes and cur_hashes[p] != rec.base_hashes[p])
         return {"added": added, "modified": modified, "deleted": deleted}
 
+    def snapshot_merkle_root(self, session_id: str) -> str:
+        """Compute deterministic SHA-256 Merkle root over the current file tree in ``session_id``'s mount."""
+        rec = self.get_mount(session_id)
+        if rec is None:
+            raise KeyError(f"No active VFS mount for session {session_id!r}")
+        hashes = _snapshot_tree(rec.mount_dir)
+        h = hashlib.sha256()
+        for rel in sorted(hashes):
+            h.update(f"{rel}:{hashes[rel]}\n".encode("utf-8"))
+        return h.hexdigest()
+
+    def build_confined_sandbox_args(
+        self,
+        session_id: str,
+        *,
+        deny_net: bool = True,
+        max_mem_mb: Optional[int] = None,
+        max_cpu_pct: Optional[int] = None,
+    ) -> List[str]:
+        """Return ``aetheris-gate sandbox`` flags confining a subprocess to ``session_id``'s VFS mount."""
+        rec = self.get_mount(session_id)
+        if rec is None:
+            raise KeyError(f"No active VFS mount for session {session_id!r}")
+        args = ["--cwd", str(rec.mount_dir), "--rw", str(rec.mount_dir), "--strip-secrets"]
+        if deny_net:
+            args.append("--deny-net")
+        if max_mem_mb is not None and int(max_mem_mb) > 0:
+            args.extend(["--max-mem-mb", str(int(max_mem_mb))])
+        if max_cpu_pct is not None and 1 <= int(max_cpu_pct) <= 100:
+            args.extend(["--max-cpu-pct", str(int(max_cpu_pct))])
+        return args
+
     def commit(
         self,
         session_id: str,
@@ -379,8 +506,9 @@ class TransactionalWorkspaceVFS:
         run_ast_and_secret_check: bool = True,
         check_conflicts: bool = True,
         allow_stateful_writeback: bool = False,
+        allow_three_way_merge: bool = False,
     ) -> Dict[str, Any]:
-        """Validate changed files, check OCC base conflicts, atomically apply to ``base_dir``, and unmount."""
+        """Validate changed files, check OCC / 3-way merge conflicts, atomically apply to ``base_dir``, and unmount."""
         rec = self.get_mount(session_id)
         if rec is None:
             raise KeyError(f"No active VFS mount for session {session_id!r}")
@@ -413,6 +541,8 @@ class TransactionalWorkspaceVFS:
                         "diff": diff,
                     }
 
+        merged_overrides: Dict[str, bytes] = {}
+        merged_files: List[str] = []
         if check_conflicts:
             now_base = _snapshot_tree(rec.base_dir)
             conflicts: List[str] = []
@@ -420,6 +550,42 @@ class TransactionalWorkspaceVFS:
                 orig_h = rec.base_hashes.get(rel)
                 cur_h = now_base.get(rel)
                 if orig_h != cur_h:
+                    if (
+                        allow_three_way_merge
+                        and rel in rec.base_contents
+                        and (rec.base_dir / rel).is_file()
+                        and (rec.mount_dir / rel).is_file()
+                    ):
+                        try:
+                            head_text = (rec.base_dir / rel).read_text(encoding="utf-8", errors="replace")
+                            mount_text = (rec.mount_dir / rel).read_text(encoding="utf-8", errors="replace")
+                            ok_m, merged_txt, _ = merge_three_way(rec.base_contents[rel], head_text, mount_text)
+                        except OSError:
+                            ok_m, merged_txt = False, ""
+                        if ok_m:
+                            merged_path = rec.mount_dir / rel
+                            merged_bytes = merged_txt.encode("utf-8")
+                            if run_ast_and_secret_check:
+                                tmp_fd, tmp_chk = tempfile.mkstemp(prefix=".merge_chk_", suffix=merged_path.suffix)
+                                try:
+                                    with os.fdopen(tmp_fd, "wb") as tfh:
+                                        tfh.write(merged_bytes)
+                                    m_err = _check_file_safety(Path(tmp_chk), rel)
+                                finally:
+                                    try:
+                                        os.unlink(tmp_chk)
+                                    except OSError:
+                                        pass
+                                if m_err is not None:
+                                    self.abort(session_id)
+                                    return {
+                                        "committed": False,
+                                        "reason": f"merged_{m_err}",
+                                        "diff": diff,
+                                    }
+                            merged_overrides[rel] = merged_bytes
+                            merged_files.append(rel)
+                            continue
                     conflicts.append(rel)
             if conflicts:
                 self.abort(session_id)
@@ -434,7 +600,7 @@ class TransactionalWorkspaceVFS:
             src = rec.mount_dir / rel
             dst = rec.base_dir / rel
             dst.parent.mkdir(parents=True, exist_ok=True)
-            data = src.read_bytes()
+            data = merged_overrides[rel] if rel in merged_overrides else src.read_bytes()
             fd, tmp_name = tempfile.mkstemp(prefix=f".{dst.name}.vfs.", dir=str(dst.parent))
             try:
                 with os.fdopen(fd, "wb") as fh:
@@ -461,6 +627,7 @@ class TransactionalWorkspaceVFS:
             "committed": True,
             "reason": "ok",
             "strategy": rec.strategy,
+            "merged_files": merged_files,
             "diff": diff,
         }
 
@@ -503,4 +670,5 @@ __all__ = [
     "MountedSessionVFS",
     "TransactionalWorkspaceVFS",
     "is_protected_stateful_file",
+    "merge_three_way",
 ]

@@ -291,7 +291,7 @@ pub fn landlock_abi_mask(abi_version: i64) -> u64 {
 }
 
 #[cfg(windows)]
-mod win_job {
+pub(crate) mod win_job {
     use std::os::windows::io::AsRawHandle;
     use std::process::Child;
     use std::ptr;
@@ -360,11 +360,27 @@ mod win_job {
             cb_info_len: u32,
         ) -> i32;
         fn AssignProcessToJobObject(h_job: Handle, h_process: Handle) -> i32;
+        fn QueryInformationJobObject(
+            h_job: Handle,
+            info_class: u32,
+            lp_info: *mut core::ffi::c_void,
+            cb_info_len: u32,
+            lp_return_len: *mut u32,
+        ) -> i32;
         fn CloseHandle(h_object: Handle) -> i32;
     }
 
-    pub struct JobGuard {
+    pub(crate) struct JobGuard {
         handle: Handle,
+    }
+
+    unsafe impl Send for JobGuard {}
+    unsafe impl Sync for JobGuard {}
+
+    impl core::fmt::Debug for JobGuard {
+        fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
+            f.debug_struct("JobGuard").field("active", &(!self.handle.is_null())).finish()
+        }
     }
 
     impl JobGuard {
@@ -423,6 +439,25 @@ mod win_job {
             let proc_handle = child.as_raw_handle() as Handle;
             unsafe { AssignProcessToJobObject(self.handle, proc_handle) != 0 }
         }
+
+        pub fn query_peak_memory_bytes(&self) -> Option<u64> {
+            let mut info = JobObjectExtendedLimitInformation::default();
+            let mut ret_len: u32 = 0;
+            let ok = unsafe {
+                QueryInformationJobObject(
+                    self.handle,
+                    JOB_OBJECT_EXTENDED_LIMIT_INFORMATION_CLASS,
+                    (&mut info as *mut JobObjectExtendedLimitInformation).cast(),
+                    core::mem::size_of::<JobObjectExtendedLimitInformation>() as u32,
+                    &mut ret_len,
+                )
+            };
+            if ok != 0 {
+                Some(info.peak_process_memory_used as u64)
+            } else {
+                None
+            }
+        }
     }
 
     impl Drop for JobGuard {
@@ -435,7 +470,7 @@ mod win_job {
 }
 
 #[cfg(target_os = "linux")]
-mod linux_landlock {
+pub(crate) mod linux_landlock {
     use std::ffi::CString;
     use std::path::PathBuf;
 
@@ -627,6 +662,25 @@ mod linux_landlock {
     }
 }
 
+pub(crate) fn strip_secret_env_vars(cmd: &mut Command, keep_env: &HashSet<String>) {
+    for var in SECRET_ENV_VARS {
+        if !keep_env.contains(*var) {
+            cmd.env_remove(var);
+        }
+    }
+    for (k, _) in env::vars() {
+        let up = k.to_ascii_uppercase();
+        if !keep_env.contains(&k)
+            && (up.ends_with("_API_KEY")
+                || up.ends_with("_SECRET_KEY")
+                || up.ends_with("_ACCESS_TOKEN")
+                || up.ends_with("_AUTH_TOKEN"))
+        {
+            cmd.env_remove(&k);
+        }
+    }
+}
+
 pub fn run_sandbox_command(args: &[String]) -> i32 {
     let opts = match parse_sandbox_args(args) {
         Ok(o) => o,
@@ -644,23 +698,7 @@ pub fn run_sandbox_command(args: &[String]) -> i32 {
         cmd.current_dir(cwd);
     }
     if opts.strip_secrets {
-        for var in SECRET_ENV_VARS {
-            if !opts.keep_env.contains(*var) {
-                cmd.env_remove(var);
-            }
-        }
-        // Also strip any key/token/secret-suffixed env vars not explicitly kept
-        for (k, _) in env::vars() {
-            let up = k.to_ascii_uppercase();
-            if !opts.keep_env.contains(&k)
-                && (up.ends_with("_API_KEY")
-                    || up.ends_with("_SECRET_KEY")
-                    || up.ends_with("_ACCESS_TOKEN")
-                    || up.ends_with("_AUTH_TOKEN"))
-            {
-                cmd.env_remove(&k);
-            }
-        }
+        strip_secret_env_vars(&mut cmd, &opts.keep_env);
     }
     cmd.env("AETHERIS_SANDBOX_ACTIVE", "1");
     if opts.deny_net {
