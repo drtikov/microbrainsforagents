@@ -2760,6 +2760,7 @@ impl MicrokernelState {
             LeaseOutcome::DeniedEstopLatched => "denied_estop_latched",
             LeaseOutcome::TableFull => "table_full",
             LeaseOutcome::InvalidTtl => "invalid_ttl",
+            LeaseOutcome::InvalidOwner => "invalid_owner",
         };
         Ok(obj(vec![
             ("granted", JsonValue::Bool(granted)),

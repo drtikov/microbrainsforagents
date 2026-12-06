@@ -101,14 +101,15 @@ def _table_bounds(
     joint_names: Sequence[str],
     rules: Mapping[str, Tuple[float, float, float, float, float, float]],
 ) -> Tuple[List[float], List[float], List[float], List[float], List[float], List[float]]:
-    """Build per-joint (q_min, q_max, dq_max, tau_max, kp_max, kd_damp) from suffix/name lookup."""
+    """Build per-joint (q_min, q_max, dq_max, tau_max, kp_max, kd_damp) from longest-suffix lookup."""
+    ordered_rules = sorted(rules.items(), key=lambda kv: len(kv[0]), reverse=True)
     q_mins, q_maxs, dq_maxs, tau_maxs, kp_maxs, kd_damps = [], [], [], [], [], []
     for j in joint_names:
         matched: Optional[Tuple[float, float, float, float, float, float]] = None
         if j in rules:
             matched = rules[j]
         else:
-            for key, vals in rules.items():
+            for key, vals in ordered_rules:
                 if j.endswith(key):
                     matched = vals
                     break

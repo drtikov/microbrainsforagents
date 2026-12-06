@@ -316,3 +316,28 @@ def test_merge_three_way_disjoint_and_boundary_insertions():
     ok_b, _, conflicts_b = merge_three_way(base, "A\nb\nc\nd\n", "a\nINS\nb\nc\nd\n")
     assert ok_b is False
     assert conflicts_b == ["L2"]
+
+
+def test_vfs_snapshot_and_containment_rejects_escape(tmp_path):
+    """Verify _is_within_root blocks external paths and _snapshot_tree skips escapes/symlinks."""
+    from aetheris_microbrains.core.workspace_vfs import _is_within_root, _snapshot_tree
+
+    root = tmp_path / "repo"
+    root.mkdir()
+    outside = tmp_path / "secret.txt"
+    outside.write_text("SECRET\n", encoding="utf-8")
+    (root / "ok.txt").write_text("OK\n", encoding="utf-8")
+
+    resolved_root = root.resolve()
+    assert _is_within_root(root / "ok.txt", resolved_root) is True
+    assert _is_within_root(root / ".." / "secret.txt", resolved_root) is False
+
+    # Also test symlink if OS permits unprivileged symlink creation
+    link = root / "leak.txt"
+    try:
+        link.symlink_to(outside)
+    except (OSError, NotImplementedError):
+        pass
+    snap = _snapshot_tree(root)
+    assert "ok.txt" in snap
+    assert "leak.txt" not in snap

@@ -709,6 +709,10 @@ mod tests {
         let tele = DevLeaseArbiter::<8>::hash_id(b"teleop-shield");
         assert!(arb.register_device(dev));
         assert_eq!(
+            arb.acquire_lease(dev, 0, PRIO_SUBAGENT, 1000, 100),
+            LeaseOutcome::InvalidOwner
+        );
+        assert_eq!(
             arb.acquire_lease(dev, sub, PRIO_SUBAGENT, 1000, 100),
             LeaseOutcome::Granted
         );

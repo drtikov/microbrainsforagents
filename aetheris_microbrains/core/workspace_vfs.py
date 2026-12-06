@@ -114,17 +114,26 @@ def _sha256_file(path: Path) -> str:
     return h.hexdigest()
 
 
+def _is_within_root(path: Path, resolved_root: Path) -> bool:
+    """Return True iff ``path`` resolves inside ``resolved_root`` (blocks symlink escapes)."""
+    try:
+        return path.resolve().is_relative_to(resolved_root)
+    except (OSError, ValueError):
+        return False
+
+
 def _snapshot_tree(root: Path, *, max_file_bytes: Optional[int] = None) -> Dict[str, str]:
     """Return mapping of POSIX relative path -> SHA-256 hex digest for regular files under ``root``."""
     out: Dict[str, str] = {}
+    resolved_root = root.resolve()
     for dirpath, dirnames, filenames in os.walk(root, followlinks=False):
-        dirnames[:] = [d for d in dirnames if d not in _DEFAULT_SKIP_DIRS]
         cur = Path(dirpath)
+        dirnames[:] = [d for d in dirnames if d not in _DEFAULT_SKIP_DIRS and not (cur / d).is_symlink()]
         for fname in filenames:
             if fname in _DEFAULT_SKIP_DIRS:
                 continue
             fp = cur / fname
-            if fp.is_symlink() or not fp.is_file():
+            if fp.is_symlink() or not fp.is_file() or not _is_within_root(fp, resolved_root):
                 continue
             try:
                 rel = fp.relative_to(root).as_posix()
@@ -207,14 +216,15 @@ def _check_file_safety(path: Path, rel_posix: str) -> Optional[str]:
 def _snapshot_text_contents(root: Path, *, max_file_bytes: int = 512 * 1024) -> Dict[str, str]:
     """Capture bounded UTF-8 text contents for 3-way merge base tracking (skips DBs & binary files)."""
     out: Dict[str, str] = {}
+    resolved_root = root.resolve()
     for dirpath, dirnames, filenames in os.walk(root, followlinks=False):
-        dirnames[:] = [d for d in dirnames if d not in _DEFAULT_SKIP_DIRS]
         cur = Path(dirpath)
+        dirnames[:] = [d for d in dirnames if d not in _DEFAULT_SKIP_DIRS and not (cur / d).is_symlink()]
         for fname in filenames:
             if fname in _DEFAULT_SKIP_DIRS or is_protected_stateful_file(fname):
                 continue
             fp = cur / fname
-            if fp.is_symlink() or not fp.is_file():
+            if fp.is_symlink() or not fp.is_file() or not _is_within_root(fp, resolved_root):
                 continue
             try:
                 if fp.stat().st_size > max_file_bytes:
@@ -593,6 +603,28 @@ class TransactionalWorkspaceVFS:
                     "committed": False,
                     "reason": "base_conflict",
                     "conflicts": sorted(conflicts),
+                    "diff": diff,
+                }
+
+        resolved_mount = rec.mount_dir.resolve()
+        resolved_base = rec.base_dir.resolve()
+        for rel in touched:
+            src = rec.mount_dir / rel
+            dst = rec.base_dir / rel
+            if src.is_symlink() or not _is_within_root(src, resolved_mount) or not _is_within_root(dst, resolved_base):
+                self.abort(session_id)
+                return {
+                    "committed": False,
+                    "reason": f"symlink_or_path_escape:{rel}",
+                    "diff": diff,
+                }
+        for rel in diff["deleted"]:
+            dst = rec.base_dir / rel
+            if dst.is_symlink() or not _is_within_root(dst, resolved_base):
+                self.abort(session_id)
+                return {
+                    "committed": False,
+                    "reason": f"symlink_or_path_escape:{rel}",
                     "diff": diff,
                 }
 

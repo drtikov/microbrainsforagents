@@ -25,6 +25,7 @@ pub enum LeaseOutcome {
     DeniedEstopLatched,
     TableFull,
     InvalidTtl,
+    InvalidOwner,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -135,6 +136,9 @@ impl<const N: usize> DevLeaseArbiter<N> {
     ) -> LeaseOutcome {
         if ttl_ms == 0 {
             return LeaseOutcome::InvalidTtl;
+        }
+        if owner_hash == 0 {
+            return LeaseOutcome::InvalidOwner;
         }
         let idx = match self.find_slot(device_hash) {
             Some(i) => i,

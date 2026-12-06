@@ -416,3 +416,16 @@ def test_h1_shoulder_yaw_and_roll_are_mirrored_across_bridge_and_isaac():
             sb = bounds(f"{side}_{jbase}", spec.joint_names, spec.q_min, spec.q_max)
             ib = bounds(f"{side}_{jbase}_joint", isaac_prof.joint_names, isaac_prof.q_min, isaac_prof.q_max)
             assert sb == pytest.approx(ib)
+
+
+def test_table_bounds_prefers_longest_suffix_regardless_of_dict_order():
+    """Verify _table_bounds selects '_hip_pitch' over shorter '_pitch' even if '_pitch' comes first."""
+    from aetheris_microbrains.core.unitree_safety_bridge import _table_bounds
+
+    rules = {
+        "_pitch": (-1.0, 1.0, 5.0, 10.0, 20.0, 1.0),
+        "_hip_pitch": (-3.14, 2.5, 23.0, 200.0, 200.0, 5.0),
+    }
+    q_mins, q_maxs, _, _, _, _ = _table_bounds(["left_hip_pitch", "left_ankle_pitch"], rules)
+    assert (q_mins[0], q_maxs[0]) == (-3.14, 2.5)
+    assert (q_mins[1], q_maxs[1]) == (-1.0, 1.0)
