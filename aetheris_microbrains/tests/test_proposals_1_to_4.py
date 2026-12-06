@@ -347,6 +347,10 @@ def test_os_sandbox_and_domain_allowlist_proxy(tmp_path):
             env=env,
             timeout=10,
         )
+        if proc.returncode != 0 and (
+            "Function not implemented" in (proc.stderr or "") or "os error 38" in (proc.stderr or "")
+        ):
+            pytest.skip("Linux kernel lacks Landlock ABI (< 5.13) or seccomp blocks landlock_create_ruleset")
         assert proc.returncode == 0
         assert proc.stdout.strip() == "STRIPPED"
 

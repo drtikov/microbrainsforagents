@@ -423,7 +423,9 @@ def test_ouroboros_scrub_post_fails_closed_on_immutable_and_leaky_objects():
 
 def test_ouroboros_real_repo_tool_registry_e2e(tmp_path: Path):
     repo_env = os.getenv("OUROBOROS_REPO_DIR", "").strip()
-    candidate = Path(repo_env) if repo_env else Path(r"i:\Ouroboros\repo")
+    if not repo_env:
+        pytest.skip("OUROBOROS_REPO_DIR not set")
+    candidate = Path(repo_env)
     if not (candidate / "ouroboros" / "tools" / "registry.py").is_file():
         pytest.skip(f"Local Ouroboros checkout not present at {candidate}")
 
@@ -499,7 +501,9 @@ def test_ouroboros_real_loop_final_tool_messages_never_carry_secret(tmp_path: Pa
     Optionally pin the upstream revision with ``OUROBOROS_REPO_REV`` (prefix of ``git rev-parse HEAD``).
     """
     repo_env = os.getenv("OUROBOROS_REPO_DIR", "").strip()
-    candidate = Path(repo_env) if repo_env else Path(r"i:\Ouroboros\repo")
+    if not repo_env:
+        pytest.skip("OUROBOROS_REPO_DIR not set")
+    candidate = Path(repo_env)
     if not (candidate / "ouroboros" / "loop_tool_execution.py").is_file():
         pytest.skip(f"Local Ouroboros checkout not present at {candidate}")
 

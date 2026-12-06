@@ -63,11 +63,14 @@ class BearerAuthMiddleware:
             except Exception:
                 value = ""
             scheme, sep, supplied = value.partition(" ")
+            supplied_clean = supplied.strip()
             valid = (
                 sep == " "
                 and scheme.lower() == "bearer"
-                and bool(supplied)
-                and hmac.compare_digest(supplied.strip(), self.token)
+                and bool(supplied_clean)
+                and supplied_clean.isascii()
+                and self.token.isascii()
+                and hmac.compare_digest(supplied_clean, self.token)
             )
             if not valid:
                 await send({

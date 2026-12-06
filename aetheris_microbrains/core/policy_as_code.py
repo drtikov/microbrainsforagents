@@ -382,12 +382,15 @@ def cedar_to_policy_config(cedar_text: str, *, base_policy: Optional[Any] = None
 
     # Order forbid rules before permit rules so forbid always wins in PolicyConfig evaluation
     ordered = forbid_rules + permit_rules
-    intermediate = PolicyConfig.from_dict({
-        "protected_patterns": list(base.protected_patterns),
-        "extra_protected_patterns": list(base.extra_protected_patterns),
-        "custom_rules": ordered,
-        "profile": base.profile,
-    })
+    try:
+        intermediate = PolicyConfig.from_dict({
+            "protected_patterns": list(base.protected_patterns),
+            "extra_protected_patterns": list(base.extra_protected_patterns),
+            "custom_rules": ordered,
+            "profile": base.profile,
+        })
+    except ValueError as exc:
+        raise ValueError(f"Unsafe Cedar permit rejected: {exc}") from exc
     for pr in permit_rules:
         ver = verify_policy_patch(pr, base_policy=intermediate)
         if not ver["ok"]:
@@ -631,12 +634,15 @@ def rego_to_policy_config(rego_text: str, *, base_policy: Optional[Any] = None) 
         elif rule["kind"] == "allow":
             allow_rules.append(c_rule)
 
-    cfg = PolicyConfig.from_dict({
-        "protected_patterns": list(base.protected_patterns),
-        "extra_protected_patterns": list(base.extra_protected_patterns),
-        "custom_rules": deny_rules + esc_rules + allow_rules,
-        "profile": base.profile,
-    })
+    try:
+        cfg = PolicyConfig.from_dict({
+            "protected_patterns": list(base.protected_patterns),
+            "extra_protected_patterns": list(base.extra_protected_patterns),
+            "custom_rules": deny_rules + esc_rules + allow_rules,
+            "profile": base.profile,
+        })
+    except ValueError as exc:
+        raise ValueError(f"Unsafe Rego allow rule rejected: {exc}") from exc
     for ar in allow_rules:
         ver = verify_policy_patch(ar, base_policy=cfg)
         if not ver["ok"]:

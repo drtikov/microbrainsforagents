@@ -3750,6 +3750,21 @@ def _unwrap_shell_prefix(tokens: List[str]) -> Tuple[List[str], List[str], List[
                 if tok == "--":
                     idx += 1
                     break
+                if tok in {"-E", "--preserve-env"}:
+                    flag = "dangerous_env_override:SUDO_PRESERVE_ENV"
+                    if flag not in wrapper_findings:
+                        wrapper_findings.append(flag)
+                    idx += 1
+                    continue
+                if tok.startswith("--preserve-env="):
+                    raw_vars = [v.strip().upper() for v in tok.split("=", 1)[1].split(",") if v.strip()]
+                    matched_vars = [v for v in raw_vars if v in _DANGEROUS_ENV_OVERRIDES]
+                    for vname in (matched_vars or ["SUDO_PRESERVE_ENV"]):
+                        flag = f"dangerous_env_override:{vname}"
+                        if flag not in wrapper_findings:
+                            wrapper_findings.append(flag)
+                    idx += 1
+                    continue
                 if tok in {"-u", "-g", "-p", "-h", "-r", "-t", "-C", "-U", "--user", "--group", "--host"}:
                     idx += 2
                     continue

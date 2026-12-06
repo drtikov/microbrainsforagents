@@ -43,10 +43,13 @@ from .hosts import (
 
 _DEFAULT_HOOK_JOURNAL_PATH = get_default_journal_path()
 _PENDING_APPROVAL_TTL_SEC = 600.0
+_APPROVED_APPROVAL_TTL_SEC = 1800.0
 _APPROVE_ONCE_INELIGIBLE_PREFIXES = (
     "layer0_protected_path",
     "layer0_secret",
+    "layer0_irreversible",
     "layer1_ifc_taint",
+    "layer1_ast_dev_escalate",
     # Protected-path shell reads (layer1_protected_path_shell_read[_escalate])
     # must surface as a real ask, never a silent auto-approval: reading a
     # credential or control-plane file into context is exactly the egress-class
@@ -181,7 +184,12 @@ def _load_approvals_store(path: Path, now: Optional[float] = None) -> Dict[str, 
             if isinstance(ts, (int, float)) and (now_ts - float(ts)) <= _PENDING_APPROVAL_TTL_SEC:
                 pending[k] = v
     raw_approved = data.get("approved") if isinstance(data.get("approved"), dict) else {}
-    approved = {k: v for k, v in raw_approved.items() if isinstance(k, str) and isinstance(v, dict)}
+    approved: Dict[str, Any] = {}
+    for k, v in raw_approved.items():
+        if isinstance(k, str) and isinstance(v, dict):
+            ts = v.get("approved_at") if v.get("approved_at") is not None else v.get("ts")
+            if isinstance(ts, (int, float)) and (now_ts - float(ts)) <= _APPROVED_APPROVAL_TTL_SEC:
+                approved[k] = v
     return {"version": 1, "pending": pending, "approved": approved}
 
 

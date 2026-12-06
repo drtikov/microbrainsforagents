@@ -234,9 +234,9 @@ def find_aetheris_kernel_binary() -> Optional[str]:
 
 
 def _win_quote(tok: str) -> str:
-    s = str(tok)
-    if not s or any(ch in s for ch in (' ', '\t', '"', '&', '|', '<', '>')):
-        return '"' + s.replace('"', '\\"') + '"'
+    s = str(tok).replace("\r", " ").replace("\n", " ")
+    if not s or any(ch in s for ch in (' ', '\t', '"', '&', '|', '<', '>', '^', '%')):
+        return '"' + s.replace('"', '""') + '"'
     return s
 
 

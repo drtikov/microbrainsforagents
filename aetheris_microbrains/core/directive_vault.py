@@ -187,6 +187,9 @@ class DirectiveVault:
         token_cost = max(1, round(len(text) / _DEFAULT_CHARS_PER_TOKEN))
         with file_lock(self.path):
             cards = self._load_unlocked()
+            existing = cards.get(did)
+            if existing is not None and existing.status == "approved":
+                raise ValueError(f"Cannot overwrite approved directive {did!r}")
             card = DirectiveCard(
                 directive_id=did,
                 scope_glob=str(scope_glob or "*"),

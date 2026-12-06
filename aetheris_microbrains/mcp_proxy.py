@@ -44,6 +44,7 @@ MCP_PROTOCOL_VERSION = "2026-07-28"
 _MAX_HEADER_LEN = 4096
 _MAX_HTTP_BODY_BYTES = 8 * 1024 * 1024
 _CRLF_RE = re.compile(r"[\r\n]")
+_VALID_SESSION_ID_RE = re.compile(r"^[A-Za-z0-9._-]{1,128}$")
 _URL_EXTRACT_RE = re.compile(r"https?://[^\s\"'<>]+")
 
 
@@ -817,7 +818,7 @@ class MCPProxyGateway:
         kclient = _maybe_kernel_client()
         if kclient is not None:
             ksess = str(os.environ.get("AETHERIS_SESSION_ID") or srv or "default")
-            for url in _URL_EXTRACT_RE.findall(args_blob)[:8]:
+            for url in _URL_EXTRACT_RE.findall(args_blob):
                 eres = kclient.egress_check(ksess, url)
                 if isinstance(eres, dict) and eres.get("allowed") is False:
                     reason = str(eres.get("reason") or "denied")
@@ -1401,7 +1402,10 @@ class MCPStreamableHTTPServer:
                     )
                     return
                 sid = str(self.headers.get("Mcp-Session-Id") or "").strip()
-                if not sid or not parent._delete_session(sid):
+                if not sid or not _VALID_SESSION_ID_RE.fullmatch(sid):
+                    self._send_json(400, {"error": "invalid_session_id"})
+                    return
+                if not parent._delete_session(sid):
                     self._send_json(404, {"error": "session_not_found"})
                     return
                 self._send_json(200, {"terminated": True, "session_id": sid})
@@ -1471,6 +1475,16 @@ class MCPStreamableHTTPServer:
                     parent._register_session(new_sid)
                     extra_headers["Mcp-Session-Id"] = new_sid
                 elif incoming_sid:
+                    if not _VALID_SESSION_ID_RE.fullmatch(incoming_sid):
+                        self._send_json(
+                            400,
+                            {
+                                "jsonrpc": "2.0",
+                                "id": msg.get("id"),
+                                "error": {"code": -32602, "message": "Invalid Mcp-Session-Id header"},
+                            },
+                        )
+                        return
                     if not parent._purge_and_touch_session(incoming_sid):
                         self._send_json(
                             404,
