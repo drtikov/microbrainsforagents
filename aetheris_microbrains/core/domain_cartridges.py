@@ -1,12 +1,16 @@
-"""Domains 21–26: Declarative Domain Cartridges on Aetheris Universal Runtime (pure stdlib).
+"""Domains 21–30: Declarative Domain Cartridges on Aetheris Universal Runtime (pure stdlib).
 
-Defines 6 new high-consequence autonomous infrastructure domains using `DomainExtensionSpec`:
-  21. `secops`            - Cybersecurity & Autonomous SOAR (anti-self-lockout topology + snapshot gating)
-  22. `telecom`           - ETSI Multi-Agent Telecom Ops (Canary->Soak FSM + N-1 blast-radius guard)
-  23. `bms`               - Smart Buildings & Infrastructure (Life-Safety > Security > Comfort lattice)
-  24. `supply_chain`      - Multi-Party Supply Chain & Logistics (notional, SLA & order bounds)
-  25. `sci_discovery`     - Autonomous Scientific Discovery & Data Governance (holdout isolation & budget)
-  26. `maritime_aviation` - Autonomous Fleet, COLREGs CPA, Bingo-Fuel & Disconnected Autonomy Lease
+Defines 10 high-consequence autonomous infrastructure domains using `DomainExtensionSpec`:
+  21. `secops`             - Cybersecurity & Autonomous SOAR (anti-self-lockout topology + snapshot gating)
+  22. `telecom`            - ETSI Multi-Agent Telecom Ops (Canary->Soak FSM + N-1 blast-radius guard)
+  23. `bms`                - Smart Buildings & Infrastructure (Life-Safety > Security > Comfort lattice)
+  24. `supply_chain`       - Multi-Party Supply Chain & Logistics (notional, SLA & order bounds)
+  25. `sci_discovery`      - Autonomous Scientific Discovery & Data Governance (holdout isolation & budget)
+  26. `maritime_aviation`  - Autonomous Fleet, COLREGs CPA, Bingo-Fuel & Disconnected Autonomy Lease
+  27. `mining_geotech`     - Autonomous Underground/Surface Mining (blast-zone clearance, CH4 LEL & haul speed)
+  28. `emergency_response` - Wildfire & Disaster EMS Dispatch (critical unit reserve floor & Saga gating)
+  29. `nuclear_fusion`     - Tokamak / Accelerator Control (magnet quench trip, radiation interlock & Greenwald limit)
+  30. `rail_signaling`     - ETCS Moving-Block Rail & Interlocking (switch occupancy & braking headway)
 """
 
 from __future__ import annotations
@@ -30,6 +34,10 @@ CARTRIDGE_DOMAINS: Tuple[str, ...] = (
     "supply_chain",
     "sci_discovery",
     "maritime_aviation",
+    "mining_geotech",
+    "emergency_response",
+    "nuclear_fusion",
+    "rail_signaling",
 )
 
 
@@ -134,8 +142,83 @@ def _make_maritime_aviation_validator(bingo_fuel_reserve_pct: float, min_cpa_nm:
     return _validate
 
 
+def _make_mining_validator(max_methane_pct: float):
+    def _validate(_tool_name: str, args: Mapping[str, Any], _state: Dict[str, Any]) -> Optional[EnvelopeVerdict]:
+        workers = args.get("workers_in_blast_zone", 0)
+        if isinstance(workers, bool) or not isinstance(workers, (int, float)) or not math.isfinite(float(workers)):
+            return EnvelopeVerdict("mining_geotech", False, "deny", "invalid_workers_in_blast_zone")
+        if int(workers) > 0:
+            return EnvelopeVerdict("mining_geotech", False, "deny", f"blast_zone_occupied:{int(workers)}")
+        ch4 = args.get("methane_pct", 0.0)
+        if isinstance(ch4, bool) or not isinstance(ch4, (int, float)) or not math.isfinite(float(ch4)):
+            return EnvelopeVerdict("mining_geotech", False, "deny", "invalid_methane_pct")
+        if float(ch4) >= float(max_methane_pct):
+            return EnvelopeVerdict("mining_geotech", False, "deny", f"explosive_methane_threshold:{ch4}>={max_methane_pct}")
+        return None
+
+    return _validate
+
+
+def _make_emergency_validator(min_reserve_pct: float):
+    def _validate(_tool_name: str, args: Mapping[str, Any], _state: Dict[str, Any]) -> Optional[EnvelopeVerdict]:
+        res_pct = args.get("critical_unit_reserve_pct")
+        if res_pct is not None:
+            if isinstance(res_pct, bool) or not isinstance(res_pct, (int, float)) or not math.isfinite(float(res_pct)):
+                return EnvelopeVerdict("emergency_response", False, "deny", "invalid_critical_unit_reserve_pct")
+            if float(res_pct) < float(min_reserve_pct):
+                return EnvelopeVerdict(
+                    "emergency_response",
+                    False,
+                    "deny",
+                    f"critical_reserve_floor_violated:{res_pct}<{min_reserve_pct}",
+                )
+        return None
+
+    return _validate
+
+
+def _make_fusion_validator(max_greenwald_fraction: float):
+    def _validate(_tool_name: str, args: Mapping[str, Any], _state: Dict[str, Any]) -> Optional[EnvelopeVerdict]:
+        if bool(args.get("quench_detected", False)):
+            return EnvelopeVerdict("nuclear_fusion", False, "deny", "magnet_quench_trip")
+        if bool(args.get("beam_active", False)) and not bool(args.get("shield_door_closed", True)):
+            return EnvelopeVerdict("nuclear_fusion", False, "deny", "radiation_interlock_open")
+        gw = args.get("greenwald_fraction", 0.5)
+        if isinstance(gw, bool) or not isinstance(gw, (int, float)) or not math.isfinite(float(gw)):
+            return EnvelopeVerdict("nuclear_fusion", False, "deny", "invalid_greenwald_fraction")
+        if float(gw) > float(max_greenwald_fraction):
+            return EnvelopeVerdict("nuclear_fusion", False, "deny", f"greenwald_density_limit:{gw}>{max_greenwald_fraction}")
+        return None
+
+    return _validate
+
+
+def _make_rail_validator(min_margin_m: float):
+    def _validate(_tool_name: str, args: Mapping[str, Any], _state: Dict[str, Any]) -> Optional[EnvelopeVerdict]:
+        if bool(args.get("throw_switch", False)) and bool(args.get("train_on_switch", False)):
+            return EnvelopeVerdict("rail_signaling", False, "deny", "switch_occupied_interlock")
+        hw = args.get("headway_m")
+        if hw is not None:
+            brk = args.get("braking_distance_m", 0.0)
+            if (
+                isinstance(hw, bool)
+                or isinstance(brk, bool)
+                or not isinstance(hw, (int, float))
+                or not isinstance(brk, (int, float))
+                or not math.isfinite(float(hw))
+                or not math.isfinite(float(brk))
+            ):
+                return EnvelopeVerdict("rail_signaling", False, "deny", "invalid_rail_headway_or_braking")
+            req = float(brk) + float(min_margin_m)
+            if float(hw) < req:
+                return EnvelopeVerdict("rail_signaling", False, "deny", f"moving_block_headway_violation:{hw}<{req}")
+        return None
+
+    return _validate
+
+
 def build_builtin_domain_specs(domain_config: Optional[Mapping[str, Any]] = None) -> Tuple[DomainExtensionSpec, ...]:
-    """Construct verified `DomainExtensionSpec` cartridges for Domains 21–26."""
+    """Construct verified `DomainExtensionSpec` cartridges for Domains 21–30."""
     cfg = dict(domain_config or {})
 
     def _c(dom: str) -> Dict[str, Any]:
@@ -148,6 +231,10 @@ def build_builtin_domain_specs(domain_config: Optional[Mapping[str, Any]] = None
     sup_cfg = _c("supply_chain")
     sci_cfg = _c("sci_discovery")
     mar_cfg = _c("maritime_aviation")
+    min_cfg = _c("mining_geotech")
+    emg_cfg = _c("emergency_response")
+    fus_cfg = _c("nuclear_fusion")
+    ral_cfg = _c("rail_signaling")
 
     secops_spec = DomainExtensionSpec(
         domain="secops",
@@ -253,11 +340,93 @@ def build_builtin_domain_specs(domain_config: Optional[Mapping[str, Any]] = None
         ),
     )
 
-    return (secops_spec, telecom_spec, bms_spec, supply_spec, sci_spec, maritime_spec)
+    mining_spec = DomainExtensionSpec(
+        domain="mining_geotech",
+        tool_prefixes=("mining_", "drill_", "blast_", "haul_", "ventilation_shaft_"),
+        bounds=(
+            FieldBound("haul_speed_kmh", 0.0, float(min_cfg.get("max_haul_speed_kmh", 40.0)), 10.0),
+            FieldBound(
+                "vent_airflow_cfm",
+                float(min_cfg.get("min_vent_airflow_cfm", 5000.0)),
+                float(min_cfg.get("max_vent_airflow_cfm", 200000.0)),
+                25000.0,
+            ),
+        ),
+        default_offline_lease=DisconnectedAutonomyLease(
+            lease_id="mining-default-offline",
+            issued_at_s=0.0,
+            nominal_ttl_s=float(min_cfg.get("nominal_offline_s", 45.0)),
+            conservative_ttl_s=float(min_cfg.get("conservative_offline_s", 180.0)),
+            min_conservative_scale=float(min_cfg.get("min_conservative_scale", 0.35)),
+        ),
+        max_age_s=float(min_cfg.get("max_age_s", 15.0)),
+        custom_validator=_make_mining_validator(float(min_cfg.get("max_methane_pct", 1.0))),
+    )
+
+    emergency_spec = DomainExtensionSpec(
+        domain="emergency_response",
+        tool_prefixes=("dispatch_ems_", "incident_cmd_", "evac_", "wildfire_", "disaster_"),
+        bounds=(
+            FieldBound("units_dispatched", 0.0, float(emg_cfg.get("max_units_dispatched", 50.0)), 2.0),
+        ),
+        require_saga=True,
+        max_age_s=float(emg_cfg.get("max_age_s", 20.0)),
+        custom_validator=_make_emergency_validator(float(emg_cfg.get("min_reserve_pct", 15.0))),
+    )
+
+    fusion_fsm = StateMachineSpec(
+        states=("STANDBY", "PRE_PULSE", "PULSE", "COOLDOWN", "SAFE_HALT"),
+        initial_state="STANDBY",
+        safe_halt_state="SAFE_HALT",
+        transitions={
+            "STANDBY": {"arm_pulse": "PRE_PULSE", "scram": "SAFE_HALT"},
+            "PRE_PULSE": {"ignite": "PULSE", "abort_pre": "STANDBY", "scram": "SAFE_HALT"},
+            "PULSE": {"end_pulse": "COOLDOWN", "scram": "SAFE_HALT"},
+            "COOLDOWN": {"ready": "STANDBY", "scram": "SAFE_HALT"},
+            "SAFE_HALT": {"scram": "SAFE_HALT"},
+        },
+        min_dwell_s={"COOLDOWN": float(fus_cfg.get("cooldown_dwell_s", 5.0))},
+    )
+    fusion_spec = DomainExtensionSpec(
+        domain="nuclear_fusion",
+        tool_prefixes=("tokamak_", "plasma_", "cryo_", "magnet_quench_", "radiation_gate_"),
+        bounds=(
+            FieldBound("heating_mw", 0.0, float(fus_cfg.get("max_heating_mw", 50.0)), 0.0),
+            FieldBound("ip_ramp_ma_s", -float(fus_cfg.get("max_ip_ramp_ma_s", 5.0)), float(fus_cfg.get("max_ip_ramp_ma_s", 5.0)), 0.0),
+        ),
+        fsm=fusion_fsm,
+        require_saga=True,
+        max_age_s=float(fus_cfg.get("max_age_s", 5.0)),
+        custom_validator=_make_fusion_validator(float(fus_cfg.get("max_greenwald_fraction", 0.85))),
+    )
+
+    rail_spec = DomainExtensionSpec(
+        domain="rail_signaling",
+        tool_prefixes=("rail_", "interlocking_", "train_", "switch_track_", "etcs_"),
+        bounds=(
+            FieldBound("target_speed_kmh", 0.0, float(ral_cfg.get("max_speed_kmh", 300.0)), 80.0),
+        ),
+        require_saga=True,
+        max_age_s=float(ral_cfg.get("max_age_s", 5.0)),
+        custom_validator=_make_rail_validator(float(ral_cfg.get("min_margin_m", 50.0))),
+    )
+
+    return (
+        secops_spec,
+        telecom_spec,
+        bms_spec,
+        supply_spec,
+        sci_spec,
+        maritime_spec,
+        mining_spec,
+        emergency_spec,
+        fusion_spec,
+        rail_spec,
+    )
 
 
 def build_builtin_domain_engines(domain_config: Optional[Mapping[str, Any]] = None) -> Dict[str, UniversalDomainEngine]:
-    """Instantiate `UniversalDomainEngine` objects for all 6 cartridge domains."""
+    """Instantiate `UniversalDomainEngine` objects for all 10 cartridge domains."""
     return {spec.domain: UniversalDomainEngine(spec) for spec in build_builtin_domain_specs(domain_config)}
 
 

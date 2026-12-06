@@ -29,6 +29,7 @@ from .atomic import atomic_replace
 from .domain_envelopes import EnvelopeVerdict, _all_finite, _dykstra_project_stdlib
 from .flight_recorder import FlightDataRecorder
 from .runtime_paths import file_lock
+from .security_hardening import ActionIntentBinder, ArgumentSmugglingDetector, IFCDomainActuationGuard
 from .state_freshness import verify_sensor_freshness
 
 
@@ -917,6 +918,41 @@ class UniversalDomainEngine:
                 t_norm = t_norm.split("__", 2)[-1]
             if not any(t_norm.startswith(str(p).lower()) for p in self.spec.tool_prefixes):
                 return _deny(EnvelopeVerdict(self.domain, False, "deny", f"tool_prefix_mismatch:{t_norm}"))
+
+        # 0b. SEC-3: Polyglot Unicode/bidi/homoglyph argument smuggling & SSRF literal guard
+        scan_res = ArgumentSmugglingDetector.scan(arg_dict, check_ssrf_urls=True)
+        if not scan_res["clean"]:
+            return _deny(
+                EnvelopeVerdict(
+                    self.domain,
+                    False,
+                    "deny",
+                    f"argument_smuggling_detected:{scan_res['findings'][0]}",
+                )
+            )
+
+        # 0c. SEC-1: IFC untrusted provenance -> domain actuation guard (unless declassified by M-of-N quorum)
+        raw_taints = arg_dict.get("ifc_taints")
+        if raw_taints is not None and not isinstance(raw_taints, (str, bytes)):
+            act_hash = str(
+                arg_dict.get("action_hash")
+                or ActionIntentBinder.compute_action_hash(
+                    session_id=str(arg_dict.get("session_id") or ""),
+                    domain=self.domain,
+                    tool_name=tool_name,
+                    args={k: v for k, v in arg_dict.items() if k not in {"ifc_taints", "action_hash"}},
+                )
+            )
+            ifc_res = IFCDomainActuationGuard.evaluate(
+                raw_taints,
+                domain=self.domain,
+                action_hash=act_hash,
+                human_ticket=human_ticket,
+                quorum=quorum,
+                now_s=now_val,
+            )
+            if not ifc_res["allowed"]:
+                return _deny(EnvelopeVerdict(self.domain, False, "deny", str(ifc_res["reason"])))
 
         # 1. Age-of-Information (AoI) telemetry freshness gate
         obs_at = arg_dict.get("observed_at_s")

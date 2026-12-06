@@ -99,6 +99,14 @@ HARNESS_PROOF_CATALOG: Dict[str, Dict[str, str]] = {
         "proof_boundaries": "Stateless admission checks across symbolic rt0_active, rt_pressure_pct, and SchedClass values.",
         "not_proven": "Linux SCHED_FIFO kernel scheduling or mlockall real-time jitter guarantees.",
     },
+    "proof_iso15066_ssm_pfl_fail_closed_and_monotonic": {
+        "property_proven": (
+            "ISO/TS 15066 SSM/PFL speed limits are finite, non-negative, fail closed to 0.0 on NaN/Inf/invalid "
+            "braking parameters, and monotonically non-decreasing with separation distance."
+        ),
+        "proof_boundaries": "3D Cartesian scalar/vector ISO/TS 15066 quadratic speed clamp over symbolic f64 inputs.",
+        "not_proven": "Sensor occlusion latency, multi-link Jacobian reflected mass estimation error, or physical brake wear.",
+    },
 }
 
 

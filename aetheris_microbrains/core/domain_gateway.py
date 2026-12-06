@@ -1,10 +1,11 @@
 """Universal Cross-Domain Safety Envelope Gateway with In-Place Projection (pure stdlib, zero NumPy).
 
-Routes high-consequence MCP & agent tool calls across all 26 domains (20 specialized
-legacy `PolytopeSafetyEnvelope` classes + 6 declarative `UniversalDomainEngine` cartridges):
+Routes high-consequence MCP & agent tool calls across all 30 domains (20 specialized
+legacy `PolytopeSafetyEnvelope` classes + 10 declarative `UniversalDomainEngine` cartridges):
   1–12.  `energy`, `sre`, `quant`, `browser`, `wetlab`, `medical`, `aerial`, `plc`, `gpu`, `mobility`, `finops`, `netops`
   13–20. `onchain`, `water`, `process_sis`, `clinical`, `space`, `rf_spectrum`, `agtech`, `coldchain`
-  21–26. `secops`, `telecom`, `bms`, `supply_chain`, `sci_discovery`, `maritime_aviation`
+  21–30. `secops`, `telecom`, `bms`, `supply_chain`, `sci_discovery`, `maritime_aviation`,
+         `mining_geotech`, `emergency_response`, `nuclear_fusion`, `rail_signaling`
 
 When an envelope returns ``action == "project"``, `evaluate_tool_call(...)`
 rewrites the tool argument fields in-place inside ``updated_args`` so downstream
@@ -77,6 +78,10 @@ SUPPORTED_DOMAIN_MODES = frozenset({
     "supply_chain",
     "sci_discovery",
     "maritime_aviation",
+    "mining_geotech",
+    "emergency_response",
+    "nuclear_fusion",
+    "rail_signaling",
 })
 
 
@@ -137,11 +142,19 @@ def detect_domain_for_tool(tool_name: str, args: Optional[Mapping[str, Any]] = N
         return "sci_discovery"
     if t.startswith(("vessel_", "maritime_", "flight_", "aviation_", "colregs_")):
         return "maritime_aviation"
+    if t.startswith(("mining_", "drill_", "blast_", "haul_", "ventilation_shaft_")):
+        return "mining_geotech"
+    if t.startswith(("dispatch_ems_", "incident_cmd_", "evac_", "wildfire_", "disaster_")):
+        return "emergency_response"
+    if t.startswith(("tokamak_", "plasma_", "cryo_", "magnet_quench_", "radiation_gate_")):
+        return "nuclear_fusion"
+    if t.startswith(("rail_", "interlocking_", "train_", "switch_track_", "etcs_")):
+        return "rail_signaling"
     return None
 
 
 class DomainEnvelopeGateway:
-    """Stateful gateway evaluating, configuring, persisting, and projecting across all 26 domains."""
+    """Stateful gateway evaluating, configuring, persisting, and projecting across all 30 domains."""
 
     def __init__(
         self,

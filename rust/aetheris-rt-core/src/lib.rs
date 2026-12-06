@@ -6,6 +6,7 @@
 extern crate std;
 
 pub mod formal_proofs;
+pub mod iso15066;
 pub mod math;
 pub mod micro_os;
 pub mod perception_3d;

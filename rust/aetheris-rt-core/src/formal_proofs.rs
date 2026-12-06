@@ -188,6 +188,43 @@ mod kani_proofs {
             assert_eq!(s.admit(SchedClass::Batch2), SchedDecision::YieldBackpressure);
         }
     }
+
+    #[kani::proof]
+    fn proof_iso15066_ssm_pfl_fail_closed_and_monotonic() {
+        use crate::iso15066::{iso15066_clamp_velocity, pfl_max_impact_speed, ssm_max_safe_speed, BodyRegion};
+
+        let d1: f64 = kani::any();
+        let d2: f64 = kani::any();
+        let vh: f64 = kani::any();
+        let a_max: f64 = kani::any();
+        let v1 = ssm_max_safe_speed(d1, vh, 0.1, 0.1, a_max, 0.1, 0.05);
+        assert!(v1.is_finite() && v1 >= 0.0);
+        if !d1.is_finite() || !vh.is_finite() || !a_max.is_finite() || a_max <= 0.0 {
+            assert_eq!(v1, 0.0);
+        }
+        if d1.is_finite() && d2.is_finite() && vh.is_finite() && a_max > 0.5 && a_max < 20.0 && d2 >= d1 {
+            let v2 = ssm_max_safe_speed(d2, vh, 0.1, 0.1, a_max, 0.1, 0.05);
+            assert!(v2 + 1e-9 >= v1);
+        }
+        let vpfl = pfl_max_impact_speed(d1, d2, 0.5);
+        assert!(vpfl.is_finite() && vpfl >= 0.0);
+
+        let (v_out, cap, _) = iso15066_clamp_velocity(
+            [d1, 0.0, 0.0],
+            d2,
+            [1.0, 0.0, 0.0],
+            vh,
+            0.1,
+            0.1,
+            5.0,
+            0.1,
+            0.05,
+            false,
+            10.0,
+            BodyRegion::SkullForehead,
+        );
+        assert!(v_out[0].is_finite() && cap.is_finite() && cap >= 0.0);
+    }
 }
 
 #[cfg(test)]

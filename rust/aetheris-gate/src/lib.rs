@@ -1771,6 +1771,63 @@ pub unsafe extern "C" fn aetheris_rt_asmb_atomic_read(
     0
 }
 
+/// Zero-heap C-ABI ISO/TS 15066 SSM & PFL 3D velocity clamp (`R17`).
+///
+/// # Safety
+/// `v_nom_xyz3_ptr` and `approach_xyz3_ptr` must be readable for 3 `f64`s; `v_out_xyz3_ptr` must be writable for 3 `f64`s; optional out pointers must be null or writable.
+#[no_mangle]
+#[allow(clippy::too_many_arguments)]
+pub unsafe extern "C" fn aetheris_rt_iso15066_clamp(
+    v_nom_xyz3_ptr: *const f64,
+    sep_dist_m: f64,
+    approach_xyz3_ptr: *const f64,
+    v_human_closing_mps: f64,
+    t_reaction_s: f64,
+    t_stop_s: f64,
+    a_max_brake_mps2: f64,
+    c_intrusion_m: f64,
+    z_sensor_err_m: f64,
+    contact_permitted: i32,
+    robot_eff_mass_kg: f64,
+    body_region_code: u8,
+    v_out_xyz3_ptr: *mut f64,
+    out_max_speed: *mut f64,
+    out_intervened: *mut i32,
+) -> i32 {
+    if v_nom_xyz3_ptr.is_null() || approach_xyz3_ptr.is_null() || v_out_xyz3_ptr.is_null() {
+        return -1;
+    }
+    let v_in = unsafe { core::slice::from_raw_parts(v_nom_xyz3_ptr, 3) };
+    let app_in = unsafe { core::slice::from_raw_parts(approach_xyz3_ptr, 3) };
+    let (v_safe, v_cap, intervened) = aetheris_rt_core::iso15066::iso15066_clamp_velocity(
+        [v_in[0], v_in[1], v_in[2]],
+        sep_dist_m,
+        [app_in[0], app_in[1], app_in[2]],
+        v_human_closing_mps,
+        t_reaction_s,
+        t_stop_s,
+        a_max_brake_mps2,
+        c_intrusion_m,
+        z_sensor_err_m,
+        contact_permitted != 0,
+        robot_eff_mass_kg,
+        aetheris_rt_core::iso15066::BodyRegion::from_u8(body_region_code),
+    );
+    let v_out = unsafe { core::slice::from_raw_parts_mut(v_out_xyz3_ptr, 3) };
+    v_out.copy_from_slice(&v_safe);
+    if !out_max_speed.is_null() {
+        unsafe {
+            *out_max_speed = v_cap;
+        }
+    }
+    if !out_intervened.is_null() {
+        unsafe {
+            *out_intervened = if intervened { 1 } else { 0 };
+        }
+    }
+    0
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

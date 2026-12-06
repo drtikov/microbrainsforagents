@@ -1123,6 +1123,11 @@ def main(argv: Optional[List[str]] = None) -> int:
     p_vd.add_argument("--json", action="store_true", help="Output domain verification report as JSON")
     p_vd.add_argument("--strict", action="store_true", help="Exit non-zero if any domain spec fails formal verification")
 
+    p_am = sub.add_parser("audit-merkle", help="Compute RFC-6962 Merkle root and optional inclusion proof over a JSONL log (SEC-4)")
+    p_am.add_argument("log_path", help="Path to JSONL audit / WAL / flight log")
+    p_am.add_argument("--index", type=int, default=None, help="Zero-based leaf index for RFC-6962 inclusion proof")
+    p_am.add_argument("--json", action="store_true", help="Output Merkle report as JSON")
+
     for passthrough in ("audit", "doctor", "mcp-proxy", "meta-proxy", "pr-gate"):
         sub.add_parser(passthrough, add_help=False, help=f"Forward arguments to {passthrough}")
 
@@ -1650,6 +1655,35 @@ def main(argv: Optional[List[str]] = None) -> int:
         else:
             print(f"domains_ok={rep.get('ok')} passed={rep.get('passed')}/{rep.get('total')}")
         return 0 if rep.get("ok") else (2 if known.strict else 2)
+
+    if known.command == "audit-merkle":
+        from .core.security_hardening import MerkleAuditVerifier
+
+        raw_lines = [ln for ln in Path(known.log_path).read_text(encoding="utf-8").splitlines() if ln.strip()]
+        root_hex = MerkleAuditVerifier.build_audit_merkle_root(raw_lines)
+        rep = {"ok": True, "tree_size": len(raw_lines), "root_hash": root_hex}
+        if known.index is not None:
+            idx = int(known.index)
+            if idx < 0 or idx >= len(raw_lines):
+                rep["ok"] = False
+                rep["reason"] = f"index_out_of_range:{idx}"
+            else:
+                proof = MerkleAuditVerifier.generate_inclusion_proof(raw_lines, idx)
+                verified = MerkleAuditVerifier.verify_inclusion_proof(
+                    raw_lines[idx],
+                    leaf_index=idx,
+                    tree_size=len(raw_lines),
+                    audit_path=proof["audit_path"],
+                    expected_root_hash=root_hex,
+                )
+                rep["proof"] = proof
+                rep["verified"] = verified
+                rep["ok"] = bool(verified)
+        if known.json:
+            print(json.dumps(rep, indent=2, ensure_ascii=False))
+        else:
+            print(f"merkle_ok={rep['ok']} tree_size={rep['tree_size']} root={root_hex}")
+        return 0 if rep["ok"] else 2
 
     if known.command == "install":
         if known.host == "auto":

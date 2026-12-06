@@ -114,6 +114,9 @@ CORE_SECURITY_MODULES: Tuple[str, ...] = (
     "core/universal_runtime",
     "core/cross_domain_federation",
     "core/domain_cartridges",
+    "core/robotics_iso15066_and_horizon",
+    "core/minios_supervisor",
+    "core/security_hardening",
 )
 
 LAB_RESEARCH_MODULES: Tuple[str, ...] = (
