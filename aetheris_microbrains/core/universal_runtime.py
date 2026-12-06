@@ -19,6 +19,7 @@ import json
 import math
 import time
 from typing import Any, Callable, Dict, Iterable, List, Mapping, Optional, Sequence, Set, Tuple, Union
+import uuid
 
 from .domain_envelopes import EnvelopeVerdict, _all_finite, _dykstra_project_stdlib
 from .flight_recorder import FlightDataRecorder
@@ -55,13 +56,15 @@ class DeterministicStateMachine:
         self.entered_at_s = float(time.time() if now_s is None else now_s)
         self.history.clear()
 
-    def transition(self, event: str, *, now_s: Optional[float] = None) -> Dict[str, Any]:
+    def can_transition(self, event: str, *, now_s: Optional[float] = None) -> Dict[str, Any]:
+        """Validate a candidate FSM transition without mutating current state."""
         ev = str(event or "").strip()
         ts = float(time.time() if now_s is None else now_s)
         if self.state == self.spec.safe_halt_state and ev != "RESET":
             return {
                 "allowed": False,
                 "state": self.state,
+                "next_state": self.state,
                 "reason": f"absorbing_safe_halt:{self.state}",
             }
         edges = self.spec.transitions.get(self.state, {})
@@ -69,23 +72,37 @@ class DeterministicStateMachine:
             return {
                 "allowed": False,
                 "state": self.state,
+                "next_state": self.state,
                 "reason": f"illegal_transition:{self.state}+{ev}",
             }
         next_state = str(edges[ev])
         dwell_req = float(self.spec.min_dwell_s.get(self.state, 0.0))
         elapsed = ts - self.entered_at_s
         # Emergency transitions to SAFE_HALT bypass min_dwell cooldown so safety stops are immediate
-        if next_state != self.spec.safe_halt_state and elapsed + 1e-9 < dwell_req:
+        if dwell_req > 0.0 and next_state != self.spec.safe_halt_state and elapsed + 1e-9 < dwell_req:
             return {
                 "allowed": False,
                 "state": self.state,
+                "next_state": self.state,
                 "reason": f"dwell_cooldown_active:{self.state}:{elapsed:.3f}s<{dwell_req:.3f}s",
             }
+        return {"allowed": True, "state": self.state, "next_state": next_state, "event": ev, "at_s": ts, "reason": "ok"}
+
+    def commit_transition(self, event: str, *, now_s: Optional[float] = None) -> Dict[str, Any]:
+        """Commit a validated transition after all downstream checks pass."""
+        chk = self.can_transition(event, now_s=now_s)
+        if not chk["allowed"]:
+            return chk
         prev = self.state
-        self.state = next_state
+        nxt = str(chk["next_state"])
+        ts = float(chk["at_s"])
+        self.state = nxt
         self.entered_at_s = ts
-        self.history.append({"from": prev, "event": ev, "to": next_state, "at_s": ts})
-        return {"allowed": True, "state": self.state, "prev_state": prev, "event": ev, "reason": "ok"}
+        self.history.append({"from": prev, "event": str(chk["event"]), "to": nxt, "at_s": ts})
+        return {"allowed": True, "state": self.state, "prev_state": prev, "event": str(chk["event"]), "reason": "ok"}
+
+    def transition(self, event: str, *, now_s: Optional[float] = None) -> Dict[str, Any]:
+        return self.commit_transition(event, now_s=now_s)
 
 
 @dataclass(frozen=True)
@@ -401,11 +418,11 @@ class TopologyBlastRadiusGuard:
                     "blast_ratio": blast_ratio,
                 }
 
-        # 3. N-1 connectivity check on surviving graph
+        # 3. True N-1 biconnectivity check on surviving graph (not merely N-0 connectedness)
         if require_n_minus_1 and len(surviving) > 1:
+            surv_adj = cls._build_adj(surviving, surv_edges)
             visited2: Set[str] = {surviving[0]}
             q2: deque[str] = deque([surviving[0]])
-            surv_adj = cls._build_adj(surviving, surv_edges)
             while q2:
                 cur = q2.popleft()
                 for nxt in surv_adj.get(cur, ()):
@@ -414,6 +431,21 @@ class TopologyBlastRadiusGuard:
                         q2.append(nxt)
             if len(visited2) != len(surviving):
                 return {"allowed": False, "reason": "n_minus_1_partition_detected", "blast_ratio": blast_ratio}
+            if len(surviving) >= 3:
+                aps = cls.find_articulation_points(surviving, surv_edges)
+                if aps:
+                    return {
+                        "allowed": False,
+                        "reason": f"n_minus_1_articulation_points:{','.join(sorted(aps)[:5])}",
+                        "articulation_points": sorted(aps),
+                        "blast_ratio": blast_ratio,
+                    }
+            if roots and len(roots & surv_set) < 2 and len(surviving) >= 2:
+                return {
+                    "allowed": False,
+                    "reason": "n_minus_1_single_control_root",
+                    "blast_ratio": blast_ratio,
+                }
 
         return {"allowed": True, "reason": "ok", "blast_ratio": blast_ratio}
 
@@ -425,13 +457,17 @@ class TopologyBlastRadiusGuard:
 
 @dataclass(frozen=True)
 class DisconnectedAutonomyLease:
-    """Time-stepped authority degradation lease when disconnected from control plane."""
+    """Time-stepped authority degradation lease with optional HMAC signature and anti-replay nonce."""
 
     lease_id: str
     issued_at_s: float
     nominal_ttl_s: float = 60.0
     conservative_ttl_s: float = 300.0
     min_conservative_scale: float = 0.35
+    domain: str = ""
+    nonce: str = ""
+    expires_at_s: Optional[float] = None
+    signature: str = ""
 
     def evaluate(
         self,
@@ -457,6 +493,94 @@ class DisconnectedAutonomyLease:
         return {"allowed": False, "mode": "SAFE_HALT", "scale": 0.0, "offline_elapsed_s": elapsed}
 
 
+def _canonical_offline_lease_bytes(lease: DisconnectedAutonomyLease) -> bytes:
+    payload = {
+        "lease_id": str(lease.lease_id),
+        "issued_at_s": round(float(lease.issued_at_s), 3),
+        "nominal_ttl_s": round(float(lease.nominal_ttl_s), 3),
+        "conservative_ttl_s": round(float(lease.conservative_ttl_s), 3),
+        "min_conservative_scale": round(float(lease.min_conservative_scale), 6),
+        "domain": str(lease.domain),
+        "nonce": str(lease.nonce),
+        "expires_at_s": round(float(lease.expires_at_s), 3) if lease.expires_at_s is not None else None,
+    }
+    return b"aetheris-offline-lease-v1|" + json.dumps(payload, sort_keys=True, separators=(",", ":")).encode("utf-8")
+
+
+def mint_offline_lease(
+    *,
+    lease_id: str,
+    domain: str,
+    issued_at_s: float,
+    root_secret: Union[str, bytes],
+    nominal_ttl_s: float = 60.0,
+    conservative_ttl_s: float = 300.0,
+    min_conservative_scale: float = 0.35,
+    expires_at_s: Optional[float] = None,
+    nonce: Optional[str] = None,
+) -> DisconnectedAutonomyLease:
+    """Issue a signed, nonce-bound DisconnectedAutonomyLease."""
+    key = root_secret.encode("utf-8") if isinstance(root_secret, str) else bytes(root_secret)
+    if not key:
+        raise ValueError("root_secret must be non-empty")
+    n_val = str(nonce or uuid.uuid4().hex[:16])
+    exp = float(issued_at_s + nominal_ttl_s + conservative_ttl_s) if expires_at_s is None else float(expires_at_s)
+    unsigned = DisconnectedAutonomyLease(
+        lease_id=str(lease_id),
+        issued_at_s=float(issued_at_s),
+        nominal_ttl_s=float(nominal_ttl_s),
+        conservative_ttl_s=float(conservative_ttl_s),
+        min_conservative_scale=float(min_conservative_scale),
+        domain=str(domain),
+        nonce=n_val,
+        expires_at_s=exp,
+        signature="",
+    )
+    sig = hmac.new(key, _canonical_offline_lease_bytes(unsigned), hashlib.sha256).hexdigest()
+    return DisconnectedAutonomyLease(
+        lease_id=unsigned.lease_id,
+        issued_at_s=unsigned.issued_at_s,
+        nominal_ttl_s=unsigned.nominal_ttl_s,
+        conservative_ttl_s=unsigned.conservative_ttl_s,
+        min_conservative_scale=unsigned.min_conservative_scale,
+        domain=unsigned.domain,
+        nonce=unsigned.nonce,
+        expires_at_s=unsigned.expires_at_s,
+        signature=sig,
+    )
+
+
+def verify_offline_lease(
+    lease: DisconnectedAutonomyLease,
+    root_secret: Union[str, bytes],
+    *,
+    expected_domain: Optional[str] = None,
+    now_s: Optional[float] = None,
+    seen_nonces: Optional[Set[str]] = None,
+) -> Dict[str, Any]:
+    """Fail-closed verification of a signed DisconnectedAutonomyLease with replay detection."""
+    key = root_secret.encode("utf-8") if isinstance(root_secret, str) else bytes(root_secret)
+    if not key:
+        return {"ok": False, "reason": "missing_lease_verification_secret"}
+    if not str(lease.signature or "").strip():
+        return {"ok": False, "reason": "unsigned_offline_lease_rejected"}
+    if expected_domain and str(lease.domain) and str(lease.domain) != str(expected_domain):
+        return {"ok": False, "reason": f"offline_lease_domain_mismatch:{lease.domain}!={expected_domain}"}
+    ts = float(time.time() if now_s is None else now_s)
+    if lease.expires_at_s is not None and ts > float(lease.expires_at_s):
+        return {"ok": False, "reason": "offline_lease_hard_expired"}
+    if not str(lease.nonce or "").strip():
+        return {"ok": False, "reason": "missing_offline_lease_nonce"}
+    if seen_nonces is not None and lease.nonce in seen_nonces:
+        return {"ok": False, "reason": f"replayed_offline_lease_nonce:{lease.nonce}"}
+    expected_sig = hmac.new(key, _canonical_offline_lease_bytes(lease), hashlib.sha256).hexdigest()
+    if not hmac.compare_digest(str(lease.signature), expected_sig):
+        return {"ok": False, "reason": "invalid_offline_lease_signature"}
+    if seen_nonces is not None:
+        seen_nonces.add(lease.nonce)
+    return {"ok": True, "reason": "ok"}
+
+
 # ---------------------------------------------------------------------------
 # Mini-OS 16 & 21: DomainExtensionSpec, UniversalDomainEngine & Verifier
 # ---------------------------------------------------------------------------
@@ -476,6 +600,7 @@ class DomainExtensionSpec:
     require_n_minus_1: bool = True
     require_saga: bool = False
     max_age_s: float = 30.0
+    enforce_tool_prefixes: bool = True
     default_offline_lease: Optional[DisconnectedAutonomyLease] = None
     custom_validator: Optional[Callable[[str, Mapping[str, Any], Dict[str, Any]], Optional[EnvelopeVerdict]]] = None
 
@@ -483,7 +608,13 @@ class DomainExtensionSpec:
 class UniversalDomainEngine:
     """Single shared deterministic interpreter for any `DomainExtensionSpec` cartridge."""
 
-    def __init__(self, spec: DomainExtensionSpec, *, max_age_s: Optional[float] = None) -> None:
+    def __init__(
+        self,
+        spec: DomainExtensionSpec,
+        *,
+        max_age_s: Optional[float] = None,
+        lease_root_secret: Optional[Union[str, bytes]] = None,
+    ) -> None:
         self.spec = spec
         self.domain = str(spec.domain)
         self.max_age_s = float(spec.max_age_s if max_age_s is None else max_age_s)
@@ -492,6 +623,32 @@ class UniversalDomainEngine:
         self.perception_gate = MonotonicPerceptionGate()
         self.fsm: Optional[DeterministicStateMachine] = DeterministicStateMachine(spec.fsm) if spec.fsm else None
         self.state_store: Dict[str, Any] = {}
+        self._lease_root_secret: Optional[Union[str, bytes]] = lease_root_secret
+        self._trusted_last_contact_s: Optional[float] = None
+        self._contact_provider: Optional[Callable[[], Optional[float]]] = None
+        self._seen_lease_nonces: Set[str] = set()
+
+    def record_trusted_heartbeat(self, now_s: Optional[float] = None) -> float:
+        """Record a monotonic heartbeat from a trusted control-plane transport."""
+        ts = float(time.time() if now_s is None else now_s)
+        if self._trusted_last_contact_s is None or ts > self._trusted_last_contact_s:
+            self._trusted_last_contact_s = ts
+        return self._trusted_last_contact_s
+
+    def set_trusted_contact_provider(self, provider: Optional[Callable[[], Optional[float]]]) -> None:
+        """Attach a trusted callback returning the timestamp of the last authenticated contact."""
+        self._contact_provider = provider
+
+    def _commit_staged(
+        self,
+        staged_state: Dict[str, Any],
+        pending_fsm_event: Optional[str],
+        now_val: float,
+    ) -> None:
+        """Commit staged domain state and FSM transition only after all gates succeed."""
+        self.state_store = staged_state
+        if self.fsm is not None and pending_fsm_event is not None:
+            self.fsm.commit_transition(pending_fsm_event, now_s=now_val)
 
     def _record(self, action: str, args: Mapping[str, Any], verdict: EnvelopeVerdict) -> EnvelopeVerdict:
         self._tick += 1
@@ -528,6 +685,18 @@ class UniversalDomainEngine:
         now_val = float(time.time() if now_s is None else now_s)
         arg_dict = dict(args or {})
 
+        # 0. Explicit tool_prefix verification even when invoked directly or with forced domain
+        if self.spec.enforce_tool_prefixes and self.spec.tool_prefixes:
+            t_norm = str(tool_name or "").strip().lower()
+            if "__" in t_norm:
+                t_norm = t_norm.split("__", 2)[-1]
+            if not any(t_norm.startswith(str(p).lower()) for p in self.spec.tool_prefixes):
+                return self._record(
+                    tool_name,
+                    arg_dict,
+                    EnvelopeVerdict(self.domain, False, "deny", f"tool_prefix_mismatch:{t_norm}"),
+                )
+
         # 1. Age-of-Information (AoI) telemetry freshness gate
         obs_at = arg_dict.get("observed_at_s")
         fresh = verify_sensor_freshness(
@@ -543,18 +712,66 @@ class UniversalDomainEngine:
                 EnvelopeVerdict(self.domain, False, "deny", f"stale_telemetry:{fresh.reason}"),
             )
 
-        # 2. Disconnected Autonomy Lease degradation (Mini-OS 20)
+        # 2. Mandatory Saga registration gate (P1-3)
+        if self.spec.require_saga:
+            saga_ok = bool(arg_dict.get("saga_registered", False)) or bool(str(arg_dict.get("saga_id") or "").strip())
+            if not saga_ok:
+                return self._record(
+                    tool_name,
+                    arg_dict,
+                    EnvelopeVerdict(self.domain, False, "deny", "saga_registration_required"),
+                )
+
+        # 3. Unconditional Disconnected Autonomy Lease verification (P1-2)
         lease = offline_lease or self.spec.default_offline_lease
         scale = 1.0
         lease_mode = "NOMINAL"
-        if lease is not None and (
-            "offline_elapsed_s" in arg_dict or "last_contact_s" in arg_dict or offline_lease is not None
-        ):
-            l_res = lease.evaluate(
-                now_s=now_val,
-                last_contact_s=float(arg_dict["last_contact_s"]) if arg_dict.get("last_contact_s") is not None else None,
-                offline_elapsed_s=float(arg_dict["offline_elapsed_s"]) if arg_dict.get("offline_elapsed_s") is not None else None,
-            )
+        if lease is not None:
+            # Verify cryptographic lease signature & nonce replay if root secret configured or signature present
+            if self._lease_root_secret is not None and (offline_lease is not None or bool(lease.signature)):
+                v_lease = verify_offline_lease(
+                    lease,
+                    self._lease_root_secret,
+                    expected_domain=self.domain,
+                    now_s=now_val,
+                    seen_nonces=self._seen_lease_nonces,
+                )
+                if not v_lease["ok"]:
+                    return self._record(
+                        tool_name,
+                        arg_dict,
+                        EnvelopeVerdict(self.domain, False, "deny", str(v_lease["reason"])),
+                    )
+            elif bool(lease.signature) and self._lease_root_secret is None:
+                return self._record(
+                    tool_name,
+                    arg_dict,
+                    EnvelopeVerdict(self.domain, False, "deny", "missing_lease_verification_secret"),
+                )
+
+            # Determine elapsed time strictly from trusted control-plane contact source (never shorten via caller args)
+            trusted_contact = self._contact_provider() if self._contact_provider is not None else self._trusted_last_contact_s
+            if trusted_contact is not None:
+                trusted_elapsed = max(0.0, now_val - float(trusted_contact))
+            elif float(lease.issued_at_s) > 0.0:
+                trusted_elapsed = max(0.0, now_val - float(lease.issued_at_s))
+            else:
+                self._trusted_last_contact_s = now_val
+                trusted_elapsed = 0.0
+
+            reported = arg_dict.get("offline_elapsed_s")
+            if reported is not None:
+                if isinstance(reported, bool) or not isinstance(reported, (int, float)) or not math.isfinite(float(reported)):
+                    return self._record(
+                        tool_name,
+                        arg_dict,
+                        EnvelopeVerdict(self.domain, False, "deny", "invalid_offline_elapsed_s"),
+                    )
+                eff_elapsed = max(trusted_elapsed, max(0.0, float(reported)))
+            else:
+                eff_elapsed = trusted_elapsed
+
+            l_res = lease.evaluate(offline_elapsed_s=eff_elapsed)
             lease_mode = str(l_res["mode"])
             if not l_res["allowed"]:
                 return self._record(
@@ -623,9 +840,11 @@ class UniversalDomainEngine:
                     EnvelopeVerdict(self.domain, False, "deny", str(t_res["reason"]), details=t_res),
                 )
 
-        # 5. Deterministic State Machine transition (Mini-OS 16)
+        # 5. Transactional FSM pre-check WITHOUT mutating state yet (P1-1)
+        pending_fsm_event: Optional[str] = None
         if self.fsm is not None and "fsm_event" in arg_dict:
-            fsm_res = self.fsm.transition(str(arg_dict["fsm_event"]), now_s=now_val)
+            pending_fsm_event = str(arg_dict["fsm_event"])
+            fsm_res = self.fsm.can_transition(pending_fsm_event, now_s=now_val)
             if not fsm_res["allowed"]:
                 return self._record(
                     tool_name,
@@ -633,14 +852,18 @@ class UniversalDomainEngine:
                     EnvelopeVerdict(self.domain, False, "deny", str(fsm_res["reason"]), details=fsm_res),
                 )
 
-        # 6. Domain-specific hard safety invariants / semantic rules
+        # 6. Domain-specific hard safety invariants / semantic rules on staged state copy (P1-1)
+        staged_state = dict(self.state_store)
         if self.spec.custom_validator is not None:
-            custom_verdict = self.spec.custom_validator(tool_name, arg_dict, self.state_store)
+            custom_verdict = self.spec.custom_validator(tool_name, arg_dict, staged_state)
             if custom_verdict is not None:
+                if custom_verdict.allowed:
+                    self._commit_staged(staged_state, pending_fsm_event, now_val)
                 return self._record(tool_name, arg_dict, custom_verdict)
 
         # 7. Box + Polytope Dykstra projection with monotonic perception + lease scaling
         if not self.spec.bounds:
+            self._commit_staged(staged_state, pending_fsm_event, now_val)
             return self._record(
                 tool_name,
                 arg_dict,
@@ -649,6 +872,7 @@ class UniversalDomainEngine:
 
         present = [b for b in self.spec.bounds if b.name in arg_dict]
         if not present and not self.spec.polytope_constraints:
+            self._commit_staged(staged_state, pending_fsm_event, now_val)
             return self._record(
                 tool_name,
                 arg_dict,
@@ -696,6 +920,7 @@ class UniversalDomainEngine:
         filtered_map = {names[i]: round(u_proj[i], 6) for i in range(len(names)) if names[i] in arg_dict}
         act = "project" if changed else "allow"
         reason = "projected_to_universal_safety_polytope" if changed else "ok"
+        self._commit_staged(staged_state, pending_fsm_event, now_val)
         return self._record(
             tool_name,
             arg_dict,
@@ -792,7 +1017,17 @@ def verify_domain_spec(spec: DomainExtensionSpec) -> Dict[str, Any]:
                 checks["fsm_safe_halt_reachable"] = False
                 errors.append(f"fsm_states_cannot_reach_safe_halt:{','.join(trapped)}")
 
-    return {"ok": len(errors) == 0, "domain": spec.domain, "checks": checks, "errors": errors}
+    return {
+        "ok": len(errors) == 0,
+        "domain": spec.domain,
+        "verification_scope": "static_spec_only",
+        "limitations": (
+            "Verifies static bounds, polytope feasibility, and FSM SAFE_HALT reachability only; "
+            "does not formally prove dynamic custom_validator or runtime semantics."
+        ),
+        "checks": checks,
+        "errors": errors,
+    }
 
 
 def verify_all_domain_specs(specs: Sequence[DomainExtensionSpec]) -> Dict[str, Any]:
@@ -801,6 +1036,7 @@ def verify_all_domain_specs(specs: Sequence[DomainExtensionSpec]) -> Dict[str, A
     all_ok = all(r["ok"] for r in results)
     return {
         "ok": all_ok,
+        "verification_scope": "static_spec_only",
         "total": len(results),
         "passed": sum(1 for r in results if r["ok"]),
         "results": results,
@@ -820,6 +1056,8 @@ __all__ = [
     "StateMachineSpec",
     "TopologyBlastRadiusGuard",
     "UniversalDomainEngine",
+    "mint_offline_lease",
     "verify_all_domain_specs",
     "verify_domain_spec",
+    "verify_offline_lease",
 ]

@@ -12,6 +12,8 @@ import hashlib
 import hmac
 import json
 import math
+import os
+from pathlib import Path
 import time
 from typing import Any, Callable, Dict, List, Mapping, Optional, Sequence, Union
 import uuid
@@ -151,7 +153,7 @@ class FederatedActionStep:
 
 
 class CrossDomainFederationBus:
-    """Coordinates cross-domain 2PC commits with lease attestation and LIFO Saga rollback."""
+    """Coordinates cross-domain 2PC commits with lease attestation, WAL intent, and LIFO Saga rollback."""
 
     def __init__(
         self,
@@ -159,10 +161,22 @@ class CrossDomainFederationBus:
         gateway: Any,
         root_secret: Union[str, bytes],
         kernel_client: Optional[Any] = None,
+        saga_wal_path: Optional[Union[str, Path]] = None,
     ) -> None:
         self.gateway = gateway
         self.root_secret = root_secret
         self.kernel = kernel_client
+        self.saga_wal_path: Optional[Path] = Path(saga_wal_path) if saga_wal_path is not None else None
+
+    def _append_saga_wal(self, rec: Mapping[str, Any]) -> None:
+        if self.saga_wal_path is None:
+            return
+        self.saga_wal_path.parent.mkdir(parents=True, exist_ok=True)
+        line = json.dumps({"ts": round(time.time(), 6), **dict(rec)}, sort_keys=True, separators=(",", ":")) + "\n"
+        with self.saga_wal_path.open("a", encoding="utf-8") as fh:
+            fh.write(line)
+            fh.flush()
+            os.fsync(fh.fileno())
 
     def execute_federated_transaction(
         self,
@@ -203,10 +217,33 @@ class CrossDomainFederationBus:
                         "compensations": [],
                     }
 
+            # Require undo handler when executing side effects on require_saga domains (P1-3)
+            envelopes = getattr(self.gateway, "envelopes", None) or {}
+            target_env = envelopes.get(step.domain)
+            requires_saga = bool(getattr(getattr(target_env, "spec", None), "require_saga", False))
+            if requires_saga and step.executor is not None and step.undo is None:
+                if self.kernel is not None:
+                    self.kernel.tx_rollback(tx_id, reason="saga_undo_required_for_domain")
+                return {
+                    "committed": False,
+                    "phase": "prepare",
+                    "tx_id": tx_id,
+                    "failed_step": step.step_id,
+                    "domain": step.domain,
+                    "reason": "saga_undo_required_for_domain",
+                    "step_results": prepared_steps,
+                    "compensations": [],
+                }
+
+            eval_args = dict(step.args)
+            if step.undo is not None or step.executor is None:
+                eval_args.setdefault("saga_registered", True)
+                eval_args.setdefault("saga_id", tx_id)
+
             if hasattr(self.gateway, "_eval_specific_domain"):
-                verdict = self.gateway._eval_specific_domain(step.domain, step.tool_name, step.args, now_s=ts)
+                verdict = self.gateway._eval_specific_domain(step.domain, step.tool_name, eval_args, now_s=ts)
             else:
-                verdict = self.gateway.evaluate_tool_call(step.tool_name, step.args, now_s=ts)
+                verdict = self.gateway.evaluate_tool_call(step.tool_name, eval_args, now_s=ts)
 
             updated_args = dict(verdict.get("updated_args") if isinstance(verdict.get("updated_args"), Mapping) else step.args)
             step_rec = {
@@ -243,17 +280,31 @@ class CrossDomainFederationBus:
                 saga_steps=[s.step_id for s in steps if s.undo is not None],
             )
 
-        # Phase 2: COMMIT (execute side effects sequentially; LIFO Saga compensation on any error)
+        # Phase 2: COMMIT (write INTENT + undo BEFORE side effects; LIFO Saga compensation on any error)
         saga = SagaJournal()
         exec_outputs: List[Dict[str, Any]] = []
+        self._append_saga_wal({"event": "TX_PREPARED", "tx_id": tx_id, "steps": [s.step_id for s in steps]})
         try:
             for step, prep in zip(steps, prepared_steps):
-                out = step.executor(prep["updated_args"]) if step.executor is not None else None
                 if step.undo is not None:
                     saga.record(step.step_id, step.undo, domain=step.domain)
+                self._append_saga_wal(
+                    {
+                        "event": "STEP_INTENT",
+                        "tx_id": tx_id,
+                        "step_id": step.step_id,
+                        "domain": step.domain,
+                        "has_undo": step.undo is not None,
+                    }
+                )
+                out = step.executor(prep["updated_args"]) if step.executor is not None else None
+                self._append_saga_wal({"event": "STEP_EXECUTED", "tx_id": tx_id, "step_id": step.step_id})
                 exec_outputs.append({"step_id": step.step_id, "domain": step.domain, "output": out})
         except Exception as exc:
             comp = saga.compensate_all()
+            self._append_saga_wal(
+                {"event": "TX_COMPENSATED", "tx_id": tx_id, "error": str(exc), "compensations": comp}
+            )
             if self.kernel is not None:
                 self.kernel.tx_rollback(tx_id, reason=f"commit_exception:{exc}")
             return {
@@ -265,6 +316,7 @@ class CrossDomainFederationBus:
                 "compensations": comp,
             }
 
+        self._append_saga_wal({"event": "TX_COMMITTED", "tx_id": tx_id})
         if self.kernel is not None:
             self.kernel.tx_commit(tx_id)
         return {

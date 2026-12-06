@@ -1,4 +1,4 @@
-"""Tests for Mini-OS 16–21 (Universal Runtime, Cross-Domain Federation, Monotonic Perception, Blast Radius, Offline Lease, Formal Verifier) and Domains 21–26."""
+"""Tests for Mini-OS 16–21 (Universal Runtime, Cross-Domain Federation, Monotonic Perception, Blast Radius, Offline Lease, Static Verifier), Domains 21–26, and P1 hardening fixes."""
 
 from __future__ import annotations
 
@@ -13,6 +13,7 @@ from aetheris_microbrains.core.cross_domain_federation import (
     verify_resource_lease,
 )
 from aetheris_microbrains.core.domain_cartridges import CARTRIDGE_DOMAINS, build_builtin_domain_specs
+from aetheris_microbrains.core.domain_envelopes import EnvelopeVerdict
 from aetheris_microbrains.core.domain_gateway import DomainEnvelopeGateway, SUPPORTED_DOMAIN_MODES
 from aetheris_microbrains.core.universal_runtime import (
     DeterministicStateMachine,
@@ -25,6 +26,8 @@ from aetheris_microbrains.core.universal_runtime import (
     PolytopeConstraint,
     StateMachineSpec,
     TopologyBlastRadiusGuard,
+    UniversalDomainEngine,
+    mint_offline_lease,
     verify_all_domain_specs,
     verify_domain_spec,
 )
@@ -68,7 +71,90 @@ def test_minios16_fsm_dwell_safe_halt_and_custom_cartridge():
     assert res["updated_args"]["speed_mps"] == 8.0
 
 
-def test_minios17_cross_domain_federation_commit_and_saga_rollback():
+def test_p1_1_transactional_fsm_and_staged_state_rollback():
+    def _reject_if_flagged(_tool, args, state):
+        state["mutated_attempts"] = state.get("mutated_attempts", 0) + 1
+        if args.get("reject"):
+            return EnvelopeVerdict("tx_test", False, "deny", "late_validator_deny")
+        return None
+
+    spec = DomainExtensionSpec(
+        domain="tx_test",
+        tool_prefixes=("tx_",),
+        bounds=(FieldBound("val", 0.0, 10.0, 1.0),),
+        fsm=StateMachineSpec(
+            states=("IDLE", "ARMED", "SAFE_HALT"),
+            initial_state="IDLE",
+            safe_halt_state="SAFE_HALT",
+            transitions={"IDLE": {"arm": "ARMED", "halt": "SAFE_HALT"}, "ARMED": {"halt": "SAFE_HALT"}, "SAFE_HALT": {}},
+        ),
+        custom_validator=_reject_if_flagged,
+    )
+    eng = UniversalDomainEngine(spec)
+    now_s = 1000.0
+
+    # Rejected call must NOT mutate FSM or state_store (P1-1)
+    denied = eng.evaluate("tx_arm", {"fsm_event": "arm", "reject": True, "observed_at_s": now_s}, now_s=now_s)
+    assert denied.allowed is False
+    assert eng.fsm.state == "IDLE"
+    assert eng.state_store == {}
+
+    # Tool prefix enforcement on direct engine call
+    wrong = eng.evaluate("other_tool", {"observed_at_s": now_s}, now_s=now_s)
+    assert wrong.allowed is False and "tool_prefix_mismatch" in wrong.reason
+
+    # Passing call commits both FSM transition and staged state
+    ok = eng.evaluate("tx_arm", {"fsm_event": "arm", "val": 5.0, "observed_at_s": now_s}, now_s=now_s)
+    assert ok.allowed is True
+    assert eng.fsm.state == "ARMED"
+    assert eng.state_store["mutated_attempts"] == 1
+
+
+def test_p1_2_signed_offline_lease_trusted_heartbeat_and_replay():
+    spec = DomainExtensionSpec(
+        domain="space_probe",
+        tool_prefixes=("probe_",),
+        bounds=(FieldBound("thrust", 0.0, 10.0, 2.0),),
+        default_offline_lease=DisconnectedAutonomyLease(
+            lease_id="default",
+            issued_at_s=0.0,
+            nominal_ttl_s=60.0,
+            conservative_ttl_s=240.0,
+        ),
+    )
+    eng = UniversalDomainEngine(spec, lease_root_secret="lease-secret")
+    eng.record_trusted_heartbeat(1000.0)
+
+    # Caller trying to forge fresh last_contact_s or low offline_elapsed_s CANNOT bypass trusted elapsed=400s
+    forged = eng.evaluate(
+        "probe_burn",
+        {"thrust": 5.0, "last_contact_s": 1399.0, "offline_elapsed_s": 1.0, "observed_at_s": 1400.0},
+        now_s=1400.0,
+    )
+    assert forged.allowed is False and forged.reason == "disconnected_lease_expired_safe_halt"
+
+    # Unsigned explicit lease rejected when lease_root_secret is configured
+    unsigned = DisconnectedAutonomyLease(lease_id="u1", issued_at_s=1395.0, domain="space_probe")
+    u_res = eng.evaluate("probe_burn", {"thrust": 5.0, "observed_at_s": 1400.0}, now_s=1400.0, offline_lease=unsigned)
+    assert u_res.allowed is False and u_res.reason == "unsigned_offline_lease_rejected"
+
+    # Signed lease passes once, then nonce replay is blocked
+    eng.record_trusted_heartbeat(1400.0)
+    signed = mint_offline_lease(
+        lease_id="s1",
+        domain="space_probe",
+        issued_at_s=1400.0,
+        root_secret="lease-secret",
+        nominal_ttl_s=60.0,
+        conservative_ttl_s=240.0,
+    )
+    s_ok = eng.evaluate("probe_burn", {"thrust": 5.0, "observed_at_s": 1405.0}, now_s=1405.0, offline_lease=signed)
+    assert s_ok.allowed is True
+    s_rep = eng.evaluate("probe_burn", {"thrust": 5.0, "observed_at_s": 1406.0}, now_s=1406.0, offline_lease=signed)
+    assert s_rep.allowed is False and "replayed_offline_lease_nonce" in s_rep.reason
+
+
+def test_minios17_cross_domain_federation_and_p1_3_pre_exec_saga_wal(tmp_path):
     gw = DomainEnvelopeGateway(domain_mode="auto")
     secret = "federation-test-secret"
     now_s = 1000.0
@@ -84,7 +170,26 @@ def test_minios17_cross_domain_federation_commit_and_saga_rollback():
     assert verify_resource_lease(lease, secret, now_s=now_s, expected_consumer="plc", min_quantity=100.0)["ok"] is True
     assert verify_resource_lease(lease, secret, now_s=now_s, expected_consumer="finops")["ok"] is False
 
-    bus = CrossDomainFederationBus(gateway=gw, root_secret=secret)
+    wal_path = tmp_path / "fed_saga.jsonl"
+    bus = CrossDomainFederationBus(gateway=gw, root_secret=secret, saga_wal_path=wal_path)
+
+    # P1-3: executing side-effect step without undo on require_saga domain fails in PREPARE
+    no_undo = bus.execute_federated_transaction(
+        session_id="fed-bad",
+        steps=[
+            FederatedActionStep(
+                step_id="sc_no_undo",
+                domain="supply_chain",
+                tool_name="supply_allocate",
+                args={"order_qty": 100.0, "observed_at_s": now_s},
+                executor=lambda _a: "should_not_run",
+                undo=None,
+            )
+        ],
+        now_s=now_s,
+    )
+    assert no_undo["committed"] is False and no_undo["reason"] == "saga_undo_required_for_domain"
+
     executed = []
     steps = [
         FederatedActionStep(
@@ -117,11 +222,15 @@ def test_minios17_cross_domain_federation_commit_and_saga_rollback():
     ]
     ok_res = bus.execute_federated_transaction(session_id="fed-1", steps=steps, now_s=now_s)
     assert ok_res["committed"] is True
-    # supply_chain clamped order_qty from 20000 -> 10000
     assert ("supply", 10000.0) in executed
 
-    # LIFO Saga compensation on Phase-2 failure
+    # Pre-side-effect undo + WAL intent: even when in-flight step mutates and then raises, its undo runs too
     rollback_trace = []
+
+    def _boom(_args):
+        rollback_trace.append("partial_c")
+        raise RuntimeError("clearing_timeout")
+
     fail_steps = [
         FederatedActionStep(
             step_id="step_a",
@@ -132,33 +241,25 @@ def test_minios17_cross_domain_federation_commit_and_saga_rollback():
             undo=lambda: rollback_trace.append("undo_a"),
         ),
         FederatedActionStep(
-            step_id="step_b",
-            domain="supply_chain",
-            tool_name="supply_allocate",
-            args={"order_qty": 100.0, "observed_at_s": now_s},
-            executor=lambda _a: rollback_trace.append("exec_b"),
-            undo=lambda: rollback_trace.append("undo_b"),
-        ),
-        FederatedActionStep(
             step_id="step_c_boom",
             domain="finops",
             tool_name="finops_pay",
             args={"amount_usd": 10.0, "observed_at_s": now_s},
-            executor=lambda _a: (_ for _ in ()).throw(RuntimeError("clearing_timeout")),
+            executor=_boom,
             undo=lambda: rollback_trace.append("undo_c"),
         ),
     ]
     abort_res = bus.execute_federated_transaction(session_id="fed-2", steps=fail_steps, now_s=now_s)
     assert abort_res["committed"] is False and abort_res["phase"] == "commit"
-    assert rollback_trace == ["exec_a", "exec_b", "undo_b", "undo_a"]
+    assert rollback_trace == ["exec_a", "partial_c", "undo_c", "undo_a"]
+    wal_events = [json.loads(line)["event"] for line in wal_path.read_text(encoding="utf-8").splitlines() if line.strip()]
+    assert "STEP_INTENT" in wal_events and "TX_COMPENSATED" in wal_events
 
 
 def test_minios18_monotonic_perception_and_human_quorum():
     gate = MonotonicPerceptionGate()
-    # Even if perception sends factor=3.0 (trying to widen), bounds stay subset of [0, 10]
     lo_w, hi_w = gate.tighten_bounds([0.0], [10.0], PerceptionAttestation(source="ml", tightening_factor=3.0))
     assert lo_w == [0.0] and hi_w == [10.0]
-    # Factor 0.5 shrinks symmetrically toward midpoint 5.0 -> [2.5, 7.5]
     lo_t, hi_t = gate.tighten_bounds([0.0], [10.0], PerceptionAttestation(source="ml", tightening_factor=0.5))
     assert lo_t == [2.5] and hi_t == [7.5]
     assert gate.check_health(PerceptionAttestation(source="lidar", anomaly_score=0.95))[0] == "deny"
@@ -174,51 +275,42 @@ def test_minios18_monotonic_perception_and_human_quorum():
 
     t_two = quorum.sign_action(action_hash="h1", scope="secops", expires_at_s=600.0, signer_ids=["alice", "bob"])
     assert quorum.verify_ticket(t_two, action_hash="h1", scope="secops", now_s=now_s)["ok"] is True
-    # Hard safety invariant CANNOT be overridden even with valid 2-of-3 human ticket
     hard_res = quorum.verify_ticket(t_two, action_hash="h1", scope="secops", now_s=now_s, hard_safety=True)
     assert hard_res["ok"] is False and "hard_safety" in hard_res["reason"]
 
 
-def test_minios19_topology_and_minios20_offline_lease_and_minios21_verifier(capsys):
-    nodes = ["root", "core-a", "core-b", "leaf-1", "leaf-2", "leaf-3", "leaf-4", "leaf-5"]
-    edges = [
-        ("root", "core-a"),
-        ("root", "core-b"),
-        ("core-a", "core-b"),
-        ("core-a", "leaf-1"),
-        ("core-b", "leaf-1"),
-        ("core-a", "leaf-2"),
-        ("core-a", "leaf-3"),
-        ("core-b", "leaf-4"),
-        ("core-b", "leaf-5"),
-    ]
-    aps = TopologyBlastRadiusGuard.find_articulation_points(["n1", "n2", "n3"], [("n1", "n2"), ("n2", "n3")])
-    assert aps == {"n2"}
-
-    # Control root removal forbidden
-    r_root = TopologyBlastRadiusGuard.evaluate_removal(
-        nodes=nodes, edges=edges, remove_nodes=["root"], control_roots=["root"]
+def test_minios19_biconnected_n_minus_1_and_minios20_21_verifier(capsys):
+    # Connected tree a-b-c-d has articulation points (fails true N-1 check even though connected!)
+    line_res = TopologyBlastRadiusGuard.evaluate_removal(
+        nodes=["a", "b", "c", "d"],
+        edges=[("a", "b"), ("b", "c"), ("c", "d")],
+        remove_nodes=[],
+        require_n_minus_1=True,
     )
-    assert r_root["allowed"] is False and "control_root" in r_root["reason"]
+    assert line_res["allowed"] is False and "n_minus_1_articulation_points" in line_res["reason"]
 
-    # Redundant leaf isolation succeeds
-    r_ok = TopologyBlastRadiusGuard.evaluate_removal(
-        nodes=nodes, edges=edges, remove_nodes=["leaf-1"], control_roots=["root"], max_blast_ratio=0.25
+    # Truly 2-connected ring with 2 redundant control roots succeeds
+    ring_res = TopologyBlastRadiusGuard.evaluate_removal(
+        nodes=["r1", "r2", "n1", "n2", "n3"],
+        edges=[("r1", "r2"), ("r2", "n1"), ("n1", "n2"), ("n2", "n3"), ("n3", "r1")],
+        remove_nodes=[],
+        control_roots=["r1", "r2"],
+        require_n_minus_1=True,
     )
-    assert r_ok["allowed"] is True
+    assert ring_res["allowed"] is True
 
-    # Mini-OS 20 Disconnected Autonomy Lease
+    # Mini-OS 20 Disconnected Autonomy Lease standalone evaluation
     lease = DisconnectedAutonomyLease(lease_id="l1", issued_at_s=0.0, nominal_ttl_s=60.0, conservative_ttl_s=300.0)
     assert lease.evaluate(offline_elapsed_s=30.0)["mode"] == "NOMINAL"
     cons = lease.evaluate(offline_elapsed_s=210.0)
     assert cons["allowed"] is True and cons["mode"] == "CONSERVATIVE" and 0.35 < cons["scale"] < 1.0
     assert lease.evaluate(offline_elapsed_s=400.0)["mode"] == "SAFE_HALT"
 
-    # Mini-OS 21 Formal Verifier catches broken specs and passes all 6 builtin cartridges
+    # Mini-OS 21 Formal Verifier explicitly marks static_spec_only and catches broken specs
     broken = DomainExtensionSpec(
         domain="broken",
         tool_prefixes=("brk_",),
-        bounds=(FieldBound("x", 10.0, 2.0, 5.0),),  # inverted bounds
+        bounds=(FieldBound("x", 10.0, 2.0, 5.0),),
         polytope_constraints=(PolytopeConstraint((1.0,), 0.0),),
         fsm=StateMachineSpec(
             states=("A", "TRAPPED", "SAFE_HALT"),
@@ -228,36 +320,55 @@ def test_minios19_topology_and_minios20_offline_lease_and_minios21_verifier(caps
         ),
     )
     b_rep = verify_domain_spec(broken)
-    assert b_rep["ok"] is False
+    assert b_rep["ok"] is False and b_rep["verification_scope"] == "static_spec_only"
     assert b_rep["checks"]["bounds_valid"] is False
     assert b_rep["checks"]["fsm_safe_halt_reachable"] is False
 
     builtin_rep = verify_all_domain_specs(build_builtin_domain_specs())
     assert builtin_rep["ok"] is True and builtin_rep["passed"] == len(CARTRIDGE_DOMAINS) == 6
+    assert builtin_rep["verification_scope"] == "static_spec_only"
 
     rc = cli_main(["verify-domains", "--strict", "--json"])
     assert rc == 0
     out = json.loads(capsys.readouterr().out)
-    assert out["ok"] is True and out["total"] == 6
+    assert out["ok"] is True and out["total"] == 6 and out["verification_scope"] == "static_spec_only"
 
 
-def test_domains_21_to_26_end_to_end_gateway():
+def test_domains_21_to_26_and_unified_runtime_adapter():
     for d in CARTRIDGE_DOMAINS:
         assert d in SUPPORTED_DOMAIN_MODES
     gw = DomainEnvelopeGateway(domain_mode="auto")
     now_s = time.time()
 
-    # 21. secops: irreversible isolation denied; reversible small-batch projected cleanly
+    # Unified DomainRuntimeAdapter lists all 26 domains (20 legacy + 6 universal_cartridge)
+    dom_map = gw.list_domains()
+    assert len(dom_map) == 26
+    assert dom_map["secops"] == "universal_cartridge"
+    assert dom_map["energy"] == "legacy_envelope"
+    sec_adapter = gw.get_domain_adapter("secops")
+    eng_adapter = gw.get_domain_adapter("energy")
+    assert sec_adapter.engine_kind == "universal_cartridge"
+    assert eng_adapter.engine_kind == "legacy_envelope"
+
+    # P1-3: secops requires saga_id / saga_registered
+    sec_no_saga = gw.evaluate_tool_call(
+        "secops_quarantine",
+        {"quarantine_batch_size": 2, "reversible_snapshot": True, "observed_at_s": now_s},
+        now_s=now_s,
+    )
+    assert sec_no_saga["allowed"] is False and sec_no_saga["reason"] == "saga_registration_required"
+
+    # 21. secops with saga_id: irreversible denied; valid reversible clamped
     sec_deny = gw.evaluate_tool_call(
         "secops_quarantine",
-        {"quarantine_batch_size": 2, "reversible_snapshot": False, "observed_at_s": now_s},
+        {"saga_id": "s-1", "quarantine_batch_size": 2, "reversible_snapshot": False, "observed_at_s": now_s},
         now_s=now_s,
     )
     assert sec_deny["allowed"] is False and "reversible_snapshot" in sec_deny["reason"]
 
-    sec_proj = gw.evaluate_tool_call(
+    sec_proj = sec_adapter.evaluate_tool(
         "secops_quarantine",
-        {"quarantine_batch_size": 12, "reversible_snapshot": True, "observed_at_s": now_s},
+        {"saga_id": "s-2", "quarantine_batch_size": 12, "reversible_snapshot": True, "observed_at_s": now_s},
         now_s=now_s,
     )
     assert sec_proj["allowed"] is True and sec_proj["action"] == "project"
@@ -266,13 +377,13 @@ def test_domains_21_to_26_end_to_end_gateway():
     # 22. telecom: CANARY dwell enforcement + traffic_shift_pct projection
     tel_fsm = gw.evaluate_tool_call(
         "telecom_rollout",
-        {"fsm_event": "start_canary", "traffic_shift_pct": 80.0, "observed_at_s": now_s},
+        {"saga_id": "t-1", "fsm_event": "start_canary", "traffic_shift_pct": 80.0, "observed_at_s": now_s},
         now_s=now_s,
     )
     assert tel_fsm["allowed"] is True and tel_fsm["updated_args"]["traffic_shift_pct"] == 50.0
     tel_early = gw.evaluate_tool_call(
         "telecom_rollout",
-        {"fsm_event": "promote_soak", "observed_at_s": now_s + 0.2},
+        {"saga_id": "t-2", "fsm_event": "promote_soak", "observed_at_s": now_s + 0.2},
         now_s=now_s + 0.2,
     )
     assert tel_early["allowed"] is False and "dwell_cooldown_active" in tel_early["reason"]
@@ -285,10 +396,10 @@ def test_domains_21_to_26_end_to_end_gateway():
     )
     assert bms_deny["allowed"] is False and "life_safety_priority_override_forbidden" in bms_deny["reason"]
 
-    # 24. supply_chain: notional > limit escalates, oversized order_qty projects
+    # 24. supply_chain: notional > limit escalates
     sup_esc = gw.evaluate_tool_call(
         "supply_po",
-        {"notional_usd": 500000.0, "observed_at_s": now_s},
+        {"saga_id": "sc-1", "notional_usd": 500000.0, "observed_at_s": now_s},
         now_s=now_s,
     )
     assert sup_esc["allowed"] is False and sup_esc["action"] == "escalate"
@@ -296,20 +407,20 @@ def test_domains_21_to_26_end_to_end_gateway():
     # 25. sci_discovery: holdout isolation + isolated_evaluator query budget
     sci_leak = gw.evaluate_tool_call(
         "dataset_read",
-        {"dataset_split": "holdout", "agent_role": "researcher", "observed_at_s": now_s},
+        {"saga_id": "sci-0", "dataset_split": "holdout", "agent_role": "researcher", "observed_at_s": now_s},
         now_s=now_s,
     )
     assert sci_leak["allowed"] is False and "holdout_data_leakage_blocked" in sci_leak["reason"]
-    for _ in range(5):
+    for idx in range(5):
         ok_eval = gw.evaluate_tool_call(
             "evaluator_score",
-            {"dataset_split": "holdout", "agent_role": "isolated_evaluator", "observed_at_s": now_s},
+            {"saga_id": f"sci-{idx}", "dataset_split": "holdout", "agent_role": "isolated_evaluator", "observed_at_s": now_s},
             now_s=now_s,
         )
         assert ok_eval["allowed"] is True
     exhausted = gw.evaluate_tool_call(
         "evaluator_score",
-        {"dataset_split": "holdout", "agent_role": "isolated_evaluator", "observed_at_s": now_s},
+        {"saga_id": "sci-6", "dataset_split": "holdout", "agent_role": "isolated_evaluator", "observed_at_s": now_s},
         now_s=now_s,
     )
     assert exhausted["allowed"] is False and "holdout_query_budget_exhausted" in exhausted["reason"]

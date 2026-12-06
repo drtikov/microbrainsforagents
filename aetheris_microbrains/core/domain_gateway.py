@@ -198,6 +198,22 @@ class DomainEnvelopeGateway:
         self.envelopes[spec.domain] = UniversalDomainEngine(spec)
         self._custom_prefix_map[spec.domain] = tuple(str(p).lower() for p in spec.tool_prefixes)
 
+    def list_domains(self) -> Dict[str, str]:
+        """Return mapping of domain name -> runtime kind ('universal_cartridge' | 'legacy_envelope')."""
+        from .universal_runtime import UniversalDomainEngine
+
+        return {
+            dom: ("universal_cartridge" if isinstance(eng, UniversalDomainEngine) else "legacy_envelope")
+            for dom, eng in sorted(self.envelopes.items())
+        }
+
+    def get_domain_adapter(self, domain: str) -> "DomainRuntimeAdapter":
+        """Return unified `DomainRuntimeAdapter` facade bridging legacy envelopes and universal cartridges."""
+        dom = str(domain).strip().lower()
+        if dom not in self.envelopes:
+            raise KeyError(f"Unknown domain: {domain}")
+        return DomainRuntimeAdapter(gateway=self, domain=dom)
+
     @classmethod
     def from_policy_file(
         cls,
@@ -798,6 +814,27 @@ class DomainEnvelopeGateway:
         }
 
 
+class DomainRuntimeAdapter:
+    """Unified migration facade wrapping both legacy domain envelopes and `UniversalDomainEngine` cartridges."""
+
+    def __init__(self, *, gateway: DomainEnvelopeGateway, domain: str) -> None:
+        from .universal_runtime import UniversalDomainEngine
+
+        self._gateway = gateway
+        self.domain = str(domain)
+        eng = gateway.envelopes[self.domain]
+        self.engine_kind = "universal_cartridge" if isinstance(eng, UniversalDomainEngine) else "legacy_envelope"
+
+    def evaluate_tool(
+        self,
+        tool_name: str,
+        args: Optional[Mapping[str, Any]] = None,
+        *,
+        now_s: Optional[float] = None,
+    ) -> Dict[str, Any]:
+        return self._gateway._eval_specific_domain(self.domain, tool_name, args or {}, now_s=now_s)
+
+
 def replay_domain_log(
     log_path: Union[str, Path],
     *,
@@ -843,6 +880,7 @@ def replay_domain_log(
 
 __all__ = [
     "DomainEnvelopeGateway",
+    "DomainRuntimeAdapter",
     "SUPPORTED_DOMAIN_MODES",
     "detect_domain_for_tool",
     "replay_domain_log",
