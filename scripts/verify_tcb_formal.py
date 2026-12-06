@@ -19,8 +19,7 @@ from pathlib import Path
 import re
 import shutil
 import subprocess
-import sys
-from typing import Any, Dict, List, Optional, Sequence, Tuple
+from typing import Any, Dict, List, Mapping, Optional, Sequence, Tuple
 
 REPO_ROOT = Path(__file__).resolve().parents[1]
 DEFAULT_TCB_DIR = REPO_ROOT / "rust" / "aetheris-rt-core"
@@ -33,6 +32,103 @@ _CFG_KANI_RE = re.compile(r"#\s*\[\s*cfg\s*\(\s*kani\s*\)\s*\]")
 _KANI_PROOF_RE = re.compile(r"#\s*\[\s*kani\s*::\s*proof\s*\]")
 _FN_NAME_RE = re.compile(r"\bfn\s+([A-Za-z_][A-Za-z0-9_]*)")
 _NO_STD_RE = re.compile(r"#!\s*\[\s*no_std\s*\]")
+
+# Explicit catalog separating: (1) harness presence, (2) proven invariants, and (3) proof boundaries.
+HARNESS_PROOF_CATALOG: Dict[str, Dict[str, str]] = {
+    "proof_cbf_nan_fail_closed_and_zero_panic": {
+        "property_proven": (
+            "Zero nominal vectors remain zero/safe; NaN/Inf velocity or barrier values "
+            "fail closed without panicking and produce finite/zero outputs."
+        ),
+        "proof_boundaries": "3-DOF bounded scalar CBF-QP checks (symbolic f64 inputs).",
+        "not_proven": "High-DOF whole-body non-convex kinematics, LLVM codegen correctness, or physical actuator latency.",
+    },
+    "proof_seqlock_monotonicity": {
+        "property_proven": (
+            "Write seq counters monotonically advance from even->odd->even, matching torn-read guard "
+            "protocol so odd intermediate states never expose stale payload as consistent."
+        ),
+        "proof_boundaries": "Single-writer sequential model checking across bounded writes on AtomicSeqlockSlot.",
+        "not_proven": "Multi-core weak memory reordering under physical hardware interrupts beyond acquire/release fences.",
+    },
+    "proof_capability_bitmask_attenuation": {
+        "property_proven": (
+            "Attenuating a capability bitmask with an arbitrary child mask never escalates privileges "
+            "(child_mask & !parent_mask == 0)."
+        ),
+        "proof_boundaries": "64-bit bitmask bitwise intersection over symbolic u64 masks.",
+        "not_proven": "Cryptographic Macaroon HMAC verification over heap strings in aetheris-gate.",
+    },
+    "proof_ifc_lethal_trifecta_and_propagation": {
+        "property_proven": (
+            "Observing untrusted input + sensitive data sets lethal_trifecta_egress and blocks egress; "
+            "declassifying removes only the authorized taint bit and propagates labels monotonically."
+        ),
+        "proof_boundaries": "Fixed-width u32 bitset lattice (TAINT_* constants) over single-step transitions.",
+        "not_proven": "Implicit timing/side-channel flows outside explicit tool/IPC IFC observations.",
+    },
+    "proof_quota_monotonic_preemption_fail_closed": {
+        "property_proven": (
+            "Quota charges never decrease cumulative usage, non-finite inputs fail closed into latched preemption, "
+            "and once preempted, subsequent charges stay rejected."
+        ),
+        "proof_boundaries": "Single QuotaAccumulator state transitions with symbolic non-negative/non-finite f64 deltas.",
+        "not_proven": "OS process/cgroup killing or multi-process parent-child session roll-up in aetheris-kernel.",
+    },
+    "proof_dev_lease_exclusivity_and_estop_dominance": {
+        "property_proven": (
+            "At most one owner holds a device lease; lower-priority requesters never preempt; "
+            "owner writes outside lease or TTL fail; E-Stop dominantly latches and blocks non-ESTOP leases."
+        ),
+        "proof_boundaries": "Fixed-capacity DevLeaseArbiter<4> across symbolic owner hashes, priorities, and monotonic timestamps.",
+        "not_proven": "Physical motor controller bus arbitration (Unitree UDP/RTPS/CAN-FD) or OS clock drift.",
+    },
+    "proof_revocation_ring_deterministic_and_complete": {
+        "property_proven": (
+            "Revoking a token marks it deterministically revoked; capacity eviction prefers expired entries before "
+            "FIFO eviction and never un-revokes the newly inserted token."
+        ),
+        "proof_boundaries": "Fixed-capacity RevocationRing<4> with symbolic timestamps and TTL ordering.",
+        "not_proven": "Disk WAL compaction durability across OS power-loss events.",
+    },
+    "proof_scheduler_rt0_non_starvation": {
+        "property_proven": (
+            "CriticalityScheduler admits RT-0 work regardless of RT pressure saturation, while "
+            "SYSCALL-1/BATCH-2 yield under RT contention/pressure without panicking or saturating wraparound."
+        ),
+        "proof_boundaries": "Stateless admission checks across symbolic rt0_active, rt_pressure_pct, and SchedClass values.",
+        "not_proven": "Linux SCHED_FIFO kernel scheduling or mlockall real-time jitter guarantees.",
+    },
+}
+
+
+def build_proof_evidence(
+    harnesses: Sequence[str],
+    *,
+    kani_executed: bool,
+    kani_passed: bool,
+) -> List[Dict[str, Any]]:
+    """Build per-harness proof inventory separating harness presence from Kani proof execution."""
+    evidence: List[Dict[str, Any]] = []
+    for name in harnesses:
+        short_name = name.split("::", 1)[-1]
+        meta = HARNESS_PROOF_CATALOG.get(name) or HARNESS_PROOF_CATALOG.get(short_name)
+        if kani_executed and kani_passed:
+            exec_status = "proven_by_kani"
+        elif kani_executed:
+            exec_status = "kani_failed"
+        else:
+            exec_status = "not_run_kani_absent"
+        evidence.append({
+            "harness": name,
+            "present": True,
+            "catalogued": meta is not None,
+            "execution_status": exec_status,
+            "property_proven": (meta or {}).get("property_proven", "uncatalogued harness property"),
+            "proof_boundaries": (meta or {}).get("proof_boundaries", "unspecified"),
+            "not_proven": (meta or {}).get("not_proven", "unspecified"),
+        })
+    return evidence
 
 
 def _strip_comments_and_strings(text: str) -> List[str]:
@@ -301,17 +397,6 @@ def audit_tcb_sources(src_dir: Path) -> Dict[str, Any]:
     }
 
 
-def run_cargo_test(manifest_path: Path) -> Dict[str, Any]:
-    """Run ``cargo test --manifest-path <manifest_path>`` and return structured output."""
-    if not manifest_path.is_file():
-        return {
-            "executed": False,
-            "passed": False,
-            "returncode": -1,
-            "reason": f"manifest_not_found:{manifest_path}",
-            "stdout": "",
-            "stderr": "",
-        }
 def run_cargo_test(manifest_path: Path, *, require_cargo: bool = False) -> Dict[str, Any]:
     """Run ``cargo test`` in the TCB crate if ``cargo`` is available (skips cleanly unless required)."""
     if not manifest_path.is_file():
@@ -367,30 +452,43 @@ def _is_kani_installed() -> Tuple[bool, str]:
         return False, str(exc)
 
 
-def check_and_run_kani(manifest_path: Path, kani_harnesses: Sequence[str]) -> Dict[str, Any]:
-    """Run ``cargo kani`` if installed; otherwise skip cleanly while verifying harness presence."""
+def check_and_run_kani(
+    manifest_path: Path,
+    kani_harnesses: Sequence[str],
+    *,
+    require_kani: bool = False,
+) -> Dict[str, Any]:
+    """Run ``cargo kani`` if installed; separate harness presence from actual proof execution."""
     harnesses = list(kani_harnesses)
+    harnesses_present = len(harnesses) > 0
     installed, version_or_reason = _is_kani_installed()
     if not installed:
+        status = "failed" if require_kani else "skipped"
         return {
             "installed": False,
-            "status": "skipped",
+            "executed": False,
+            "status": status,
             "reason": version_or_reason,
             "harnesses_count": len(harnesses),
             "harnesses": harnesses,
-            "harnesses_verified_present": len(harnesses) > 0,
-            "passed": len(harnesses) > 0,
+            "harnesses_verified_present": harnesses_present,
+            "proofs_verified": False,
+            "passed": (False if require_kani else harnesses_present),
+            "proof_evidence": build_proof_evidence(harnesses, kani_executed=False, kani_passed=False),
         }
 
     if not manifest_path.is_file():
         return {
             "installed": True,
+            "executed": False,
             "status": "failed",
             "reason": f"manifest_not_found:{manifest_path}",
             "harnesses_count": len(harnesses),
             "harnesses": harnesses,
-            "harnesses_verified_present": len(harnesses) > 0,
+            "harnesses_verified_present": harnesses_present,
+            "proofs_verified": False,
             "passed": False,
+            "proof_evidence": build_proof_evidence(harnesses, kani_executed=False, kani_passed=False),
         }
 
     proc = subprocess.run(
@@ -399,17 +497,21 @@ def check_and_run_kani(manifest_path: Path, kani_harnesses: Sequence[str]) -> Di
         text=True,
         timeout=300,
     )
+    kani_ok = proc.returncode == 0
     return {
         "installed": True,
+        "executed": True,
         "version": version_or_reason,
-        "status": "passed" if proc.returncode == 0 else "failed",
+        "status": "passed" if kani_ok else "failed",
         "returncode": proc.returncode,
         "harnesses_count": len(harnesses),
         "harnesses": harnesses,
-        "harnesses_verified_present": len(harnesses) > 0,
-        "passed": proc.returncode == 0,
+        "harnesses_verified_present": harnesses_present,
+        "proofs_verified": kani_ok and harnesses_present,
+        "passed": kani_ok and (harnesses_present or not require_kani),
         "stdout": proc.stdout.strip(),
         "stderr": proc.stderr.strip(),
+        "proof_evidence": build_proof_evidence(harnesses, kani_executed=True, kani_passed=kani_ok),
     }
 
 
@@ -419,8 +521,9 @@ def verify_tcb(
     src_dir: Optional[Path] = None,
     manifest_path: Optional[Path] = None,
     require_cargo: bool = False,
+    require_kani: bool = False,
 ) -> Dict[str, Any]:
-    """Run full Mini-OS 4 TCB formal verification & audit pipeline."""
+    """Run full Mini-OS 4 TCB formal verification & audit pipeline with explicit assurance level."""
     root = Path(repo_root) if repo_root is not None else REPO_ROOT
     resolved_src = Path(src_dir) if src_dir is not None else (root / "rust" / "aetheris-rt-core" / "src")
     resolved_manifest = (
@@ -431,26 +534,52 @@ def verify_tcb(
         return {
             "ok": False,
             "status": "missing_tcb_crate",
+            "assurance_level": "failed",
+            "kani_executed": False,
+            "harnesses_verified_present": False,
             "error": f"aetheris-rt-core crate not found at {resolved_manifest}",
             "src_audit": audit_tcb_sources(resolved_src),
             "cargo_test": {"executed": False, "status": "failed", "passed": False},
-            "kani": {"installed": False, "status": "skipped", "harnesses_verified_present": False},
+            "kani": {
+                "installed": False,
+                "executed": False,
+                "status": "failed" if require_kani else "skipped",
+                "harnesses_verified_present": False,
+                "proofs_verified": False,
+                "passed": False,
+            },
+            "proof_evidence": [],
         }
 
     src_audit = audit_tcb_sources(resolved_src)
     cargo_res = run_cargo_test(resolved_manifest, require_cargo=require_cargo)
-    kani_res = check_and_run_kani(resolved_manifest, src_audit["kani_harnesses"])
+    kani_res = check_and_run_kani(resolved_manifest, src_audit["kani_harnesses"], require_kani=require_kani)
+
+    harnesses_present = bool(kani_res.get("harnesses_verified_present"))
+    kani_executed = bool(kani_res.get("executed"))
+    kani_proofs_ok = bool(kani_res.get("proofs_verified"))
 
     ok = bool(src_audit["passed"]) and bool(cargo_res["passed"]) and bool(kani_res["passed"])
     has_skips = (cargo_res.get("status") == "skipped") or (kani_res.get("status") == "skipped")
     status = "failed" if not ok else ("verified_with_skips" if has_skips else "verified")
+    if not ok:
+        assurance_level = "failed"
+    elif kani_proofs_ok and cargo_res.get("status") == "passed":
+        assurance_level = "formal_proof_verified"
+    else:
+        assurance_level = "property_tested_harnesses_present"
+
     return {
         "ok": ok,
         "status": status,
+        "assurance_level": assurance_level,
+        "kani_executed": kani_executed,
+        "harnesses_verified_present": harnesses_present,
         "manifest_path": str(resolved_manifest),
         "src_audit": src_audit,
         "cargo_test": cargo_res,
         "kani": kani_res,
+        "proof_evidence": kani_res.get("proof_evidence", []),
     }
 
 
@@ -460,18 +589,30 @@ def format_audit_report(summary: Mapping[str, Any]) -> str:
     cargo = summary.get("cargo_test") or {}
     kani = summary.get("kani") or {}
     lines = [
-        f"Mini-OS 4 Formal TCB Audit | status={summary.get('status')} | ok={summary.get('ok')}",
-        f"  crate_manifest : {summary.get('manifest_path', 'N/A')}",
-        f"  #![no_std]     : {src.get('has_no_std')}",
-        f"  std:: leaks    : {len(src.get('std_violations') or [])}",
-        f"  TCB SLOC       : {src.get('tcb_sloc', 0)} (total={src.get('total_sloc', 0)}, test={src.get('test_sloc', 0)}, kani={src.get('kani_sloc', 0)})",
-        f"  cargo test     : executed={cargo.get('executed')} passed={cargo.get('passed')}",
-        f"  cargo kani     : status={kani.get('status')} installed={kani.get('installed')} harnesses={kani.get('harnesses_count', 0)}",
+        (
+            f"Mini-OS 4 Formal TCB Audit | status={summary.get('status')} | ok={summary.get('ok')} | "
+            f"assurance_level={summary.get('assurance_level')}"
+        ),
+        f"  crate_manifest     : {summary.get('manifest_path', 'N/A')}",
+        f"  #![no_std]         : {src.get('has_no_std')}",
+        f"  std:: leaks        : {len(src.get('std_violations') or [])}",
+        f"  TCB SLOC           : {src.get('tcb_sloc', 0)} (total={src.get('total_sloc', 0)}, test={src.get('test_sloc', 0)}, kani={src.get('kani_sloc', 0)})",
+        f"  cargo test         : executed={cargo.get('executed')} passed={cargo.get('passed')}",
+        (
+            f"  cargo kani         : status={kani.get('status')} executed={summary.get('kani_executed')} "
+            f"installed={kani.get('installed')} harnesses_present={summary.get('harnesses_verified_present')} "
+            f"count={kani.get('harnesses_count', 0)}"
+        ),
     ]
+    for item in summary.get("proof_evidence") or []:
+        badge = "PROVEN" if item.get("execution_status") == "proven_by_kani" else "PRESENT/NOT_RUN"
+        lines.append(f"    [{badge}] {item.get('harness')}: {item.get('property_proven')}")
+        lines.append(f"      bounds    : {item.get('proof_boundaries')}")
+        lines.append(f"      not_proven: {item.get('not_proven')}")
     if summary.get("error"):
-        lines.append(f"  error          : {summary['error']}")
+        lines.append(f"  error              : {summary['error']}")
     for viol in src.get("std_violations") or []:
-        lines.append(f"  std:: violation: {viol['file']}:{viol['line']}: {viol['text']}")
+        lines.append(f"  std:: violation    : {viol['file']}:{viol['line']}: {viol['text']}")
     return "\n".join(lines)
 
 
@@ -481,9 +622,15 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
     parser.add_argument("--manifest-path", type=Path, default=None, help="Path to aetheris-rt-core/Cargo.toml")
     parser.add_argument("--json", action="store_true", help="Emit JSON audit summary.")
     parser.add_argument("--require-cargo", action="store_true", help="Fail if cargo toolchain is not installed.")
+    parser.add_argument("--require-kani", action="store_true", help="Fail unless cargo kani is installed and proves all harnesses.")
     args = parser.parse_args(argv)
 
-    summary = verify_tcb(src_dir=args.src_dir, manifest_path=args.manifest_path, require_cargo=bool(args.require_cargo))
+    summary = verify_tcb(
+        src_dir=args.src_dir,
+        manifest_path=args.manifest_path,
+        require_cargo=bool(args.require_cargo),
+        require_kani=bool(args.require_kani),
+    )
     if args.json:
         print(json.dumps(summary, indent=2))
     else:

@@ -3,7 +3,9 @@
 //! - `RevocationRing`: deterministic expiry/FIFO capability revocation table
 //! - `CriticalityScheduler`: `RT-0` / `SYSCALL-1` / `BATCH-2` multi-criticality admission gate
 //! - `SyscallRing`: lock-free `AtomicSeqlockSlot`-backed zero-copy syscall ring
-//! - `wal_aead_encrypt` / `wal_aead_decrypt`: zero-heap Encrypt-then-MAC (HMAC-SHA256)
+//! - `chacha20_poly1305_encrypt` / `chacha20_poly1305_decrypt`: zero-heap RFC 8439 ChaCha20-Poly1305 AEAD
+//!   (verified against RFC 8439 §2.8.2 test vectors; not yet audited by an independent third-party cryptographer)
+//! - `wal_aead_encrypt` / `wal_aead_decrypt`: legacy custom Encrypt-then-MAC (HMAC-SHA256 CTR); retained for WAL backward compatibility only
 
 use crate::security_tcb::{ct_eq_32, hmac_sha256_zero_heap, sha256_zero_heap, Sha256};
 use crate::seqlock::AtomicSeqlockSlot;
@@ -557,7 +559,9 @@ impl<const SLOTS: usize> Default for SyscallRing<SLOTS> {
     }
 }
 
-/// Zero-heap Encrypt-then-MAC (HMAC-SHA256 CTR keystream + 32-byte HMAC tag) for WAL secrets.
+/// Legacy zero-heap custom Encrypt-then-MAC (HMAC-SHA256 CTR keystream + 32-byte HMAC tag).
+/// Retained strictly for backward-compatible replay of legacy WAL records; new records use
+/// `chacha20_poly1305_encrypt`. Note: custom construction, not independently audited.
 /// Writes ciphertext into `out` (must have `out.len() == plaintext.len()`) and returns the 32-byte MAC tag.
 pub fn wal_aead_encrypt(
     key: &[u8],
@@ -654,4 +658,372 @@ pub fn wal_aead_decrypt(
         blk_idx = blk_idx.wrapping_add(1);
     }
     true
+}
+
+/// Constant-time 16-byte Poly1305 tag comparison.
+#[inline]
+fn ct_eq_16(a: &[u8; 16], b: &[u8; 16]) -> bool {
+    let mut diff: u8 = 0;
+    let mut i = 0usize;
+    while i < 16 {
+        diff |= a[i] ^ b[i];
+        i += 1;
+    }
+    diff == 0
+}
+
+#[inline]
+fn chacha20_qr(state: &mut [u32; 16], a: usize, b: usize, c: usize, d: usize) {
+    state[a] = state[a].wrapping_add(state[b]);
+    state[d] ^= state[a];
+    state[d] = state[d].rotate_left(16);
+
+    state[c] = state[c].wrapping_add(state[d]);
+    state[b] ^= state[c];
+    state[b] = state[b].rotate_left(12);
+
+    state[a] = state[a].wrapping_add(state[b]);
+    state[d] ^= state[a];
+    state[d] = state[d].rotate_left(8);
+
+    state[c] = state[c].wrapping_add(state[d]);
+    state[b] ^= state[c];
+    state[b] = state[b].rotate_left(7);
+}
+
+#[inline]
+fn load_le_u32(src: &[u8]) -> u32 {
+    u32::from_le_bytes([src[0], src[1], src[2], src[3]])
+}
+
+/// RFC 8439 §2.3 ChaCha20 64-byte block function.
+fn chacha20_block(key: &[u8; 32], counter: u32, nonce: &[u8; 12]) -> [u8; 64] {
+    let initial = [
+        0x6170_7865u32,
+        0x3320_646eu32,
+        0x7962_2d32u32,
+        0x6b20_6574u32,
+        load_le_u32(&key[0..4]),
+        load_le_u32(&key[4..8]),
+        load_le_u32(&key[8..12]),
+        load_le_u32(&key[12..16]),
+        load_le_u32(&key[16..20]),
+        load_le_u32(&key[20..24]),
+        load_le_u32(&key[24..28]),
+        load_le_u32(&key[28..32]),
+        counter,
+        load_le_u32(&nonce[0..4]),
+        load_le_u32(&nonce[4..8]),
+        load_le_u32(&nonce[8..12]),
+    ];
+
+    let mut x = initial;
+    let mut round = 0usize;
+    while round < 10 {
+        // Column rounds
+        chacha20_qr(&mut x, 0, 4, 8, 12);
+        chacha20_qr(&mut x, 1, 5, 9, 13);
+        chacha20_qr(&mut x, 2, 6, 10, 14);
+        chacha20_qr(&mut x, 3, 7, 11, 15);
+        // Diagonal rounds
+        chacha20_qr(&mut x, 0, 5, 10, 15);
+        chacha20_qr(&mut x, 1, 6, 11, 12);
+        chacha20_qr(&mut x, 2, 7, 8, 13);
+        chacha20_qr(&mut x, 3, 4, 9, 14);
+        round += 1;
+    }
+
+    let mut out = [0u8; 64];
+    let mut i = 0usize;
+    while i < 16 {
+        let word = x[i].wrapping_add(initial[i]).to_le_bytes();
+        out[i * 4..i * 4 + 4].copy_from_slice(&word);
+        i += 1;
+    }
+    out
+}
+
+/// RFC 8439 §2.4 ChaCha20 XOR stream (caller checks `out.len() == input.len()`).
+fn chacha20_xor_stream(
+    key: &[u8; 32],
+    initial_counter: u32,
+    nonce: &[u8; 12],
+    input: &[u8],
+    out: &mut [u8],
+) -> bool {
+    if out.len() != input.len() {
+        return false;
+    }
+    let mut offset = 0usize;
+    let mut counter = initial_counter;
+    while offset < input.len() {
+        let block = chacha20_block(key, counter, nonce);
+        let rem = input.len() - offset;
+        let take = if rem < 64 { rem } else { 64 };
+        let mut i = 0usize;
+        while i < take {
+            out[offset + i] = input[offset + i] ^ block[i];
+            i += 1;
+        }
+        offset += take;
+        if offset < input.len() {
+            match counter.checked_add(1) {
+                Some(next) => counter = next,
+                None => return false,
+            }
+        }
+    }
+    true
+}
+
+/// Zero-heap streaming Poly1305 state using 5 x 26-bit limbs mod (2^130 - 5).
+struct Poly1305 {
+    r0: u64,
+    r1: u64,
+    r2: u64,
+    r3: u64,
+    r4: u64,
+    s1: u64,
+    s2: u64,
+    s3: u64,
+    s4: u64,
+    h0: u64,
+    h1: u64,
+    h2: u64,
+    h3: u64,
+    h4: u64,
+    pad: u128,
+}
+
+impl Poly1305 {
+    fn new(otk: &[u8; 32]) -> Self {
+        let mut r_bytes = [0u8; 16];
+        r_bytes.copy_from_slice(&otk[0..16]);
+        // RFC 8439 §2.5 clamp(r)
+        r_bytes[3] &= 15;
+        r_bytes[7] &= 15;
+        r_bytes[11] &= 15;
+        r_bytes[15] &= 15;
+        r_bytes[4] &= 252;
+        r_bytes[8] &= 252;
+        r_bytes[12] &= 252;
+
+        let r_val = u128::from_le_bytes(r_bytes);
+        let r0 = (r_val & 0x3ff_ffff) as u64;
+        let r1 = ((r_val >> 26) & 0x3ff_ffff) as u64;
+        let r2 = ((r_val >> 52) & 0x3ff_ffff) as u64;
+        let r3 = ((r_val >> 78) & 0x3ff_ffff) as u64;
+        let r4 = ((r_val >> 104) & 0x3ff_ffff) as u64;
+
+        let mut s_bytes = [0u8; 16];
+        s_bytes.copy_from_slice(&otk[16..32]);
+        Self {
+            r0,
+            r1,
+            r2,
+            r3,
+            r4,
+            s1: r1 * 5,
+            s2: r2 * 5,
+            s3: r3 * 5,
+            s4: r4 * 5,
+            h0: 0,
+            h1: 0,
+            h2: 0,
+            h3: 0,
+            h4: 0,
+            pad: u128::from_le_bytes(s_bytes),
+        }
+    }
+
+    fn update_block(&mut self, block: &[u8]) {
+        let mut buf = [0u8; 17];
+        let len = if block.len() > 16 { 16 } else { block.len() };
+        buf[..len].copy_from_slice(&block[..len]);
+        buf[len] = 1;
+
+        let lo = u128::from_le_bytes([
+            buf[0], buf[1], buf[2], buf[3], buf[4], buf[5], buf[6], buf[7],
+            buf[8], buf[9], buf[10], buf[11], buf[12], buf[13], buf[14], buf[15],
+        ]);
+        let hi = buf[16] as u64;
+
+        self.h0 += (lo & 0x3ff_ffff) as u64;
+        self.h1 += ((lo >> 26) & 0x3ff_ffff) as u64;
+        self.h2 += ((lo >> 52) & 0x3ff_ffff) as u64;
+        self.h3 += ((lo >> 78) & 0x3ff_ffff) as u64;
+        self.h4 += ((lo >> 104) as u64) | (hi << 24);
+
+        let d0 = (self.h0 as u128) * (self.r0 as u128)
+            + (self.h1 as u128) * (self.s4 as u128)
+            + (self.h2 as u128) * (self.s3 as u128)
+            + (self.h3 as u128) * (self.s2 as u128)
+            + (self.h4 as u128) * (self.s1 as u128);
+        let d1 = (self.h0 as u128) * (self.r1 as u128)
+            + (self.h1 as u128) * (self.r0 as u128)
+            + (self.h2 as u128) * (self.s4 as u128)
+            + (self.h3 as u128) * (self.s3 as u128)
+            + (self.h4 as u128) * (self.s2 as u128);
+        let d2 = (self.h0 as u128) * (self.r2 as u128)
+            + (self.h1 as u128) * (self.r1 as u128)
+            + (self.h2 as u128) * (self.r0 as u128)
+            + (self.h3 as u128) * (self.s4 as u128)
+            + (self.h4 as u128) * (self.s3 as u128);
+        let d3 = (self.h0 as u128) * (self.r3 as u128)
+            + (self.h1 as u128) * (self.r2 as u128)
+            + (self.h2 as u128) * (self.r1 as u128)
+            + (self.h3 as u128) * (self.r0 as u128)
+            + (self.h4 as u128) * (self.s4 as u128);
+        let d4 = (self.h0 as u128) * (self.r4 as u128)
+            + (self.h1 as u128) * (self.r3 as u128)
+            + (self.h2 as u128) * (self.r2 as u128)
+            + (self.h3 as u128) * (self.r1 as u128)
+            + (self.h4 as u128) * (self.r0 as u128);
+
+        let mut c = d0 >> 26;
+        self.h0 = (d0 & 0x3ff_ffff) as u64;
+        let d1 = d1 + c;
+        c = d1 >> 26;
+        self.h1 = (d1 & 0x3ff_ffff) as u64;
+        let d2 = d2 + c;
+        c = d2 >> 26;
+        self.h2 = (d2 & 0x3ff_ffff) as u64;
+        let d3 = d3 + c;
+        c = d3 >> 26;
+        self.h3 = (d3 & 0x3ff_ffff) as u64;
+        let d4 = d4 + c;
+        c = d4 >> 26;
+        self.h4 = (d4 & 0x3ff_ffff) as u64;
+        let h0_tmp = (self.h0 as u128) + c * 5;
+        self.h0 = (h0_tmp & 0x3ff_ffff) as u64;
+        self.h1 += (h0_tmp >> 26) as u64;
+    }
+
+    fn update_padded_16(&mut self, data: &[u8]) {
+        let mut offset = 0usize;
+        while offset + 16 <= data.len() {
+            self.update_block(&data[offset..offset + 16]);
+            offset += 16;
+        }
+        let rem = data.len() - offset;
+        if rem > 0 {
+            let mut padded = [0u8; 16];
+            padded[..rem].copy_from_slice(&data[offset..]);
+            self.update_block(&padded);
+        }
+    }
+
+    fn finalize(mut self) -> [u8; 16] {
+        let mut c = self.h1 >> 26;
+        self.h1 &= 0x3ff_ffff;
+        self.h2 += c;
+        c = self.h2 >> 26;
+        self.h2 &= 0x3ff_ffff;
+        self.h3 += c;
+        c = self.h3 >> 26;
+        self.h3 &= 0x3ff_ffff;
+        self.h4 += c;
+        c = self.h4 >> 26;
+        self.h4 &= 0x3ff_ffff;
+        self.h0 += c * 5;
+        c = self.h0 >> 26;
+        self.h0 &= 0x3ff_ffff;
+        self.h1 += c;
+
+        // Constant-time conditional subtraction of p = 2^130 - 5
+        let mut g0 = self.h0 + 5;
+        c = g0 >> 26;
+        g0 &= 0x3ff_ffff;
+        let mut g1 = self.h1 + c;
+        c = g1 >> 26;
+        g1 &= 0x3ff_ffff;
+        let mut g2 = self.h2 + c;
+        c = g2 >> 26;
+        g2 &= 0x3ff_ffff;
+        let mut g3 = self.h3 + c;
+        c = g3 >> 26;
+        g3 &= 0x3ff_ffff;
+        let g4 = self.h4.wrapping_add(c).wrapping_sub(1 << 26);
+
+        let mask = (g4 >> 63).wrapping_sub(1);
+        let nmask = !mask;
+        self.h0 = (self.h0 & nmask) | (g0 & mask);
+        self.h1 = (self.h1 & nmask) | (g1 & mask);
+        self.h2 = (self.h2 & nmask) | (g2 & mask);
+        self.h3 = (self.h3 & nmask) | (g3 & mask);
+        self.h4 = (self.h4 & nmask) | (g4 & mask);
+
+        let h_mod_128 = (self.h0 as u128)
+            | ((self.h1 as u128) << 26)
+            | ((self.h2 as u128) << 52)
+            | ((self.h3 as u128) << 78)
+            | ((self.h4 as u128) << 104);
+        h_mod_128.wrapping_add(self.pad).to_le_bytes()
+    }
+}
+
+fn rfc8439_poly1305_tag(otk: &[u8; 32], aad: &[u8], ciphertext: &[u8]) -> [u8; 16] {
+    let mut mac = Poly1305::new(otk);
+    mac.update_padded_16(aad);
+    mac.update_padded_16(ciphertext);
+    let mut len_block = [0u8; 16];
+    len_block[0..8].copy_from_slice(&(aad.len() as u64).to_le_bytes());
+    len_block[8..16].copy_from_slice(&(ciphertext.len() as u64).to_le_bytes());
+    mac.update_block(&len_block);
+    mac.finalize()
+}
+
+/// Zero-heap RFC 8439 ChaCha20-Poly1305 AEAD encryption.
+///
+/// Writes ciphertext into `out` (`out.len() == plaintext.len()`) and returns the
+/// 16-byte Poly1305 authentication tag. Note: verified against RFC 8439 §2.8.2 test
+/// vectors; this implementation has not yet undergone an independent third-party
+/// cryptographic audit.
+pub fn chacha20_poly1305_encrypt(
+    key: &[u8; 32],
+    nonce: &[u8; 12],
+    aad: &[u8],
+    plaintext: &[u8],
+    out: &mut [u8],
+) -> Option<[u8; 16]> {
+    if out.len() != plaintext.len() {
+        return None;
+    }
+    let block0 = chacha20_block(key, 0, nonce);
+    let mut otk = [0u8; 32];
+    otk.copy_from_slice(&block0[0..32]);
+    if !chacha20_xor_stream(key, 1, nonce, plaintext, out) {
+        return None;
+    }
+    Some(rfc8439_poly1305_tag(&otk, aad, out))
+}
+
+/// Zero-heap RFC 8439 ChaCha20-Poly1305 AEAD authenticated decryption.
+///
+/// Verifies the Poly1305 tag in constant time before decrypting; on verification
+/// failure, zeroes `out` and returns `false`.
+pub fn chacha20_poly1305_decrypt(
+    key: &[u8; 32],
+    nonce: &[u8; 12],
+    aad: &[u8],
+    ciphertext: &[u8],
+    expected_tag: &[u8; 16],
+    out: &mut [u8],
+) -> bool {
+    if out.len() != ciphertext.len() {
+        return false;
+    }
+    let block0 = chacha20_block(key, 0, nonce);
+    let mut otk = [0u8; 32];
+    otk.copy_from_slice(&block0[0..32]);
+    let computed_tag = rfc8439_poly1305_tag(&otk, aad, ciphertext);
+    if !ct_eq_16(&computed_tag, expected_tag) {
+        let mut z = 0usize;
+        while z < out.len() {
+            out[z] = 0;
+            z += 1;
+        }
+        return false;
+    }
+    chacha20_xor_stream(key, 1, nonce, ciphertext, out)
 }

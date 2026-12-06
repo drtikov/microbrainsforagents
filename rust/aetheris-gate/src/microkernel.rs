@@ -6,11 +6,11 @@ use std::collections::{HashMap, HashSet, VecDeque};
 use std::path::PathBuf;
 
 use aetheris_rt_core::micro_os::{
-    wal_aead_decrypt, wal_aead_encrypt, CriticalityScheduler, DevLeaseArbiter, LeaseOutcome,
-    SchedClass, SchedDecision, WriteAuth, PRIO_ESTOP, PRIO_SAFETY_SUPERVISOR, PRIO_SUBAGENT,
-    PRIO_TELEOP_SHIELD, PRIO_VLA_POLICY,
+    chacha20_poly1305_decrypt, chacha20_poly1305_encrypt, wal_aead_decrypt, CriticalityScheduler,
+    DevLeaseArbiter, LeaseOutcome, SchedClass, SchedDecision, WriteAuth, PRIO_ESTOP,
+    PRIO_SAFETY_SUPERVISOR, PRIO_SUBAGENT, PRIO_TELEOP_SHIELD, PRIO_VLA_POLICY,
 };
-use aetheris_rt_core::security_tcb::sha256_zero_heap;
+use aetheris_rt_core::security_tcb::{hmac_sha256_zero_heap, sha256_zero_heap};
 
 use crate::capability::verify_macaroon_json;
 use crate::dlp::scrub_text_json;
@@ -365,6 +365,17 @@ fn wal_master_key(root_secret: &str) -> &[u8] {
     }
 }
 
+fn wal_chacha20_key(root_secret: &str) -> [u8; 32] {
+    hmac_sha256_zero_heap(wal_master_key(root_secret), b"aetheris-wal-chacha20poly1305-v1")
+}
+
+fn os_random_nonce_12(fallback_seq: u64) -> [u8; 12] {
+    let full = os_random_nonce_16(fallback_seq);
+    let mut nonce = [0u8; 12];
+    nonce.copy_from_slice(&full[..12]);
+    nonce
+}
+
 fn wal_secret_keystream_xor(root_secret: &str, nonce: &str, input: &[u8]) -> Vec<u8> {
     let key = if root_secret.is_empty() {
         "aetheris-wal-ephemeral-key"
@@ -662,21 +673,45 @@ impl MicrokernelState {
                             let nonce = hex_to_bytes(nonce_hex)?;
                             let cipher = hex_to_bytes(chex)?;
                             let tag_vec = hex_to_bytes(tag_hex)?;
-                            if tag_vec.len() != 32 {
-                                return None;
-                            }
-                            let mut tag_arr = [0u8; 32];
-                            tag_arr.copy_from_slice(&tag_vec);
                             let mut plain = vec![0u8; cipher.len()];
-                            if !wal_aead_decrypt(
-                                wal_master_key(&self.default_root_secret),
-                                &nonce,
-                                name.as_bytes(),
-                                &cipher,
-                                &tag_arr,
-                                &mut plain,
-                            ) {
-                                return None;
+                            let aead_alg = data.get("aead_alg").and_then(|v| v.as_str());
+                            if aead_alg == Some("chacha20-poly1305")
+                                || (nonce.len() == 12 && tag_vec.len() == 16)
+                            {
+                                if nonce.len() != 12 || tag_vec.len() != 16 {
+                                    return None;
+                                }
+                                let mut nonce_arr = [0u8; 12];
+                                nonce_arr.copy_from_slice(&nonce);
+                                let mut tag_arr = [0u8; 16];
+                                tag_arr.copy_from_slice(&tag_vec);
+                                let key = wal_chacha20_key(&self.default_root_secret);
+                                if !chacha20_poly1305_decrypt(
+                                    &key,
+                                    &nonce_arr,
+                                    name.as_bytes(),
+                                    &cipher,
+                                    &tag_arr,
+                                    &mut plain,
+                                ) {
+                                    return None;
+                                }
+                            } else {
+                                if tag_vec.len() != 32 {
+                                    return None;
+                                }
+                                let mut tag_arr = [0u8; 32];
+                                tag_arr.copy_from_slice(&tag_vec);
+                                if !wal_aead_decrypt(
+                                    wal_master_key(&self.default_root_secret),
+                                    &nonce,
+                                    name.as_bytes(),
+                                    &cipher,
+                                    &tag_arr,
+                                    &mut plain,
+                                ) {
+                                    return None;
+                                }
                             }
                             String::from_utf8(plain).ok()
                         })()
@@ -1976,10 +2011,11 @@ impl MicrokernelState {
                 allowed_sessions: allowed_sessions.clone(),
             },
         );
-        let nonce = os_random_nonce_16(self.wal_entries + 1);
+        let nonce = os_random_nonce_12(self.wal_entries + 1);
+        let key = wal_chacha20_key(&self.default_root_secret);
         let mut cipher = vec![0u8; value.len()];
-        if let Some(tag) = wal_aead_encrypt(
-            wal_master_key(&self.default_root_secret),
+        if let Some(tag) = chacha20_poly1305_encrypt(
+            &key,
             &nonce,
             name.as_bytes(),
             value.as_bytes(),
@@ -1989,6 +2025,7 @@ impl MicrokernelState {
                 "secret_register_enc",
                 obj(vec![
                     ("name", JsonValue::Str(name.clone())),
+                    ("aead_alg", JsonValue::Str("chacha20-poly1305".to_string())),
                     ("nonce_hex", JsonValue::Str(bytes_to_hex(&nonce))),
                     ("cipher_hex", JsonValue::Str(bytes_to_hex(&cipher))),
                     ("tag_hex", JsonValue::Str(bytes_to_hex(&tag))),

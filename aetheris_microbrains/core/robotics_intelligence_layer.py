@@ -177,13 +177,9 @@ class RoboticsIntelligenceLayer:
         max_joint_vel_rps: Optional[float] = None,
     ) -> RILVerdict:
         t0 = time.perf_counter()
-        if self.meta_router is not None:
-            ctx = f"robot:n{min(9, max(0, int(novelty * 10)))}"
-            m_dec = self.meta_router.route(ctx, risk=risk, gate_decision="allow")
-            tier = m_dec.tier if m_dec.tier in TIERS else "vla"
-        else:
-            tier = select_compute_tier(novelty=novelty, confidence=confidence, needs_vision=needs_vision)
-
+        # Safety Core executes strictly before Meta Compute Router: freshness, plan structure,
+        # confidence, constraint barriers, kinematic velocity bounds, and fault-latch hysteresis
+        # determine `core_gate_decision` before `meta_router.route(...)` is consulted.
         fresh = verify_sensor_freshness(
             "robot_state",
             observed_at_s=state_observed_at_s,
@@ -193,12 +189,12 @@ class RoboticsIntelligenceLayer:
         )
         verdict: RILVerdict
         if not fresh.fresh:
-            verdict = RILVerdict(False, "escalate", f"stale_state:{fresh.reason}", tier, math.nan,
+            verdict = RILVerdict(False, "escalate", f"stale_state:{fresh.reason}", "escalate", math.nan,
                                  freshness=fresh.to_dict())
         elif not plan:
-            verdict = RILVerdict(False, "reject", "empty_plan", tier, math.nan, freshness=fresh.to_dict())
-        elif confidence < self.min_confidence or tier == "escalate":
-            verdict = RILVerdict(False, "escalate", f"low_confidence:{confidence:.2f}", tier, math.nan,
+            verdict = RILVerdict(False, "reject", "empty_plan", "escalate", math.nan, freshness=fresh.to_dict())
+        elif confidence < self.min_confidence:
+            verdict = RILVerdict(False, "escalate", f"low_confidence:{confidence:.2f}", "escalate", math.nan,
                                  freshness=fresh.to_dict())
         else:
             min_slack = math.inf
@@ -239,11 +235,11 @@ class RoboticsIntelligenceLayer:
                                     if violated_step is None:
                                         violated_step = i + 1
             if violated:
-                verdict = RILVerdict(False, "reject", "constraint_violation", tier, min_slack,
+                verdict = RILVerdict(False, "reject", "constraint_violation", "escalate", min_slack,
                                      sorted(set(violated)), violated_step, fresh.to_dict())
             elif self._fault_latched:
                 if self.latch_on_fault:
-                    verdict = RILVerdict(False, "escalate", "fault_latched_reset_required", tier, min_slack,
+                    verdict = RILVerdict(False, "escalate", "fault_latched_reset_required", "escalate", min_slack,
                                          freshness=fresh.to_dict())
                 elif self.recovery_hysteresis_steps > 1:
                     self._clean_streak += 1
@@ -251,16 +247,36 @@ class RoboticsIntelligenceLayer:
                         verdict = RILVerdict(
                             False, "escalate",
                             f"recovery_hysteresis:{self._clean_streak}/{self.recovery_hysteresis_steps}",
-                            tier, min_slack, freshness=fresh.to_dict(),
+                            "escalate", min_slack, freshness=fresh.to_dict(),
                         )
                     else:
                         self._fault_latched = False
-                        verdict = RILVerdict(True, "admit", "ok", tier, min_slack, freshness=fresh.to_dict())
+                        verdict = RILVerdict(True, "admit", "ok", "vla", min_slack, freshness=fresh.to_dict())
                 else:
                     self._fault_latched = False
-                    verdict = RILVerdict(True, "admit", "ok", tier, min_slack, freshness=fresh.to_dict())
+                    verdict = RILVerdict(True, "admit", "ok", "vla", min_slack, freshness=fresh.to_dict())
             else:
-                verdict = RILVerdict(True, "admit", "ok", tier, min_slack, freshness=fresh.to_dict())
+                verdict = RILVerdict(True, "admit", "ok", "vla", min_slack, freshness=fresh.to_dict())
+
+        core_gate_decision = (
+            "allow" if verdict.action == "admit"
+            else ("deny" if verdict.action == "reject" else "escalate")
+        )
+        if self.meta_router is not None:
+            ctx = f"robot:n{min(9, max(0, int(novelty * 10)))}"
+            m_dec = self.meta_router.route(ctx, risk=risk, gate_decision=core_gate_decision)
+            if m_dec.tier in TIERS:
+                tier = m_dec.tier
+            else:
+                tier = "escalate" if core_gate_decision != "allow" else "vla"
+        else:
+            tier = select_compute_tier(novelty=novelty, confidence=confidence, needs_vision=needs_vision)
+
+        if verdict.admitted and tier == "escalate":
+            verdict = RILVerdict(False, "escalate", f"low_confidence:{confidence:.2f}", tier, verdict.min_slack,
+                                 freshness=fresh.to_dict())
+        else:
+            verdict.tier = tier
 
         if not verdict.admitted and not verdict.reason.startswith("recovery_hysteresis:"):
             self._fault_latched = True
