@@ -301,6 +301,33 @@ def test_docs_module_counts_match_packaging_manifest():
         )
 
 
+def test_docs_domain_counts_and_whitepaper_sync():
+    """Verify README.md and WHITEPAPER.md stay synced on domain count, Beta status, and honest claims."""
+    from aetheris_microbrains.core.domain_gateway import DomainEnvelopeGateway
+
+    expected_domains = len(DomainEnvelopeGateway().list_domains())
+    assert expected_domains == 30
+
+    readme = (REPO_ROOT / "README.md").read_text(encoding="utf-8")
+    whitepaper = (REPO_ROOT / "WHITEPAPER.md").read_text(encoding="utf-8")
+
+    # Cross-Domain headline and gateway summaries must report exact active domain count
+    assert f"Cross-Domain Safety Envelopes ({expected_domains} Domains:" in readme
+    assert "Cross-Domain Safety Envelopes (20" not in readme
+    assert "Worktree A/B Harness (`v0.9.5`)" in readme
+    assert "certified `nir` export" not in readme
+    assert "NIR-dialect JSON graph export (*not NIR-certified*)" in readme
+    assert "integer `MatMulInteger` ONNX is future work" in readme
+
+    # WHITEPAPER date/version & Beta readiness posture must reflect December 6, 2026 updates
+    assert "**Technical White Paper — Version 1.3 (`v0.9.5`, Beta)**" in whitepaper
+    assert "**Date:** December 6, 2026" in whitepaper
+    assert "Production hypervisor" not in whitepaper
+    assert f"{expected_domains} cross-domain" in whitepaper
+    assert "30-Domain Envelope Gateway" in whitepaper
+    assert "not_run_kani_absent" in whitepaper
+
+
 def test_merge_three_way_disjoint_and_boundary_insertions():
     """Verify disjoint insertions merge cleanly while boundary-touching ones fail closed."""
     from aetheris_microbrains.core.workspace_vfs import merge_three_way
