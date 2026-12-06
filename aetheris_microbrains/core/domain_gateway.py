@@ -23,8 +23,9 @@ import json
 import math
 import time
 from pathlib import Path
-from typing import Any, Callable, Dict, List, Mapping, Optional, Union
+from typing import Any, Callable, Dict, List, Mapping, Optional, Tuple, Union
 
+from .domain_cartridges import build_builtin_domain_engines
 from .domain_envelopes import (
     AerialUtmEnvelope,
     AutonomousFinOpsEnvelope,
@@ -75,6 +76,12 @@ SUPPORTED_DOMAIN_MODES = frozenset({
     "rf_spectrum",
     "agtech",
     "coldchain",
+    "secops",
+    "telecom",
+    "bms",
+    "supply_chain",
+    "sci_discovery",
+    "maritime_aviation",
 })
 
 
@@ -123,6 +130,18 @@ def detect_domain_for_tool(tool_name: str, args: Optional[Mapping[str, Any]] = N
         return "agtech"
     if t.startswith(("wms_", "reefer_", "hazmat_", "stowage_", "coldchain_")):
         return "coldchain"
+    if t.startswith(("secops_", "soar_", "edr_", "iam_revoke_")):
+        return "secops"
+    if t.startswith(("telecom_", "slice_", "ems_", "oss_")):
+        return "telecom"
+    if t.startswith(("bms_", "bacnet_", "hvac_", "elevator_", "access_door_")):
+        return "bms"
+    if t.startswith(("supply_", "inventory_", "shipment_", "freight_", "procurement_")):
+        return "supply_chain"
+    if t.startswith(("experiment_", "hypothesis_", "dataset_", "evaluator_", "lab_compute_")):
+        return "sci_discovery"
+    if t.startswith(("vessel_", "maritime_", "flight_", "aviation_", "colregs_")):
+        return "maritime_aviation"
     return None
 
 
@@ -169,6 +188,15 @@ class DomainEnvelopeGateway:
             "agtech": ControlledEnvAgEnvelope(**_kw("agtech")),
             "coldchain": ColdChainLogisticsEnvelope(**_kw("coldchain")),
         }
+        self._custom_prefix_map: Dict[str, Tuple[str, ...]] = {}
+        self.envelopes.update(build_builtin_domain_engines(cfg))
+
+    def register_domain_spec(self, spec: Any) -> None:
+        """Mount a declarative `DomainExtensionSpec` cartridge onto this gateway at runtime."""
+        from .universal_runtime import UniversalDomainEngine
+
+        self.envelopes[spec.domain] = UniversalDomainEngine(spec)
+        self._custom_prefix_map[spec.domain] = tuple(str(p).lower() for p in spec.tool_prefixes)
 
     @classmethod
     def from_policy_file(
@@ -233,7 +261,19 @@ class DomainEnvelopeGateway:
             return {"matched": False, "allowed": True, "action": "allow", "domain": None, "updated_args": None}
 
         arg_dict = dict(args or {})
-        domain = detect_domain_for_tool(tool_name, arg_dict) if self.domain_mode == "auto" else self.domain_mode
+        if self.domain_mode == "auto":
+            t_low = str(tool_name or "").strip().lower()
+            if "__" in t_low:
+                t_low = t_low.split("__", 2)[-1]
+            domain = None
+            for c_dom, prefixes in self._custom_prefix_map.items():
+                if any(t_low.startswith(p) for p in prefixes):
+                    domain = c_dom
+                    break
+            if domain is None:
+                domain = detect_domain_for_tool(tool_name, arg_dict)
+        else:
+            domain = self.domain_mode
         if not domain or domain not in self.envelopes:
             return {"matched": False, "allowed": True, "action": "allow", "domain": None, "updated_args": None}
 
@@ -249,7 +289,16 @@ class DomainEnvelopeGateway:
         updated = dict(arg_dict)
         verdict: EnvelopeVerdict
 
-        if domain == "energy":
+        from .universal_runtime import UniversalDomainEngine
+
+        if isinstance(env, UniversalDomainEngine):
+            eval_args = dict(arg_dict)
+            if obs_f is not None and "observed_at_s" not in eval_args:
+                eval_args["observed_at_s"] = obs_f
+            verdict = env.evaluate(tool_name, eval_args, now_s=now_val)
+            if verdict.action == "project" and isinstance(verdict.filtered, Mapping):
+                updated.update(verdict.filtered)
+        elif domain == "energy":
             verdict = env.evaluate(
                 power_kw=float(arg_dict.get("power_kw", 0.0)),
                 chiller_kw=float(arg_dict.get("chiller_kw", 50.0)),

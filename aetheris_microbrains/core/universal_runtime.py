@@ -1,0 +1,825 @@
+"""Mini-OS 16, 18–21: Universal Deterministic Runtime Extensions (pure stdlib, zero NumPy).
+
+Implements the constitutional separation between probabilistic cognition/perception and
+deterministic operational enforcement:
+  - Mini-OS 16: Declarative `DomainExtensionSpec` + `UniversalDomainEngine` + `DeterministicStateMachine`
+  - Mini-OS 18: `MonotonicPerceptionGate` (tighten-only invariant) & `HumanAuthorityQuorum` (M-of-N)
+  - Mini-OS 19: `TopologyBlastRadiusGuard` (Tarjan articulation points & control-root reachability)
+  - Mini-OS 20: `DisconnectedAutonomyLease` (time-stepped offline authority degradation)
+  - Mini-OS 21: `FormalDomainVerifier` (static verification of polytopes, bounds, and FSM reachability)
+"""
+
+from __future__ import annotations
+
+from collections import deque
+from dataclasses import dataclass, field
+import hashlib
+import hmac
+import json
+import math
+import time
+from typing import Any, Callable, Dict, Iterable, List, Mapping, Optional, Sequence, Set, Tuple, Union
+
+from .domain_envelopes import EnvelopeVerdict, _all_finite, _dykstra_project_stdlib
+from .flight_recorder import FlightDataRecorder
+from .state_freshness import verify_sensor_freshness
+
+
+# ---------------------------------------------------------------------------
+# Mini-OS 16: Deterministic Finite State Machine & Declarative Domain Engine
+# ---------------------------------------------------------------------------
+
+
+@dataclass(frozen=True)
+class StateMachineSpec:
+    """Formal finite-state operational model for a domain."""
+
+    states: Tuple[str, ...]
+    initial_state: str
+    safe_halt_state: str
+    transitions: Mapping[str, Mapping[str, str]]  # {state: {event: next_state}}
+    min_dwell_s: Mapping[str, float] = field(default_factory=dict)
+
+
+class DeterministicStateMachine:
+    """Stateful executor enforcing legal transitions, dwell cooldowns, and absorbing SAFE_HALT."""
+
+    def __init__(self, spec: StateMachineSpec, *, started_at_s: Optional[float] = None) -> None:
+        self.spec = spec
+        self.state = str(spec.initial_state)
+        self.entered_at_s = float(time.time() if started_at_s is None else started_at_s)
+        self.history: List[Dict[str, Any]] = []
+
+    def reset(self, *, now_s: Optional[float] = None) -> None:
+        self.state = str(self.spec.initial_state)
+        self.entered_at_s = float(time.time() if now_s is None else now_s)
+        self.history.clear()
+
+    def transition(self, event: str, *, now_s: Optional[float] = None) -> Dict[str, Any]:
+        ev = str(event or "").strip()
+        ts = float(time.time() if now_s is None else now_s)
+        if self.state == self.spec.safe_halt_state and ev != "RESET":
+            return {
+                "allowed": False,
+                "state": self.state,
+                "reason": f"absorbing_safe_halt:{self.state}",
+            }
+        edges = self.spec.transitions.get(self.state, {})
+        if ev not in edges:
+            return {
+                "allowed": False,
+                "state": self.state,
+                "reason": f"illegal_transition:{self.state}+{ev}",
+            }
+        next_state = str(edges[ev])
+        dwell_req = float(self.spec.min_dwell_s.get(self.state, 0.0))
+        elapsed = ts - self.entered_at_s
+        # Emergency transitions to SAFE_HALT bypass min_dwell cooldown so safety stops are immediate
+        if next_state != self.spec.safe_halt_state and elapsed + 1e-9 < dwell_req:
+            return {
+                "allowed": False,
+                "state": self.state,
+                "reason": f"dwell_cooldown_active:{self.state}:{elapsed:.3f}s<{dwell_req:.3f}s",
+            }
+        prev = self.state
+        self.state = next_state
+        self.entered_at_s = ts
+        self.history.append({"from": prev, "event": ev, "to": next_state, "at_s": ts})
+        return {"allowed": True, "state": self.state, "prev_state": prev, "event": ev, "reason": "ok"}
+
+
+@dataclass(frozen=True)
+class FieldBound:
+    """Numeric actuator/parameter box constraint mapped by tool argument name."""
+
+    name: str
+    low: float
+    high: float
+    default: float = 0.0
+
+
+@dataclass(frozen=True)
+class PolytopeConstraint:
+    """Linear half-space constraint: sum(a_i * u_i) >= b."""
+
+    a_row: Tuple[float, ...]
+    b_val: float
+
+
+# ---------------------------------------------------------------------------
+# Mini-OS 18: Monotonic Perception Tightening & M-of-N Human Authority Quorum
+# ---------------------------------------------------------------------------
+
+
+@dataclass(frozen=True)
+class PerceptionAttestation:
+    """Probabilistic perception signal passed from sensors/ML detectors to the deterministic core."""
+
+    source: str
+    confidence: float = 1.0
+    anomaly_score: float = 0.0
+    tightening_factor: float = 1.0  # 1.0 = no tightening; <1.0 shrinks range toward midpoint
+    suspected_faults: Tuple[str, ...] = ()
+    observed_at_s: Optional[float] = None
+
+
+class MonotonicPerceptionGate:
+    """Ensures probabilistic perception can ONLY tighten, never widen, deterministic limits."""
+
+    def __init__(
+        self,
+        *,
+        escalate_anomaly_threshold: float = 0.75,
+        deny_anomaly_threshold: float = 0.92,
+        min_confidence: float = 0.25,
+    ) -> None:
+        self.escalate_anomaly_threshold = float(escalate_anomaly_threshold)
+        self.deny_anomaly_threshold = float(deny_anomaly_threshold)
+        self.min_confidence = float(min_confidence)
+
+    def check_health(self, attestation: PerceptionAttestation) -> Optional[Tuple[str, str]]:
+        if not _all_finite((attestation.confidence, attestation.anomaly_score, attestation.tightening_factor)):
+            return ("deny", "non_finite_perception_attestation")
+        if attestation.anomaly_score >= self.deny_anomaly_threshold:
+            return ("deny", f"perception_anomaly_deny:{attestation.anomaly_score:.3f}")
+        if attestation.anomaly_score >= self.escalate_anomaly_threshold or attestation.confidence < self.min_confidence:
+            return ("escalate", f"perception_low_confidence_or_anomaly:{attestation.source}")
+        return None
+
+    @staticmethod
+    def _clamp_factor(raw: float) -> float:
+        # Strict monotonicity: factor > 1.0 or NaN NEVER widens bounds
+        if not isinstance(raw, (int, float)) or isinstance(raw, bool) or not math.isfinite(float(raw)):
+            return 0.0
+        return max(0.0, min(1.0, float(raw)))
+
+    def tighten_bounds(
+        self,
+        u_min: Sequence[float],
+        u_max: Sequence[float],
+        attestation: PerceptionAttestation,
+    ) -> Tuple[List[float], List[float]]:
+        """Shrink [u_min, u_max] monotonically toward midpoint; mathematically impossible to widen."""
+        if len(u_min) != len(u_max):
+            raise ValueError("u_min and u_max length mismatch")
+        alpha = self._clamp_factor(attestation.tightening_factor)
+        new_min: List[float] = []
+        new_max: List[float] = []
+        for lo, hi in zip(u_min, u_max):
+            lo_f = float(lo)
+            hi_f = float(hi)
+            mid = 0.5 * (lo_f + hi_f)
+            half = 0.5 * max(0.0, hi_f - lo_f) * alpha
+            # Explicit subset clamp against original [lo_f, hi_f]
+            new_min.append(max(lo_f, mid - half))
+            new_max.append(min(hi_f, mid + half))
+        return new_min, new_max
+
+    @staticmethod
+    def tighten_polytope(
+        b_vec: Sequence[float],
+        b_tighten_deltas: Sequence[float],
+    ) -> List[float]:
+        """Tighten half-space offsets {A u >= b}: b' = b + max(0, delta) >= b."""
+        if len(b_vec) != len(b_tighten_deltas):
+            raise ValueError("b_vec and b_tighten_deltas length mismatch")
+        out: List[float] = []
+        for b, d in zip(b_vec, b_tighten_deltas):
+            d_val = float(d) if isinstance(d, (int, float)) and not isinstance(d, bool) and math.isfinite(float(d)) else 0.0
+            out.append(float(b) + max(0.0, d_val))
+        return out
+
+
+@dataclass(frozen=True)
+class HumanAuthorityTicket:
+    """M-of-N cryptographic authorization issued by human operators."""
+
+    action_hash: str
+    scope: str
+    expires_at_s: float
+    signatures: Dict[str, str]  # {signer_id: hmac_hex}
+
+
+class HumanAuthorityQuorum:
+    """Verifies explicit M-of-N human co-signatures; cannot override hard physical safety."""
+
+    def __init__(
+        self,
+        *,
+        authorized_signers: Sequence[str],
+        m_required: int,
+        secret_by_signer: Mapping[str, Union[str, bytes]],
+    ) -> None:
+        self.authorized_signers: Set[str] = {str(s) for s in authorized_signers if str(s).strip()}
+        self.m_required = max(1, int(m_required))
+        self._secrets: Dict[str, bytes] = {
+            str(k): (v.encode("utf-8") if isinstance(v, str) else bytes(v))
+            for k, v in secret_by_signer.items()
+        }
+
+    @staticmethod
+    def _canonical_msg(action_hash: str, scope: str, expires_at_s: float) -> bytes:
+        payload = {"action_hash": str(action_hash), "scope": str(scope), "expires_at_s": round(float(expires_at_s), 3)}
+        return b"aetheris-human-auth-v1|" + json.dumps(payload, sort_keys=True, separators=(",", ":")).encode("utf-8")
+
+    def sign_action(
+        self,
+        *,
+        action_hash: str,
+        scope: str,
+        expires_at_s: float,
+        signer_ids: Sequence[str],
+    ) -> HumanAuthorityTicket:
+        msg = self._canonical_msg(action_hash, scope, expires_at_s)
+        sigs: Dict[str, str] = {}
+        for sid in signer_ids:
+            s = str(sid)
+            sec = self._secrets.get(s)
+            if s in self.authorized_signers and sec:
+                sigs[s] = hmac.new(sec, msg, hashlib.sha256).hexdigest()
+        return HumanAuthorityTicket(action_hash=str(action_hash), scope=str(scope), expires_at_s=float(expires_at_s), signatures=sigs)
+
+    def verify_ticket(
+        self,
+        ticket: Optional[HumanAuthorityTicket],
+        *,
+        action_hash: str,
+        scope: str,
+        now_s: Optional[float] = None,
+        hard_safety: bool = False,
+    ) -> Dict[str, Any]:
+        if hard_safety:
+            return {"ok": False, "reason": "human_ticket_cannot_override_hard_safety"}
+        if ticket is None:
+            return {"ok": False, "reason": "missing_human_authority_ticket"}
+        now_val = float(time.time() if now_s is None else now_s)
+        if now_val > float(ticket.expires_at_s):
+            return {"ok": False, "reason": "human_authority_ticket_expired"}
+        if str(ticket.action_hash) != str(action_hash) or str(ticket.scope) != str(scope):
+            return {"ok": False, "reason": "human_authority_scope_or_action_mismatch"}
+
+        msg = self._canonical_msg(action_hash, scope, ticket.expires_at_s)
+        valid_signers: Set[str] = set()
+        for sid, provided in ticket.signatures.items():
+            s = str(sid)
+            sec = self._secrets.get(s)
+            if s not in self.authorized_signers or not sec:
+                continue
+            expected = hmac.new(sec, msg, hashlib.sha256).hexdigest()
+            if hmac.compare_digest(str(provided), expected):
+                valid_signers.add(s)
+
+        if len(valid_signers) < self.m_required:
+            return {
+                "ok": False,
+                "reason": f"insufficient_quorum:{len(valid_signers)}<{self.m_required}",
+                "valid_signers": sorted(valid_signers),
+            }
+        return {"ok": True, "reason": "ok", "valid_signers": sorted(valid_signers)}
+
+
+# ---------------------------------------------------------------------------
+# Mini-OS 19: Deterministic Graph Blast-Radius & Articulation-Point Guard
+# ---------------------------------------------------------------------------
+
+
+class TopologyBlastRadiusGuard:
+    """Pure-stdlib graph guard preventing self-lockout, root isolation, and N-1 partition."""
+
+    @staticmethod
+    def _build_adj(nodes: Iterable[str], edges: Iterable[Tuple[str, str]]) -> Dict[str, Set[str]]:
+        adj: Dict[str, Set[str]] = {str(n): set() for n in nodes}
+        for u_raw, v_raw in edges:
+            u, v = str(u_raw), str(v_raw)
+            adj.setdefault(u, set()).add(v)
+            adj.setdefault(v, set()).add(u)
+        return adj
+
+    @classmethod
+    def find_articulation_points(
+        cls,
+        nodes: Iterable[str],
+        edges: Iterable[Tuple[str, str]],
+    ) -> Set[str]:
+        """Tarjan's algorithm for articulation points in an undirected dependency graph."""
+        adj = cls._build_adj(nodes, edges)
+        disc: Dict[str, int] = {}
+        low: Dict[str, int] = {}
+        ap: Set[str] = set()
+        timer = 0
+
+        for start in sorted(adj.keys()):
+            if start in disc:
+                continue
+            stack: List[Tuple[str, Optional[str], List[str], int]] = [(start, None, sorted(adj[start]), 0)]
+            disc[start] = low[start] = timer
+            timer += 1
+            root_children = 0
+
+            while stack:
+                u, parent, nbrs, idx = stack[-1]
+                if idx < len(nbrs):
+                    v = nbrs[idx]
+                    stack[-1] = (u, parent, nbrs, idx + 1)
+                    if v == parent:
+                        continue
+                    if v not in disc:
+                        if parent is None:
+                            root_children += 1
+                        disc[v] = low[v] = timer
+                        timer += 1
+                        stack.append((v, u, sorted(adj[v]), 0))
+                    else:
+                        low[u] = min(low[u], disc[v])
+                else:
+                    stack.pop()
+                    if parent is not None:
+                        low[parent] = min(low[parent], low[u])
+                        if parent != start and low[u] >= disc[parent]:
+                            ap.add(parent)
+                    elif root_children > 1:
+                        ap.add(start)
+        return ap
+
+    @classmethod
+    def evaluate_removal(
+        cls,
+        *,
+        nodes: Iterable[str],
+        edges: Iterable[Tuple[str, str]],
+        remove_nodes: Iterable[str],
+        control_roots: Iterable[str] = (),
+        max_blast_ratio: float = 0.25,
+        require_n_minus_1: bool = True,
+    ) -> Dict[str, Any]:
+        node_set = {str(n) for n in nodes}
+        if not node_set:
+            return {"allowed": True, "reason": "empty_topology", "blast_ratio": 0.0}
+        rem = {str(r) for r in remove_nodes}
+        roots = {str(r) for r in control_roots}
+
+        # 1. Never sever management / DNS / IAM / safety control roots
+        root_hit = sorted(rem & roots)
+        if root_hit:
+            return {"allowed": False, "reason": f"control_root_isolation_forbidden:{','.join(root_hit)}"}
+
+        blast_ratio = len(rem & node_set) / float(len(node_set))
+        if blast_ratio > float(max_blast_ratio) + 1e-12:
+            return {
+                "allowed": False,
+                "reason": f"blast_radius_exceeded:{blast_ratio:.3f}>{max_blast_ratio:.3f}",
+                "blast_ratio": blast_ratio,
+            }
+
+        surviving = sorted(node_set - rem)
+        if not surviving:
+            return {"allowed": False, "reason": "total_network_blackout", "blast_ratio": 1.0}
+
+        adj_full = cls._build_adj(node_set, edges)
+        surv_set = set(surviving)
+        surv_edges = [(u, v) for u, v in edges if str(u) in surv_set and str(v) in surv_set]
+
+        # 2. If control_roots are specified, verify all surviving nodes remain reachable from roots
+        if roots:
+            active_roots = roots & surv_set
+            if not active_roots:
+                return {"allowed": False, "reason": "no_surviving_control_roots", "blast_ratio": blast_ratio}
+            visited: Set[str] = set(active_roots)
+            q: deque[str] = deque(sorted(active_roots))
+            while q:
+                cur = q.popleft()
+                for nxt in adj_full.get(cur, ()):
+                    if nxt in surv_set and nxt not in visited:
+                        visited.add(nxt)
+                        q.append(nxt)
+            unreachable = sorted(surv_set - visited)
+            if unreachable:
+                return {
+                    "allowed": False,
+                    "reason": f"nodes_disconnected_from_control_plane:{','.join(unreachable[:5])}",
+                    "unreachable_count": len(unreachable),
+                    "blast_ratio": blast_ratio,
+                }
+
+        # 3. N-1 connectivity check on surviving graph
+        if require_n_minus_1 and len(surviving) > 1:
+            visited2: Set[str] = {surviving[0]}
+            q2: deque[str] = deque([surviving[0]])
+            surv_adj = cls._build_adj(surviving, surv_edges)
+            while q2:
+                cur = q2.popleft()
+                for nxt in surv_adj.get(cur, ()):
+                    if nxt not in visited2:
+                        visited2.add(nxt)
+                        q2.append(nxt)
+            if len(visited2) != len(surviving):
+                return {"allowed": False, "reason": "n_minus_1_partition_detected", "blast_ratio": blast_ratio}
+
+        return {"allowed": True, "reason": "ok", "blast_ratio": blast_ratio}
+
+
+# ---------------------------------------------------------------------------
+# Mini-OS 20: Disconnected Autonomy Lease
+# ---------------------------------------------------------------------------
+
+
+@dataclass(frozen=True)
+class DisconnectedAutonomyLease:
+    """Time-stepped authority degradation lease when disconnected from control plane."""
+
+    lease_id: str
+    issued_at_s: float
+    nominal_ttl_s: float = 60.0
+    conservative_ttl_s: float = 300.0
+    min_conservative_scale: float = 0.35
+
+    def evaluate(
+        self,
+        *,
+        now_s: Optional[float] = None,
+        last_contact_s: Optional[float] = None,
+        offline_elapsed_s: Optional[float] = None,
+    ) -> Dict[str, Any]:
+        if offline_elapsed_s is not None:
+            elapsed = max(0.0, float(offline_elapsed_s))
+        else:
+            ts = float(time.time() if now_s is None else now_s)
+            ref = float(self.issued_at_s if last_contact_s is None else last_contact_s)
+            elapsed = max(0.0, ts - ref)
+
+        if elapsed <= float(self.nominal_ttl_s):
+            return {"allowed": True, "mode": "NOMINAL", "scale": 1.0, "offline_elapsed_s": elapsed}
+        if elapsed <= float(self.nominal_ttl_s) + float(self.conservative_ttl_s):
+            span = max(1e-6, float(self.conservative_ttl_s))
+            frac = min(1.0, (elapsed - float(self.nominal_ttl_s)) / span)
+            scale = 1.0 - frac * (1.0 - max(0.05, min(1.0, float(self.min_conservative_scale))))
+            return {"allowed": True, "mode": "CONSERVATIVE", "scale": round(scale, 6), "offline_elapsed_s": elapsed}
+        return {"allowed": False, "mode": "SAFE_HALT", "scale": 0.0, "offline_elapsed_s": elapsed}
+
+
+# ---------------------------------------------------------------------------
+# Mini-OS 16 & 21: DomainExtensionSpec, UniversalDomainEngine & Verifier
+# ---------------------------------------------------------------------------
+
+
+@dataclass
+class DomainExtensionSpec:
+    """Declarative domain cartridge running on top of Aetheris Universal Runtime."""
+
+    domain: str
+    tool_prefixes: Tuple[str, ...]
+    bounds: Tuple[FieldBound, ...] = ()
+    polytope_constraints: Tuple[PolytopeConstraint, ...] = ()
+    fsm: Optional[StateMachineSpec] = None
+    require_topology_guard: bool = False
+    max_blast_ratio: float = 0.25
+    require_n_minus_1: bool = True
+    require_saga: bool = False
+    max_age_s: float = 30.0
+    default_offline_lease: Optional[DisconnectedAutonomyLease] = None
+    custom_validator: Optional[Callable[[str, Mapping[str, Any], Dict[str, Any]], Optional[EnvelopeVerdict]]] = None
+
+
+class UniversalDomainEngine:
+    """Single shared deterministic interpreter for any `DomainExtensionSpec` cartridge."""
+
+    def __init__(self, spec: DomainExtensionSpec, *, max_age_s: Optional[float] = None) -> None:
+        self.spec = spec
+        self.domain = str(spec.domain)
+        self.max_age_s = float(spec.max_age_s if max_age_s is None else max_age_s)
+        self.recorder = FlightDataRecorder(capacity=2048)
+        self._tick = 0
+        self.perception_gate = MonotonicPerceptionGate()
+        self.fsm: Optional[DeterministicStateMachine] = DeterministicStateMachine(spec.fsm) if spec.fsm else None
+        self.state_store: Dict[str, Any] = {}
+
+    def _record(self, action: str, args: Mapping[str, Any], verdict: EnvelopeVerdict) -> EnvelopeVerdict:
+        self._tick += 1
+        safe_slack = float(verdict.min_slack) if math.isfinite(float(verdict.min_slack)) else -1.0
+        safe_nom = {
+            str(k): v
+            for k, v in args.items()
+            if isinstance(v, (bool, str, int, float)) and not (isinstance(v, float) and not math.isfinite(v))
+        }
+        self.recorder.record(
+            tick=self._tick,
+            timestamp_ns=time.time_ns(),
+            state={"domain": self.domain, "tool": str(action)},
+            u_nominal=safe_nom,
+            u_filtered=verdict.filtered if verdict.filtered is not None else {},
+            min_barrier_slack=safe_slack,
+            aci_q_hat=0.0,
+            token_id=None,
+            status=f"{self.domain}:{verdict.action}:{verdict.reason}",
+        )
+        return verdict
+
+    def evaluate(
+        self,
+        tool_name: str,
+        args: Mapping[str, Any],
+        *,
+        now_s: Optional[float] = None,
+        perception: Optional[PerceptionAttestation] = None,
+        offline_lease: Optional[DisconnectedAutonomyLease] = None,
+        human_ticket: Optional[HumanAuthorityTicket] = None,
+        quorum: Optional[HumanAuthorityQuorum] = None,
+    ) -> EnvelopeVerdict:
+        now_val = float(time.time() if now_s is None else now_s)
+        arg_dict = dict(args or {})
+
+        # 1. Age-of-Information (AoI) telemetry freshness gate
+        obs_at = arg_dict.get("observed_at_s")
+        fresh = verify_sensor_freshness(
+            self.domain,
+            observed_at_s=float(obs_at) if obs_at is not None else None,
+            max_age_ms=self.max_age_s * 1000.0,
+            now_s=now_val,
+        )
+        if not fresh.fresh:
+            return self._record(
+                tool_name,
+                arg_dict,
+                EnvelopeVerdict(self.domain, False, "deny", f"stale_telemetry:{fresh.reason}"),
+            )
+
+        # 2. Disconnected Autonomy Lease degradation (Mini-OS 20)
+        lease = offline_lease or self.spec.default_offline_lease
+        scale = 1.0
+        lease_mode = "NOMINAL"
+        if lease is not None and (
+            "offline_elapsed_s" in arg_dict or "last_contact_s" in arg_dict or offline_lease is not None
+        ):
+            l_res = lease.evaluate(
+                now_s=now_val,
+                last_contact_s=float(arg_dict["last_contact_s"]) if arg_dict.get("last_contact_s") is not None else None,
+                offline_elapsed_s=float(arg_dict["offline_elapsed_s"]) if arg_dict.get("offline_elapsed_s") is not None else None,
+            )
+            lease_mode = str(l_res["mode"])
+            if not l_res["allowed"]:
+                return self._record(
+                    tool_name,
+                    arg_dict,
+                    EnvelopeVerdict(self.domain, False, "deny", "disconnected_lease_expired_safe_halt", details=l_res),
+                )
+            scale = float(l_res["scale"])
+
+        # 3. Monotonic Perception Gate (Mini-OS 18)
+        eff_perception = perception
+        if eff_perception is None and isinstance(arg_dict.get("perception"), Mapping):
+            pm = arg_dict["perception"]
+            eff_perception = PerceptionAttestation(
+                source=str(pm.get("source") or "telemetry"),
+                confidence=float(pm.get("confidence", 1.0)),
+                anomaly_score=float(pm.get("anomaly_score", 0.0)),
+                tightening_factor=float(pm.get("tightening_factor", 1.0)),
+            )
+        if eff_perception is not None:
+            p_issue = self.perception_gate.check_health(eff_perception)
+            if p_issue is not None:
+                p_act, p_reason = p_issue
+                if p_act == "escalate" and quorum is not None and human_ticket is not None:
+                    q_res = quorum.verify_ticket(
+                        human_ticket,
+                        action_hash=str(arg_dict.get("action_hash") or tool_name),
+                        scope=self.domain,
+                        now_s=now_val,
+                        hard_safety=False,
+                    )
+                    if not q_res["ok"]:
+                        return self._record(
+                            tool_name,
+                            arg_dict,
+                            EnvelopeVerdict(self.domain, False, "escalate", f"{p_reason}:{q_res['reason']}"),
+                        )
+                else:
+                    return self._record(
+                        tool_name,
+                        arg_dict,
+                        EnvelopeVerdict(self.domain, False, p_act, p_reason),
+                    )
+
+        # 4. Deterministic Topology Blast-Radius Guard (Mini-OS 19)
+        topo = arg_dict.get("topology")
+        if self.spec.require_topology_guard or isinstance(topo, Mapping):
+            if not isinstance(topo, Mapping):
+                return self._record(
+                    tool_name,
+                    arg_dict,
+                    EnvelopeVerdict(self.domain, False, "deny", "missing_required_topology_graph"),
+                )
+            t_res = TopologyBlastRadiusGuard.evaluate_removal(
+                nodes=topo.get("nodes") or (),
+                edges=[tuple(e) for e in (topo.get("edges") or ())],
+                remove_nodes=topo.get("remove_nodes") or (),
+                control_roots=topo.get("control_roots") or (),
+                max_blast_ratio=float(topo.get("max_blast_ratio", self.spec.max_blast_ratio)),
+                require_n_minus_1=bool(topo.get("require_n_minus_1", self.spec.require_n_minus_1)),
+            )
+            if not t_res["allowed"]:
+                return self._record(
+                    tool_name,
+                    arg_dict,
+                    EnvelopeVerdict(self.domain, False, "deny", str(t_res["reason"]), details=t_res),
+                )
+
+        # 5. Deterministic State Machine transition (Mini-OS 16)
+        if self.fsm is not None and "fsm_event" in arg_dict:
+            fsm_res = self.fsm.transition(str(arg_dict["fsm_event"]), now_s=now_val)
+            if not fsm_res["allowed"]:
+                return self._record(
+                    tool_name,
+                    arg_dict,
+                    EnvelopeVerdict(self.domain, False, "deny", str(fsm_res["reason"]), details=fsm_res),
+                )
+
+        # 6. Domain-specific hard safety invariants / semantic rules
+        if self.spec.custom_validator is not None:
+            custom_verdict = self.spec.custom_validator(tool_name, arg_dict, self.state_store)
+            if custom_verdict is not None:
+                return self._record(tool_name, arg_dict, custom_verdict)
+
+        # 7. Box + Polytope Dykstra projection with monotonic perception + lease scaling
+        if not self.spec.bounds:
+            return self._record(
+                tool_name,
+                arg_dict,
+                EnvelopeVerdict(self.domain, True, "allow", "ok", details={"lease_mode": lease_mode}),
+            )
+
+        present = [b for b in self.spec.bounds if b.name in arg_dict]
+        if not present and not self.spec.polytope_constraints:
+            return self._record(
+                tool_name,
+                arg_dict,
+                EnvelopeVerdict(self.domain, True, "allow", "ok", details={"lease_mode": lease_mode}),
+            )
+
+        names = [b.name for b in self.spec.bounds]
+        u_nom: List[float] = []
+        u_min: List[float] = []
+        u_max: List[float] = []
+        for b in self.spec.bounds:
+            raw_v = arg_dict.get(b.name, b.default)
+            if isinstance(raw_v, bool) or not isinstance(raw_v, (int, float)) or not math.isfinite(float(raw_v)):
+                return self._record(
+                    tool_name,
+                    arg_dict,
+                    EnvelopeVerdict(self.domain, False, "deny", f"non_finite_field:{b.name}"),
+                )
+            u_nom.append(float(raw_v))
+            u_min.append(float(b.low))
+            u_max.append(float(b.high))
+
+        # Apply DisconnectedAutonomyLease symmetric range compression around midpoint (subset of [u_min, u_max])
+        if scale < 1.0:
+            u_min, u_max = self.perception_gate.tighten_bounds(
+                u_min,
+                u_max,
+                PerceptionAttestation(source="offline_lease", tightening_factor=scale),
+            )
+        # Apply MonotonicPerceptionGate tightening (can only shrink further)
+        if eff_perception is not None and eff_perception.tightening_factor < 1.0:
+            u_min, u_max = self.perception_gate.tighten_bounds(u_min, u_max, eff_perception)
+
+        a_rows = [list(c.a_row) for c in self.spec.polytope_constraints]
+        b_vec = [float(c.b_val) for c in self.spec.polytope_constraints]
+        feasible, u_proj, min_slack = _dykstra_project_stdlib(u_nom, a_rows, b_vec, u_min, u_max)
+        if not feasible:
+            return self._record(
+                tool_name,
+                arg_dict,
+                EnvelopeVerdict(self.domain, False, "deny", "infeasible_safety_polytope", min_slack=min_slack),
+            )
+
+        changed = any(abs(u_proj[i] - u_nom[i]) > 1e-6 for i in range(len(names)))
+        filtered_map = {names[i]: round(u_proj[i], 6) for i in range(len(names)) if names[i] in arg_dict}
+        act = "project" if changed else "allow"
+        reason = "projected_to_universal_safety_polytope" if changed else "ok"
+        return self._record(
+            tool_name,
+            arg_dict,
+            EnvelopeVerdict(
+                self.domain,
+                True,
+                act,
+                reason,
+                filtered=filtered_map if changed else None,
+                min_slack=min_slack,
+                details={"lease_mode": lease_mode, "fsm_state": self.fsm.state if self.fsm else None},
+            ),
+        )
+
+
+def verify_domain_spec(spec: DomainExtensionSpec) -> Dict[str, Any]:
+    """Mini-OS 21: Static formal verifier for declarative domain specifications."""
+    errors: List[str] = []
+    checks: Dict[str, bool] = {"bounds_valid": True, "polytope_feasible": True, "fsm_safe_halt_reachable": True}
+
+    dim = len(spec.bounds)
+    u_min: List[float] = []
+    u_max: List[float] = []
+    u_mid: List[float] = []
+    for b in spec.bounds:
+        if not _all_finite((b.low, b.high, b.default)) or float(b.low) > float(b.high):
+            checks["bounds_valid"] = False
+            errors.append(f"invalid_bound:{b.name}")
+        else:
+            u_min.append(float(b.low))
+            u_max.append(float(b.high))
+            u_mid.append(0.5 * (float(b.low) + float(b.high)))
+
+    if spec.polytope_constraints and checks["bounds_valid"] and dim > 0:
+        a_rows: List[List[float]] = []
+        b_vec: List[float] = []
+        for idx, pc in enumerate(spec.polytope_constraints):
+            if len(pc.a_row) != dim or not _all_finite(pc.a_row) or not _all_finite((pc.b_val,)):
+                checks["polytope_feasible"] = False
+                errors.append(f"polytope_dim_mismatch_or_non_finite:{idx}")
+                break
+            a_rows.append([float(v) for v in pc.a_row])
+            b_vec.append(float(pc.b_val))
+        if checks["polytope_feasible"]:
+            ok, _, _ = _dykstra_project_stdlib(u_mid, a_rows, b_vec, u_min, u_max)
+            if not ok:
+                checks["polytope_feasible"] = False
+                errors.append("empty_polytope_intersection")
+
+    if spec.fsm is not None:
+        states = set(spec.fsm.states)
+        if spec.fsm.initial_state not in states or spec.fsm.safe_halt_state not in states:
+            checks["fsm_safe_halt_reachable"] = False
+            errors.append("fsm_initial_or_safe_halt_not_in_states")
+        else:
+            # Build reverse graph to check every reachable state can reach safe_halt_state
+            fwd: Dict[str, Set[str]] = {s: set() for s in states}
+            rev: Dict[str, Set[str]] = {s: set() for s in states}
+            for src, edges in spec.fsm.transitions.items():
+                if src not in states:
+                    checks["fsm_safe_halt_reachable"] = False
+                    errors.append(f"fsm_unknown_source_state:{src}")
+                    continue
+                for dst in edges.values():
+                    if dst not in states:
+                        checks["fsm_safe_halt_reachable"] = False
+                        errors.append(f"fsm_unknown_target_state:{dst}")
+                        continue
+                    fwd[src].add(dst)
+                    rev[dst].add(src)
+
+            # Forward reachability from initial_state
+            reachable: Set[str] = {spec.fsm.initial_state}
+            qf: deque[str] = deque([spec.fsm.initial_state])
+            while qf:
+                cur = qf.popleft()
+                for nxt in fwd[cur]:
+                    if nxt not in reachable:
+                        reachable.add(nxt)
+                        qf.append(nxt)
+
+            # Backward reachability from safe_halt_state
+            can_halt: Set[str] = {spec.fsm.safe_halt_state}
+            qb: deque[str] = deque([spec.fsm.safe_halt_state])
+            while qb:
+                cur = qb.popleft()
+                for prev in rev[cur]:
+                    if prev not in can_halt:
+                        can_halt.add(prev)
+                        qb.append(prev)
+
+            trapped = sorted(reachable - can_halt)
+            if trapped:
+                checks["fsm_safe_halt_reachable"] = False
+                errors.append(f"fsm_states_cannot_reach_safe_halt:{','.join(trapped)}")
+
+    return {"ok": len(errors) == 0, "domain": spec.domain, "checks": checks, "errors": errors}
+
+
+def verify_all_domain_specs(specs: Sequence[DomainExtensionSpec]) -> Dict[str, Any]:
+    """Run `verify_domain_spec` over a sequence of domain specs and aggregate results."""
+    results = [verify_domain_spec(s) for s in specs]
+    all_ok = all(r["ok"] for r in results)
+    return {
+        "ok": all_ok,
+        "total": len(results),
+        "passed": sum(1 for r in results if r["ok"]),
+        "results": results,
+    }
+
+
+__all__ = [
+    "DeterministicStateMachine",
+    "DisconnectedAutonomyLease",
+    "DomainExtensionSpec",
+    "FieldBound",
+    "HumanAuthorityQuorum",
+    "HumanAuthorityTicket",
+    "MonotonicPerceptionGate",
+    "PerceptionAttestation",
+    "PolytopeConstraint",
+    "StateMachineSpec",
+    "TopologyBlastRadiusGuard",
+    "UniversalDomainEngine",
+    "verify_all_domain_specs",
+    "verify_domain_spec",
+]

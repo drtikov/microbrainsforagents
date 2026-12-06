@@ -10,6 +10,8 @@
 
 It sits directly in front of tool execution and shell invocation. By analyzing diffs via polyglot AST and structural scanners (Python, JS/TS, Go, Rust, SQL, Terraform, Dockerfile), checking supply-chain deferred execution targets, and tokenizing shell commands via wrapper-aware inspection before execution, it intercepts syntax errors, destructive commands, and secret exfiltration locally on CPU—saving expensive multi-turn error recovery loops and prompt tokens.
 
+> **Aetheris Constitutional Principle:** *Intelligence may be probabilistic. Execution authority must be explicit. Operational constraints must be enforceable independently of intelligence.*
+>
 > 📄 **Technical White Paper:** Read the full architecture, empirical trade-offs, and research agenda in [**WHITEPAPER.md**](WHITEPAPER.md).
 > ⚠️ **Safety & Non-Certification Disclaimer:** Research and defense-in-depth engineering software provided "AS IS" under Apache-2.0 — not a certified safety-critical system. See [**DISCLAIMER.md**](DISCLAIMER.md) before physical hardware or production deployment.
 
@@ -131,7 +133,7 @@ cd microbrainsforagents
 pip install -e .
 ```
 
-Importing `aetheris_microbrains` is side-effect clean: it does **not** mutate `sys.path` or shadow top-level project modules (`core`, `tools`, `memory`, `evolution`). Base installation (`pip install aetheris-microbrains`) has **zero third-party runtime dependencies**: all **99 security modules** use pure Python stdlib (`aetheris verify-core --strict`).
+Importing `aetheris_microbrains` is side-effect clean: it does **not** mutate `sys.path` or shadow top-level project modules (`core`, `tools`, `memory`, `evolution`). Base installation (`pip install aetheris-microbrains`) has **zero third-party runtime dependencies**: all **102 security modules** use pure Python stdlib (`aetheris verify-core --strict`).
 
 * **Naming clarity:** Repository name is `microbrainsforagents`, `pip` package name is `aetheris-microbrains`, and the Python import package is `aetheris_microbrains`.
 
@@ -974,7 +976,7 @@ Catching broken syntax, missing variables, or leaked keys locally in 1.3 ms stop
 Shields sensitive files (`.env`, `.ssh/`, `credentials.json`), prevents destructive commands (`rm -rf`, `DROP DATABASE`), and catches hidden code execution tricks (`eval`, `base64` decode into `exec`).
 
 ### 3. ⏱️ Sub-2 ms Overhead Ceiling (Latency Is Only Useful With Clean Abstention)
-Runs strictly on the Python standard library across its **99 core security modules** (plus optional zero-dependency Rust shim `aetheris-gate`), with pure NumPy reserved for optional Layer-2 routing and lab research modules. Sub-2 ms evaluation ensures the gate adds negligible overhead, **but speed alone is worthless if a router guesses wrong and starves the model of a needed tool**. That is why Layer 2 pairs fast routing with explicit conformal abstention (`abstain_reason`, `fallback_triggered`), full-catalog fallback, and empirical per-model capability twins (`economics_ledger.py`).
+Runs strictly on the Python standard library across its **102 core security modules** (plus optional zero-dependency Rust shim `aetheris-gate`), with pure NumPy reserved for optional Layer-2 routing and lab research modules. Sub-2 ms evaluation ensures the gate adds negligible overhead, **but speed alone is worthless if a router guesses wrong and starves the model of a needed tool**. That is why Layer 2 pairs fast routing with explicit conformal abstention (`abstain_reason`, `fallback_triggered`), full-catalog fallback, and empirical per-model capability twins (`economics_ledger.py`).
 
 ### 4. 🧭 Reliable Escalations, Safe Fallbacks & Audit Trail
 - **Safe Timeout Contracts & Fail-Closed Boundaries:** When an action needs human review (`ask`), an explicit timeout is set (default: 300s). If nobody answers, it **fails closed** (`default_on_timeout: "deny"`)—silence never grants permission. Missing context (e.g. unsupplied `file_content` for ambiguous diffs) likewise degrades safely to `"ask"` rather than auto-allowing.
@@ -1064,7 +1066,7 @@ Export forensic decision events as OpenTelemetry GenAI semantic convention spans
 ## Packaging, Minimal TCB & Pure-Stdlib Core Isolation (`verify-core`)
 
 Aetheris Microbrains strictly decouples production agent security from experimental lab research (`core/packaging_manifest.py`):
-- **99 Core Security Modules:** Run strictly on the Python standard library with zero third-party dependencies (zero NumPy or experimental imports on the decision path).
+- **102 Core Security Modules:** Run strictly on the Python standard library with zero third-party dependencies (zero NumPy or experimental imports on the decision path).
 - **12 Minimal TCB Modules (`MINIMAL_TCB_MODULES`):** The non-bypassable pre-flight Trusted Computing Base (`hook`, `l0_policy`, `layered_decision_engine`, `shell_inspector`, `ast_inspector`, `deferred_exec_guard`, `secrets`, `state_freshness`, `embodied_ast`, `flight_recorder`, `rust_shim`, `unitree_safety_bridge`) representing <10% of total repo surface.
 - **72 Lab/Research Modules:** Including robotics NumPy controllers, kinematic/dynamics solvers, and VLA gating, completely isolated from pre-flight enforcement.
 - **Consolidation Roadmap:** Explicitly maps redundant experimental modules to primary engines (`CONSOLIDATION_OVERLAP_MAP`) to drive architectural pruning over uncurated sprawl.
@@ -1129,7 +1131,7 @@ Microbrains v0.8 adds six production platform layers on top of the zero-NumPy st
 
 ### 🛡️ Agent/Robot Mini-OS Architecture
 
-Microbrains pairs its pre-flight policy gate with a full **Mini-OS isolation, resource-governance, transactional VFS, and formal TCB stack** (`Mini-OS 1–15`: `CapHandle` kernel descriptor table, zero-copy `mmap` `SharedSyscallRing`, `2PC` + `SagaJournal`, `sys_inspect` / `kernel-replay`, and HMAC-signed boot manifests), turning the gate from a stateless filter into a deterministic OS-style supervisor for both autonomous coding agents and embodied robots:
+Microbrains pairs its pre-flight policy gate with a full **Mini-OS isolation, resource-governance, transactional VFS, cross-domain federation, and formal TCB stack** (`Mini-OS 1–21`: `CapHandle` kernel descriptor table, zero-copy `mmap` `SharedSyscallRing`, `2PC` + `SagaJournal`, `sys_inspect` / `kernel-replay`, HMAC-signed boot manifests, declarative `DomainExtensionSpec` cartridges, `CrossDomainFederationBus`, `MonotonicPerceptionGate` + `M-of-N` `HumanAuthorityQuorum`, Tarjan `TopologyBlastRadiusGuard`, `DisconnectedAutonomyLease`, and static `aetheris verify-domains`), turning the gate from a stateless filter into a deterministic OS-style supervisor for coding agents, cross-domain infrastructure, and embodied robots:
 
 | Layer | Component | What It Does | Where It Lives |
 | :--- | :--- | :--- | :--- |
@@ -1139,6 +1141,8 @@ Microbrains pairs its pre-flight policy gate with a full **Mini-OS isolation, re
 | **Mini-OS 8** | **Kernel Secret Proxy (`$SECRET:<NAME>`) & DNS-Pinned Egress** | `secret_register`, `secret_scrub`, `secret_resolve_headers`, and DNS-pinned `egress_check` (`resolve_dns=True`) keep scoped credentials inside `aetheris-kernel` (`$SECRET:<NAME>` placeholder substitution) while blocking private/loopback/metadata SSRF IPs (`169.254.169.254`), unapproved domains/sessions, and IFC lethal-trifecta exfiltration. Opt-in live enforcement in `mcp_proxy.py` and `hook.py` via `AETHERIS_KERNEL_ENABLE=1`. | [`microkernel.rs`](rust/aetheris-gate/src/microkernel.rs), [`mcp_proxy.py`](aetheris_microbrains/mcp_proxy.py), [`hook.py`](aetheris_microbrains/hook.py) |
 | **Mini-OS 9** | **Transactional VFS, 3-Way AST Merge & Sandbox Binding** | Isolates concurrent subagent edits into detached `git worktree` or clean overlay mounts (`mount` → `diff_files` → `commit` / `abort`) with read-only (`0o444`) stateful DB copies (`*.db`, `*.sqlite*`), Merkle snapshots (`snapshot_merkle_root`), `build_confined_sandbox_args` (`vfs_register_mount`), and pure-stdlib line-level `merge_three_way` (`allow_three_way_merge=True`) verified for Python/JSON syntax and secret leaks before atomic writeback. | [`workspace_vfs.py`](aetheris_microbrains/core/workspace_vfs.py), [`cli.py`](aetheris_microbrains/cli.py) |
 | **Mini-OS 4, 10** | **Unified `#![no_std]` Security, `devfs` Leases & RT TCB** | Zero-dependency, zero-heap `#![no_std]` Rust crate housing CBF-QP, Seqlock `SyscallRing`, `DevLeaseArbiter` (`dev_register`/`dev_lease`/`dev_heartbeat`/`dev_write`/`dev_estop`/`dev_status` exclusive actuator leases), `RevocationRing`, `CriticalityScheduler`, `chacha20_poly1305_encrypt`/`decrypt` (RFC 8439) + legacy `wal_aead_decrypt`, `Sha256`/`hmac_sha256_zero_heap`, `IfcTaintMask`, `QuotaAccumulator`, and **8** `#[cfg(kani)]` formal proof harnesses audited with explicit `assurance_level` and `--require-kani` proof-boundary reporting. | [`micro_os.rs`](rust/aetheris-rt-core/src/micro_os.rs), [`security_tcb.rs`](rust/aetheris-rt-core/src/security_tcb.rs), [`formal_proofs.rs`](rust/aetheris-rt-core/src/formal_proofs.rs), [`verify_tcb_formal.py`](scripts/verify_tcb_formal.py) |
+| **Mini-OS 11–15** | **`CapHandle`, SHM Ring, 2PC, WAL Replay & Boot Manifests** | Kernel `CapHandle` descriptor table, zero-copy `mmap` `SharedSyscallRing` (`64 B` frames), atomic `TwoPhaseTransactionCoordinator` + LIFO `SagaJournal`, deterministic `replay_kernel_wal_deterministic` (`aetheris kernel-replay`), and HMAC-signed boot manifests (`aetheris boot-manifest-verify`). | [`syscall_ring_shm.py`](aetheris_microbrains/core/syscall_ring_shm.py), [`minios_runtime.py`](aetheris_microbrains/core/minios_runtime.py), [`cli.py`](aetheris_microbrains/cli.py) |
+| **Mini-OS 16–21** | **Universal Runtime, Federation Bus & Formal Verifier** | Declarative `DomainExtensionSpec` + `UniversalDomainEngine` + `DeterministicStateMachine`, `CrossDomainFederationBus` (signed `ResourceLeaseContract` + multi-domain 2PC), `MonotonicPerceptionGate` + `M-of-N` `HumanAuthorityQuorum`, Tarjan `TopologyBlastRadiusGuard`, `DisconnectedAutonomyLease`, and static `verify_all_domain_specs` (`aetheris verify-domains`). | [`universal_runtime.py`](aetheris_microbrains/core/universal_runtime.py), [`cross_domain_federation.py`](aetheris_microbrains/core/cross_domain_federation.py), [`domain_cartridges.py`](aetheris_microbrains/core/domain_cartridges.py) |
 
 #### Quick Mini-OS CLI & Runtime Examples
 
@@ -1359,7 +1363,7 @@ Reading the table:
 | **`AutonomousFinOpsEnvelope`** *(D7)* | Enforces rolling spend-velocity window caps, dual-control co-approval thresholds, recipient pinning, ledger freshness, and invoice prompt-injection scanning (`finops`). |
 | **`NetworkControlPlaneEnvelope`** *(D7)* | Enforces management-CIDR anti-lockout invariants, BGP prefix-delta blast-radius caps, packet-loss SLO rollback, and RF TX power polytope projection (`netops`). |
 
-**Live Stateful Gateway, WASM Kernel & Policy Replay (D1/D4/D6/D8):** `DomainEnvelopeGateway` (`core/domain_gateway.py`) supports `--domain none|auto|energy|sre|quant|browser|wetlab|medical|aerial|plc|gpu|mobility|finops|netops` on `aetheris mcp-proxy`, multi-sensor AoI (`sensor_timestamps`, `required_sensors`, `allow_degraded_sensors`) across `aerial`/`plc`/`gpu`/`mobility`, coupled cross-domain flows (`evaluate_coupled_workcell`, `evaluate_training_checkpoint_gate`, `evaluate_wetlab_robot_step`), stateful `AgentHypervisor.pre_tool` persistence forwarding `updated_domain_args` into `hook.py` `updatedInput` (plus `ouroboros_gate.py`, `prime_gate.py`, `microbrain_domain_check` MCP tool, and `POST /v1/domains/evaluate`), `strict_freshness` + out-of-band `state_provider` callbacks, `from_policy_file` + `replay_domain_log` counterfactual simulation, and native Rust WASM evaluation (`aetheris_wasm_domain_eval` / `evalDomainEnvelope` in `wasm-sdk`).
+**Live Stateful Gateway, WASM Kernel & Policy Replay (D1–D8+, 26 Domains):** `DomainEnvelopeGateway` (`core/domain_gateway.py`) supports all 26 domains (`none|auto|energy|sre|quant|browser|wetlab|medical|aerial|plc|gpu|mobility|finops|netops|onchain|water|process_sis|clinical|space|rf_spectrum|agtech|coldchain|secops|telecom|bms|supply_chain|sci_discovery|maritime_aviation`) on `aetheris mcp-proxy` plus runtime declarative `register_domain_spec(...)`, `DomainExtensionSpec` cartridges (`core/domain_cartridges.py`), multi-sensor AoI (`sensor_timestamps`, `required_sensors`, `allow_degraded_sensors`), coupled cross-domain federation (`CrossDomainFederationBus`), stateful `AgentHypervisor.pre_tool` persistence forwarding `updated_domain_args` into `hook.py` `updatedInput`/`args`, `from_policy_file` + `replay_domain_log` counterfactual simulation, and native Rust WASM evaluation (`aetheris_wasm_domain_eval` / `evalDomainEnvelope` in `wasm-sdk`).
 
 ### 🚀 Platform M1–M6 Control-Plane & Runtime Upgrades
 
@@ -1387,7 +1391,7 @@ The repository also includes standalone research modules (including the 18 neuro
 
 ## 🎯 Scope, Where It Fits & Alternatives
 
-* **Where Microbrains Fits:** A **pure-stdlib security core (99 modules with zero third-party runtime dependencies via `aetheris verify-core --strict`; optional `.[router]` adds `numpy` for Layer-2 routing)** for custom/local agents or harnesses that want polyglot AST diff checks, deferred-execution guards, secret brokering, allowlist-first `shlex` shell gating, Top-K tool narrowing, transactional `WorkspaceVFS`, and robotics/cross-domain runtime envelopes without wiring separate cloud services.
+* **Where Microbrains Fits:** A **pure-stdlib security core (102 modules with zero third-party runtime dependencies via `aetheris verify-core --strict`; optional `.[router]` adds `numpy` for Layer-2 routing)** for custom/local agents or harnesses that want polyglot AST diff checks, deferred-execution guards, secret brokering, allowlist-first `shlex` shell gating, Top-K tool narrowing, transactional `WorkspaceVFS`, and robotics/cross-domain runtime envelopes without wiring separate cloud services.
 * **Established Alternatives by Component:**
 
 | Capability | Microbrains Approach | Established Specialized Alternatives |

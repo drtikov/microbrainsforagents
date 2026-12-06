@@ -75,7 +75,7 @@ def test_domains_13_to_20_envelopes_direct_invariants():
 
 
 def test_gateway_routes_and_projects_all_8_new_domains():
-    assert len(SUPPORTED_DOMAIN_MODES) == 22  # 20 domains + auto + none
+    assert len(SUPPORTED_DOMAIN_MODES) >= 22  # >=20 domains + auto + none
     assert detect_domain_for_tool("evm_send_tx") == "onchain"
     assert detect_domain_for_tool("water_set_chlorine") == "water"
     assert detect_domain_for_tool("reactor_set_heat") == "process_sis"

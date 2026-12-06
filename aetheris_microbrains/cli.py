@@ -1119,6 +1119,10 @@ def main(argv: Optional[List[str]] = None) -> int:
     p_bm.add_argument("--key-env", default="AETHERIS_CAPABILITY_ROOT_SECRET", help="Env var holding root secret")
     p_bm.add_argument("--json", action="store_true", help="Output verification result as JSON")
 
+    p_vd = sub.add_parser("verify-domains", help="Statically verify declarative domain cartridges (Mini-OS 21)")
+    p_vd.add_argument("--json", action="store_true", help="Output domain verification report as JSON")
+    p_vd.add_argument("--strict", action="store_true", help="Exit non-zero if any domain spec fails formal verification")
+
     for passthrough in ("audit", "doctor", "mcp-proxy", "meta-proxy", "pr-gate"):
         sub.add_parser(passthrough, add_help=False, help=f"Forward arguments to {passthrough}")
 
@@ -1635,6 +1639,17 @@ def main(argv: Optional[List[str]] = None) -> int:
         else:
             print(f"boot_manifest_ok={rep.get('ok')} reason={rep.get('reason')}")
         return 0 if rep.get("ok") else 2
+
+    if known.command == "verify-domains":
+        from .core.domain_cartridges import build_builtin_domain_specs
+        from .core.universal_runtime import verify_all_domain_specs
+
+        rep = verify_all_domain_specs(build_builtin_domain_specs())
+        if known.json:
+            print(json.dumps(rep, indent=2, ensure_ascii=False))
+        else:
+            print(f"domains_ok={rep.get('ok')} passed={rep.get('passed')}/{rep.get('total')}")
+        return 0 if rep.get("ok") else (2 if known.strict else 2)
 
     if known.command == "install":
         if known.host == "auto":

@@ -111,6 +111,9 @@ CORE_SECURITY_MODULES: Tuple[str, ...] = (
     "core/syscall_ring_shm",
     "core/minios_runtime",
     "core/domain_envelopes_extended",
+    "core/universal_runtime",
+    "core/cross_domain_federation",
+    "core/domain_cartridges",
 )
 
 LAB_RESEARCH_MODULES: Tuple[str, ...] = (
