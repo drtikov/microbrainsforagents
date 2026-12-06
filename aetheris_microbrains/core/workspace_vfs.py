@@ -29,6 +29,7 @@ import os
 from pathlib import Path
 import re
 import shutil
+import stat
 import subprocess
 import tempfile
 from typing import Any, Dict, List, Optional, Tuple
@@ -312,6 +313,29 @@ class MountedSessionVFS:
     strategy: str
     base_hashes: Dict[str, str]
     base_contents: Dict[str, str] = field(default_factory=dict)
+
+
+def _read_bytes_nofollow(path: Path, resolved_root: Path) -> bytes:
+    """Read file bytes in one verified step, refusing symlinks, escapes, and special files (AUD-07)."""
+    if path.is_symlink() or not _is_within_root(path, resolved_root):
+        raise PermissionError(f"symlink_or_path_escape:{path}")
+    flags = os.O_RDONLY | getattr(os, "O_NOFOLLOW", 0) | getattr(os, "O_BINARY", 0)
+    fd = os.open(str(path), flags)
+    try:
+        st = os.fstat(fd)
+        if not stat.S_ISREG(st.st_mode):
+            raise PermissionError(f"non_regular_file:{path}")
+        if not _is_within_root(path, resolved_root):
+            raise PermissionError(f"path_escaped_during_open:{path}")
+        chunks: List[bytes] = []
+        while True:
+            chunk = os.read(fd, 65536)
+            if not chunk:
+                break
+            chunks.append(chunk)
+        return b"".join(chunks)
+    finally:
+        os.close(fd)
 
 
 class TransactionalWorkspaceVFS:
@@ -608,16 +632,28 @@ class TransactionalWorkspaceVFS:
 
         resolved_mount = rec.mount_dir.resolve()
         resolved_base = rec.base_dir.resolve()
+        staged_payloads: List[Tuple[Path, bytes]] = []
         for rel in touched:
             src = rec.mount_dir / rel
             dst = rec.base_dir / rel
-            if src.is_symlink() or not _is_within_root(src, resolved_mount) or not _is_within_root(dst, resolved_base):
+            if dst.is_symlink() or not _is_within_root(dst, resolved_base):
                 self.abort(session_id)
                 return {
                     "committed": False,
                     "reason": f"symlink_or_path_escape:{rel}",
                     "diff": diff,
                 }
+            try:
+                data = merged_overrides[rel] if rel in merged_overrides else _read_bytes_nofollow(src, resolved_mount)
+            except (OSError, PermissionError):
+                self.abort(session_id)
+                return {
+                    "committed": False,
+                    "reason": f"symlink_or_path_escape:{rel}",
+                    "diff": diff,
+                }
+            staged_payloads.append((dst, data))
+
         for rel in diff["deleted"]:
             dst = rec.base_dir / rel
             if dst.is_symlink() or not _is_within_root(dst, resolved_base):
@@ -628,16 +664,22 @@ class TransactionalWorkspaceVFS:
                     "diff": diff,
                 }
 
-        for rel in touched:
-            src = rec.mount_dir / rel
-            dst = rec.base_dir / rel
+        for dst, data in staged_payloads:
+            if dst.is_symlink() or not _is_within_root(dst, resolved_base):
+                self.abort(session_id)
+                return {
+                    "committed": False,
+                    "reason": f"symlink_or_path_escape:{dst.name}",
+                    "diff": diff,
+                }
             dst.parent.mkdir(parents=True, exist_ok=True)
-            data = merged_overrides[rel] if rel in merged_overrides else src.read_bytes()
             fd, tmp_name = tempfile.mkstemp(prefix=f".{dst.name}.vfs.", dir=str(dst.parent))
             try:
                 with os.fdopen(fd, "wb") as fh:
                     fh.write(data)
                     fh.flush()
+                if dst.is_symlink() or not _is_within_root(dst, resolved_base):
+                    raise PermissionError(f"dst_escaped:{dst}")
                 atomic_replace(tmp_name, dst)
             except Exception:
                 try:
@@ -648,7 +690,7 @@ class TransactionalWorkspaceVFS:
 
         for rel in diff["deleted"]:
             dst = rec.base_dir / rel
-            if dst.is_file():
+            if not dst.is_symlink() and _is_within_root(dst, resolved_base) and dst.is_file():
                 try:
                     dst.unlink()
                 except OSError:

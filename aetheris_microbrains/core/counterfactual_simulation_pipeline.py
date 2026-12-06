@@ -59,6 +59,7 @@ class CounterfactualSimulationPipeline:
         cascade_depth: int = 3,
     ) -> SimulationOutcome:
         """Run 3-step counterfactual simulation for a proposed patch."""
+        _ = cascade_depth
         # 1. Check critical ensemble consensus
         consensus = self.ensemble.evaluate_critical_action(
             action_name="apply_patch",

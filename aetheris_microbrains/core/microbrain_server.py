@@ -1095,7 +1095,7 @@ async def load_brain_endpoint(brain_name: str):
     except HTTPException:
         raise
     except Exception as e:
-        raise HTTPException(status_code=404, detail=f"Brain not found: {e}")
+        raise HTTPException(status_code=404, detail=f"Brain not found: {e}") from e
 
 
 # --- Robotics gating endpoint (2026-11-18) ---
@@ -1211,7 +1211,7 @@ async def gate_action(req: GateRequest):
         raise
     except Exception as e:
         log.warning(f"Gate failed: {e}")
-        raise HTTPException(status_code=500, detail="Internal safety filter evaluation failed")
+        raise HTTPException(status_code=500, detail="Internal safety filter evaluation failed") from e
 
 
 # --- Robotics v1 API Routes ---
@@ -1311,7 +1311,7 @@ async def robotics_cbf_filter(req: RoboticsCBFFilterRequest):
         raise
     except Exception as e:
         log.warning(f"Robotics CBF filter failed: {e}")
-        raise HTTPException(status_code=500, detail="Internal CBF filter evaluation failed")
+        raise HTTPException(status_code=500, detail="Internal CBF filter evaluation failed") from e
 
 
 @app.post("/v1/robotics/vla-gate", response_model=GateResponse)
@@ -1362,7 +1362,7 @@ async def robotics_vla_gate(req: VLAGateV1Request):
         raise
     except Exception as e:
         log.warning(f"Robotics VLA gate failed: {e}")
-        raise HTTPException(status_code=500, detail="Internal VLA gate evaluation failed")
+        raise HTTPException(status_code=500, detail="Internal VLA gate evaluation failed") from e
 
 
 @app.post("/v1/robotics/embodied-firewall")
@@ -1382,11 +1382,7 @@ async def robotics_embodied_firewall(req: EmbodiedFirewallRequest):
         if req.capability_token is not None:
             token_obj = CapabilityToken.from_dict(req.capability_token)
 
-        server_root_secret = (
-            os.getenv("AETHERIS_CAPABILITY_ROOT_SECRET") or resolve_capability_root_secret()
-            if token_obj is not None
-            else None
-        )
+        server_root_secret = resolve_capability_root_secret() if token_obj is not None else None
         server_mission_secret = os.getenv("AETHERIS_MISSION_SECRET") or None
 
         fw = EmbodiedActionFirewall()
@@ -1407,10 +1403,10 @@ async def robotics_embodied_firewall(req: EmbodiedFirewallRequest):
     try:
         return await asyncio.to_thread(_sync_fw)
     except (KeyError, TypeError, ValueError) as e:
-        raise HTTPException(status_code=400, detail=f"Invalid firewall request: {e}")
+        raise HTTPException(status_code=400, detail=f"Invalid firewall request: {e}") from e
     except Exception as e:
         log.warning(f"Embodied firewall evaluation failed: {e}")
-        raise HTTPException(status_code=500, detail="Internal embodied firewall evaluation failed")
+        raise HTTPException(status_code=500, detail="Internal embodied firewall evaluation failed") from e
 
 
 @app.get("/v1/robotics/status")
@@ -1494,7 +1490,7 @@ async def domains_evaluate(req: Dict[str, Any]):
     try:
         return await asyncio.to_thread(_sync_dom)
     except (KeyError, TypeError, ValueError) as e:
-        raise HTTPException(status_code=400, detail=f"Invalid domain evaluation request: {e}")
+        raise HTTPException(status_code=400, detail=f"Invalid domain evaluation request: {e}") from e
 
 
 # --- Main ---

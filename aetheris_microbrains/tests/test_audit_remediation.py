@@ -241,3 +241,39 @@ def test_l3_l4_l5_and_cpp_audit_fixes():
     ).read_text(encoding="utf-8")
     assert "q_min_[i] > q_max_[i]" in shield_cpp
     assert ": q_hold;" in shield_cpp
+
+
+def test_aud07_aud08_aud09_fixes(tmp_path, monkeypatch):
+    from aetheris_microbrains.core.capability_tokens import resolve_capability_root_secret
+    from aetheris_microbrains.core.urdf_spatial_kinematics import _safe_parse_urdf_xml
+    from aetheris_microbrains.core.workspace_vfs import _read_bytes_nofollow
+
+    # AUD-08: AETHERIS_CAPABILITY_SECRET takes precedence over AETHERIS_CAPABILITY_ROOT_SECRET alias
+    monkeypatch.setenv("AETHERIS_STATE_DIR", str(tmp_path))
+    monkeypatch.setenv("AETHERIS_CAPABILITY_ROOT_SECRET", "alias-secret-val")
+    monkeypatch.delenv("AETHERIS_CAPABILITY_SECRET", raising=False)
+    assert resolve_capability_root_secret() == "alias-secret-val"
+    monkeypatch.setenv("AETHERIS_CAPABILITY_SECRET", "primary-secret-val")
+    assert resolve_capability_root_secret() == "primary-secret-val"
+
+    # AUD-07: single-pass O_NOFOLLOW helper enforces root containment
+    root = tmp_path / "vfs_root"
+    root.mkdir()
+    ok_file = root / "ok.txt"
+    ok_file.write_bytes(b"safe-data")
+    assert _read_bytes_nofollow(ok_file, root.resolve()) == b"safe-data"
+    outside = tmp_path / "outside.txt"
+    outside.write_bytes(b"leak")
+    with pytest.raises(PermissionError):
+        _read_bytes_nofollow(outside, root.resolve())
+
+    # AUD-09: URDF XML parser rejects DTD and entity declarations
+    for bad_xml in (
+        '<?xml version="1.0"?><!DOCTYPE robot [<!ENTITY x SYSTEM "file:///etc/passwd">]><robot name="a">&x;</robot>',
+        "<robot><link name='x'/></robot>",
+    ):
+        if "DOCTYPE" in bad_xml:
+            with pytest.raises(ValueError, match="forbidden"):
+                _safe_parse_urdf_xml(bad_xml)
+        else:
+            assert _safe_parse_urdf_xml(bad_xml).tag == "robot"

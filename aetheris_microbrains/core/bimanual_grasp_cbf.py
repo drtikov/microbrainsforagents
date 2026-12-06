@@ -26,7 +26,6 @@ from .state_cbf_filter import BarrierConstraint, ControlAffineDynamics, StateCBF
 from .urdf_spatial_kinematics import (
     URDFRobotModel,
     adjoint_se3,
-    exp_se3,
     exp_so3,
     hat_so3,
     vee_so3,

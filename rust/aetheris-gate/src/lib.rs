@@ -194,6 +194,9 @@ pub extern "C" fn aetheris_wasm_alloc(len: usize) -> *mut u8 {
 }
 
 /// Free a buffer previously allocated by `aetheris_wasm_alloc`.
+///
+/// # Safety
+/// `ptr` must be null or have been returned by `aetheris_wasm_alloc(len)` and not previously freed.
 #[no_mangle]
 pub unsafe extern "C" fn aetheris_wasm_dealloc(ptr: *mut u8, len: usize) {
     if ptr.is_null() {
@@ -230,6 +233,9 @@ fn write_output_buf(s: &str, out_len: *mut usize) -> *mut u8 {
 }
 
 /// WASM/C-ABI PreToolUse evaluator. Caller frees returned pointer via `aetheris_wasm_dealloc(ptr, out_len)`.
+///
+/// # Safety
+/// All non-null input pointers must be valid for reads of their corresponding byte lengths; `out_len` must be null or writable.
 #[no_mangle]
 pub unsafe extern "C" fn aetheris_wasm_eval_pretool(
     input_ptr: *const u8,
@@ -248,6 +254,9 @@ pub unsafe extern "C" fn aetheris_wasm_eval_pretool(
 }
 
 /// WASM/C-ABI DLP text scrubber. Caller frees returned pointer via `aetheris_wasm_dealloc(ptr, out_len)`.
+///
+/// # Safety
+/// `text_ptr` must be null or valid for reading `text_len` bytes; `out_len` must be null or writable.
 #[no_mangle]
 pub unsafe extern "C" fn aetheris_wasm_scrub(
     text_ptr: *const u8,
@@ -260,6 +269,9 @@ pub unsafe extern "C" fn aetheris_wasm_scrub(
 }
 
 /// WASM/C-ABI HMAC-SHA256 Macaroon capability verifier. Caller frees returned pointer via `aetheris_wasm_dealloc`.
+///
+/// # Safety
+/// `req_ptr` must be null or valid for reading `req_len` bytes; `out_len` must be null or writable.
 #[no_mangle]
 pub unsafe extern "C" fn aetheris_wasm_verify_capability(
     req_ptr: *const u8,
@@ -272,6 +284,9 @@ pub unsafe extern "C" fn aetheris_wasm_verify_capability(
 }
 
 /// WASM/C-ABI trajectory loop/churn/oscillation detector. Caller frees returned pointer via `aetheris_wasm_dealloc`.
+///
+/// # Safety
+/// `req_ptr` must be null or valid for reading `req_len` bytes; `out_len` must be null or writable.
 #[no_mangle]
 pub unsafe extern "C" fn aetheris_wasm_check_trajectory(
     req_ptr: *const u8,
@@ -291,6 +306,9 @@ pub unsafe extern "C" fn aetheris_wasm_check_trajectory(
 /// - `2` = `SimplexFallback`
 /// - `-1` = `InvalidInput` / `NullPtr`
 /// - `-2` = `DimMismatch`
+///
+/// # Safety
+/// All non-null input pointers must reference aligned readable `f64` buffers matching `m_barriers` and `dim`; `u_out_ptr` must be writable for `dim` elements and optional scalar out pointers must be null or writable.
 #[no_mangle]
 pub unsafe extern "C" fn aetheris_rt_cbf_project(
     a_flat_ptr: *const f64,
@@ -368,6 +386,9 @@ pub unsafe extern "C" fn aetheris_rt_cbf_project(
 /// - `2` = `SimplexFallback`
 /// - `-1` = `InvalidInput` / `NullPtr`
 /// - `-2` = `DimMismatch`
+///
+/// # Safety
+/// All non-null input pointers must reference aligned readable `f64` slices matching `m_barriers` and `dim`; `u_out_ptr` must be writable for `dim` elements and optional scalar out pointers must be null or writable.
 #[no_mangle]
 pub unsafe extern "C" fn aetheris_rt_cbf_filter_or_brake(
     a_flat_ptr: *const f64,
@@ -718,6 +739,9 @@ pub fn filter_rt_cbf_json(input_json: &str) -> String {
 }
 
 /// WASM/C-ABI one-call JSON teleop CBF filter. Caller frees returned pointer via `aetheris_wasm_dealloc(ptr, out_len)`.
+///
+/// # Safety
+/// `input_ptr` must be null or valid for reading `input_len` bytes; `out_len` must be null or writable.
 #[no_mangle]
 pub unsafe extern "C" fn aetheris_wasm_rt_cbf_filter(
     input_ptr: *const u8,
@@ -740,6 +764,9 @@ pub extern "C" fn aetheris_rt_cbf_watchdog_scale(
 }
 
 /// C-ABI zero-alloc Motor-PD CBF clamp for Unitree / RL position-target controllers.
+///
+/// # Safety
+/// All non-null input pointers must reference aligned readable `f64` buffers matching `m_barriers` and `dim`; `q_des_out_ptr` must be writable for `dim` elements and optional scalar out pointers must be null or writable.
 #[no_mangle]
 pub unsafe extern "C" fn aetheris_rt_pd_cbf_clamp(
     a_tau_flat_ptr: *const f64,
@@ -835,6 +862,9 @@ pub unsafe extern "C" fn aetheris_rt_pd_cbf_clamp(
 }
 
 /// WASM/C-ABI zero-alloc 2-bit packed ternary matvec. Returns 0 on success, -1 on invalid inputs.
+///
+/// # Safety
+/// `packed_ptr` must be readable for `packed_len` bytes, `x_ptr` for `in_features` `i8` values, and `out_ptr` writable for `out_features` `i32` values.
 #[no_mangle]
 pub unsafe extern "C" fn aetheris_rt_ternary_matvec_i8(
     packed_ptr: *const u8,
@@ -859,6 +889,9 @@ pub unsafe extern "C" fn aetheris_rt_ternary_matvec_i8(
 
 /// Zero-heap C-ABI serial-chain FK + minimum capsule clearance against an obstacle capsule.
 /// Returns NaN on null pointers, mismatched/out-of-range `n_joints`, or non-finite inputs.
+///
+/// # Safety
+/// `offsets_ptr` and `axes_ptr` must be readable for `n_joints * 3` `f64` values, `q_ptr` and `radii_ptr` for `n_joints`, and `obs_p0_ptr`/`obs_p1_ptr` for 3 `f64` values.
 #[no_mangle]
 pub unsafe extern "C" fn aetheris_rt_fk_min_clearance(
     offsets_ptr: *const f64,
@@ -920,6 +953,9 @@ pub unsafe extern "C" fn aetheris_rt_fk_min_clearance(
 }
 
 /// Zero-heap C-ABI serial-chain FK self-collision clearance across non-adjacent links (`j >= i + 2`).
+///
+/// # Safety
+/// `offsets_ptr` and `axes_ptr` must be readable for `n_joints * 3` `f64` values and `q_ptr`/`radii_ptr` for `n_joints` values.
 #[no_mangle]
 pub unsafe extern "C" fn aetheris_rt_fk_self_collision_clearance(
     offsets_ptr: *const f64,
@@ -961,6 +997,9 @@ pub unsafe extern "C" fn aetheris_rt_fk_self_collision_clearance(
 }
 
 /// Zero-heap C-ABI serial-chain FK minimum clearance above horizontal plane `z = floor_z`.
+///
+/// # Safety
+/// `offsets_ptr` and `axes_ptr` must be readable for `n_joints * 3` `f64` values and `q_ptr`/`radii_ptr` for `n_joints` values.
 #[no_mangle]
 pub unsafe extern "C" fn aetheris_rt_fk_floor_clearance(
     offsets_ptr: *const f64,
@@ -1111,6 +1150,9 @@ pub fn eval_domain_envelope_json(input_json: &str) -> String {
 }
 
 /// WASM/C-ABI one-call cross-domain envelope evaluator (`D8`).
+///
+/// # Safety
+/// `input_ptr` must be null or valid for reading `input_len` bytes; `out_len` must be null or writable.
 #[no_mangle]
 pub unsafe extern "C" fn aetheris_wasm_domain_eval(
     input_ptr: *const u8,
@@ -1123,6 +1165,9 @@ pub unsafe extern "C" fn aetheris_wasm_domain_eval(
 }
 
 /// Zero-heap C-ABI branched kinematic-tree self-collision clearance (`R6`).
+///
+/// # Safety
+/// `offsets_ptr` and `axes_ptr` must be readable for `n_joints * 3` `f64` values, and `parents_ptr`/`q_ptr`/`radii_ptr` for `n_joints` values.
 #[no_mangle]
 pub unsafe extern "C" fn aetheris_rt_fk_tree_self_collision(
     offsets_ptr: *const f64,
@@ -1168,6 +1213,9 @@ pub unsafe extern "C" fn aetheris_rt_fk_tree_self_collision(
 
 /// Zero-heap C-ABI branched kinematic-tree self-collision clearance with explicit rigid `joint_origins`
 /// and non-coincident sibling collision checking (`R6`).
+///
+/// # Safety
+/// `origins_ptr`, `link_vecs_ptr`, and `axes_ptr` must be readable for `n_joints * 3` `f64` values, and `parents_ptr`/`q_ptr`/`radii_ptr` for `n_joints` values.
 #[no_mangle]
 pub unsafe extern "C" fn aetheris_rt_fk_tree_self_collision_with_origins(
     origins_ptr: *const f64,
@@ -1227,6 +1275,9 @@ pub unsafe extern "C" fn aetheris_rt_fk_tree_self_collision_with_origins(
 }
 
 /// Zero-heap C-ABI branched kinematic-tree obstacle clearance (`R6`).
+///
+/// # Safety
+/// `offsets_ptr` and `axes_ptr` must be readable for `n_joints * 3` `f64` values, `parents_ptr`/`q_ptr`/`radii_ptr` for `n_joints`, and `obs_p0_ptr`/`obs_p1_ptr` for 3 `f64` values.
 #[no_mangle]
 pub unsafe extern "C" fn aetheris_rt_fk_tree_obstacle_clearance(
     offsets_ptr: *const f64,
@@ -1290,6 +1341,9 @@ pub unsafe extern "C" fn aetheris_rt_fk_tree_obstacle_clearance(
 }
 
 /// Zero-heap C-ABI weighted CBF-QP solver with hard and soft barriers (`R13`).
+///
+/// # Safety
+/// All non-null input pointers must reference aligned readable buffers matching `m_barriers` and `dim`; `u_out_ptr` must be writable for `dim` elements and optional scalar out pointers must be null or writable.
 #[no_mangle]
 pub unsafe extern "C" fn aetheris_rt_cbf_weighted_qp(
     h_diag_ptr: *const f64,
@@ -1380,6 +1434,9 @@ pub unsafe extern "C" fn aetheris_rt_cbf_weighted_qp(
 }
 
 /// Zero-heap C-ABI GJK convex-polytope minimum distance and separating normal (`R15`).
+///
+/// # Safety
+/// `verts_a_xyz_ptr` and `verts_b_xyz_ptr` must be readable for `n_a * 3` and `n_b * 3` `f64` values; optional out pointers must be null or writable (`out_normal_xyz3` for 3 `f64`s).
 #[no_mangle]
 pub unsafe extern "C" fn aetheris_rt_gjk_distance(
     verts_a_xyz_ptr: *const f64,
@@ -1437,6 +1494,9 @@ pub unsafe extern "C" fn aetheris_rt_gjk_distance(
 }
 
 /// Zero-heap C-ABI trilinear 3D ESDF distance and unit gradient query (`R15`).
+///
+/// # Safety
+/// `grid_ptr` must be readable for `nx * ny * nz` `f64` values, `origin_xyz3_ptr` and `point_xyz3_ptr` for 3 `f64`s; optional out pointers must be null or writable (`out_grad_xyz3` for 3 `f64`s).
 #[no_mangle]
 pub unsafe extern "C" fn aetheris_rt_esdf_query(
     grid_ptr: *const f64,
@@ -1498,6 +1558,9 @@ pub unsafe extern "C" fn aetheris_rt_esdf_query(
 }
 
 /// Zero-heap C-ABI decentralized multi-agent separation CBF velocity filter.
+///
+/// # Safety
+/// Non-null input slices must be readable for `dim` (`2` or `3`) or `n_neighbors * 8` `f64` elements; `u_out_ptr` must be writable for `dim` elements and optional out scalars must be null or writable.
 #[no_mangle]
 #[allow(clippy::too_many_arguments)]
 pub unsafe extern "C" fn aetheris_rt_swarm_cbf_filter(
@@ -1575,6 +1638,9 @@ pub unsafe extern "C" fn aetheris_rt_swarm_cbf_filter(
 }
 
 /// Lock-free C-ABI atomic Seqlock writer for 8-byte-aligned ASMB shared-memory buffers (`R11`).
+///
+/// # Safety
+/// `shm_ptr` must be 8-byte-aligned and writable for `shm_len` bytes, input slices readable for `state_dim` / `control_dim` `f64` values, and `out_seq` null or writable.
 #[no_mangle]
 pub unsafe extern "C" fn aetheris_rt_asmb_atomic_write(
     shm_ptr: *mut u8,
@@ -1633,6 +1699,9 @@ pub unsafe extern "C" fn aetheris_rt_asmb_atomic_write(
 }
 
 /// Lock-free C-ABI atomic Seqlock reader for 8-byte-aligned ASMB shared-memory buffers (`R11`).
+///
+/// # Safety
+/// `shm_ptr` must be 8-byte-aligned and readable for `shm_len` bytes; non-null output pointers must be aligned and writable for their respective scalars or `state_dim`/`control_dim` elements.
 #[no_mangle]
 pub unsafe extern "C" fn aetheris_rt_asmb_atomic_read(
     shm_ptr: *const u8,

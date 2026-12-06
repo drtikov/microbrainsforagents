@@ -351,7 +351,7 @@ def _spatial_inertia_from_urdf(
 
 
 def _safe_parse_urdf_xml(xml_str: str) -> ET.Element:
-    """Parse URDF XML string via stdlib ElementTree while rejecting DTDs and entities."""
+    """Parse trusted workspace URDF XML via `defusedxml` (when installed) or hardened stdlib Expat."""
     if not isinstance(xml_str, str) or not xml_str.strip():
         raise ValueError("URDF XML string must be non-empty")
 
@@ -359,22 +359,33 @@ def _safe_parse_urdf_xml(xml_str: str) -> ET.Element:
     if "<!doctype" in lowered or "<!entity" in lowered:
         raise ValueError("XML DTD and entity declarations are forbidden in URDF input")
 
-    parser = ET.XMLParser()
-    expat_parser = getattr(parser, "parser", None)
-    if expat_parser is not None:
-
-        def _forbid(*_args, **_kwargs):
-            raise ValueError("XML DTD and entity expansion are forbidden in URDF input")
-
-        expat_parser.StartDoctypeDeclHandler = _forbid
-        expat_parser.EntityDeclHandler = _forbid
-        expat_parser.UnparsedEntityDeclHandler = _forbid
-        expat_parser.ExternalEntityRefHandler = _forbid
-
     try:
-        root = ET.fromstring(xml_str, parser=parser)
-    except ET.ParseError as exc:
-        raise ValueError(f"Invalid URDF XML: {exc}") from exc
+        import defusedxml.ElementTree as _defused_et  # type: ignore[import-not-found]
+    except ImportError:
+        _defused_et = None
+
+    if _defused_et is not None:
+        try:
+            root = _defused_et.fromstring(xml_str)
+        except Exception as exc:
+            raise ValueError(f"Invalid URDF XML: {exc}") from exc
+    else:
+        parser = ET.XMLParser()
+        expat_parser = getattr(parser, "parser", None)
+        if expat_parser is not None:
+
+            def _forbid(*_args, **_kwargs):
+                raise ValueError("XML DTD and entity expansion are forbidden in URDF input")
+
+            expat_parser.StartDoctypeDeclHandler = _forbid
+            expat_parser.EntityDeclHandler = _forbid
+            expat_parser.UnparsedEntityDeclHandler = _forbid
+            expat_parser.ExternalEntityRefHandler = _forbid
+
+        try:
+            root = ET.fromstring(xml_str, parser=parser)
+        except ET.ParseError as exc:
+            raise ValueError(f"Invalid URDF XML: {exc}") from exc
 
     if root.tag != "robot":
         raise ValueError(f"Expected root <robot> tag, got <{root.tag}>")

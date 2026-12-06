@@ -63,6 +63,7 @@ class ValueOfComputationMetaScheduler:
         is_security_sensitive: bool = False,
         current_load: float = 0.20,  # Host resource pressure [0.0, 1.0]
     ) -> VoCDecision:
+        _ = task_name
         reasons: List[str] = []
 
         # 1. Expected utility gain from deliberation

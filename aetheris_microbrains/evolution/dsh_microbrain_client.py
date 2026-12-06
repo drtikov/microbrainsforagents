@@ -104,9 +104,9 @@ class DSHMicrobrainClient:
                 return json.loads(response_data)
         except urllib.error.HTTPError as e:
             error_body = e.read().decode("utf-8") if e.fp else str(e)
-            raise RuntimeError(f"Microbrain HTTP {e.code}: {error_body}")
+            raise RuntimeError(f"Microbrain HTTP {e.code}: {error_body}") from e
         except Exception as e:
-            raise RuntimeError(f"Microbrain request failed: {type(e).__name__}: {e}")
+            raise RuntimeError(f"Microbrain request failed: {type(e).__name__}: {e}") from e
     
     def health_check(self) -> Dict[str, Any]:
         """Check microbrain server health."""

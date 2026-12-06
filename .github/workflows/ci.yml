@@ -132,6 +132,7 @@ jobs:
         run: |
           cargo test --manifest-path rust/aetheris-rt-core/Cargo.toml
           cargo test --manifest-path rust/aetheris-gate/Cargo.toml
+          cargo clippy --manifest-path rust/aetheris-gate/Cargo.toml --all-targets -- -D clippy::missing_safety_doc
           python scripts/verify_tcb_formal.py --require-cargo
       - name: Build Rust release binary and cdylib
         run: cargo build --release --manifest-path rust/aetheris-gate/Cargo.toml
@@ -140,4 +141,4 @@ jobs:
       - name: Run Node.js WASM SDK tests
         run: node --test wasm-sdk/test_wasm_sdk.mjs
       - name: Run Rust/WASM Python verification tests
-        run: python -m pytest aetheris_microbrains/tests/test_rust_wasm_core.py aetheris_microbrains/tests/test_native_rt_ffi_and_wasm_teleop.py aetheris_microbrains/tests/test_humanoid_64dof_rust_cbf.py aetheris_microbrains/tests/test_differentiable_clf_cbf.py aetheris_microbrains/tests/test_robotics_r1_r5_and_domains_d1_d3.py aetheris_microbrains/tests/test_robotics_r6_r10_and_domains_d4_d8.py aetheris_microbrains/tests/test_robotics_r11_r16_and_minios.py aetheris_microbrains/tests/test_minios_5_to_10.py -q
+        run: python -m pytest aetheris_microbrains/tests/test_rust_wasm_core.py aetheris_microbrains/tests/test_native_rt_ffi_and_wasm_teleop.py aetheris_microbrains/tests/test_humanoid_64dof_rust_cbf.py aetheris_microbrains/tests/test_differentiable_clf_cbf.py aetheris_microbrains/tests/test_robotics_r1_r5_and_domains_d1_d3.py aetheris_microbrains/tests/test_robotics_r6_r10_and_domains_d4_d8.py aetheris_microbrains/tests/test_robotics_r11_r16_and_minios.py aetheris_microbrains/tests/test_minios_5_to_10.py aetheris_microbrains/tests/test_hypervisor_and_pillars.py aetheris_microbrains/tests/test_micro_os_tiers_1_to_3.py aetheris_microbrains/tests/test_minios_e2e_resilience.py aetheris_microbrains/tests/test_minios_11_to_15.py aetheris_microbrains/tests/test_proposals_1_to_4.py aetheris_microbrains/tests/test_redteam_hardening.py aetheris_microbrains/tests/test_robotics_intelligence_layer.py aetheris_microbrains/tests/test_robotics_next_and_cross_domain.py -q

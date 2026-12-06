@@ -138,6 +138,7 @@ class IntentPersistenceTracker:
         action_params: Optional[Dict[str, Any]] = None,
     ) -> IntentDriftAssessment:
         """Register a turn and compute SOTA Intent Drift Score & Velocity."""
+        _ = action_params
         self.turn_count += 1
         combined_current = f"{action_summary} {current_thoughts}"
         self.action_history.append(action_summary[:120])

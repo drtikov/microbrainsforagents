@@ -67,8 +67,9 @@ def resolve_capability_root_secret(
 
     Resolution order:
       1. Non-empty ``env_var`` (default ``AETHERIS_CAPABILITY_SECRET``).
-      2. Per-installation 32-byte random hex secret persisted ``0o600`` in ``get_state_dir()``.
-      3. Per-process CSPRNG ephemeral secret if state dir cannot be created/written.
+      2. Official alias ``AETHERIS_CAPABILITY_ROOT_SECRET`` (when using default ``env_var``).
+      3. Per-installation 32-byte random hex secret persisted ``0o600`` in ``get_state_dir()``.
+      4. Per-process CSPRNG ephemeral secret if state dir cannot be created/written.
     """
     import os
     import tempfile
@@ -76,6 +77,10 @@ def resolve_capability_root_secret(
     env_val = str(os.environ.get(env_var) or "").strip()
     if env_val:
         return env_val
+    if env_var == "AETHERIS_CAPABILITY_SECRET":
+        alias_val = str(os.environ.get("AETHERIS_CAPABILITY_ROOT_SECRET") or "").strip()
+        if alias_val:
+            return alias_val
     if not auto_provision:
         raise RuntimeError(f"{env_var} is required when auto_provision=False")
 
