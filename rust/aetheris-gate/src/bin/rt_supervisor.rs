@@ -317,17 +317,30 @@ pub fn decode_asmb_latest_frame(buf: &[u8]) -> Option<AsmbTelemetryFrame> {
     })
 }
 
-fn send_udp_damping_burst(
-    target: Option<&str>,
+struct UdpDampingConfig<'a> {
+    target: Option<&'a str>,
     n_slots: usize,
     kd: f32,
     burst: usize,
     require_ack: bool,
     ack_timeout_ms: u64,
-    idl_family: &str,
+    idl_family: &'a str,
     mode_pr: u8,
     mode_machine: u8,
-) -> Option<UdpDeliveryReport> {
+}
+
+fn send_udp_damping_burst(cfg: &UdpDampingConfig<'_>) -> Option<UdpDeliveryReport> {
+    let &UdpDampingConfig {
+        target,
+        n_slots,
+        kd,
+        burst,
+        require_ack,
+        ack_timeout_ms,
+        idl_family,
+        mode_pr,
+        mode_machine,
+    } = cfg;
     let addr = target?;
     let pkt = if idl_family == "go" {
         pack_go_damping_lowcmd(n_slots, kd)
@@ -468,8 +481,8 @@ fn dispatch_damping_stop(
                 delivery_ok: ok,
             })
         }
-        _ => send_udp_damping_burst(
-            udp_target,
+        _ => send_udp_damping_burst(&UdpDampingConfig {
+            target: udp_target,
             n_slots,
             kd,
             burst,
@@ -478,7 +491,7 @@ fn dispatch_damping_stop(
             idl_family,
             mode_pr,
             mode_machine,
-        ),
+        }),
     }
 }
 

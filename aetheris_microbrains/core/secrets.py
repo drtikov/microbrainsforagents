@@ -7,6 +7,7 @@ PostToolUse scrubbing, and diff secret scanning never diverge.
 from __future__ import annotations
 
 import base64
+import binascii
 import math
 import re
 from typing import Any, Dict, List, Tuple
@@ -234,7 +235,7 @@ def _redact_encoded_secret_blobs(text: str) -> Tuple[str, List[str], int]:
             continue
         try:
             decoded = _decode_base64_candidate(joined).decode("utf-8", errors="ignore")
-        except Exception:
+        except (ValueError, binascii.Error, UnicodeDecodeError):
             continue
         if not decoded:
             continue
@@ -260,7 +261,7 @@ def _redact_encoded_secret_blobs(text: str) -> Tuple[str, List[str], int]:
                     decoded = _decode_base64_candidate(blob).decode("utf-8", errors="ignore")
                 else:
                     decoded = bytes.fromhex(blob).decode("utf-8", errors="ignore")
-            except Exception:
+            except (ValueError, binascii.Error, UnicodeDecodeError):
                 continue
             if not decoded:
                 continue

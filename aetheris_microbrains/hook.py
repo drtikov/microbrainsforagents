@@ -14,6 +14,7 @@ from __future__ import annotations
 import argparse
 import hashlib
 import json
+import logging
 import os
 import shlex
 import shutil
@@ -22,6 +23,8 @@ import tempfile
 import time
 from pathlib import Path
 from typing import Any, Dict, Optional
+
+_LOG = logging.getLogger(__name__)
 
 from .core.runtime_paths import (
     append_jsonl_bounded,
@@ -1398,8 +1401,8 @@ def evaluate_hook_payload(
             repair = generate_repair_hint(payload if isinstance(payload, dict) else {}, out, allow_rewrite=False)
             if repair is not None:
                 out["repair_hint"] = repair
-        except Exception:
-            pass
+        except (ImportError, OSError, ValueError, TypeError, AttributeError) as exc:
+            _LOG.debug("Repair hint generation skipped: %s", exc)
     return out
 
 
@@ -1990,8 +1993,8 @@ def evaluate_post_tool_use_payload(
                 )
                 with safe_urlopen(fb_req, timeout=0.5):
                     pass
-        except Exception:
-            pass
+        except (OSError, ValueError, TypeError) as exc:
+            _LOG.debug("Meta-proxy outcome feedback skipped: %s", exc)
 
     return out
 

@@ -16,6 +16,7 @@ from __future__ import annotations
 
 import hashlib
 import json
+import logging
 import os
 import re
 import shlex
@@ -25,6 +26,8 @@ from pathlib import Path
 from typing import Any, Dict, List, Optional, Sequence
 
 from .runtime_paths import file_lock, get_state_dir
+
+_LOG = logging.getLogger(__name__)
 
 _SHELL_TOOLS = frozenset({"bash", "shell", "execute_shell", "run_command", "terminal"})
 _EDIT_TOOLS = frozenset({
@@ -178,8 +181,8 @@ class TrajectoryEngine:
                 merged = self._default_data()
                 merged.update(raw)
                 return merged
-        except Exception:
-            pass
+        except (OSError, json.JSONDecodeError, ValueError, TypeError) as exc:
+            _LOG.warning("Failed to load trajectory state %s (%s); resetting default data.", self.path, exc)
         return self._default_data()
 
     def load(self) -> Dict[str, Any]:

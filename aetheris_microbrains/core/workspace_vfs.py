@@ -32,11 +32,44 @@ import shutil
 import stat
 import subprocess
 import tempfile
+import threading
 from typing import Any, Dict, List, Optional, Tuple
 
 from .atomic import atomic_replace
-from .runtime_paths import get_state_dir
+from .runtime_paths import file_lock, get_state_dir
 from .secrets import scrub_tool_output
+
+_VFS_COMMIT_THREAD_GUARD = threading.Lock()
+_VFS_COMMIT_THREAD_LOCKS: Dict[str, threading.Lock] = {}
+
+
+def _get_thread_commit_lock(key: str) -> threading.Lock:
+    """Return an in-process per-workspace lock to pair with cross-process ``file_lock``."""
+    with _VFS_COMMIT_THREAD_GUARD:
+        lock = _VFS_COMMIT_THREAD_LOCKS.get(key)
+        if lock is None:
+            lock = threading.Lock()
+            _VFS_COMMIT_THREAD_LOCKS[key] = lock
+        return lock
+
+
+def _has_symlink_component(target: Path, root_dir: Path) -> bool:
+    """Return True if ``target`` or any intermediate segment below ``root_dir`` is a symlink."""
+    try:
+        rel = target.relative_to(root_dir)
+    except ValueError:
+        return True
+    cur = root_dir
+    for part in rel.parts:
+        cur = cur / part
+        if cur.is_symlink():
+            return True
+    return False
+
+
+def _is_safe_commit_target(target: Path, root_dir: Path, resolved_root: Path) -> bool:
+    """Verify ``target`` contains no symlink path segments under ``root_dir`` and resolves inside ``resolved_root``."""
+    return not _has_symlink_component(target, root_dir) and _is_within_root(target, resolved_root)
 
 _DEFAULT_SKIP_DIRS = frozenset({
     ".git",
@@ -547,6 +580,33 @@ class TransactionalWorkspaceVFS:
         if rec is None:
             raise KeyError(f"No active VFS mount for session {session_id!r}")
 
+        resolved_base = rec.base_dir.resolve()
+        base_hash = hashlib.sha256(str(resolved_base).encode("utf-8")).hexdigest()[:16]
+        commit_lock_target = self.mount_root / f"commit_{base_hash}"
+        with _get_thread_commit_lock(str(resolved_base)), file_lock(commit_lock_target):
+            return self._commit_locked(
+                session_id,
+                resolved_base=resolved_base,
+                run_ast_and_secret_check=run_ast_and_secret_check,
+                check_conflicts=check_conflicts,
+                allow_stateful_writeback=allow_stateful_writeback,
+                allow_three_way_merge=allow_three_way_merge,
+            )
+
+    def _commit_locked(
+        self,
+        session_id: str,
+        *,
+        resolved_base: Path,
+        run_ast_and_secret_check: bool,
+        check_conflicts: bool,
+        allow_stateful_writeback: bool,
+        allow_three_way_merge: bool,
+    ) -> Dict[str, Any]:
+        rec = self.get_mount(session_id)
+        if rec is None:
+            raise KeyError(f"No active VFS mount for session {session_id!r}")
+
         diff = self.diff_files(session_id)
         touched = diff["added"] + diff["modified"]
 
@@ -631,12 +691,14 @@ class TransactionalWorkspaceVFS:
                 }
 
         resolved_mount = rec.mount_dir.resolve()
-        resolved_base = rec.base_dir.resolve()
-        staged_payloads: List[Tuple[Path, bytes]] = []
+        staged_payloads: List[Tuple[str, Path, bytes]] = []
         for rel in touched:
             src = rec.mount_dir / rel
             dst = rec.base_dir / rel
-            if dst.is_symlink() or not _is_within_root(dst, resolved_base):
+            if (
+                not _is_safe_commit_target(dst, rec.base_dir, resolved_base)
+                or _has_symlink_component(src, rec.mount_dir)
+            ):
                 self.abort(session_id)
                 return {
                     "committed": False,
@@ -652,11 +714,11 @@ class TransactionalWorkspaceVFS:
                     "reason": f"symlink_or_path_escape:{rel}",
                     "diff": diff,
                 }
-            staged_payloads.append((dst, data))
+            staged_payloads.append((rel, dst, data))
 
         for rel in diff["deleted"]:
             dst = rec.base_dir / rel
-            if dst.is_symlink() or not _is_within_root(dst, resolved_base):
+            if not _is_safe_commit_target(dst, rec.base_dir, resolved_base):
                 self.abort(session_id)
                 return {
                     "committed": False,
@@ -664,21 +726,37 @@ class TransactionalWorkspaceVFS:
                     "diff": diff,
                 }
 
-        for dst, data in staged_payloads:
-            if dst.is_symlink() or not _is_within_root(dst, resolved_base):
+        for rel, dst, _data in staged_payloads:
+            if not _is_safe_commit_target(dst, rec.base_dir, resolved_base):
                 self.abort(session_id)
                 return {
                     "committed": False,
-                    "reason": f"symlink_or_path_escape:{dst.name}",
+                    "reason": f"symlink_or_path_escape:{rel}",
+                    "diff": diff,
+                }
+
+        for rel, dst, data in staged_payloads:
+            if not _is_safe_commit_target(dst.parent, rec.base_dir, resolved_base):
+                self.abort(session_id)
+                return {
+                    "committed": False,
+                    "reason": f"symlink_or_path_escape:{rel}",
                     "diff": diff,
                 }
             dst.parent.mkdir(parents=True, exist_ok=True)
+            if not _is_safe_commit_target(dst, rec.base_dir, resolved_base):
+                self.abort(session_id)
+                return {
+                    "committed": False,
+                    "reason": f"symlink_or_path_escape:{rel}",
+                    "diff": diff,
+                }
             fd, tmp_name = tempfile.mkstemp(prefix=f".{dst.name}.vfs.", dir=str(dst.parent))
             try:
                 with os.fdopen(fd, "wb") as fh:
                     fh.write(data)
                     fh.flush()
-                if dst.is_symlink() or not _is_within_root(dst, resolved_base):
+                if not _is_safe_commit_target(dst, rec.base_dir, resolved_base):
                     raise PermissionError(f"dst_escaped:{dst}")
                 atomic_replace(tmp_name, dst)
             except Exception:
@@ -690,7 +768,7 @@ class TransactionalWorkspaceVFS:
 
         for rel in diff["deleted"]:
             dst = rec.base_dir / rel
-            if not dst.is_symlink() and _is_within_root(dst, resolved_base) and dst.is_file():
+            if _is_safe_commit_target(dst, rec.base_dir, resolved_base) and dst.is_file():
                 try:
                     dst.unlink()
                 except OSError:

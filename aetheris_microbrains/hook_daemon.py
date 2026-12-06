@@ -28,6 +28,7 @@ import argparse
 import hashlib
 import hmac
 import json
+import logging
 import os
 import secrets
 import socket
@@ -42,6 +43,8 @@ from pathlib import Path
 from typing import Any, Dict, Optional
 
 from .hosts import HTTP_DAEMON_HOSTS, HTTP_DIRECT_HSO_HOSTS, SUPPORTED_HOOK_HOSTS, list_hosts
+
+_LOG = logging.getLogger(__name__)
 
 DAEMON_VERSION = 1
 _DEFAULT_CONNECT_TIMEOUT = 0.2
@@ -638,8 +641,8 @@ def serve(
                 served += 1
                 try:
                     conn.sendall((json.dumps({"id": req_id, "error": f"{type(exc).__name__}: {exc}"}) + "\n").encode("utf-8"))
-                except Exception:
-                    pass
+                except (OSError, TypeError, ValueError) as send_exc:
+                    _LOG.debug("Failed sending error response on daemon socket: %s", send_exc)
             finally:
                 try:
                     conn.close()
@@ -658,8 +661,8 @@ def serve(
         try:
             if target.exists() and json.loads(target.read_text(encoding="utf-8")).get("pid") == os.getpid():
                 target.unlink()
-        except Exception:
-            pass
+        except (OSError, json.JSONDecodeError, ValueError, TypeError) as exc:
+            _LOG.debug("Cleanup of daemon state file %s skipped: %s", target, exc)
     return 0
 
 
@@ -711,8 +714,8 @@ def serve_http(
         target = target / "hook_daemon.json"
     try:
         _gc_session_states(target.parent / "sessions")
-    except Exception:
-        pass
+    except (OSError, ValueError) as exc:
+        _LOG.debug("Session GC skipped in HTTP daemon startup: %s", exc)
     served_lock = threading.Lock()
     served_count = 0
 
@@ -742,8 +745,8 @@ def serve_http(
             if 0 < cl <= _MAX_REQUEST_BYTES:
                 try:
                     self.rfile.read(cl)
-                except Exception:
-                    pass
+                except (OSError, ValueError) as exc:
+                    _LOG.debug("Failed draining HTTP request body: %s", exc)
 
         def do_GET(self) -> None:
             path = self.path.split("?")[0]
@@ -943,8 +946,8 @@ def serve_http(
         try:
             if target.exists() and json.loads(target.read_text(encoding="utf-8")).get("pid") == os.getpid():
                 target.unlink()
-        except Exception:
-            pass
+        except (OSError, json.JSONDecodeError, ValueError, TypeError) as exc:
+            _LOG.debug("Cleanup of HTTP daemon state file %s skipped: %s", target, exc)
     return 0
 
 

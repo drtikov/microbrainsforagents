@@ -276,7 +276,7 @@ const DIFF_KEYS: &[&str] = &[
     "new_source",
 ];
 
-pub fn extract_tool_and_input<'a>(payload: &'a JsonValue) -> (String, &'a JsonValue) {
+pub fn extract_tool_and_input(payload: &JsonValue) -> (String, &JsonValue) {
     let tc = payload.get("toolCall");
     let pre = payload.get("preToolUse");
     let tool_obj = payload.get("tool").filter(|v| v.as_object().is_some());
@@ -368,14 +368,14 @@ pub fn resolved_tool_name(raw_tool: &str, inp: &JsonValue) -> String {
     }
 }
 
-pub fn first_cmd<'a>(inp: &'a JsonValue) -> Option<&'a str> {
+pub fn first_cmd(inp: &JsonValue) -> Option<&str> {
     CMD_KEYS
         .iter()
         .filter_map(|k| inp.get(k).and_then(|v| v.as_str()))
         .find(|s| !s.is_empty())
 }
 
-pub fn first_path<'a>(inp: &'a JsonValue) -> Option<&'a str> {
+pub fn first_path(inp: &JsonValue) -> Option<&str> {
     PATH_KEYS
         .iter()
         .filter_map(|k| inp.get(k).and_then(|v| v.as_str()))
@@ -392,7 +392,7 @@ pub fn is_agent_control_plane_path(path: &str) -> bool {
         return false;
     }
     let segs: Vec<&str> = raw_norm.split('/').filter(|s| !s.is_empty()).collect();
-    if segs.iter().any(|s| *s == "..") {
+    if segs.contains(&"..") {
         return false;
     }
     const CRED_SEGS: &[&str] = &[

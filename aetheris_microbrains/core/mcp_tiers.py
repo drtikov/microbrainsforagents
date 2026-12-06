@@ -20,12 +20,15 @@ from __future__ import annotations
 
 import hashlib
 import json
+import logging
 import os
 import re
 import tempfile
 import time
 from pathlib import Path
 from typing import Any, Dict, Optional, Sequence, Tuple
+
+_LOG = logging.getLogger(__name__)
 
 from .runtime_paths import file_lock
 
@@ -276,7 +279,8 @@ def load_mcp_config(project_dir: Optional[Path] = None) -> Dict[str, Any]:
                             if str(k).strip()
                         }
                     return {}
-        except Exception:
+        except (OSError, json.JSONDecodeError, ValueError, TypeError) as exc:
+            _LOG.warning("Failed to parse MCP config %s: %s", cand, exc)
             continue
     return {}
 

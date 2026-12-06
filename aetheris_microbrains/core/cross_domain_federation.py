@@ -13,6 +13,7 @@ from dataclasses import dataclass, field
 import hashlib
 import hmac
 import json
+import logging
 import math
 import os
 from pathlib import Path
@@ -21,6 +22,8 @@ from typing import Any, Callable, Dict, List, Mapping, Optional, Sequence, Tuple
 import uuid
 
 from .minios_runtime import SagaJournal
+
+_LOG = logging.getLogger(__name__)
 
 
 @dataclass(frozen=True)
@@ -377,8 +380,8 @@ class CrossDomainFederationBus:
             if self.kernel is not None:
                 try:
                     self.kernel.tx_rollback(tx_id, reason=f"commit_exception:{exc}")
-                except Exception:
-                    pass
+                except (OSError, RuntimeError, ValueError, TypeError) as rb_exc:
+                    _LOG.warning("Failed to rollback kernel tx %s after commit error: %s", tx_id, rb_exc)
             return {
                 "committed": False,
                 "phase": "commit",
@@ -450,7 +453,8 @@ def recover_incomplete_federated_transactions(
             continue
         try:
             rec = json.loads(raw)
-        except Exception:
+        except (json.JSONDecodeError, ValueError) as exc:
+            _LOG.warning("Skipping malformed saga WAL entry in %s: %s", p, exc)
             continue
         if not isinstance(rec, dict):
             continue

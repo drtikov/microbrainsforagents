@@ -11,10 +11,13 @@ from __future__ import annotations
 from contextlib import contextmanager
 import hashlib
 import json
+import logging
 import os
 import sys
 from pathlib import Path
 from typing import Any, Dict, Iterator
+
+_LOG = logging.getLogger(__name__)
 
 try:
     import fcntl as _fcntl
@@ -137,8 +140,8 @@ def _read_tail_prev_hash(target: Path) -> str:
         last_obj = json.loads(tail_lines[-1])
         if isinstance(last_obj, dict) and isinstance(last_obj.get("entry_hash"), str) and last_obj["entry_hash"]:
             return str(last_obj["entry_hash"])
-    except Exception:
-        pass
+    except (OSError, json.JSONDecodeError, ValueError) as exc:
+        _LOG.warning("Failed to read tail hash from %s (%s); using genesis hash.", target, exc)
     return JOURNAL_GENESIS_HASH
 
 
@@ -281,8 +284,8 @@ def append_jsonl_bounded(
                     parsed["prev_hash"] = prev
                     parsed["entry_hash"] = compute_journal_entry_hash(parsed, prev)
                     out_line = json.dumps(parsed, ensure_ascii=False, default=str)
-            except Exception:
-                pass
+            except (json.JSONDecodeError, ValueError, TypeError, OSError) as exc:
+                _LOG.warning("Failed to attach hash-chain link for %s: %s", target, exc)
 
         flags = os.O_WRONLY | os.O_CREAT | os.O_APPEND
         fd = os.open(str(target), flags, 0o600)

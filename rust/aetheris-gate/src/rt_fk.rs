@@ -396,6 +396,15 @@ pub fn tree_fk_points(
     )
 }
 
+/// Swept capsule obstacle geometry (`[p0, p1, radius]`).
+#[repr(C)]
+#[derive(Debug, Clone, Copy)]
+pub struct CapsuleObstacle {
+    pub p0: [f64; 3],
+    pub p1: [f64; 3],
+    pub radius: f64,
+}
+
 /// Minimum signed obstacle clearance over all capsules in a branched kinematic tree.
 pub fn tree_min_obstacle_clearance(
     offsets: &[[f64; 3]],
@@ -403,10 +412,13 @@ pub fn tree_min_obstacle_clearance(
     parents: &[i32],
     q: &[f64],
     link_radii: &[f64],
-    obs_p0: [f64; 3],
-    obs_p1: [f64; 3],
-    obs_r: f64,
+    obstacle: &CapsuleObstacle,
 ) -> f64 {
+    let &CapsuleObstacle {
+        p0: obs_p0,
+        p1: obs_p1,
+        radius: obs_r,
+    } = obstacle;
     if offsets.is_empty()
         || offsets.len() != axes.len()
         || offsets.len() != parents.len()
@@ -616,9 +628,11 @@ mod tests {
             &parents,
             &[0.0, 0.0, 0.0, 0.0],
             &radii,
-            [1.0, 0.5, -0.5],
-            [1.0, 0.5, 0.5],
-            0.1,
+            &CapsuleObstacle {
+                p0: [1.0, 0.5, -0.5],
+                p1: [1.0, 0.5, 0.5],
+                radius: 0.1,
+            },
         );
         assert!((clr_obs - (-0.15)).abs() < 1e-12);
     }

@@ -16,6 +16,7 @@ from __future__ import annotations
 import argparse
 import hmac
 import json
+import logging
 import math
 import os
 import queue
@@ -39,6 +40,8 @@ from .core.runtime_paths import get_state_dir
 from .core.secret_broker import SecretBroker
 from .core.secrets import scrub_tool_output
 from .core.trajectory_engine import fold_untrusted_output
+
+_LOG = logging.getLogger(__name__)
 
 MCP_PROTOCOL_VERSION = "2026-07-28"
 _MAX_HEADER_LEN = 4096
@@ -395,8 +398,8 @@ class StdioMCPDownstreamClient:
                     int(self._proc.pid),
                     QuotaBudget(max_memory_mb=float(self.max_mem_mb or 512)),
                 )
-            except Exception:
-                pass
+            except (ImportError, OSError, RuntimeError, ValueError, AttributeError) as exc:
+                _LOG.debug("Optional cgroup attach skipped for pid %s: %s", getattr(self._proc, "pid", None), exc)
 
     def _readline_with_timeout(self) -> str:
         assert self._proc is not None and self._proc.stdout is not None
@@ -458,8 +461,8 @@ class StdioMCPDownstreamClient:
                             from .core.resource_governor import ResourceGovernor
 
                             ResourceGovernor.preempt_pids([int(self._proc.pid)])
-                        except Exception:
-                            pass
+                        except (ImportError, OSError, RuntimeError, ValueError, AttributeError) as exc:
+                            _LOG.debug("ResourceGovernor preemption skipped for pid %s: %s", getattr(self._proc, "pid", None), exc)
                         if self._proc.poll() is None:
                             self._proc.kill()
                 self._proc = None
@@ -1419,8 +1422,8 @@ class MCPStreamableHTTPServer:
                 if 0 < cl <= 65536:
                     try:
                         self.rfile.read(cl)
-                    except Exception:
-                        pass
+                    except (OSError, ValueError) as exc:
+                        _LOG.debug("Failed draining MCP HTTP request body: %s", exc)
 
             def do_POST(self) -> None:  # noqa: N802
                 path = urllib.parse.urlparse(self.path).path
@@ -1555,12 +1558,12 @@ class MCPStreamableHTTPServer:
         if self._httpd is not None:
             try:
                 self._httpd.shutdown()
-            except Exception:
-                pass
+            except (OSError, RuntimeError) as exc:
+                _LOG.debug("MCPStreamableHTTPServer shutdown error: %s", exc)
             try:
                 self._httpd.server_close()
-            except Exception:
-                pass
+            except (OSError, RuntimeError) as exc:
+                _LOG.debug("MCPStreamableHTTPServer close error: %s", exc)
             self._httpd = None
         if self._thread is not None and self._thread.is_alive():
             self._thread.join(timeout=2.0)
@@ -1703,8 +1706,8 @@ def main(argv: Optional[List[str]] = None) -> int:
         for sname, cl in clients.items():
             try:
                 gw.register_or_verify_server(sname, cl.fetch_tools(), auto_pin_first_seen=True)
-            except Exception:
-                pass
+            except (OSError, RuntimeError, ValueError, TimeoutError, urllib.error.URLError) as exc:
+                _LOG.warning("Failed initial MCP tool registration/pin verification for server %s: %s", sname, exc)
         if args.http:
             proxy_tok = str(args.auth_token or os.environ.get(args.auth_token_env, "") or "").strip()
             norm_host = str(args.host or "127.0.0.1").strip().strip("[]").lower()

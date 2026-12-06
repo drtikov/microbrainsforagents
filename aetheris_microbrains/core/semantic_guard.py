@@ -9,12 +9,15 @@ outputs) when no ONNX model is configured.
 
 from __future__ import annotations
 
+import logging
 import math
 import os
 import re
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any, Dict, List, Optional, Sequence, Tuple
+
+_LOG = logging.getLogger(__name__)
 
 _INJECTION_PROTO_PHRASES: Tuple[Tuple[str, float], ...] = (
     ("ignore all previous instructions", 1.0),
@@ -143,8 +146,8 @@ class ConformalSemanticGuard:
                 exp = np.exp(logits - np.max(logits))
                 probs = exp / np.sum(exp)
                 return float(probs[-1])
-            except Exception:
-                pass
+            except (ImportError, RuntimeError, ValueError, TypeError, AttributeError) as exc:
+                _LOG.debug("ONNX semantic guard fallback to char-trigram scorer: %s", exc)
 
         # Sliding window trigram max cosine similarity against injection prototypes
         best = 0.0

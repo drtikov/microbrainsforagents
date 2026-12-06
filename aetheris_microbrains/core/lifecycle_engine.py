@@ -17,12 +17,15 @@ from __future__ import annotations
 
 import hashlib
 import json
+import logging
 import os
 import re
 import tempfile
 import time
 from pathlib import Path
 from typing import Any, Dict, List, Optional, Sequence, Tuple
+
+_LOG = logging.getLogger(__name__)
 
 from .directive_vault import DirectiveVault
 from .envelope_parser import parse_handback_envelope, validate_handback_envelope
@@ -168,8 +171,8 @@ class OnlineACICalibrator:
             raw = json.loads(self.path.read_text(encoding="utf-8"))
             if isinstance(raw, dict) and isinstance(raw.get("domains"), dict):
                 return raw
-        except Exception:
-            pass
+        except (OSError, json.JSONDecodeError, ValueError, TypeError) as exc:
+            _LOG.warning("Failed to load ACI state %s (%s); resetting domains.", self.path, exc)
         return {"version": 1, "alpha_target": self.alpha_target, "domains": {}}
 
     def update(
@@ -252,8 +255,8 @@ class LifecycleSessionStore:
                 merged = self._default_data()
                 merged.update(raw)
                 return merged
-        except Exception:
-            pass
+        except (OSError, json.JSONDecodeError, ValueError, TypeError) as exc:
+            _LOG.warning("Failed to load lifecycle state %s (%s); resetting default data.", self.path, exc)
         return self._default_data()
 
     def load(self) -> Dict[str, Any]:

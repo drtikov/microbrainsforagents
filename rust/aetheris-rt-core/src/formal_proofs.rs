@@ -19,8 +19,8 @@ pub const fn capability_mask_is_subset(child_caps: u64, parent_caps: u64) -> boo
 mod kani_proofs {
     use super::*;
     use crate::rt_cbf::{
-        dykstra_cbf_project, rt_cbf_filter_or_brake, watchdog_authority_scale, weighted_cbf_qp_solve,
-        CbfHalfspace, CbfStatus,
+        dykstra_cbf_project, rt_cbf_filter_or_brake, watchdog_authority_scale,
+        weighted_cbf_qp_solve, CbfHalfspace, CbfStatus, SolverConfig,
     };
     use crate::seqlock::AtomicSeqlockSlot;
 
@@ -40,7 +40,18 @@ mod kani_proofs {
             assert_ne!(res.status, CbfStatus::Safe);
         }
 
-        let brake_res = rt_cbf_filter_or_brake(&[u0], &[v0], &hs, Some(&[-1.0]), Some(&[1.0]), 1.0, 4, 1e-6);
+        let brake_res = rt_cbf_filter_or_brake(
+            &[u0],
+            &[v0],
+            &hs,
+            1.0,
+            &SolverConfig {
+                u_min: Some(&[-1.0]),
+                u_max: Some(&[1.0]),
+                max_iters: 4,
+                tol: 1e-6,
+            },
+        );
         if brake_res.status == CbfStatus::SimplexFallback {
             assert!(brake_res.u_filtered[0].is_finite());
             assert!(brake_res.u_filtered[0] >= -1.0 && brake_res.u_filtered[0] <= 1.0);
@@ -49,7 +60,19 @@ mod kani_proofs {
         let h0: f64 = kani::any();
         let c0: f64 = kani::any();
         let rho: f64 = kani::any();
-        let qp_res = weighted_cbf_qp_solve(&[h0], &[c0], &hs, &[1], rho, Some(&[-1.0]), Some(&[1.0]), 4, 1e-6);
+        let qp_res = weighted_cbf_qp_solve(
+            &[h0],
+            &[c0],
+            &hs,
+            &[1],
+            rho,
+            &SolverConfig {
+                u_min: Some(&[-1.0]),
+                u_max: Some(&[1.0]),
+                max_iters: 4,
+                tol: 1e-6,
+            },
+        );
         if !h0.is_finite() || h0 <= 0.0 || !c0.is_finite() || !rho.is_finite() || rho < 0.0 {
             assert!(!qp_res.verified_safe);
         }
@@ -247,12 +270,12 @@ mod tests {
     use crate::rt_cbf::{
         compute_hocbf_halfspace, dykstra_cbf_project, dykstra_cbf_project_flat, pd_cbf_clamp,
         rt_cbf_filter_or_brake, rt_cbf_filter_or_brake_flat, rt_swarm_cbf_filter,
-        watchdog_authority_scale, weighted_cbf_qp_solve, CbfHalfspace, CbfStatus,
-        CBF_STATUS_DIM_MISMATCH, CBF_STATUS_SAFE,
+        watchdog_authority_scale, weighted_cbf_qp_solve, CbfHalfspace, CbfStatus, PdClampParams,
+        SolverConfig, CBF_STATUS_DIM_MISMATCH, CBF_STATUS_SAFE,
     };
     use crate::seqlock::{
         asmb_slot_size, atomic_asmb_read_frame, atomic_asmb_write_frame, decode_asmb_slot,
-        encode_asmb_slot, init_asmb_header, AtomicSeqlockSlot, ASMB_HEADER_SIZE,
+        encode_asmb_slot, init_asmb_header, AsmbPayload, AtomicSeqlockSlot, ASMB_HEADER_SIZE,
     };
 
     #[repr(C, align(8))]
@@ -342,11 +365,13 @@ mod tests {
             &[0.8],
             &[3.0],
             &opposing,
-            Some(&[-1.0]),
-            Some(&[1.0]),
             0.5,
-            100,
-            1e-9,
+            &SolverConfig {
+                u_min: Some(&[-1.0]),
+                u_max: Some(&[1.0]),
+                max_iters: 100,
+                tol: 1e-9,
+            },
         );
         assert!(!r5.verified_safe);
         assert_eq!(r5.status, CbfStatus::SimplexFallback);
@@ -361,29 +386,55 @@ mod tests {
         // HOCBF, PD clamp, and flat wrappers
         let hocbf = compute_hocbf_halfspace(0.2, -0.5, 0.0, &[1.0], 1.0, 2.0, 0.05);
         assert!((hocbf.b - 1.2).abs() < 1e-12);
-        let flat_ok = dykstra_cbf_project_flat(&[], &[], 0, &[1.5], Some(&[-1.0]), Some(&[1.0]), 20, 1e-9);
+        let flat_ok = dykstra_cbf_project_flat(
+            &[],
+            &[],
+            0,
+            &[1.5],
+            &SolverConfig {
+                u_min: Some(&[-1.0]),
+                u_max: Some(&[1.0]),
+                max_iters: 20,
+                tol: 1e-9,
+            },
+        );
         assert_eq!(flat_ok.status.to_c_code(), CBF_STATUS_SAFE);
-        let flat_bad = rt_cbf_filter_or_brake_flat(&[], &[], 0, &[0.5, 0.5], &[0.1], None, None, 1.0, 20, 1e-9);
+        let flat_bad = rt_cbf_filter_or_brake_flat(
+            &[],
+            &[],
+            0,
+            &[0.5, 0.5],
+            &[0.1],
+            1.0,
+            &SolverConfig {
+                u_min: None,
+                u_max: None,
+                max_iters: 20,
+                tol: 1e-9,
+            },
+        );
         assert_eq!(flat_bad.status.to_c_code(), CBF_STATUS_DIM_MISMATCH);
         let pd = pd_cbf_clamp(
             &[1.0],
             &[2.0],
             1,
-            &[0.0],
-            &[0.0],
-            &[0.0],
-            &[0.0],
-            &[0.0],
-            &[10.0],
-            &[1.0],
-            &[-1.0],
-            &[1.0],
-            &[10.0],
-            None,
-            None,
-            0.01,
-            100,
-            1e-9,
+            &PdClampParams {
+                q: &[0.0],
+                q_dot: &[0.0],
+                q_des_nom: &[0.0],
+                q_dot_des: &[0.0],
+                tau_ff: &[0.0],
+                kp: &[10.0],
+                kd: &[1.0],
+                q_min: &[-1.0],
+                q_max: &[1.0],
+                tau_max: &[10.0],
+                q_des_prev: None,
+                dq_max: None,
+                dt: 0.01,
+                max_iters: 100,
+                tol: 1e-9,
+            },
         );
         assert!(pd.verified_safe);
         assert!((pd.u_filtered[0] - 0.2).abs() < 1e-9);
@@ -440,10 +491,12 @@ mod tests {
             &hs,
             &[1],
             100.0,
-            Some(&[-2.0, -2.0]),
-            Some(&[2.0, 2.0]),
-            200,
-            1e-10,
+            &SolverConfig {
+                u_min: Some(&[-2.0, -2.0]),
+                u_max: Some(&[2.0, 2.0]),
+                max_iters: 200,
+                tol: 1e-10,
+            },
         );
         assert!(qp.verified_safe);
         assert!((qp.u_filtered[0] - dyk.u_filtered[0]).abs() < 1e-8);
@@ -455,7 +508,13 @@ mod tests {
             CbfHalfspace::new(&[1.0], 1.0),
             CbfHalfspace::new(&[-1.0], 1.0),
         ];
-        let res_low_rho = weighted_cbf_qp_solve(&[1.0], &[0.0], &conflict, &[1, 0], 10.0, None, None, 200, 1e-10);
+        let none_cfg = SolverConfig {
+            u_min: None,
+            u_max: None,
+            max_iters: 200,
+            tol: 1e-10,
+        };
+        let res_low_rho = weighted_cbf_qp_solve(&[1.0], &[0.0], &conflict, &[1, 0], 10.0, &none_cfg);
         assert!(res_low_rho.verified_safe);
         assert_eq!(res_low_rho.status, CbfStatus::Safe);
         assert!(res_low_rho.min_hard_slack >= -1e-7);
@@ -467,8 +526,14 @@ mod tests {
             CbfHalfspace::new(&[1.0], 2.0),
             CbfHalfspace::new(&[-1.0], 0.0),
         ];
-        let r_soft_1 = weighted_cbf_qp_solve(&[1.0], &[0.0], &soft_pair, &[0, 0], 1.0, None, None, 300, 1e-10);
-        let r_soft_100 = weighted_cbf_qp_solve(&[1.0], &[0.0], &soft_pair, &[0, 0], 100.0, None, None, 300, 1e-10);
+        let soft_cfg = SolverConfig {
+            u_min: None,
+            u_max: None,
+            max_iters: 300,
+            tol: 1e-10,
+        };
+        let r_soft_1 = weighted_cbf_qp_solve(&[1.0], &[0.0], &soft_pair, &[0, 0], 1.0, &soft_cfg);
+        let r_soft_100 = weighted_cbf_qp_solve(&[1.0], &[0.0], &soft_pair, &[0, 0], 100.0, &soft_cfg);
         assert!(r_soft_100.total_soft_slack_l2 < r_soft_1.total_soft_slack_l2);
 
         // 3. Two conflicting hard constraints -> UnsafeNoSolution
@@ -478,16 +543,30 @@ mod tests {
             &conflict,
             &[1, 1],
             100.0,
-            Some(&[-1.0]),
-            Some(&[1.0]),
-            200,
-            1e-9,
+            &SolverConfig {
+                u_min: Some(&[-1.0]),
+                u_max: Some(&[1.0]),
+                max_iters: 200,
+                tol: 1e-9,
+            },
         );
         assert!(!res_hard_fail.verified_safe);
         assert_eq!(res_hard_fail.status, CbfStatus::UnsafeNoSolution);
 
         // 4. Non-PD H or NaN inputs fail closed
-        let res_bad_h = weighted_cbf_qp_solve(&[0.0], &[0.0], &[], &[], 10.0, None, None, 10, 1e-6);
+        let res_bad_h = weighted_cbf_qp_solve(
+            &[0.0],
+            &[0.0],
+            &[],
+            &[],
+            10.0,
+            &SolverConfig {
+                u_min: None,
+                u_max: None,
+                max_iters: 10,
+                tol: 1e-6,
+            },
+        );
         assert_eq!(res_bad_h.status, CbfStatus::InvalidInput);
     }
 
@@ -641,13 +720,15 @@ mod tests {
                 &mut raw_slot[..slot_sz],
                 2,
                 7,
-                123456,
-                0.42,
-                1.5,
-                0.9,
-                &state,
-                &u_nom,
-                &u_filt,
+                &AsmbPayload {
+                    timestamp_ns: 123456,
+                    min_barrier_slack: 0.42,
+                    tank_energy: 1.5,
+                    watchdog_scale: 0.9,
+                    state: &state,
+                    u_nominal: &u_nom,
+                    u_filtered: &u_filt,
+                },
             ),
             Some(slot_sz)
         );
@@ -672,13 +753,15 @@ mod tests {
 
         let seq_w = atomic_asmb_write_frame(
             &mut shm.0[..needed],
-            999_000,
-            0.125,
-            2.5,
-            1.0,
-            &state,
-            &u_nom,
-            &u_filt,
+            &AsmbPayload {
+                timestamp_ns: 999_000,
+                min_barrier_slack: 0.125,
+                tank_energy: 2.5,
+                watchdog_scale: 1.0,
+                state: &state,
+                u_nominal: &u_nom,
+                u_filtered: &u_filt,
+            },
         )
         .unwrap();
         assert_eq!(seq_w, 2);

@@ -14,6 +14,7 @@ import base64
 import hashlib
 import hmac
 import json
+import logging
 import os
 import re
 import secrets
@@ -25,6 +26,8 @@ from urllib.parse import quote as _url_quote
 
 from .atomic import atomic_replace
 from .runtime_paths import file_lock, get_state_dir
+
+_LOG = logging.getLogger(__name__)
 
 _VAULT_ENVELOPE_VERSION = 2
 _VAULT_PBKDF2_ITERATIONS = 200_000
@@ -125,8 +128,8 @@ class SecretBroker:
                     if len(salt_b) >= 16:
                         self._vault_salt = salt_b
                         return salt_b
-            except Exception:
-                pass
+            except (OSError, json.JSONDecodeError, ValueError) as exc:
+                _LOG.warning("Failed to load vault salt from %s (%s); rotating salt.", self.vault_path, exc)
         self._vault_salt = secrets.token_bytes(16)
         return self._vault_salt
 
@@ -300,8 +303,8 @@ class SecretBroker:
                     cur = json.loads(self.vault_path.read_text(encoding="utf-8"))
                     if isinstance(cur, dict) and isinstance(cur.get("secrets"), dict):
                         payload["secrets"] = dict(cur["secrets"])
-                except Exception:
-                    pass
+                except (OSError, json.JSONDecodeError, ValueError) as exc:
+                    _LOG.warning("Failed to load existing secrets from %s (%s); reinitializing vault.", self.vault_path, exc)
             spec = self._specs[str(name).strip()]
             rec: Dict[str, Any] = {
                 "allowed_servers": list(spec.allowed_servers),

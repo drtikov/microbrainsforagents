@@ -28,7 +28,7 @@ fn apply_trit_i32(acc: i32, code: u8, x: i32) -> i32 {
 /// Pack ternary `{-1, 0, +1}` slice into `packed_out` (4 trits/byte, padding `1` => `0`).
 /// Returns the number of bytes written, or `0` if `packed_out` is too small.
 pub fn pack_ternary_2bit_slice(ternary: &[i8], packed_out: &mut [u8]) -> usize {
-    let needed = (ternary.len() + 3) / 4;
+    let needed = ternary.len().div_ceil(4);
     if packed_out.len() < needed {
         return 0;
     }
@@ -73,7 +73,7 @@ pub fn ternary_packed_matvec_i8(
         Some(v) => v,
         None => return false,
     };
-    let required_bytes = (total_trits + 3) / 4;
+    let required_bytes = total_trits.div_ceil(4);
     if packed_weights.len() < required_bytes {
         return false;
     }
@@ -86,7 +86,7 @@ pub fn ternary_packed_matvec_i8(
         return true;
     }
 
-    if in_features % 4 == 0 {
+    if in_features.is_multiple_of(4) {
         let bytes_per_row = in_features / 4;
         let mut r = 0usize;
         while r < out_features {

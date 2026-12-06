@@ -20,6 +20,7 @@ from __future__ import annotations
 import argparse
 import hmac
 import json
+import logging
 import os
 import secrets
 import sys
@@ -38,6 +39,8 @@ import uuid
 from .mcp_security import detect_prompt_injection, safe_urlopen, validate_outbound_http_url
 from .meta_compute_router import DEFAULT_TIERS, MetaComputeRouter
 from .secrets import scrub_tool_output
+
+_LOG = logging.getLogger(__name__)
 
 UpstreamHandler = Callable[[str, Dict[str, Any], str], Tuple[int, Dict[str, Any]]]
 StreamHandler = Callable[[str, Dict[str, Any], str], Tuple[int, Iterable[Union[bytes, str]]]]
@@ -905,8 +908,8 @@ class MetaRoutingProxyServer:
                     ledger_path=self.config.ledger_path,
                     tier_map=tier_map,
                 )
-            except Exception:
-                pass
+            except (OSError, json.JSONDecodeError, ValueError, RuntimeError) as exc:
+                _LOG.warning("Failed to sync MetaComputeRouter from ledger %s: %s", self.config.ledger_path, exc)
 
     def _cache_pending_turn(self, turn_id: str, turn: _PendingTurn) -> None:
         max_n = max(1, int(self.config.max_pending_turns))
@@ -1303,8 +1306,8 @@ class MetaRoutingProxyServer:
                 if 0 < cl <= 8 * 1024 * 1024:
                     try:
                         self.rfile.read(cl)
-                    except Exception:
-                        pass
+                    except (OSError, ValueError) as exc:
+                        _LOG.debug("Failed draining meta-proxy HTTP request body: %s", exc)
 
             def _is_authorized(self) -> bool:
                 if parent.auth_token is None:
@@ -1564,8 +1567,8 @@ def main(argv: Optional[list[str]] = None) -> int:
                 except OSError:
                     pass
                 raise
-        except Exception:
-            pass
+        except OSError as exc:
+            _LOG.warning("Failed to persist meta-proxy auth token file: %s", exc)
     port = srv.start()
     print(f"Aetheris Meta-Routing Proxy listening on http://{cfg.host}:{port} (/v1/chat/completions, /v1/messages, /health)")
     try:

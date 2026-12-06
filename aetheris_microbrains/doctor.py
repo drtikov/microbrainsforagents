@@ -16,12 +16,15 @@ from __future__ import annotations
 
 import argparse
 import json
+import logging
 import os
 import re
 import sys
 import time
 from pathlib import Path
 from typing import Any, Dict, List, Optional
+
+_LOG = logging.getLogger(__name__)
 
 from .core.mcp_security import scan_mcp_tools
 from .core.mcp_tiers import (
@@ -134,8 +137,8 @@ def _check_settings(rep: _Report, project_dir: Path) -> None:
                         "settings:user_global",
                         f"global hooks found in {user_global}, but no project settings under {claude_dir}",
                     )
-            except Exception:
-                pass
+            except (OSError, json.JSONDecodeError, ValueError, TypeError) as exc:
+                _LOG.debug("Ignoring unreadable user-global settings %s: %s", user_global, exc)
         rep.fail("settings", f"no settings file under {claude_dir}; run install_hook.py")
         return
     try:

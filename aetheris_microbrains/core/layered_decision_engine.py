@@ -5296,10 +5296,12 @@ def decide(
                     continue
                 try:
                     items.append(json.loads(ln))
-                except Exception:
+                except (json.JSONDecodeError, ValueError) as exc:
+                    log.warning("Skipping malformed journal tail entry in %s: %s", path, exc)
                     continue
             return items
-        except Exception:
+        except OSError as exc:
+            log.warning("Failed to tail decision journal %s: %s", path, exc)
             return []
 
     def _finish(
@@ -5857,9 +5859,11 @@ def recalibrate_from_decision_journal(
                     if ln_str:
                         try:
                             entries.append(json.loads(ln_str))
-                        except Exception:
+                        except (json.JSONDecodeError, ValueError) as exc:
+                            log.warning("Skipping malformed journal entry during conformal calibration: %s", exc)
                             continue
-            except Exception:
+            except OSError as exc:
+                log.warning("Failed to read journal %s during conformal calibration: %s", target, exc)
                 entries = []
 
     decision_counts = {"allow": 0, "deny": 0, "escalate": 0}
@@ -5940,8 +5944,8 @@ def recalibrate_from_decision_journal(
             moe.calibration_basis = "recalibrated_journal" if router_updated else "measured_journal"
             moe.calibration_sample_id = resolved_sample_id
             moe.error_metric = str(error_metric) if verified_total > 0 else "unmeasured"
-        except Exception:
-            pass
+        except (ImportError, AttributeError, TypeError, ValueError) as exc:
+            log.debug("ToolRoutingMoE journal recalibration writeback skipped: %s", exc)
 
     return {
         "n_episodes": n_total,

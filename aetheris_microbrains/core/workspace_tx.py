@@ -360,7 +360,7 @@ class WorkspaceTransactionManager:
         self.begin()
         return self
 
-    def __exit__(self, exc_type: Any, exc_val: Any, exc_tb: Any) -> bool:
+    def __exit__(self, exc_type: Any, _exc_val: Any, _exc_tb: Any) -> bool:
         if not self._active or self._committed or self._rolled_back:
             return False
         if exc_type is not None:

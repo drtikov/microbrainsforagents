@@ -368,3 +368,81 @@ def test_vfs_snapshot_and_containment_rejects_escape(tmp_path):
     snap = _snapshot_tree(root)
     assert "ok.txt" in snap
     assert "leak.txt" not in snap
+
+
+def test_vfs_concurrent_commit_lock_and_symlink_parent_block(tmp_path, monkeypatch):
+    """Verify serialized VFS commit lock prevents OCC races and blocks symlinked parent components."""
+    from concurrent.futures import ThreadPoolExecutor
+    import hashlib
+    import threading
+    from pathlib import Path
+    from aetheris_microbrains.core.workspace_vfs import (
+        TransactionalWorkspaceVFS,
+        _has_symlink_component,
+    )
+
+    base = tmp_path / "repo"
+    base.mkdir()
+    (base / "shared.py").write_text("val = 0\n", encoding="utf-8")
+    vfs_root = tmp_path / "vfs_locks"
+
+    vfs1 = TransactionalWorkspaceVFS(mount_root=vfs_root)
+    vfs2 = TransactionalWorkspaceVFS(mount_root=vfs_root)
+    m1 = vfs1.mount("race-1", base, strategy="overlay")
+    m2 = vfs2.mount("race-2", base, strategy="overlay")
+    (m1.mount_dir / "shared.py").write_text("val = 1\n", encoding="utf-8")
+    (m2.mount_dir / "shared.py").write_text("val = 2\n", encoding="utf-8")
+
+    barrier = threading.Barrier(2)
+
+    def _run_commit(vfs_inst, sid):
+        barrier.wait(timeout=5.0)
+        return vfs_inst.commit(sid)
+
+    with ThreadPoolExecutor(max_workers=2) as pool:
+        f1 = pool.submit(_run_commit, vfs1, "race-1")
+        f2 = pool.submit(_run_commit, vfs2, "race-2")
+        r1 = f1.result(timeout=10.0)
+        r2 = f2.result(timeout=10.0)
+
+    committed = [r for r in (r1, r2) if r["committed"]]
+    rejected = [r for r in (r1, r2) if not r["committed"]]
+    assert len(committed) == 1
+    assert len(rejected) == 1
+    assert rejected[0]["reason"] == "base_conflict"
+    assert "shared.py" in rejected[0]["conflicts"]
+
+    base_hash = hashlib.sha256(str(base.resolve()).encode("utf-8")).hexdigest()[:16]
+    assert (vfs_root / f".commit_{base_hash}.lock").exists()
+
+    # Symlink parent segment inside base_dir must be detected and rejected on commit
+    vfs_sym = TransactionalWorkspaceVFS(mount_root=tmp_path / "vfs_sym")
+    outside = tmp_path / "outside_dir"
+    outside.mkdir()
+    m_sym = vfs_sym.mount("sym-sess", base, strategy="overlay")
+    (m_sym.mount_dir / "sub").mkdir()
+    (m_sym.mount_dir / "sub" / "evil.py").write_text("ok = True\n", encoding="utf-8")
+
+    symlink_sub = base / "sub"
+    try:
+        symlink_sub.symlink_to(outside, target_is_directory=True)
+        real_symlink = True
+    except (OSError, NotImplementedError):
+        symlink_sub.mkdir()
+        real_symlink = False
+
+    if not real_symlink:
+        orig_is_symlink = Path.is_symlink
+
+        def _fake_is_symlink(self_p: Path) -> bool:
+            if self_p == symlink_sub:
+                return True
+            return orig_is_symlink(self_p)
+
+        monkeypatch.setattr(Path, "is_symlink", _fake_is_symlink)
+
+    assert _has_symlink_component(base / "sub" / "evil.py", base) is True
+    sym_res = vfs_sym.commit("sym-sess")
+    assert sym_res["committed"] is False
+    assert sym_res["reason"] == "symlink_or_path_escape:sub/evil.py"
+    assert not (outside / "evil.py").exists()

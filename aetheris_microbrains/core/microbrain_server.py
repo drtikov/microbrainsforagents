@@ -191,8 +191,8 @@ async def lifespan(app: FastAPI):
     if _accelerator:
         try:
             _accelerator.cleanup()
-        except Exception:
-            pass
+        except (RuntimeError, OSError, AttributeError) as exc:
+            log.debug("Accelerator cleanup skipped during shutdown: %s", exc)
 
 
 async def _discover_brains() -> Dict[str, Any]:
@@ -561,8 +561,8 @@ async def health():
     if _accelerator:
         try:
             gpu_available = bool(getattr(_accelerator, "available", False))
-        except Exception:
-            pass
+        except (RuntimeError, OSError, AttributeError) as exc:
+            log.debug("Accelerator GPU availability check failed: %s", exc)
     
     return HealthResponse(
         status="healthy" if (_accelerator or _nursery) else "degraded",

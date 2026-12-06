@@ -360,7 +360,16 @@ pub unsafe extern "C" fn aetheris_rt_cbf_project(
     };
 
     let res = rt_cbf::dykstra_cbf_project_flat(
-        a_flat, b_vec, m_barriers, u_nom, u_min, u_max, max_iters, tol,
+        a_flat,
+        b_vec,
+        m_barriers,
+        u_nom,
+        &rt_cbf::SolverConfig {
+            u_min,
+            u_max,
+            max_iters,
+            tol,
+        },
     );
 
     let u_out = unsafe { core::slice::from_raw_parts_mut(u_out_ptr, dim) };
@@ -443,7 +452,18 @@ pub unsafe extern "C" fn aetheris_rt_cbf_filter_or_brake(
     let q_dot = unsafe { core::slice::from_raw_parts(q_dot_ptr, dim) };
 
     let res = rt_cbf::rt_cbf_filter_or_brake_flat(
-        a_flat, b_vec, m_barriers, u_nom, q_dot, u_min, u_max, kd, max_iters, tol,
+        a_flat,
+        b_vec,
+        m_barriers,
+        u_nom,
+        q_dot,
+        kd,
+        &rt_cbf::SolverConfig {
+            u_min,
+            u_max,
+            max_iters,
+            tol,
+        },
     );
 
     let u_out = unsafe { core::slice::from_raw_parts_mut(u_out_ptr, dim) };
@@ -578,9 +598,9 @@ pub fn filter_rt_cbf_json(input_json: &str) -> String {
                                 0,
                             );
                         }
-                        for c in 0..dim {
-                            match row[c] {
-                                JsonValue::Number(n) if n.is_finite() => hs_buf[j].a[c] = n,
+                        for (dst, item) in hs_buf[j].a[..dim].iter_mut().zip(row.iter()) {
+                            match *item {
+                                JsonValue::Number(n) if n.is_finite() => *dst = n,
                                 _ => {
                                     return cbf_json_response(
                                         "invalid_input",
@@ -712,11 +732,13 @@ pub fn filter_rt_cbf_json(input_json: &str) -> String {
             &u_nom[..dim],
             &q_dot_buf[..dim],
             &hs_buf[..m_barriers],
-            u_min_opt,
-            u_max_opt,
             kd,
-            max_iters,
-            tol,
+            &rt_cbf::SolverConfig {
+                u_min: u_min_opt,
+                u_max: u_max_opt,
+                max_iters,
+                tol,
+            },
         )
     } else {
         rt_cbf::dykstra_cbf_project(
@@ -843,8 +865,26 @@ pub unsafe extern "C" fn aetheris_rt_pd_cbf_clamp(
         Some(unsafe { core::slice::from_raw_parts(dq_max_ptr, dim) })
     };
     let res = rt_cbf::pd_cbf_clamp(
-        a_flat, b_vec, m_barriers, q, q_dot, q_des_nom, q_dot_des, tau_ff, kp, kd,
-        q_min, q_max, tau_max, q_des_prev, dq_max, dt, max_iters, tol,
+        a_flat,
+        b_vec,
+        m_barriers,
+        &rt_cbf::PdClampParams {
+            q,
+            q_dot,
+            q_des_nom,
+            q_dot_des,
+            tau_ff,
+            kp,
+            kd,
+            q_min,
+            q_max,
+            tau_max,
+            q_des_prev,
+            dq_max,
+            dt,
+            max_iters,
+            tol,
+        },
     );
     let out_slice = unsafe { core::slice::from_raw_parts_mut(q_des_out_ptr, dim) };
     let mut i = 0usize;
@@ -1334,9 +1374,11 @@ pub unsafe extern "C" fn aetheris_rt_fk_tree_obstacle_clearance(
         parents,
         q_slice,
         r_slice,
-        [op0[0], op0[1], op0[2]],
-        [op1[0], op1[1], op1[2]],
-        obs_r,
+        &rt_fk::CapsuleObstacle {
+            p0: [op0[0], op0[1], op0[2]],
+            p1: [op1[0], op1[1], op1[2]],
+            radius: obs_r,
+        },
     )
 }
 
@@ -1408,10 +1450,12 @@ pub unsafe extern "C" fn aetheris_rt_cbf_weighted_qp(
         &halfspaces[..m_barriers],
         hard_flags,
         slack_weight,
-        u_min,
-        u_max,
-        max_iters,
-        tol,
+        &aetheris_rt_core::rt_cbf::SolverConfig {
+            u_min,
+            u_max,
+            max_iters,
+            tol,
+        },
     );
     let out_slice = unsafe { core::slice::from_raw_parts_mut(u_out_ptr, dim) };
     out_slice.copy_from_slice(&res.u_filtered[..dim]);
@@ -1461,19 +1505,17 @@ pub unsafe extern "C" fn aetheris_rt_gjk_distance(
     let flat_b = unsafe { core::slice::from_raw_parts(verts_b_xyz_ptr, n_b * 3) };
     let mut va = [[0.0_f64; 3]; aetheris_rt_core::perception_3d::MAX_CONVEX_VERTS];
     let mut vb = [[0.0_f64; 3]; aetheris_rt_core::perception_3d::MAX_CONVEX_VERTS];
-    for i in 0..n_a {
-        let base = i * 3;
-        if !flat_a[base].is_finite() || !flat_a[base + 1].is_finite() || !flat_a[base + 2].is_finite() {
+    for (dst, chunk) in va[..n_a].iter_mut().zip(flat_a.chunks_exact(3)) {
+        if !chunk[0].is_finite() || !chunk[1].is_finite() || !chunk[2].is_finite() {
             return -1;
         }
-        va[i] = [flat_a[base], flat_a[base + 1], flat_a[base + 2]];
+        *dst = [chunk[0], chunk[1], chunk[2]];
     }
-    for i in 0..n_b {
-        let base = i * 3;
-        if !flat_b[base].is_finite() || !flat_b[base + 1].is_finite() || !flat_b[base + 2].is_finite() {
+    for (dst, chunk) in vb[..n_b].iter_mut().zip(flat_b.chunks_exact(3)) {
+        if !chunk[0].is_finite() || !chunk[1].is_finite() || !chunk[2].is_finite() {
             return -1;
         }
-        vb[i] = [flat_b[base], flat_b[base + 1], flat_b[base + 2]];
+        *dst = [chunk[0], chunk[1], chunk[2]];
     }
     let res = aetheris_rt_core::perception_3d::gjk_distance_convex(&va[..n_a], &vb[..n_b]);
     if !out_distance.is_null() {
@@ -1668,7 +1710,7 @@ pub unsafe extern "C" fn aetheris_rt_asmb_atomic_write(
         || state_dim > aetheris_rt_core::seqlock::ASMB_MAX_STATE_DIM
         || control_dim == 0
         || control_dim > aetheris_rt_core::seqlock::ASMB_MAX_CONTROL_DIM
-        || (shm_ptr as usize) % core::mem::align_of::<core::sync::atomic::AtomicU64>() != 0
+        || !(shm_ptr as usize).is_multiple_of(core::mem::align_of::<core::sync::atomic::AtomicU64>())
     {
         return -2;
     }
@@ -1678,13 +1720,15 @@ pub unsafe extern "C" fn aetheris_rt_asmb_atomic_write(
     let u_filt = unsafe { core::slice::from_raw_parts(u_filt_ptr, control_dim) };
     match aetheris_rt_core::seqlock::atomic_asmb_write_frame(
         shm_buf,
-        timestamp_ns,
-        min_barrier_slack,
-        tank_energy,
-        watchdog_scale,
-        state,
-        u_nom,
-        u_filt,
+        &aetheris_rt_core::seqlock::AsmbPayload {
+            timestamp_ns,
+            min_barrier_slack,
+            tank_energy,
+            watchdog_scale,
+            state,
+            u_nominal: u_nom,
+            u_filtered: u_filt,
+        },
     ) {
         Some(seq) => {
             if !out_seq.is_null() {
@@ -1726,7 +1770,7 @@ pub unsafe extern "C" fn aetheris_rt_asmb_atomic_read(
         || state_dim > aetheris_rt_core::seqlock::ASMB_MAX_STATE_DIM
         || control_dim == 0
         || control_dim > aetheris_rt_core::seqlock::ASMB_MAX_CONTROL_DIM
-        || (shm_ptr as usize) % core::mem::align_of::<core::sync::atomic::AtomicU64>() != 0
+        || !(shm_ptr as usize).is_multiple_of(core::mem::align_of::<core::sync::atomic::AtomicU64>())
     {
         return -2;
     }

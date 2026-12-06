@@ -15,6 +15,7 @@ from __future__ import annotations
 import ast
 import hashlib
 import json
+import logging
 import os
 import re
 import shlex
@@ -22,6 +23,8 @@ import tempfile
 import time
 from pathlib import Path
 from typing import Any, Dict, List, Optional, Sequence, Set, Tuple
+
+_LOG = logging.getLogger(__name__)
 
 from .runtime_paths import file_lock, get_state_dir
 
@@ -163,8 +166,8 @@ class BuildScriptRegistry:
                             if sname == "test":
                                 cmds.append("npm test")
                             cmds.append(f"npm run {sname}")
-            except Exception:
-                pass
+            except (OSError, json.JSONDecodeError, ValueError, TypeError) as exc:
+                _LOG.debug("Ignoring unreadable package.json %s: %s", pkg, exc)
 
         pyp = self.repo_root / "pyproject.toml"
         if pyp.is_file():
@@ -434,7 +437,7 @@ def slice_traceback_context(traceback_text: str, repo_root: Path | str) -> Dict[
             if not p.is_absolute():
                 p = root / p
             rel = p.resolve().relative_to(root).as_posix()
-        except Exception:
+        except (OSError, ValueError):
             continue
         meta = files.get(rel)
         if not meta:

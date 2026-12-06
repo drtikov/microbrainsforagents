@@ -10,6 +10,7 @@ from __future__ import annotations
 
 import argparse
 import json
+import logging
 import os
 import sys
 import time
@@ -17,6 +18,8 @@ from pathlib import Path
 from typing import Any, Dict, List, Optional
 
 from .core.runtime_paths import get_default_journal_path, verify_jsonl_hash_chain
+
+_LOG = logging.getLogger(__name__)
 
 _INITIAL_JOURNAL_PATH = get_default_journal_path()
 _DEFAULT_JOURNAL_PATH = _INITIAL_JOURNAL_PATH
@@ -43,10 +46,12 @@ def get_journal_entries(
         for line in selected:
             try:
                 out.append(json.loads(line))
-            except Exception:
+            except (json.JSONDecodeError, ValueError) as exc:
+                _LOG.warning("Skipping malformed journal entry in %s: %s", p, exc)
                 continue
         return out
-    except Exception:
+    except (OSError, ValueError) as exc:
+        _LOG.warning("Failed to read journal %s: %s", p, exc)
         return []
 
 

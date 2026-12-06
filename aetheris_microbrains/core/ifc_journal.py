@@ -3,12 +3,15 @@
 from __future__ import annotations
 
 import json
+import logging
 import os
 import re
 import tempfile
 import time
 from pathlib import Path
 from typing import Any, Dict, Iterable, List, Optional, Sequence, Set
+
+_LOG = logging.getLogger(__name__)
 
 from .layered_decision_engine import (
     diagnose_patch,
@@ -180,8 +183,8 @@ class IFCTaintLattice:
                 if not isinstance(merged.get("history"), list):
                     merged["history"] = []
                 return merged
-        except Exception:
-            pass
+        except (OSError, json.JSONDecodeError, ValueError, TypeError) as exc:
+            _LOG.warning("Failed to load IFC taint state from %s (%s); resetting default state.", target, exc)
         return self._default_state(session_id)
 
     def get_taints(self, session_id: str) -> List[str]:

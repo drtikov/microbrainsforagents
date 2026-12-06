@@ -3,6 +3,8 @@
 //!
 //! Pure `core` math: safe on native targets, embedded `no_std`, and `wasm32`.
 
+pub use aetheris_rt_core::rt_cbf::{PdClampParams, SolverConfig};
+
 pub const MAX_DIM: usize = 64;
 pub const MAX_BARRIERS: usize = 128;
 
@@ -377,12 +379,15 @@ pub fn rt_cbf_filter_or_brake(
     u_nominal: &[f64],
     velocity: &[f64],
     halfspaces: &[CbfHalfspace],
-    u_min: Option<&[f64]>,
-    u_max: Option<&[f64]>,
     damping_gain: f64,
-    max_iters: usize,
-    tol: f64,
+    cfg: &SolverConfig<'_>,
 ) -> CbfFilterResult {
+    let &SolverConfig {
+        u_min,
+        u_max,
+        max_iters,
+        tol,
+    } = cfg;
     if velocity.len() != u_nominal.len() {
         return CbfFilterResult::error(CbfStatus::DimMismatch, u_nominal.len(), u_nominal);
     }
@@ -419,22 +424,25 @@ pub fn pd_cbf_clamp(
     a_tau_flat: &[f64],
     b_tau: &[f64],
     m_barriers: usize,
-    q: &[f64],
-    q_dot: &[f64],
-    q_des_nom: &[f64],
-    q_dot_des: &[f64],
-    tau_ff: &[f64],
-    kp: &[f64],
-    kd: &[f64],
-    q_min: &[f64],
-    q_max: &[f64],
-    tau_max: &[f64],
-    q_des_prev: Option<&[f64]>,
-    dq_max: Option<&[f64]>,
-    dt: f64,
-    max_iters: usize,
-    tol: f64,
+    params: &PdClampParams<'_>,
 ) -> CbfFilterResult {
+    let &PdClampParams {
+        q,
+        q_dot,
+        q_des_nom,
+        q_dot_des,
+        tau_ff,
+        kp,
+        kd,
+        q_min,
+        q_max,
+        tau_max,
+        q_des_prev,
+        dq_max,
+        dt,
+        max_iters,
+        tol,
+    } = params;
     let dim = q.len();
     if dim == 0
         || dim > MAX_DIM
@@ -531,11 +539,14 @@ pub fn dykstra_cbf_project_flat(
     b_vec: &[f64],
     m_barriers: usize,
     u_nominal: &[f64],
-    u_min: Option<&[f64]>,
-    u_max: Option<&[f64]>,
-    max_iters: usize,
-    tol: f64,
+    cfg: &SolverConfig<'_>,
 ) -> CbfFilterResult {
+    let &SolverConfig {
+        u_min,
+        u_max,
+        max_iters,
+        tol,
+    } = cfg;
     let dim = u_nominal.len();
     if dim == 0 || dim > MAX_DIM || m_barriers > MAX_BARRIERS {
         return CbfFilterResult::error(CbfStatus::DimMismatch, dim, u_nominal);
@@ -581,12 +592,10 @@ pub fn rt_cbf_filter_or_brake_flat(
     m_barriers: usize,
     u_nominal: &[f64],
     velocity: &[f64],
-    u_min: Option<&[f64]>,
-    u_max: Option<&[f64]>,
     damping_gain: f64,
-    max_iters: usize,
-    tol: f64,
+    cfg: &SolverConfig<'_>,
 ) -> CbfFilterResult {
+    let tol = cfg.tol;
     let dim = u_nominal.len();
     if dim == 0 || dim > MAX_DIM || m_barriers > MAX_BARRIERS || velocity.len() != dim {
         return CbfFilterResult::error(CbfStatus::DimMismatch, dim, u_nominal);
@@ -619,11 +628,8 @@ pub fn rt_cbf_filter_or_brake_flat(
         u_nominal,
         velocity,
         &hs_buf[..m_barriers],
-        u_min,
-        u_max,
         damping_gain,
-        max_iters,
-        tol,
+        cfg,
     )
 }
 
@@ -643,13 +649,7 @@ pub fn watchdog_authority_scale(age_ms: f64, ttl_ms: f64, ramp_ms: f64) -> f64 {
     }
     let excess = age_ms - ttl_ms;
     let raw = 1.0 - excess / ramp_ms;
-    if raw <= 0.0 {
-        0.0
-    } else if raw >= 1.0 {
-        1.0
-    } else {
-        raw
-    }
+    raw.clamp(0.0, 1.0)
 }
 
 #[cfg(test)]
@@ -687,11 +687,13 @@ mod tests {
             &[0.8],
             &[3.0],
             &hs,
-            Some(&[-1.0]),
-            Some(&[1.0]),
             0.5,
-            100,
-            1e-9,
+            &SolverConfig {
+                u_min: Some(&[-1.0]),
+                u_max: Some(&[1.0]),
+                max_iters: 100,
+                tol: 1e-9,
+            },
         );
         assert!(!res.verified_safe);
         assert_eq!(res.status, CbfStatus::SimplexFallback);
@@ -712,13 +714,37 @@ mod tests {
 
     #[test]
     fn flat_wrappers_handle_zero_barriers_and_dim_checks() {
-        let res_free = dykstra_cbf_project_flat(&[], &[], 0, &[1.5, -2.5], Some(&[-1.0, -1.0]), Some(&[1.0, 1.0]), 50, 1e-9);
+        let res_free = dykstra_cbf_project_flat(
+            &[],
+            &[],
+            0,
+            &[1.5, -2.5],
+            &SolverConfig {
+                u_min: Some(&[-1.0, -1.0]),
+                u_max: Some(&[1.0, 1.0]),
+                max_iters: 50,
+                tol: 1e-9,
+            },
+        );
         assert!(res_free.verified_safe);
         assert_eq!(res_free.status.to_c_code(), CBF_STATUS_SAFE);
         assert!((res_free.u_filtered[0] - 1.0).abs() < 1e-12);
         assert!((res_free.u_filtered[1] - (-1.0)).abs() < 1e-12);
 
-        let res_bad_vel = rt_cbf_filter_or_brake_flat(&[], &[], 0, &[0.5, 0.5], &[0.1], None, None, 2.0, 50, 1e-9);
+        let res_bad_vel = rt_cbf_filter_or_brake_flat(
+            &[],
+            &[],
+            0,
+            &[0.5, 0.5],
+            &[0.1],
+            2.0,
+            &SolverConfig {
+                u_min: None,
+                u_max: None,
+                max_iters: 50,
+                tol: 1e-9,
+            },
+        );
         assert_eq!(res_bad_vel.status, CbfStatus::DimMismatch);
         assert_eq!(res_bad_vel.status.to_c_code(), CBF_STATUS_DIM_MISMATCH);
     }

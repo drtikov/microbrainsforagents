@@ -13,11 +13,14 @@ from __future__ import annotations
 
 import argparse
 import json
+import logging
 import os
 import sys
 import tempfile
 from pathlib import Path
 from typing import Any, Dict, List, Optional
+
+_LOG = logging.getLogger(__name__)
 
 SUPPORTED_HOSTS = ("antigravity", "claude", "codex", "hermes", "grok", "devin", "cline", "mcode", "ouroboros", "prime", "openclaw", "opencode", "kilocode", "pi", "omp", "qoder", "qwen", "zcode", "openhands", "dsh", "auto")
 
@@ -575,7 +578,7 @@ def _install_host(args: argparse.Namespace, host: str) -> int:
             log_decisions=False,
         )
 
-        _rlm = _types.SimpleNamespace(bash=lambda command, persistent=False: f"ok:{command}")
+        _rlm = _types.SimpleNamespace(bash=lambda command: f"ok:{command}")
         install_prime_gate(rlm_mod=_rlm, profile="dev")
         blocked_raised = False
         try:
@@ -914,8 +917,8 @@ def _install_host(args: argparse.Namespace, host: str) -> int:
                 if "version" in bundle:
                     merged["version"] = bundle["version"]
                 merged_bundle = merged
-        except Exception:
-            pass
+        except (OSError, json.JSONDecodeError, ValueError, TypeError) as exc:
+            _LOG.warning("Could not merge existing %s hooks config %s (%s); rewriting fresh bundle.", host, target, exc)
     if args.dry_run:
         print(f"DRY RUN - would write {host} hooks config to {target}:")
         print(json.dumps(merged_bundle, indent=2, ensure_ascii=False))

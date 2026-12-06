@@ -13,6 +13,35 @@ pub const CBF_STATUS_SIMPLEX_FALLBACK: i32 = 2;
 pub const CBF_STATUS_INVALID_INPUT: i32 = -1;
 pub const CBF_STATUS_DIM_MISMATCH: i32 = -2;
 
+/// Box bounds and solver parameters shared across CBF-QP / Dykstra safety filters.
+#[derive(Debug, Clone, Copy)]
+pub struct SolverConfig<'a> {
+    pub u_min: Option<&'a [f64]>,
+    pub u_max: Option<&'a [f64]>,
+    pub max_iters: usize,
+    pub tol: f64,
+}
+
+/// Joint-space state, PD gains, limits, and solver configuration for [`pd_cbf_clamp`].
+#[derive(Debug, Clone, Copy)]
+pub struct PdClampParams<'a> {
+    pub q: &'a [f64],
+    pub q_dot: &'a [f64],
+    pub q_des_nom: &'a [f64],
+    pub q_dot_des: &'a [f64],
+    pub tau_ff: &'a [f64],
+    pub kp: &'a [f64],
+    pub kd: &'a [f64],
+    pub q_min: &'a [f64],
+    pub q_max: &'a [f64],
+    pub tau_max: &'a [f64],
+    pub q_des_prev: Option<&'a [f64]>,
+    pub dq_max: Option<&'a [f64]>,
+    pub dt: f64,
+    pub max_iters: usize,
+    pub tol: f64,
+}
+
 /// Affine control barrier halfspace `a . u >= b` over the first `dim` entries of `a`.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct CbfHalfspace {
@@ -400,11 +429,14 @@ pub fn weighted_cbf_qp_solve(
     halfspaces: &[CbfHalfspace],
     hard_flags: &[u8],
     slack_weight: f64,
-    u_min: Option<&[f64]>,
-    u_max: Option<&[f64]>,
-    max_iters: usize,
-    tol: f64,
+    cfg: &SolverConfig<'_>,
 ) -> WeightedQpResult {
+    let &SolverConfig {
+        u_min,
+        u_max,
+        max_iters,
+        tol,
+    } = cfg;
     let dim = h_diag.len();
     let m = halfspaces.len();
     if dim == 0
@@ -522,12 +554,7 @@ pub fn weighted_cbf_qp_solve(
                 let r_j = halfspaces[j].b - au - if is_soft { lambda[j] * inv_rho } else { 0.0 };
 
                 if d_jj[j] > 1e-18 {
-                    let mut lam_new = lambda[j] + r_j / d_jj[j];
-                    if lam_new < 0.0 {
-                        lam_new = 0.0;
-                    } else if lam_new > 1e12 {
-                        lam_new = 1e12;
-                    }
+                    let lam_new = (lambda[j] + r_j / d_jj[j]).clamp(0.0, 1e12);
                     let d_lam = lam_new - lambda[j];
                     let ad = abs_f64(d_lam);
                     if ad > max_delta {
@@ -698,12 +725,15 @@ pub fn rt_cbf_filter_or_brake(
     u_nominal: &[f64],
     velocity: &[f64],
     halfspaces: &[CbfHalfspace],
-    u_min: Option<&[f64]>,
-    u_max: Option<&[f64]>,
     damping_gain: f64,
-    max_iters: usize,
-    tol: f64,
+    cfg: &SolverConfig<'_>,
 ) -> CbfFilterResult {
+    let &SolverConfig {
+        u_min,
+        u_max,
+        max_iters,
+        tol,
+    } = cfg;
     if velocity.len() != u_nominal.len() {
         return CbfFilterResult::error(CbfStatus::DimMismatch, u_nominal.len(), u_nominal);
     }
@@ -739,27 +769,29 @@ pub fn rt_cbf_filter_or_brake(
 
 /// Zero-heap-allocation Motor-PD CBF clamp: transforms torque-space halfspaces
 /// `A_tau * tau >= b_tau` into safe PD position targets `q_des`.
-#[allow(clippy::too_many_arguments)]
 pub fn pd_cbf_clamp(
     a_tau_flat: &[f64],
     b_tau: &[f64],
     m_barriers: usize,
-    q: &[f64],
-    q_dot: &[f64],
-    q_des_nom: &[f64],
-    q_dot_des: &[f64],
-    tau_ff: &[f64],
-    kp: &[f64],
-    kd: &[f64],
-    q_min: &[f64],
-    q_max: &[f64],
-    tau_max: &[f64],
-    q_des_prev: Option<&[f64]>,
-    dq_max: Option<&[f64]>,
-    dt: f64,
-    max_iters: usize,
-    tol: f64,
+    params: &PdClampParams<'_>,
 ) -> CbfFilterResult {
+    let &PdClampParams {
+        q,
+        q_dot,
+        q_des_nom,
+        q_dot_des,
+        tau_ff,
+        kp,
+        kd,
+        q_min,
+        q_max,
+        tau_max,
+        q_des_prev,
+        dq_max,
+        dt,
+        max_iters,
+        tol,
+    } = params;
     let dim = q.len();
     if dim == 0
         || dim > MAX_DIM
@@ -855,11 +887,14 @@ pub fn dykstra_cbf_project_flat(
     b_vec: &[f64],
     m_barriers: usize,
     u_nominal: &[f64],
-    u_min: Option<&[f64]>,
-    u_max: Option<&[f64]>,
-    max_iters: usize,
-    tol: f64,
+    cfg: &SolverConfig<'_>,
 ) -> CbfFilterResult {
+    let &SolverConfig {
+        u_min,
+        u_max,
+        max_iters,
+        tol,
+    } = cfg;
     let dim = u_nominal.len();
     if dim == 0 || dim > MAX_DIM || m_barriers > MAX_BARRIERS {
         return CbfFilterResult::error(CbfStatus::DimMismatch, dim, u_nominal);
@@ -899,19 +934,16 @@ pub fn dykstra_cbf_project_flat(
 }
 
 /// Zero-heap-allocation flat-matrix wrapper for [`rt_cbf_filter_or_brake`].
-#[allow(clippy::too_many_arguments)]
 pub fn rt_cbf_filter_or_brake_flat(
     a_flat: &[f64],
     b_vec: &[f64],
     m_barriers: usize,
     u_nominal: &[f64],
     velocity: &[f64],
-    u_min: Option<&[f64]>,
-    u_max: Option<&[f64]>,
     damping_gain: f64,
-    max_iters: usize,
-    tol: f64,
+    cfg: &SolverConfig<'_>,
 ) -> CbfFilterResult {
+    let tol = cfg.tol;
     let dim = u_nominal.len();
     if dim == 0 || dim > MAX_DIM || m_barriers > MAX_BARRIERS || velocity.len() != dim {
         return CbfFilterResult::error(CbfStatus::DimMismatch, dim, u_nominal);
@@ -944,11 +976,8 @@ pub fn rt_cbf_filter_or_brake_flat(
         u_nominal,
         velocity,
         &hs_buf[..m_barriers],
-        u_min,
-        u_max,
         damping_gain,
-        max_iters,
-        tol,
+        cfg,
     )
 }
 
@@ -1075,10 +1104,12 @@ pub fn rt_swarm_cbf_filter(
         u_nom,
         ego_vel,
         &hs_buf[..n_neighbors],
-        u_min,
-        u_max,
         kd,
-        max_iters,
-        tol,
+        &SolverConfig {
+            u_min,
+            u_max,
+            max_iters,
+            tol,
+        },
     )
 }

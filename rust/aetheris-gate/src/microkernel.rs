@@ -484,7 +484,7 @@ fn bytes_to_hex(bytes: &[u8]) -> String {
 
 fn hex_to_bytes(hex: &str) -> Option<Vec<u8>> {
     let clean = hex.trim();
-    if clean.len() % 2 != 0 {
+    if !clean.len().is_multiple_of(2) {
         return None;
     }
     let mut out = Vec::with_capacity(clean.len() / 2);
@@ -1303,13 +1303,14 @@ impl MicrokernelState {
         let sids: HashSet<String> = self.collect_session_subtree(root_sid).into_iter().collect();
         let mut killed = 0usize;
         for proc_rec in self.procs.values_mut() {
-            if sids.contains(&proc_rec.session_id) && proc_rec.killed_reason.is_none() {
-                if proc_rec.child.try_wait().ok().flatten().is_none() {
-                    let _ = proc_rec.child.kill();
-                    let _ = proc_rec.child.wait();
-                    proc_rec.killed_reason = Some(reason.to_string());
-                    killed += 1;
-                }
+            if sids.contains(&proc_rec.session_id)
+                && proc_rec.killed_reason.is_none()
+                && proc_rec.child.try_wait().ok().flatten().is_none()
+            {
+                let _ = proc_rec.child.kill();
+                let _ = proc_rec.child.wait();
+                proc_rec.killed_reason = Some(reason.to_string());
+                killed += 1;
             }
         }
         killed

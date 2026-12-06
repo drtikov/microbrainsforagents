@@ -15,6 +15,18 @@ pub const ASMB_SLOT_PREFIX_SIZE: usize = 48;
 pub const ASMB_MAX_STATE_DIM: usize = 64;
 pub const ASMB_MAX_CONTROL_DIM: usize = 64;
 
+/// Borrowed ASMB telemetry frame payload passed to slot and ring-buffer writers.
+#[derive(Debug, Clone, Copy)]
+pub struct AsmbPayload<'a> {
+    pub timestamp_ns: u64,
+    pub min_barrier_slack: f64,
+    pub tank_energy: f64,
+    pub watchdog_scale: f64,
+    pub state: &'a [f64],
+    pub u_nominal: &'a [f64],
+    pub u_filtered: &'a [f64],
+}
+
 /// Lock-free single-writer, multi-reader Seqlock slot over a fixed-size `[u8; N]` payload.
 #[repr(C)]
 pub struct AtomicSeqlockSlot<const N: usize> {
@@ -225,11 +237,11 @@ fn write_f64_le(buf: &mut [u8], off: usize, val: f64) {
 fn atomic_u64_at(buf: &[u8], byte_off: usize) -> Option<&AtomicU64> {
     let align = align_of::<AtomicU64>();
     let end = byte_off.checked_add(8)?;
-    if end > buf.len() || (byte_off % align) != 0 {
+    if end > buf.len() || !byte_off.is_multiple_of(align) {
         return None;
     }
     let ptr = buf.as_ptr();
-    if (ptr as usize % align) != 0 {
+    if !(ptr as usize).is_multiple_of(align) {
         return None;
     }
     // SAFETY: `ptr` is aligned to `align_of::<AtomicU64>()`, `byte_off` is a multiple
@@ -315,14 +327,17 @@ fn validate_finite_slice(vals: &[f64]) -> bool {
 fn encode_asmb_payload_at(
     slot_buf: &mut [u8],
     frame_index: u64,
-    timestamp_ns: u64,
-    min_barrier_slack: f64,
-    tank_energy: f64,
-    watchdog_scale: f64,
-    state: &[f64],
-    u_nominal: &[f64],
-    u_filtered: &[f64],
+    payload: &AsmbPayload<'_>,
 ) -> Option<usize> {
+    let &AsmbPayload {
+        timestamp_ns,
+        min_barrier_slack,
+        tank_energy,
+        watchdog_scale,
+        state,
+        u_nominal,
+        u_filtered,
+    } = payload;
     if u_nominal.len() != u_filtered.len() {
         return None;
     }
@@ -446,25 +461,9 @@ pub fn encode_asmb_slot(
     slot_buf: &mut [u8],
     seq: u64,
     frame_index: u64,
-    timestamp_ns: u64,
-    min_barrier_slack: f64,
-    tank_energy: f64,
-    watchdog_scale: f64,
-    state: &[f64],
-    u_nominal: &[f64],
-    u_filtered: &[f64],
+    payload: &AsmbPayload<'_>,
 ) -> Option<usize> {
-    let written = encode_asmb_payload_at(
-        slot_buf,
-        frame_index,
-        timestamp_ns,
-        min_barrier_slack,
-        tank_energy,
-        watchdog_scale,
-        state,
-        u_nominal,
-        u_filtered,
-    )?;
+    let written = encode_asmb_payload_at(slot_buf, frame_index, payload)?;
     write_u64_le(slot_buf, 0, seq);
     Some(written)
 }
@@ -488,19 +487,16 @@ pub fn decode_asmb_slot(
 
 /// Writes a sensorimotor frame into an 8-byte-aligned ASMB shared-memory buffer using
 /// atomic `AtomicU64` Seqlock transitions (`odd` -> payload -> `even` -> `head_index`).
-pub fn atomic_asmb_write_frame(
-    shm_buf: &mut [u8],
-    timestamp_ns: u64,
-    min_barrier_slack: f64,
-    tank_energy: f64,
-    watchdog_scale: f64,
-    state: &[f64],
-    u_nominal: &[f64],
-    u_filtered: &[f64],
-) -> Option<u64> {
-    if (shm_buf.as_ptr() as usize % align_of::<AtomicU64>()) != 0 {
+pub fn atomic_asmb_write_frame(shm_buf: &mut [u8], payload: &AsmbPayload<'_>) -> Option<u64> {
+    if !(shm_buf.as_ptr() as usize).is_multiple_of(align_of::<AtomicU64>()) {
         return None;
     }
+    let &AsmbPayload {
+        state,
+        u_nominal,
+        u_filtered,
+        ..
+    } = payload;
     let hdr = parse_asmb_header(shm_buf)?;
     let state_dim = hdr.state_dim as usize;
     let control_dim = hdr.control_dim as usize;
@@ -536,17 +532,7 @@ pub fn atomic_asmb_write_frame(
     let _ = odd_seq;
     fence(Ordering::Release);
 
-    encode_asmb_payload_at(
-        &mut shm_buf[slot_off..slot_off + slot_size],
-        next_head,
-        timestamp_ns,
-        min_barrier_slack,
-        tank_energy,
-        watchdog_scale,
-        state,
-        u_nominal,
-        u_filtered,
-    )?;
+    encode_asmb_payload_at(&mut shm_buf[slot_off..slot_off + slot_size], next_head, payload)?;
 
     fence(Ordering::Release);
     atomic_u64_at(shm_buf, slot_off)?.store(even_seq, Ordering::Release);
@@ -557,7 +543,7 @@ pub fn atomic_asmb_write_frame(
 /// Reads the latest consistent sensorimotor frame from an 8-byte-aligned ASMB buffer
 /// using bounded `AtomicU64` Seqlock retries.
 pub fn atomic_asmb_read_frame(shm_buf: &[u8], max_retries: usize) -> Option<AsmbFrame> {
-    if (shm_buf.as_ptr() as usize % align_of::<AtomicU64>()) != 0 {
+    if !(shm_buf.as_ptr() as usize).is_multiple_of(align_of::<AtomicU64>()) {
         return None;
     }
     let hdr = parse_asmb_header(shm_buf)?;
