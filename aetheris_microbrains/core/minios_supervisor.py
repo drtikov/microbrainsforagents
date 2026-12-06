@@ -44,7 +44,31 @@ class ResourceLockTable:
 
     def __init__(self) -> None:
         self._locks: Dict[str, _LockEntry] = {}
-        self._wait_edges: Dict[str, Set[str]] = {}  # {waiter_id: {blocker_owner_ids}}
+        # Wait-For edges keyed per waiter & specific waited resource: {waiter_id: {resource_id: {blocker_owner_ids}}}
+        self._waits: Dict[str, Dict[str, Set[str]]] = {}
+
+    def _clear_wait_for_resource(self, waiter_id: str, resource_id: str) -> None:
+        res_map = self._waits.get(waiter_id)
+        if not res_map:
+            return
+        res_map.pop(resource_id, None)
+        if not res_map:
+            self._waits.pop(waiter_id, None)
+
+    def _prune_stale_waits(self) -> None:
+        """Drop wait edges whose blocker no longer holds the specific awaited resource."""
+        for waiter_id in list(self._waits.keys()):
+            res_map = self._waits[waiter_id]
+            for res_id in list(res_map.keys()):
+                entry = self._locks.get(res_id)
+                if entry is None:
+                    res_map.pop(res_id, None)
+                else:
+                    res_map[res_id] = res_map[res_id] & set(entry.holders.keys())
+                    if not res_map[res_id]:
+                        res_map.pop(res_id, None)
+            if not res_map:
+                self._waits.pop(waiter_id, None)
 
     def _reap_expired(self, now_s: float) -> None:
         empty_res: List[str] = []
@@ -56,15 +80,13 @@ class ResourceLockTable:
                 empty_res.append(res_id)
         for res_id in empty_res:
             self._locks.pop(res_id, None)
+        self._prune_stale_waits()
 
-        # Clean wait edges pointing to owners holding no active locks
-        active_holders: Set[str] = set()
-        for entry in self._locks.values():
-            active_holders.update(entry.holders.keys())
-        for waiter in list(self._wait_edges.keys()):
-            self._wait_edges[waiter] = {b for b in self._wait_edges[waiter] if b in active_holders}
-            if not self._wait_edges[waiter]:
-                self._wait_edges.pop(waiter, None)
+    def _blocked_by(self, owner_id: str) -> Set[str]:
+        out: Set[str] = set()
+        for blockers in self._waits.get(owner_id, {}).values():
+            out.update(blockers)
+        return out
 
     def _find_cycle_if_waiting(self, requester: str, blockers: Set[str]) -> Optional[List[str]]:
         """Check whether adding edges `requester -> b` for `b in blockers` forms a Wait-For cycle."""
@@ -75,7 +97,7 @@ class ResourceLockTable:
             visited: Set[str] = {start_blocker}
             while q:
                 cur, path = q.popleft()
-                for nxt in sorted(self._wait_edges.get(cur, ())):
+                for nxt in sorted(self._blocked_by(cur)):
                     if nxt == requester:
                         return [*path, requester]
                     if nxt not in visited:
@@ -108,20 +130,20 @@ class ResourceLockTable:
 
         if cur is None:
             self._locks[res] = _LockEntry(resource_id=res, mode=m, holders={owner: exp})
-            self._wait_edges.pop(owner, None)
+            self._clear_wait_for_resource(owner, res)
             return {"acquired": True, "deadlock_detected": False, "mode": m, "expires_at_s": exp}
 
         # Re-entrant renewal / upgrade when sole holder
         if set(cur.holders.keys()) == {owner}:
             cur.mode = "write" if (cur.mode == "write" or m == "write") else "read"
             cur.holders[owner] = exp
-            self._wait_edges.pop(owner, None)
+            self._clear_wait_for_resource(owner, res)
             return {"acquired": True, "deadlock_detected": False, "mode": cur.mode, "expires_at_s": exp}
 
         # Compatible shared read lock
         if cur.mode == "read" and m == "read":
             cur.holders[owner] = exp
-            self._wait_edges.pop(owner, None)
+            self._clear_wait_for_resource(owner, res)
             return {"acquired": True, "deadlock_detected": False, "mode": "read", "expires_at_s": exp}
 
         blockers = {h for h in cur.holders.keys() if h != owner}
@@ -136,7 +158,7 @@ class ResourceLockTable:
                 "reason": "wait_for_graph_cycle_detected",
                 "cycle": cycle,
             }
-        self._wait_edges.setdefault(owner, set()).update(blockers)
+        self._waits.setdefault(owner, {})[res] = set(blockers)
         return {
             "acquired": False,
             "deadlock_detected": False,
@@ -154,11 +176,7 @@ class ResourceLockTable:
         entry.holders.pop(owner, None)
         if not entry.holders:
             self._locks.pop(res, None)
-        for waiter in list(self._wait_edges.keys()):
-            if owner in self._wait_edges[waiter] and not any(owner in e.holders for e in self._locks.values()):
-                self._wait_edges[waiter].discard(owner)
-            if not self._wait_edges[waiter]:
-                self._wait_edges.pop(waiter, None)
+        self._prune_stale_waits()
         return True
 
 

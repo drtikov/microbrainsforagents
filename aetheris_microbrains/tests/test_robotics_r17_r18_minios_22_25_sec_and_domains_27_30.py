@@ -65,36 +65,56 @@ def test_r17_ssm_pfl_monotonic_fail_closed_and_clamp():
     assert pfl_max_impact_speed(20.0, 4.4, 0.5) < pfl_max_impact_speed(5.0, 4.4, 0.5)
     assert pfl_max_impact_speed(-1.0, 4.4, 0.5) == 0.0
 
-    # Contact forbidden, tiny separation => approach component removed, tangential preserved
+    # Contact forbidden at tiny separation => clamps BOTH approach and tangential components in 3D
     res = iso15066_clamp_velocity([1.2, 0.4, 0.0], 0.05, [1.0, 0.0, 0.0], v_human_closing_mps=0.5)
     assert res["intervened"] is True and res["max_approach_speed_mps"] == 0.0
-    assert abs(res["v_safe"][0]) < 1e-9 and abs(res["v_safe"][1] - 0.4) < 1e-9
+    assert abs(res["v_safe"][0]) < 1e-9 and abs(res["v_safe"][1]) < 1e-9
 
-    # Moving away from human is never clamped
+    # Pure tangential vector [0.0, 5.0, 0.0] at sep_dist_m=0.0 MUST be clamped!
+    tan = iso15066_clamp_velocity([0.0, 5.0, 0.0], 0.0, [1.0, 0.0, 0.0])
+    assert tan["intervened"] is True and tan["v_safe"] == [0.0, 0.0, 0.0]
+
+    # Retracting slightly while swinging sideways clamps tangential shear while preserving escape component
+    retract_tan = iso15066_clamp_velocity([-0.2, 5.0, 0.0], 0.0, [1.0, 0.0, 0.0])
+    assert retract_tan["intervened"] is True and retract_tan["v_safe"] == [-0.2, 0.0, 0.0]
+
+    # Moving strictly away from human is never clamped
     away = iso15066_clamp_velocity([-1.0, 0.0, 0.0], 0.05, [1.0, 0.0, 0.0])
     assert away["intervened"] is False
 
-    # Contact permitted (PFL) allows up to collaborative 0.25 m/s floor even at zero SSM margin
-    pfl = iso15066_clamp_velocity(
-        [1.0, 0.0, 0.0], 0.05, [1.0, 0.0, 0.0], v_human_closing_mps=0.0, contact_permitted=True, body_region="thigh_leg"
-    )
-    assert pfl["intervened"] is True and 0.0 < pfl["max_approach_speed_mps"] <= 0.25 + 1e-9
+    # Contact permitted (PFL) with DEFAULTS (robot_eff_mass_kg=8.0, v_human_closing_mps=1.6) must NOT degenerate to 0.0
+    pfl_skull = iso15066_clamp_velocity([1.0, 0.0, 0.0], 0.05, [1.0, 0.0, 0.0], contact_permitted=True, body_region="skull_forehead")
+    pfl_chest = iso15066_clamp_velocity([0.0, 5.0, 0.0], 0.0, [1.0, 0.0, 0.0], contact_permitted=True, body_region="chest")
+    pfl_thigh = iso15066_clamp_velocity([1.0, 0.0, 0.0], 0.05, [1.0, 0.0, 0.0], contact_permitted=True, body_region="thigh_leg")
+    pfl_heavy = iso15066_clamp_velocity([1.0, 0.0, 0.0], 0.05, [1.0, 0.0, 0.0], contact_permitted=True, robot_eff_mass_kg=40.0, body_region="chest")
+    assert 0.5 < pfl_skull["max_speed_mps"] < pfl_chest["max_speed_mps"] < pfl_thigh["max_speed_mps"]
+    assert pfl_heavy["max_speed_mps"] < pfl_chest["max_speed_mps"]
+    # Tangential PFL speed clamped to <= max_speed_mps so kinetic contact energy E = 0.5*mu*v^2 <= E_max
+    assert pfl_chest["intervened"] is True
+    assert abs(pfl_chest["v_safe"][1] - pfl_chest["max_speed_mps"]) < 1e-6
 
-    # NaN / zero direction fail closed
+    # NaN / zero direction / invalid SSM params fail closed even if contact_permitted=True
     assert iso15066_clamp_velocity([float("nan"), 0, 0], 1.0, [1, 0, 0])["v_safe"] == [0.0, 0.0, 0.0]
+    assert iso15066_clamp_velocity([1.0, 0, 0], float("nan"), [1, 0, 0], contact_permitted=True)["v_safe"] == [0.0, 0.0, 0.0]
     assert iso15066_clamp_velocity([1.0, 0, 0], 1.0, [0, 0, 0])["reason"] == "zero_approach_dir"
 
 
 def test_r17_native_rust_c_abi_parity_when_cdylib_built():
-    native = iso15066_clamp_velocity_native([1.2, 0.4, -0.3], 0.9, [0.6, 0.8, 0.0], v_human_closing_mps=1.0)
-    if native is None:
-        pytest.skip("aetheris_gate cdylib with aetheris_rt_iso15066_clamp not built")
-    py = iso15066_clamp_velocity([1.2, 0.4, -0.3], 0.9, [0.6, 0.8, 0.0], v_human_closing_mps=1.0)
-    assert native["backend"] == "rust_no_std"
-    assert native["intervened"] == py["intervened"]
-    assert abs(native["max_approach_speed_mps"] - py["max_approach_speed_mps"]) < 1e-6
-    for a, b in zip(native["v_safe"], py["v_safe"]):
-        assert abs(a - b) < 1e-6
+    for v_nom, sep, app, vh, cp, reg in (
+        ([1.2, 0.4, -0.3], 0.9, [0.6, 0.8, 0.0], 1.0, False, "chest"),
+        ([0.0, 5.0, 0.0], 0.0, [1.0, 0.0, 0.0], 1.6, False, "chest"),
+        ([0.0, 5.0, 0.0], 0.0, [1.0, 0.0, 0.0], 1.6, True, "chest"),
+        ([-0.2, 5.0, 0.0], 0.0, [1.0, 0.0, 0.0], 1.6, False, "skull_forehead"),
+    ):
+        native = iso15066_clamp_velocity_native(v_nom, sep, app, v_human_closing_mps=vh, contact_permitted=cp, body_region=reg)
+        if native is None:
+            pytest.skip("aetheris_gate cdylib with aetheris_rt_iso15066_clamp not built")
+        py = iso15066_clamp_velocity(v_nom, sep, app, v_human_closing_mps=vh, contact_permitted=cp, body_region=reg)
+        assert native["backend"] == "rust_no_std"
+        assert native["intervened"] == py["intervened"]
+        assert abs(native["max_approach_speed_mps"] - py["max_approach_speed_mps"]) < 1e-6
+        for a, b in zip(native["v_safe"], py["v_safe"]):
+            assert abs(a - b) < 1e-6
     nan_native = iso15066_clamp_velocity_native([float("nan"), 0.0, 0.0], 1.0, [1.0, 0.0, 0.0])
     assert nan_native["v_safe"] == [0.0, 0.0, 0.0] and nan_native["intervened"] is True
 
@@ -163,6 +183,34 @@ def test_minios22_lock_table_wfg_cycle_and_ttl():
     assert lt.acquire("A", "agent3", wait=False, now_s=10.0)["acquired"] is False
     assert lt.acquire("A", "agent3", wait=False, now_s=31.0)["acquired"] is True
     assert lt.release("A", "agent3") is True and lt.release("A", "agent3") is False
+
+    # Bug 1 regression (a): releasing res_1 while holding unrelated res_2 MUST clear B->A wait edge on res_1
+    lt2 = ResourceLockTable()
+    assert lt2.acquire("res_1", "A", now_s=0.0)["acquired"] is True
+    assert lt2.acquire("res_2", "A", now_s=0.0)["acquired"] is True
+    assert lt2.acquire("res_1", "B", now_s=0.0)["waiting"] is True
+    assert lt2.acquire("res_3", "B", now_s=0.0)["acquired"] is True
+    assert lt2.release("res_1", "A") is True
+    wait_no_cycle = lt2.acquire("res_3", "A", now_s=1.0)
+    assert wait_no_cycle["deadlock_detected"] is False and wait_no_cycle["waiting"] is True
+
+    # Bug 1 regression (b): TTL expiry of res_1 while holding longer-TTL res_2 also clears stale wait edge
+    lt3 = ResourceLockTable()
+    assert lt3.acquire("res_1", "A", ttl_s=5.0, now_s=0.0)["acquired"] is True
+    assert lt3.acquire("res_2", "A", ttl_s=100.0, now_s=0.0)["acquired"] is True
+    assert lt3.acquire("res_1", "B", ttl_s=100.0, now_s=1.0)["waiting"] is True
+    assert lt3.acquire("res_3", "B", ttl_s=100.0, now_s=1.0)["acquired"] is True
+    after_exp = lt3.acquire("res_3", "A", now_s=10.0)
+    assert after_exp["deadlock_detected"] is False and after_exp["waiting"] is True
+
+    # Bug 1 regression (c): acquiring unrelated res_c MUST NOT erase X's wait on res_b -> still catch Y->X->Y deadlock
+    lt4 = ResourceLockTable()
+    assert lt4.acquire("res_a", "X", now_s=0.0)["acquired"] is True
+    assert lt4.acquire("res_b", "Y", now_s=0.0)["acquired"] is True
+    assert lt4.acquire("res_b", "X", now_s=1.0)["waiting"] is True
+    assert lt4.acquire("res_c", "X", now_s=2.0)["acquired"] is True
+    real_cycle = lt4.acquire("res_a", "Y", now_s=3.0)
+    assert real_cycle["acquired"] is False and real_cycle["deadlock_detected"] is True
 
 
 def test_minios23_hierarchical_rate_limiter_atomic_rollback():
@@ -304,12 +352,27 @@ def test_sec3_argument_smuggling_detector_and_runtime_wiring():
     assert "invisible_or_tag_char_smuggling" in zw["findings"]
     homo = ArgumentSmugglingDetector.scan({"target": "p\u0430ypal"})  # Cyrillic 'а'
     assert any(f.startswith("mixed_script_homoglyph") for f in homo["findings"])
+    assert any(f.startswith("mixed_script_homoglyph") for f in ArgumentSmugglingDetector.scan({"f": "my_p\u0430ssword.txt"})["findings"])
+    # Legitimate cross-separator multilingual filenames/identifiers MUST NOT trigger false homoglyphs
+    for clean_val in ("отчет.json", "utf-8_текст", "readme-русский_v2.md"):
+        assert ArgumentSmugglingDetector.scan({"file": clean_val})["clean"] is True, clean_val
+
     for url in (
         "http://[::ffff:169.254.169.254]/latest/meta-data",
         "http://0x7f000001/admin",
         "http://2130706433/",
         "http://0177.0.0.1/",
         "http://localhost:8080/",
+        "http://localhost./latest",
+        "http://metadata.google.internal./computeMetadata/v1/",
+        "http://sub.localhost./",
+        "http://192.168.1.01/",
+        "http://169.254.169.0376/",
+        "http://127.1/",
+        "http://10.1/",
+        "http://0x7f.0.0.1/",
+        "http://017700000001/",
+        "http://[fe80::1%25eth0]/",
     ):
         res = ArgumentSmugglingDetector.scan({"u": url})
         assert res["clean"] is False, url

@@ -42,8 +42,11 @@ _ZERO_WIDTH_CODEPOINTS: frozenset[int] = frozenset({
     0x200B, 0x200C, 0x200D, 0x2060, 0xFEFF,
 })
 
-_TOKEN_SPLIT_RE = re.compile(r"[A-Za-z0-9_\-.\u0370-\u03FF\u0400-\u04FF]+")
+# Split strictly on alphanumeric/script identifier boundaries (not `_`, `-`, `.`)
+# so legitimate filenames like `"отчет.json"` or `"utf-8_текст"` do not merge Latin and Cyrillic into one token.
+_TOKEN_SPLIT_RE = re.compile(r"[A-Za-z0-9\u0370-\u03FF\u0400-\u04FF]+")
 _URL_CANDIDATE_RE = re.compile(r"https?://[^\s\"'<>]+", re.IGNORECASE)
+_CGNAT_NET = ipaddress.IPv4Network("100.64.0.0/10")
 
 
 # ---------------------------------------------------------------------------
@@ -255,43 +258,71 @@ class ArgumentSmugglingDetector:
         return False
 
     @staticmethod
-    def _is_forbidden_ssrf_host(host: str) -> Optional[str]:
-        h = host.strip().strip("[]").lower()
+    def _parse_inet_aton_ipv4(host: str) -> Optional[ipaddress.IPv4Address]:
+        """Parse POSIX `inet_aton` forms: 1–4 dot parts with independent decimal/octal/hex bases."""
+        parts = host.split(".")
+        if not (1 <= len(parts) <= 4) or any(not p for p in parts):
+            return None
+        vals: List[int] = []
+        for p in parts:
+            if re.fullmatch(r"0x[0-9a-f]+", p):
+                v = int(p, 16)
+            elif re.fullmatch(r"0[0-7]*", p):
+                v = int(p, 8)
+            elif re.fullmatch(r"[1-9][0-9]*", p):
+                v = int(p, 10)
+            else:
+                return None
+            if v < 0:
+                return None
+            vals.append(v)
+
+        if len(vals) == 1:
+            if vals[0] > 0xFFFFFFFF:
+                return None
+            addr = vals[0]
+        elif len(vals) == 2:
+            if vals[0] > 0xFF or vals[1] > 0xFFFFFF:
+                return None
+            addr = (vals[0] << 24) | vals[1]
+        elif len(vals) == 3:
+            if vals[0] > 0xFF or vals[1] > 0xFF or vals[2] > 0xFFFF:
+                return None
+            addr = (vals[0] << 24) | (vals[1] << 16) | vals[2]
+        else:
+            if any(v > 0xFF for v in vals):
+                return None
+            addr = (vals[0] << 24) | (vals[1] << 16) | (vals[2] << 8) | vals[3]
+        return ipaddress.IPv4Address(addr)
+
+    @classmethod
+    def _is_forbidden_ssrf_host(cls, host: str) -> Optional[str]:
+        h = host.strip().rstrip(".").strip("[]").rstrip(".").lower()
+        if "%" in h and ":" in h:
+            h = h.split("%", 1)[0]
         if not h:
             return None
-        if h in {"localhost", "metadata.google.internal"}:
+        if h in {"localhost", "localhost.localdomain", "metadata.google.internal"} or h.endswith(".localhost"):
             return f"ssrf_forbidden_host:{h}"
 
-        # Parse standard IPv4/IPv6 (including ::ffff:169.254.169.254 IPv4-mapped IPv6!)
+        # Parse standard IPv4/IPv6 (including ::ffff:169.254.169.254) or full inet_aton forms
         ip_obj = None
         try:
             ip_obj = ipaddress.ip_address(h)
         except ValueError:
-            # Check hex / octal / integer encoded IPv4 (e.g. 0x7f000001, 2130706433, 0177.0.0.1)
-            if re.fullmatch(r"0x[0-9a-f]+|\d+", h):
-                try:
-                    val = int(h, 0)
-                    if 0 <= val <= 0xFFFFFFFF:
-                        ip_obj = ipaddress.IPv4Address(val)
-                except ValueError:
-                    pass
-            elif re.fullmatch(r"[0-7]+(?:\.[0-7]+){3}", h) and any(part.startswith("0") and len(part) > 1 for part in h.split(".")):
-                try:
-                    octets = [int(p, 8) for p in h.split(".")]
-                    if all(0 <= o <= 255 for o in octets):
-                        ip_obj = ipaddress.IPv4Address(bytes(octets))
-                except ValueError:
-                    pass
+            ip_obj = cls._parse_inet_aton_ipv4(h)
 
         if ip_obj is not None:
             mapped = getattr(ip_obj, "ipv4_mapped", None)
             target_ip = mapped if mapped is not None else ip_obj
+            in_cgnat = isinstance(target_ip, ipaddress.IPv4Address) and target_ip in _CGNAT_NET
             if (
                 target_ip.is_loopback
                 or target_ip.is_link_local
                 or target_ip.is_private
                 or target_ip.is_unspecified
                 or target_ip.is_multicast
+                or in_cgnat
             ):
                 return f"ssrf_private_or_metadata_ip:{host}"
         return None
@@ -325,7 +356,7 @@ class ArgumentSmugglingDetector:
 
                 if check_ssrf_urls:
                     for url_m in _URL_CANDIDATE_RE.findall(item):
-                        parsed = urlparse(url_m)
+                        parsed = urlparse(url_m.rstrip("),;"))
                         if parsed.hostname:
                             ssrf_hit = cls._is_forbidden_ssrf_host(parsed.hostname)
                             if ssrf_hit:

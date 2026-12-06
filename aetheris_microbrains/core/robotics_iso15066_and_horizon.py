@@ -120,9 +120,9 @@ def iso15066_clamp_velocity(
     body_region: str = "chest",
     use_native: bool = False,
 ) -> Dict[str, Any]:
-    """Clamp 3D Cartesian velocity along human-approach direction per ISO/TS 15066 SSM & PFL."""
+    """Clamp 3D Cartesian velocity per ISO/TS 15066 SSM & PFL (bounds all non-retracting speed)."""
     if len(v_nom_xyz) != 3 or len(approach_dir_xyz) != 3:
-        return {"v_safe": [0.0, 0.0, 0.0], "max_approach_speed_mps": 0.0, "intervened": True, "reason": "dim_mismatch"}
+        return {"v_safe": [0.0, 0.0, 0.0], "max_approach_speed_mps": 0.0, "max_speed_mps": 0.0, "intervened": True, "reason": "dim_mismatch"}
     if use_native:
         native_res = iso15066_clamp_velocity_native(
             v_nom_xyz,
@@ -140,13 +140,28 @@ def iso15066_clamp_velocity(
         )
         if native_res is not None:
             return native_res
-    if not all(_finite(x) for x in (*v_nom_xyz, *approach_dir_xyz)):
-        return {"v_safe": [0.0, 0.0, 0.0], "max_approach_speed_mps": 0.0, "intervened": True, "reason": "non_finite_vector"}
+    if not all(
+        _finite(x)
+        for x in (
+            *v_nom_xyz,
+            *approach_dir_xyz,
+            sep_dist_m,
+            v_human_closing_mps,
+            t_reaction_s,
+            t_stop_s,
+            a_max_brake_mps2,
+            c_intrusion_m,
+            z_sensor_err_m,
+        )
+    ):
+        return {"v_safe": [0.0, 0.0, 0.0], "max_approach_speed_mps": 0.0, "max_speed_mps": 0.0, "intervened": True, "reason": "non_finite_input"}
+    if t_reaction_s < 0.0 or t_stop_s < 0.0 or a_max_brake_mps2 <= 0.0 or c_intrusion_m < 0.0 or z_sensor_err_m < 0.0:
+        return {"v_safe": [0.0, 0.0, 0.0], "max_approach_speed_mps": 0.0, "max_speed_mps": 0.0, "intervened": True, "reason": "invalid_kinematic_params"}
 
     nx0, ny0, nz0 = float(approach_dir_xyz[0]), float(approach_dir_xyz[1]), float(approach_dir_xyz[2])
     n_norm2 = nx0 * nx0 + ny0 * ny0 + nz0 * nz0
     if not math.isfinite(n_norm2) or n_norm2 <= 1e-18:
-        return {"v_safe": [0.0, 0.0, 0.0], "max_approach_speed_mps": 0.0, "intervened": True, "reason": "zero_approach_dir"}
+        return {"v_safe": [0.0, 0.0, 0.0], "max_approach_speed_mps": 0.0, "max_speed_mps": 0.0, "intervened": True, "reason": "zero_approach_dir"}
     inv_n = 1.0 / math.sqrt(n_norm2)
     nx, ny, nz = nx0 * inv_n, ny0 * inv_n, nz0 * inv_n
 
@@ -162,27 +177,42 @@ def iso15066_clamp_velocity(
     reg_key = str(body_region or "skull_forehead").strip().lower()
     e_max, m_human = BODY_REGION_LIMITS.get(reg_key, BODY_REGION_LIMITS["skull_forehead"])
     if contact_permitted:
-        v_pfl_rel = pfl_max_impact_speed(robot_eff_mass_kg, m_human, e_max)
-        v_pfl = max(0.0, v_pfl_rel - max(0.0, float(v_human_closing_mps) if _finite(v_human_closing_mps) else 0.0))
-        v_cap = max(v_ssm, min(v_pfl, 0.25))
+        v_pfl = pfl_max_impact_speed(robot_eff_mass_kg, m_human, e_max)
+        v_cap = max(v_ssm, v_pfl)
     else:
         v_cap = v_ssm
 
     vx, vy, vz = float(v_nom_xyz[0]), float(v_nom_xyz[1]), float(v_nom_xyz[2])
     v_along = vx * nx + vy * ny + vz * nz
-    if v_along <= v_cap + 1e-12:
+    v_tan_x = vx - v_along * nx
+    v_tan_y = vy - v_along * ny
+    v_tan_z = vz - v_along * nz
+
+    v_pos = max(0.0, v_along)
+    v_eff_sq = v_pos * v_pos + v_tan_x * v_tan_x + v_tan_y * v_tan_y + v_tan_z * v_tan_z
+    if not math.isfinite(v_eff_sq):
+        return {"v_safe": [0.0, 0.0, 0.0], "max_approach_speed_mps": 0.0, "max_speed_mps": 0.0, "intervened": True, "reason": "velocity_overflow"}
+    v_eff = math.sqrt(v_eff_sq)
+    if v_eff <= v_cap + 1e-12:
         return {
             "v_safe": [round(vx, 8), round(vy, 8), round(vz, 8)],
             "max_approach_speed_mps": round(v_cap, 8),
+            "max_speed_mps": round(v_cap, 8),
             "intervened": False,
             "reason": "ok",
         }
-    excess = v_along - v_cap
+    scale = min(1.0, v_cap / v_eff) if v_eff > 0.0 else 0.0
+    v_retract = min(0.0, v_along)
     return {
-        "v_safe": [round(vx - excess * nx, 8), round(vy - excess * ny, 8), round(vz - excess * nz, 8)],
+        "v_safe": [
+            round(v_retract * nx + scale * (v_pos * nx + v_tan_x), 8),
+            round(v_retract * ny + scale * (v_pos * ny + v_tan_y), 8),
+            round(v_retract * nz + scale * (v_pos * nz + v_tan_z), 8),
+        ],
         "max_approach_speed_mps": round(v_cap, 8),
+        "max_speed_mps": round(v_cap, 8),
         "intervened": True,
-        "reason": "iso15066_approach_clamped",
+        "reason": "iso15066_velocity_clamped",
     }
 
 
@@ -267,13 +297,14 @@ def iso15066_clamp_velocity_native(
         )
     )
     if rc != 0:
-        return {"v_safe": [0.0, 0.0, 0.0], "max_approach_speed_mps": 0.0, "intervened": True, "reason": "ffi_error"}
+        return {"v_safe": [0.0, 0.0, 0.0], "max_approach_speed_mps": 0.0, "max_speed_mps": 0.0, "intervened": True, "reason": "ffi_error"}
     did_clamp = bool(intervened.value != 0)
     return {
         "v_safe": [round(float(v_out[0]), 8), round(float(v_out[1]), 8), round(float(v_out[2]), 8)],
         "max_approach_speed_mps": round(float(max_spd.value), 8),
+        "max_speed_mps": round(float(max_spd.value), 8),
         "intervened": did_clamp,
-        "reason": "iso15066_approach_clamped" if did_clamp else "ok",
+        "reason": "iso15066_velocity_clamped" if did_clamp else "ok",
         "backend": "rust_no_std",
     }
 

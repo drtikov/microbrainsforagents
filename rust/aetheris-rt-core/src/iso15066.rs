@@ -169,8 +169,11 @@ pub fn pfl_max_impact_speed(robot_eff_mass_kg: f64, human_eff_mass_kg: f64, max_
     }
 }
 
-/// Clamp 3D Cartesian tool velocity `v_nom_xyz` along the human-approach unit vector `approach_dir_xyz`.
-/// Returns `(v_safe_xyz, max_approach_speed_mps, intervened)`.
+/// Clamp 3D Cartesian tool velocity `v_nom_xyz` per ISO/TS 15066 SSM & PFL.
+/// Bounds all non-retracting motion (both approach and tangential components) to `||v|| <= v_cap`
+/// so separation distance and kinetic contact energy (`0.5 * mu * ||v||^2 <= E_max`) hold in 3D,
+/// while preserving pure escape retraction along `-approach_dir_xyz`.
+/// Returns `(v_safe_xyz, v_cap_mps, intervened)`.
 #[allow(clippy::too_many_arguments)]
 pub fn iso15066_clamp_velocity(
     v_nom_xyz: [f64; 3],
@@ -192,6 +195,18 @@ pub fn iso15066_clamp_velocity(
         || !is_finite_f64(approach_dir_xyz[0])
         || !is_finite_f64(approach_dir_xyz[1])
         || !is_finite_f64(approach_dir_xyz[2])
+        || !is_finite_f64(sep_dist_m)
+        || !is_finite_f64(v_human_closing_mps)
+        || !is_finite_f64(t_reaction_s)
+        || !is_finite_f64(t_stop_s)
+        || !is_finite_f64(a_max_brake_mps2)
+        || !is_finite_f64(c_intrusion_m)
+        || !is_finite_f64(z_sensor_err_m)
+        || t_reaction_s < 0.0
+        || t_stop_s < 0.0
+        || a_max_brake_mps2 <= 0.0
+        || c_intrusion_m < 0.0
+        || z_sensor_err_m < 0.0
     {
         return ([0.0, 0.0, 0.0], 0.0, true);
     }
@@ -217,26 +232,38 @@ pub fn iso15066_clamp_velocity(
         z_sensor_err_m,
     );
     let v_cap = if contact_permitted {
-        let v_pfl_rel = pfl_max_impact_speed(
+        // ISO/TS 15066 §5.5.5 / Annex A Eq. A.6 PFL speed limit (do not subtract SSM 1.6 m/s walking speed)
+        let v_pfl = pfl_max_impact_speed(
             robot_eff_mass_kg,
             body_region.effective_human_mass_kg(),
             body_region.max_impact_energy_j(),
         );
-        let v_pfl = max_f64(0.0, v_pfl_rel - max_f64(0.0, v_human_closing_mps));
-        max_f64(v_ssm, min_f64(v_pfl, 0.25)) // ISO collaborative contact speed cap 250 mm/s unless SSM allows higher
+        max_f64(v_ssm, v_pfl)
     } else {
         v_ssm
     };
 
     let v_along = v_nom_xyz[0] * nx + v_nom_xyz[1] * ny + v_nom_xyz[2] * nz;
-    if v_along <= v_cap + 1e-12 {
+    let v_tan_x = v_nom_xyz[0] - v_along * nx;
+    let v_tan_y = v_nom_xyz[1] - v_along * ny;
+    let v_tan_z = v_nom_xyz[2] - v_along * nz;
+
+    let v_pos = max_f64(0.0, v_along);
+    let v_tan_sq = v_tan_x * v_tan_x + v_tan_y * v_tan_y + v_tan_z * v_tan_z;
+    let v_eff_sq = v_pos * v_pos + v_tan_sq;
+    if !is_finite_f64(v_eff_sq) {
+        return ([0.0, 0.0, 0.0], 0.0, true);
+    }
+    let v_eff = sqrt_f64(v_eff_sq);
+    if v_eff <= v_cap + 1e-12 {
         return (v_nom_xyz, v_cap, false);
     }
-    let excess = v_along - v_cap;
+    let scale = if v_eff > 0.0 { min_f64(1.0, v_cap / v_eff) } else { 0.0 };
+    let v_retract = min_f64(0.0, v_along);
     let out = [
-        v_nom_xyz[0] - excess * nx,
-        v_nom_xyz[1] - excess * ny,
-        v_nom_xyz[2] - excess * nz,
+        v_retract * nx + scale * (v_pos * nx + v_tan_x),
+        v_retract * ny + scale * (v_pos * ny + v_tan_y),
+        v_retract * nz + scale * (v_pos * nz + v_tan_z),
     ];
     (out, v_cap, true)
 }
@@ -254,7 +281,7 @@ mod tests {
         let sp = ssm_protective_distance(1.0, v_far, 0.1, 0.1, 5.0, 0.1, 0.05);
         assert!((sp - 2.0).abs() < 1e-6);
 
-        // Contact forbidden at tiny distance -> stops approach component, preserves tangential y
+        // Contact forbidden at zero/tiny distance -> clamps BOTH approach and tangential components
         let (v_safe, cap, intervened) = iso15066_clamp_velocity(
             [1.2, 0.4, 0.0],
             0.05,
@@ -266,10 +293,44 @@ mod tests {
             0.1,
             0.05,
             false,
-            10.0,
+            8.0,
             BodyRegion::Chest,
         );
         assert!(intervened && cap == 0.0);
-        assert!(v_safe[0].abs() < 1e-9 && (v_safe[1] - 0.4).abs() < 1e-9);
+        assert!(v_safe[0].abs() < 1e-9 && v_safe[1].abs() < 1e-9);
+
+        // Pure tangential [0, 5, 0] at sep=0 must be clamped
+        let (v_tan_safe, _, int_tan) = iso15066_clamp_velocity(
+            [0.0, 5.0, 0.0],
+            0.0,
+            [1.0, 0.0, 0.0],
+            1.6,
+            0.1,
+            0.1,
+            5.0,
+            0.1,
+            0.05,
+            false,
+            8.0,
+            BodyRegion::Chest,
+        );
+        assert!(int_tan && v_tan_safe[1].abs() < 1e-9);
+
+        // PFL contact permitted on defaults (8kg, 1.6m/s) must be non-zero & body-region sensitive
+        let (v_pfl_safe, cap_pfl, int_pfl) = iso15066_clamp_velocity(
+            [0.0, 5.0, 0.0],
+            0.0,
+            [1.0, 0.0, 0.0],
+            1.6,
+            0.1,
+            0.1,
+            5.0,
+            0.1,
+            0.05,
+            true,
+            8.0,
+            BodyRegion::Chest,
+        );
+        assert!(int_pfl && cap_pfl > 0.6 && (v_pfl_safe[1] - cap_pfl).abs() < 1e-9);
     }
 }

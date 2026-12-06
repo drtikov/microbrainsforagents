@@ -209,8 +209,9 @@ mod kani_proofs {
         let vpfl = pfl_max_impact_speed(d1, d2, 0.5);
         assert!(vpfl.is_finite() && vpfl >= 0.0);
 
+        let v_tan: f64 = kani::any();
         let (v_out, cap, _) = iso15066_clamp_velocity(
-            [d1, 0.0, 0.0],
+            [d1, v_tan, 0.0],
             d2,
             [1.0, 0.0, 0.0],
             vh,
@@ -223,7 +224,11 @@ mod kani_proofs {
             10.0,
             BodyRegion::SkullForehead,
         );
-        assert!(v_out[0].is_finite() && cap.is_finite() && cap >= 0.0);
+        assert!(v_out[0].is_finite() && v_out[1].is_finite() && cap.is_finite() && cap >= 0.0);
+        if d1.is_finite() && d1 >= 0.0 && v_tan.is_finite() && d1 < 1e6 && v_tan.abs() < 1e6 {
+            let speed_sq = v_out[0] * v_out[0] + v_out[1] * v_out[1];
+            assert!(speed_sq <= cap * cap + 1e-6);
+        }
     }
 }
 
