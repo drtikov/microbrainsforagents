@@ -12,15 +12,20 @@ deterministic operational enforcement:
 from __future__ import annotations
 
 from collections import deque
+import copy
 from dataclasses import dataclass, field
 import hashlib
 import hmac
 import json
 import math
+import os
+from pathlib import Path
+import tempfile
 import time
 from typing import Any, Callable, Dict, Iterable, List, Mapping, Optional, Sequence, Set, Tuple, Union
 import uuid
 
+from .atomic import atomic_replace
 from .domain_envelopes import EnvelopeVerdict, _all_finite, _dykstra_project_stdlib
 from .flight_recorder import FlightDataRecorder
 from .state_freshness import verify_sensor_freshness
@@ -457,7 +462,7 @@ class TopologyBlastRadiusGuard:
 
 @dataclass(frozen=True)
 class DisconnectedAutonomyLease:
-    """Time-stepped authority degradation lease with optional HMAC signature and anti-replay nonce."""
+    """Time-stepped authority degradation lease with optional HMAC signature, nonce, and reuse semantics."""
 
     lease_id: str
     issued_at_s: float
@@ -467,6 +472,7 @@ class DisconnectedAutonomyLease:
     domain: str = ""
     nonce: str = ""
     expires_at_s: Optional[float] = None
+    reusable_until_expiry: bool = False
     signature: str = ""
 
     def evaluate(
@@ -493,6 +499,85 @@ class DisconnectedAutonomyLease:
         return {"allowed": False, "mode": "SAFE_HALT", "scale": 0.0, "offline_elapsed_s": elapsed}
 
 
+class PersistentLeaseRegistry:
+    """Crash-safe atomic JSON registry persisting spent lease nonces and trusted heartbeats across restarts."""
+
+    def __init__(self, path: Union[str, Path], *, max_nonces: int = 10000) -> None:
+        self.path = Path(path)
+        self.max_nonces = max(100, int(max_nonces))
+
+    def _load(self) -> Dict[str, Any]:
+        if not self.path.is_file():
+            return {"seen_nonces": [], "last_contact_by_domain": {}}
+        try:
+            raw = json.loads(self.path.read_text(encoding="utf-8"))
+        except Exception:
+            return {"seen_nonces": [], "last_contact_by_domain": {}}
+        if not isinstance(raw, dict):
+            return {"seen_nonces": [], "last_contact_by_domain": {}}
+        nonces = [str(x) for x in (raw.get("seen_nonces") or [])]
+        contacts = {
+            str(k): float(v)
+            for k, v in (raw.get("last_contact_by_domain") or {}).items()
+            if isinstance(v, (int, float)) and not isinstance(v, bool) and math.isfinite(float(v))
+        }
+        return {"seen_nonces": nonces, "last_contact_by_domain": contacts}
+
+    def _save(self, data: Mapping[str, Any]) -> None:
+        self.path.parent.mkdir(parents=True, exist_ok=True)
+        fd, tmp_name = tempfile.mkstemp(prefix=f".{self.path.name}.", dir=str(self.path.parent))
+        try:
+            if os.name != "nt":
+                try:
+                    os.chmod(tmp_name, 0o600)
+                except OSError:
+                    pass
+            with os.fdopen(fd, "w", encoding="utf-8") as fh:
+                fh.write(json.dumps(data, sort_keys=True, separators=(",", ":")) + "\n")
+                fh.flush()
+                try:
+                    os.fsync(fh.fileno())
+                except OSError:
+                    pass
+            atomic_replace(tmp_name, self.path)
+        except Exception:
+            try:
+                os.unlink(tmp_name)
+            except OSError:
+                pass
+            raise
+
+    def has_nonce(self, nonce: str) -> bool:
+        return str(nonce) in set(self._load()["seen_nonces"])
+
+    def record_nonce(self, nonce: str) -> None:
+        n = str(nonce).strip()
+        if not n:
+            return
+        data = self._load()
+        nonces: List[str] = list(data["seen_nonces"])
+        if n not in nonces:
+            nonces.append(n)
+            if len(nonces) > self.max_nonces:
+                nonces = nonces[-self.max_nonces :]
+            data["seen_nonces"] = nonces
+            self._save(data)
+
+    def get_last_contact(self, domain: str) -> Optional[float]:
+        val = self._load()["last_contact_by_domain"].get(str(domain))
+        return float(val) if val is not None else None
+
+    def set_last_contact(self, domain: str, ts: float) -> float:
+        data = self._load()
+        contacts: Dict[str, float] = dict(data["last_contact_by_domain"])
+        prev = contacts.get(str(domain))
+        new_val = float(ts) if prev is None else max(float(prev), float(ts))
+        contacts[str(domain)] = new_val
+        data["last_contact_by_domain"] = contacts
+        self._save(data)
+        return new_val
+
+
 def _canonical_offline_lease_bytes(lease: DisconnectedAutonomyLease) -> bytes:
     payload = {
         "lease_id": str(lease.lease_id),
@@ -503,6 +588,7 @@ def _canonical_offline_lease_bytes(lease: DisconnectedAutonomyLease) -> bytes:
         "domain": str(lease.domain),
         "nonce": str(lease.nonce),
         "expires_at_s": round(float(lease.expires_at_s), 3) if lease.expires_at_s is not None else None,
+        "reusable_until_expiry": bool(lease.reusable_until_expiry),
     }
     return b"aetheris-offline-lease-v1|" + json.dumps(payload, sort_keys=True, separators=(",", ":")).encode("utf-8")
 
@@ -517,6 +603,7 @@ def mint_offline_lease(
     conservative_ttl_s: float = 300.0,
     min_conservative_scale: float = 0.35,
     expires_at_s: Optional[float] = None,
+    reusable_until_expiry: bool = False,
     nonce: Optional[str] = None,
 ) -> DisconnectedAutonomyLease:
     """Issue a signed, nonce-bound DisconnectedAutonomyLease."""
@@ -534,6 +621,7 @@ def mint_offline_lease(
         domain=str(domain),
         nonce=n_val,
         expires_at_s=exp,
+        reusable_until_expiry=bool(reusable_until_expiry),
         signature="",
     )
     sig = hmac.new(key, _canonical_offline_lease_bytes(unsigned), hashlib.sha256).hexdigest()
@@ -546,6 +634,7 @@ def mint_offline_lease(
         domain=unsigned.domain,
         nonce=unsigned.nonce,
         expires_at_s=unsigned.expires_at_s,
+        reusable_until_expiry=unsigned.reusable_until_expiry,
         signature=sig,
     )
 
@@ -557,8 +646,10 @@ def verify_offline_lease(
     expected_domain: Optional[str] = None,
     now_s: Optional[float] = None,
     seen_nonces: Optional[Set[str]] = None,
+    lease_registry: Optional[PersistentLeaseRegistry] = None,
+    record_nonce_now: bool = True,
 ) -> Dict[str, Any]:
-    """Fail-closed verification of a signed DisconnectedAutonomyLease with replay detection."""
+    """Fail-closed verification of a signed DisconnectedAutonomyLease with explicit single-use or reusable semantics."""
     key = root_secret.encode("utf-8") if isinstance(root_secret, str) else bytes(root_secret)
     if not key:
         return {"ok": False, "reason": "missing_lease_verification_secret"}
@@ -571,13 +662,22 @@ def verify_offline_lease(
         return {"ok": False, "reason": "offline_lease_hard_expired"}
     if not str(lease.nonce or "").strip():
         return {"ok": False, "reason": "missing_offline_lease_nonce"}
-    if seen_nonces is not None and lease.nonce in seen_nonces:
-        return {"ok": False, "reason": f"replayed_offline_lease_nonce:{lease.nonce}"}
+
+    if not lease.reusable_until_expiry:
+        if seen_nonces is not None and lease.nonce in seen_nonces:
+            return {"ok": False, "reason": f"replayed_offline_lease_nonce:{lease.nonce}"}
+        if lease_registry is not None and lease_registry.has_nonce(lease.nonce):
+            return {"ok": False, "reason": f"replayed_offline_lease_nonce:{lease.nonce}"}
+
     expected_sig = hmac.new(key, _canonical_offline_lease_bytes(lease), hashlib.sha256).hexdigest()
     if not hmac.compare_digest(str(lease.signature), expected_sig):
         return {"ok": False, "reason": "invalid_offline_lease_signature"}
-    if seen_nonces is not None:
-        seen_nonces.add(lease.nonce)
+
+    if not lease.reusable_until_expiry and record_nonce_now:
+        if seen_nonces is not None:
+            seen_nonces.add(lease.nonce)
+        if lease_registry is not None:
+            lease_registry.record_nonce(lease.nonce)
     return {"ok": True, "reason": "ok"}
 
 
@@ -605,6 +705,15 @@ class DomainExtensionSpec:
     custom_validator: Optional[Callable[[str, Mapping[str, Any], Dict[str, Any]], Optional[EnvelopeVerdict]]] = None
 
 
+@dataclass
+class PreparedDomainEvaluation:
+    """Non-mutating PREPARE handle carrying staged state/FSM changes and an atomic commit callback."""
+
+    verdict: EnvelopeVerdict
+    allowed: bool
+    commit: Callable[[], None]
+
+
 class UniversalDomainEngine:
     """Single shared deterministic interpreter for any `DomainExtensionSpec` cartridge."""
 
@@ -614,6 +723,8 @@ class UniversalDomainEngine:
         *,
         max_age_s: Optional[float] = None,
         lease_root_secret: Optional[Union[str, bytes]] = None,
+        lease_registry: Optional[PersistentLeaseRegistry] = None,
+        require_trusted_contact: bool = False,
     ) -> None:
         self.spec = spec
         self.domain = str(spec.domain)
@@ -624,6 +735,8 @@ class UniversalDomainEngine:
         self.fsm: Optional[DeterministicStateMachine] = DeterministicStateMachine(spec.fsm) if spec.fsm else None
         self.state_store: Dict[str, Any] = {}
         self._lease_root_secret: Optional[Union[str, bytes]] = lease_root_secret
+        self._lease_registry: Optional[PersistentLeaseRegistry] = lease_registry
+        self._require_trusted_contact: bool = bool(require_trusted_contact)
         self._trusted_last_contact_s: Optional[float] = None
         self._contact_provider: Optional[Callable[[], Optional[float]]] = None
         self._seen_lease_nonces: Set[str] = set()
@@ -633,6 +746,8 @@ class UniversalDomainEngine:
         ts = float(time.time() if now_s is None else now_s)
         if self._trusted_last_contact_s is None or ts > self._trusted_last_contact_s:
             self._trusted_last_contact_s = ts
+        if self._lease_registry is not None:
+            self._trusted_last_contact_s = self._lease_registry.set_last_contact(self.domain, self._trusted_last_contact_s)
         return self._trusted_last_contact_s
 
     def set_trusted_contact_provider(self, provider: Optional[Callable[[], Optional[float]]]) -> None:
@@ -644,11 +759,16 @@ class UniversalDomainEngine:
         staged_state: Dict[str, Any],
         pending_fsm_event: Optional[str],
         now_val: float,
+        pending_lease_nonce: Optional[str] = None,
     ) -> None:
-        """Commit staged domain state and FSM transition only after all gates succeed."""
+        """Commit staged domain state, FSM transition, and single-use lease nonce only after all gates succeed."""
         self.state_store = staged_state
         if self.fsm is not None and pending_fsm_event is not None:
             self.fsm.commit_transition(pending_fsm_event, now_s=now_val)
+        if pending_lease_nonce:
+            self._seen_lease_nonces.add(pending_lease_nonce)
+            if self._lease_registry is not None:
+                self._lease_registry.record_nonce(pending_lease_nonce)
 
     def _record(self, action: str, args: Mapping[str, Any], verdict: EnvelopeVerdict) -> EnvelopeVerdict:
         self._tick += 1
@@ -671,7 +791,7 @@ class UniversalDomainEngine:
         )
         return verdict
 
-    def evaluate(
+    def prepare(
         self,
         tool_name: str,
         args: Mapping[str, Any],
@@ -681,9 +801,13 @@ class UniversalDomainEngine:
         offline_lease: Optional[DisconnectedAutonomyLease] = None,
         human_ticket: Optional[HumanAuthorityTicket] = None,
         quorum: Optional[HumanAuthorityQuorum] = None,
-    ) -> EnvelopeVerdict:
+    ) -> PreparedDomainEvaluation:
+        """Non-mutating PREPARE phase returning staged commit callback for atomic orchestration."""
         now_val = float(time.time() if now_s is None else now_s)
         arg_dict = dict(args or {})
+
+        def _deny(verdict: EnvelopeVerdict) -> PreparedDomainEvaluation:
+            return PreparedDomainEvaluation(verdict=self._record(tool_name, arg_dict, verdict), allowed=False, commit=lambda: None)
 
         # 0. Explicit tool_prefix verification even when invoked directly or with forced domain
         if self.spec.enforce_tool_prefixes and self.spec.tool_prefixes:
@@ -691,11 +815,7 @@ class UniversalDomainEngine:
             if "__" in t_norm:
                 t_norm = t_norm.split("__", 2)[-1]
             if not any(t_norm.startswith(str(p).lower()) for p in self.spec.tool_prefixes):
-                return self._record(
-                    tool_name,
-                    arg_dict,
-                    EnvelopeVerdict(self.domain, False, "deny", f"tool_prefix_mismatch:{t_norm}"),
-                )
+                return _deny(EnvelopeVerdict(self.domain, False, "deny", f"tool_prefix_mismatch:{t_norm}"))
 
         # 1. Age-of-Information (AoI) telemetry freshness gate
         obs_at = arg_dict.get("observed_at_s")
@@ -706,28 +826,20 @@ class UniversalDomainEngine:
             now_s=now_val,
         )
         if not fresh.fresh:
-            return self._record(
-                tool_name,
-                arg_dict,
-                EnvelopeVerdict(self.domain, False, "deny", f"stale_telemetry:{fresh.reason}"),
-            )
+            return _deny(EnvelopeVerdict(self.domain, False, "deny", f"stale_telemetry:{fresh.reason}"))
 
-        # 2. Mandatory Saga registration gate (P1-3)
+        # 2. Mandatory Saga registration gate
         if self.spec.require_saga:
             saga_ok = bool(arg_dict.get("saga_registered", False)) or bool(str(arg_dict.get("saga_id") or "").strip())
             if not saga_ok:
-                return self._record(
-                    tool_name,
-                    arg_dict,
-                    EnvelopeVerdict(self.domain, False, "deny", "saga_registration_required"),
-                )
+                return _deny(EnvelopeVerdict(self.domain, False, "deny", "saga_registration_required"))
 
-        # 3. Unconditional Disconnected Autonomy Lease verification (P1-2)
+        # 3. Unconditional Disconnected Autonomy Lease verification (persistent replay registry + trusted heartbeat)
         lease = offline_lease or self.spec.default_offline_lease
         scale = 1.0
         lease_mode = "NOMINAL"
+        pending_lease_nonce: Optional[str] = None
         if lease is not None:
-            # Verify cryptographic lease signature & nonce replay if root secret configured or signature present
             if self._lease_root_secret is not None and (offline_lease is not None or bool(lease.signature)):
                 v_lease = verify_offline_lease(
                     lease,
@@ -735,26 +847,28 @@ class UniversalDomainEngine:
                     expected_domain=self.domain,
                     now_s=now_val,
                     seen_nonces=self._seen_lease_nonces,
+                    lease_registry=self._lease_registry,
+                    record_nonce_now=False,  # Consumed strictly in commit() so failed PREPARE leaves nonces untouched
                 )
                 if not v_lease["ok"]:
-                    return self._record(
-                        tool_name,
-                        arg_dict,
-                        EnvelopeVerdict(self.domain, False, "deny", str(v_lease["reason"])),
-                    )
+                    return _deny(EnvelopeVerdict(self.domain, False, "deny", str(v_lease["reason"])))
+                if not lease.reusable_until_expiry:
+                    pending_lease_nonce = lease.nonce
             elif bool(lease.signature) and self._lease_root_secret is None:
-                return self._record(
-                    tool_name,
-                    arg_dict,
-                    EnvelopeVerdict(self.domain, False, "deny", "missing_lease_verification_secret"),
-                )
+                return _deny(EnvelopeVerdict(self.domain, False, "deny", "missing_lease_verification_secret"))
 
-            # Determine elapsed time strictly from trusted control-plane contact source (never shorten via caller args)
-            trusted_contact = self._contact_provider() if self._contact_provider is not None else self._trusted_last_contact_s
+            trusted_contact = self._contact_provider() if self._contact_provider is not None else None
+            if trusted_contact is None and self._lease_registry is not None:
+                trusted_contact = self._lease_registry.get_last_contact(self.domain)
+            if trusted_contact is None:
+                trusted_contact = self._trusted_last_contact_s
+
             if trusted_contact is not None:
                 trusted_elapsed = max(0.0, now_val - float(trusted_contact))
             elif float(lease.issued_at_s) > 0.0:
                 trusted_elapsed = max(0.0, now_val - float(lease.issued_at_s))
+            elif self._require_trusted_contact:
+                return _deny(EnvelopeVerdict(self.domain, False, "deny", "missing_trusted_contact_heartbeat"))
             else:
                 self._trusted_last_contact_s = now_val
                 trusted_elapsed = 0.0
@@ -762,11 +876,7 @@ class UniversalDomainEngine:
             reported = arg_dict.get("offline_elapsed_s")
             if reported is not None:
                 if isinstance(reported, bool) or not isinstance(reported, (int, float)) or not math.isfinite(float(reported)):
-                    return self._record(
-                        tool_name,
-                        arg_dict,
-                        EnvelopeVerdict(self.domain, False, "deny", "invalid_offline_elapsed_s"),
-                    )
+                    return _deny(EnvelopeVerdict(self.domain, False, "deny", "invalid_offline_elapsed_s"))
                 eff_elapsed = max(trusted_elapsed, max(0.0, float(reported)))
             else:
                 eff_elapsed = trusted_elapsed
@@ -774,14 +884,10 @@ class UniversalDomainEngine:
             l_res = lease.evaluate(offline_elapsed_s=eff_elapsed)
             lease_mode = str(l_res["mode"])
             if not l_res["allowed"]:
-                return self._record(
-                    tool_name,
-                    arg_dict,
-                    EnvelopeVerdict(self.domain, False, "deny", "disconnected_lease_expired_safe_halt", details=l_res),
-                )
+                return _deny(EnvelopeVerdict(self.domain, False, "deny", "disconnected_lease_expired_safe_halt", details=l_res))
             scale = float(l_res["scale"])
 
-        # 3. Monotonic Perception Gate (Mini-OS 18)
+        # 4. Monotonic Perception Gate (Mini-OS 18)
         eff_perception = perception
         if eff_perception is None and isinstance(arg_dict.get("perception"), Mapping):
             pm = arg_dict["perception"]
@@ -804,27 +910,15 @@ class UniversalDomainEngine:
                         hard_safety=False,
                     )
                     if not q_res["ok"]:
-                        return self._record(
-                            tool_name,
-                            arg_dict,
-                            EnvelopeVerdict(self.domain, False, "escalate", f"{p_reason}:{q_res['reason']}"),
-                        )
+                        return _deny(EnvelopeVerdict(self.domain, False, "escalate", f"{p_reason}:{q_res['reason']}"))
                 else:
-                    return self._record(
-                        tool_name,
-                        arg_dict,
-                        EnvelopeVerdict(self.domain, False, p_act, p_reason),
-                    )
+                    return _deny(EnvelopeVerdict(self.domain, False, p_act, p_reason))
 
-        # 4. Deterministic Topology Blast-Radius Guard (Mini-OS 19)
+        # 5. Deterministic Topology Blast-Radius Guard (Mini-OS 19)
         topo = arg_dict.get("topology")
         if self.spec.require_topology_guard or isinstance(topo, Mapping):
             if not isinstance(topo, Mapping):
-                return self._record(
-                    tool_name,
-                    arg_dict,
-                    EnvelopeVerdict(self.domain, False, "deny", "missing_required_topology_graph"),
-                )
+                return _deny(EnvelopeVerdict(self.domain, False, "deny", "missing_required_topology_graph"))
             t_res = TopologyBlastRadiusGuard.evaluate_removal(
                 nodes=topo.get("nodes") or (),
                 edges=[tuple(e) for e in (topo.get("edges") or ())],
@@ -834,50 +928,38 @@ class UniversalDomainEngine:
                 require_n_minus_1=bool(topo.get("require_n_minus_1", self.spec.require_n_minus_1)),
             )
             if not t_res["allowed"]:
-                return self._record(
-                    tool_name,
-                    arg_dict,
-                    EnvelopeVerdict(self.domain, False, "deny", str(t_res["reason"]), details=t_res),
-                )
+                return _deny(EnvelopeVerdict(self.domain, False, "deny", str(t_res["reason"]), details=t_res))
 
-        # 5. Transactional FSM pre-check WITHOUT mutating state yet (P1-1)
+        # 6. Transactional FSM pre-check WITHOUT mutating state
         pending_fsm_event: Optional[str] = None
         if self.fsm is not None and "fsm_event" in arg_dict:
             pending_fsm_event = str(arg_dict["fsm_event"])
             fsm_res = self.fsm.can_transition(pending_fsm_event, now_s=now_val)
             if not fsm_res["allowed"]:
-                return self._record(
-                    tool_name,
-                    arg_dict,
-                    EnvelopeVerdict(self.domain, False, "deny", str(fsm_res["reason"]), details=fsm_res),
-                )
+                return _deny(EnvelopeVerdict(self.domain, False, "deny", str(fsm_res["reason"]), details=fsm_res))
 
-        # 6. Domain-specific hard safety invariants / semantic rules on staged state copy (P1-1)
-        staged_state = dict(self.state_store)
+        # 7. Domain-specific validator on deep copy; permissive results CANNOT bypass bounds/polytope
+        staged_state = copy.deepcopy(self.state_store)
         if self.spec.custom_validator is not None:
             custom_verdict = self.spec.custom_validator(tool_name, arg_dict, staged_state)
-            if custom_verdict is not None:
-                if custom_verdict.allowed:
-                    self._commit_staged(staged_state, pending_fsm_event, now_val)
-                return self._record(tool_name, arg_dict, custom_verdict)
+            if custom_verdict is not None and not custom_verdict.allowed:
+                return _deny(custom_verdict)
 
-        # 7. Box + Polytope Dykstra projection with monotonic perception + lease scaling
-        if not self.spec.bounds:
-            self._commit_staged(staged_state, pending_fsm_event, now_val)
-            return self._record(
-                tool_name,
-                arg_dict,
-                EnvelopeVerdict(self.domain, True, "allow", "ok", details={"lease_mode": lease_mode}),
+        def _make_allow(verdict: EnvelopeVerdict) -> PreparedDomainEvaluation:
+            recorded = self._record(tool_name, arg_dict, verdict)
+            return PreparedDomainEvaluation(
+                verdict=recorded,
+                allowed=True,
+                commit=lambda: self._commit_staged(staged_state, pending_fsm_event, now_val, pending_lease_nonce),
             )
+
+        # 8. Mandatory Box + Polytope Dykstra projection with monotonic perception + lease scaling
+        if not self.spec.bounds:
+            return _make_allow(EnvelopeVerdict(self.domain, True, "allow", "ok", details={"lease_mode": lease_mode}))
 
         present = [b for b in self.spec.bounds if b.name in arg_dict]
         if not present and not self.spec.polytope_constraints:
-            self._commit_staged(staged_state, pending_fsm_event, now_val)
-            return self._record(
-                tool_name,
-                arg_dict,
-                EnvelopeVerdict(self.domain, True, "allow", "ok", details={"lease_mode": lease_mode}),
-            )
+            return _make_allow(EnvelopeVerdict(self.domain, True, "allow", "ok", details={"lease_mode": lease_mode}))
 
         names = [b.name for b in self.spec.bounds]
         u_nom: List[float] = []
@@ -886,23 +968,17 @@ class UniversalDomainEngine:
         for b in self.spec.bounds:
             raw_v = arg_dict.get(b.name, b.default)
             if isinstance(raw_v, bool) or not isinstance(raw_v, (int, float)) or not math.isfinite(float(raw_v)):
-                return self._record(
-                    tool_name,
-                    arg_dict,
-                    EnvelopeVerdict(self.domain, False, "deny", f"non_finite_field:{b.name}"),
-                )
+                return _deny(EnvelopeVerdict(self.domain, False, "deny", f"non_finite_field:{b.name}"))
             u_nom.append(float(raw_v))
             u_min.append(float(b.low))
             u_max.append(float(b.high))
 
-        # Apply DisconnectedAutonomyLease symmetric range compression around midpoint (subset of [u_min, u_max])
         if scale < 1.0:
             u_min, u_max = self.perception_gate.tighten_bounds(
                 u_min,
                 u_max,
                 PerceptionAttestation(source="offline_lease", tightening_factor=scale),
             )
-        # Apply MonotonicPerceptionGate tightening (can only shrink further)
         if eff_perception is not None and eff_perception.tightening_factor < 1.0:
             u_min, u_max = self.perception_gate.tighten_bounds(u_min, u_max, eff_perception)
 
@@ -910,20 +986,13 @@ class UniversalDomainEngine:
         b_vec = [float(c.b_val) for c in self.spec.polytope_constraints]
         feasible, u_proj, min_slack = _dykstra_project_stdlib(u_nom, a_rows, b_vec, u_min, u_max)
         if not feasible:
-            return self._record(
-                tool_name,
-                arg_dict,
-                EnvelopeVerdict(self.domain, False, "deny", "infeasible_safety_polytope", min_slack=min_slack),
-            )
+            return _deny(EnvelopeVerdict(self.domain, False, "deny", "infeasible_safety_polytope", min_slack=min_slack))
 
         changed = any(abs(u_proj[i] - u_nom[i]) > 1e-6 for i in range(len(names)))
         filtered_map = {names[i]: round(u_proj[i], 6) for i in range(len(names)) if names[i] in arg_dict}
         act = "project" if changed else "allow"
         reason = "projected_to_universal_safety_polytope" if changed else "ok"
-        self._commit_staged(staged_state, pending_fsm_event, now_val)
-        return self._record(
-            tool_name,
-            arg_dict,
+        return _make_allow(
             EnvelopeVerdict(
                 self.domain,
                 True,
@@ -931,9 +1000,37 @@ class UniversalDomainEngine:
                 reason,
                 filtered=filtered_map if changed else None,
                 min_slack=min_slack,
-                details={"lease_mode": lease_mode, "fsm_state": self.fsm.state if self.fsm else None},
-            ),
+                details={
+                    "lease_mode": lease_mode,
+                    "fsm_state": self.fsm.state if self.fsm else None,
+                    "pending_fsm_event": pending_fsm_event,
+                },
+            )
         )
+
+    def evaluate(
+        self,
+        tool_name: str,
+        args: Mapping[str, Any],
+        *,
+        now_s: Optional[float] = None,
+        perception: Optional[PerceptionAttestation] = None,
+        offline_lease: Optional[DisconnectedAutonomyLease] = None,
+        human_ticket: Optional[HumanAuthorityTicket] = None,
+        quorum: Optional[HumanAuthorityQuorum] = None,
+    ) -> EnvelopeVerdict:
+        prep = self.prepare(
+            tool_name,
+            args,
+            now_s=now_s,
+            perception=perception,
+            offline_lease=offline_lease,
+            human_ticket=human_ticket,
+            quorum=quorum,
+        )
+        if prep.allowed:
+            prep.commit()
+        return prep.verdict
 
 
 def verify_domain_spec(spec: DomainExtensionSpec) -> Dict[str, Any]:
@@ -1052,7 +1149,9 @@ __all__ = [
     "HumanAuthorityTicket",
     "MonotonicPerceptionGate",
     "PerceptionAttestation",
+    "PersistentLeaseRegistry",
     "PolytopeConstraint",
+    "PreparedDomainEvaluation",
     "StateMachineSpec",
     "TopologyBlastRadiusGuard",
     "UniversalDomainEngine",

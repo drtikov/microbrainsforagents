@@ -1,20 +1,15 @@
 """Universal Cross-Domain Safety Envelope Gateway with In-Place Projection (pure stdlib, zero NumPy).
 
-Automatically routes high-consequence MCP & agent tool calls to the matching
-`PolytopeSafetyEnvelope` subclass across all 9 domains:
-  1. `energy`   -> `EnergyGridBessEnvelope`    (`bess_*`, `scada_*`)
-  2. `sre`      -> `CloudSreEnvelope`          (`kubectl_*`, `terraform_*`, `sql_*`)
-  3. `quant`    -> `QuantExecutionEnvelope`    (`order_*`, `rebalance_*`, `swap_*`, `defi_*`)
-  4. `browser`  -> `BrowserDomFirewall`        (`playwright_*`, `browser_*`, `dom_*`)
-  5. `wetlab`   -> `WetLabProtocolEnvelope`    (`opentrons_*`, `pylabrobot_*`, `pipette_*`)
-  6. `medical`  -> `PhysiologicalControlEnvelope` (`cgm_*`, `pump_*`, `insulin_*`)
-  7. `aerial`   -> `AerialUtmEnvelope`         (`drone_*`, `utm_*`, `uav_*`)
-  8. `plc`      -> `IndustrialPlcEnvelope`     (`plc_*`, `modbus_*`, `opcua_*`)
-  9. `gpu`      -> `GpuTrainingClusterEnvelope`(`gpu_*`, `train_*`, `dcgm_*`)
+Routes high-consequence MCP & agent tool calls across all 26 domains (20 specialized
+legacy `PolytopeSafetyEnvelope` classes + 6 declarative `UniversalDomainEngine` cartridges):
+  1–12.  `energy`, `sre`, `quant`, `browser`, `wetlab`, `medical`, `aerial`, `plc`, `gpu`, `mobility`, `finops`, `netops`
+  13–20. `onchain`, `water`, `process_sis`, `clinical`, `space`, `rf_spectrum`, `agtech`, `coldchain`
+  21–26. `secops`, `telecom`, `bms`, `supply_chain`, `sci_discovery`, `maritime_aviation`
 
 When an envelope returns ``action == "project"``, `evaluate_tool_call(...)`
 rewrites the tool argument fields in-place inside ``updated_args`` so downstream
-execution receives clamped, polytope-certified parameters.
+execution receives clamped, polytope-certified parameters. Both legacy envelopes and
+universal cartridges are exposed uniformly via `DomainRuntimeAdapter`.
 """
 
 from __future__ import annotations
@@ -146,7 +141,7 @@ def detect_domain_for_tool(tool_name: str, args: Optional[Mapping[str, Any]] = N
 
 
 class DomainEnvelopeGateway:
-    """Stateful gateway evaluating, configuring, persisting, and projecting across all 12 domains."""
+    """Stateful gateway evaluating, configuring, persisting, and projecting across all 26 domains."""
 
     def __init__(
         self,

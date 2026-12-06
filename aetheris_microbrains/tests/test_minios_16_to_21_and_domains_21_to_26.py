@@ -10,6 +10,7 @@ from aetheris_microbrains.core.cross_domain_federation import (
     CrossDomainFederationBus,
     FederatedActionStep,
     mint_resource_lease,
+    recover_incomplete_federated_transactions,
     verify_resource_lease,
 )
 from aetheris_microbrains.core.domain_cartridges import CARTRIDGE_DOMAINS, build_builtin_domain_specs
@@ -26,6 +27,7 @@ from aetheris_microbrains.core.universal_runtime import (
     PolytopeConstraint,
     StateMachineSpec,
     TopologyBlastRadiusGuard,
+    PersistentLeaseRegistry,
     UniversalDomainEngine,
     mint_offline_lease,
     verify_all_domain_specs,
@@ -439,3 +441,165 @@ def test_domains_21_to_26_and_unified_runtime_adapter():
     )
     assert mar_offline["allowed"] is True and mar_offline["action"] == "project"
     assert mar_offline["updated_args"]["speed_knots"] < 28.0
+
+
+def test_p1_non_mutating_federated_prepare_and_wal_recovery_and_kernel_order(tmp_path):
+    gw = DomainEnvelopeGateway(domain_mode="auto")
+    now_s = time.time()
+    bus = CrossDomainFederationBus(gateway=gw, root_secret="fed-sec", saga_wal_path=tmp_path / "fed.jsonl")
+
+    # 1. Step 1 (telecom start_canary) passes PREPARE, Step 2 (supply_chain) denies -> telecom FSM stays IDLE!
+    assert gw.envelopes["telecom"].fsm.state == "IDLE"
+    aborted = bus.execute_federated_transaction(
+        session_id="fed-nonmut",
+        steps=[
+            FederatedActionStep(
+                step_id="t_step",
+                domain="telecom",
+                tool_name="telecom_rollout",
+                args={"fsm_event": "start_canary", "traffic_shift_pct": 10.0, "observed_at_s": now_s},
+                undo=lambda: None,
+            ),
+            FederatedActionStep(
+                step_id="s_deny",
+                domain="supply_chain",
+                tool_name="supply_po",
+                args={"notional_usd": 999999.0, "observed_at_s": now_s},
+                undo=lambda: None,
+            ),
+        ],
+        now_s=now_s,
+    )
+    assert aborted["committed"] is False and aborted["phase"] == "prepare"
+    assert gw.envelopes["telecom"].fsm.state == "IDLE"
+
+    # 2. Serializable WAL crash recovery worker
+    crash_wal = tmp_path / "crash_recovery.jsonl"
+    crash_wal.write_text(
+        "\n".join(
+            [
+                json.dumps({"event": "STEP_INTENT", "tx_id": "crash-1", "step_id": "s1", "compensation_spec": {"action": "refund", "args": {"id": 1}}}),
+                json.dumps({"event": "STEP_EXECUTED", "tx_id": "crash-1", "step_id": "s1"}),
+                json.dumps({"event": "STEP_INTENT", "tx_id": "crash-1", "step_id": "s2", "compensation_spec": {"action": "release", "args": {"id": 2}}}),
+            ]
+        )
+        + "\n",
+        encoding="utf-8",
+    )
+    rec_calls = []
+    rec_res = recover_incomplete_federated_transactions(
+        crash_wal,
+        {
+            "refund": lambda a: rec_calls.append(("refund", a["id"])),
+            "release": lambda a: rec_calls.append(("release", a["id"])),
+        },
+    )
+    assert rec_res["recovered_txs"] == ["crash-1"]
+    assert rec_calls == [("release", 2), ("refund", 1)]  # Strict LIFO recovery order
+
+    # 3. Kernel tx_commit failure MUST compensate & write TX_COMPENSATED (never TX_COMMITTED)
+    class _FailingCommitKernel:
+        def tx_begin(self, _sid, tx_id=None):
+            return {"tx_id": tx_id}
+
+        def tx_prepare(self, _tx_id, **_kw):
+            return {"ok": True}
+
+        def tx_commit(self, _tx_id):
+            raise RuntimeError("kernel_wal_io_error")
+
+        def tx_rollback(self, _tx_id, reason=""):
+            return {"ok": True, "reason": reason}
+
+    k_wal = tmp_path / "kernel_fail.jsonl"
+    comp_called = []
+    bus_k = CrossDomainFederationBus(
+        gateway=gw,
+        root_secret="fed-sec",
+        kernel_client=_FailingCommitKernel(),
+        saga_wal_path=k_wal,
+    )
+    k_res = bus_k.execute_federated_transaction(
+        session_id="fed-kfail",
+        steps=[
+            FederatedActionStep(
+                step_id="e1",
+                domain="energy",
+                tool_name="bess_dispatch",
+                args={"power_kw": 50.0, "soc": 0.5, "temp_c": 25.0, "observed_at_s": now_s},
+                executor=lambda _a: "ok",
+                undo=lambda: comp_called.append("undone_e1"),
+            )
+        ],
+        now_s=now_s,
+    )
+    assert k_res["committed"] is False
+    assert comp_called == ["undone_e1"]
+    k_events = [json.loads(line)["event"] for line in k_wal.read_text(encoding="utf-8").splitlines() if line.strip()]
+    assert "TX_COMPENSATED" in k_events and "TX_COMMITTED" not in k_events
+
+
+def test_p1_p2_custom_validator_no_bypass_deepcopy_and_persistent_lease_registry(tmp_path):
+    # Custom validator returning allowed=True CANNOT bypass bounds; nested dicts are deep-copied
+    def _permissive_and_mutating(_tool, _args, state):
+        state.setdefault("nested", {})["touched"] = True
+        return EnvelopeVerdict("custom_p", True, "allow", "validator_ok")
+
+    spec = DomainExtensionSpec(
+        domain="custom_p",
+        tool_prefixes=("cp_",),
+        bounds=(FieldBound("x", 0.0, 5.0, 1.0),),
+        custom_validator=_permissive_and_mutating,
+    )
+    eng = UniversalDomainEngine(spec)
+    eng.state_store = {"nested": {"touched": False}}
+    now_s = time.time()
+
+    # Infeasible NaN on field 'x' fails Step 8 AFTER custom validator -> nested dict must stay unmutated!
+    bad = eng.evaluate("cp_run", {"x": float("nan"), "observed_at_s": now_s}, now_s=now_s)
+    assert bad.allowed is False
+    assert eng.state_store["nested"]["touched"] is False
+
+    # Oversized x=99 still gets clamped to 5.0 even though custom validator returned allowed=True!
+    clamped = eng.evaluate("cp_run", {"x": 99.0, "observed_at_s": now_s}, now_s=now_s)
+    assert clamped.allowed is True and clamped.action == "project"
+    assert clamped.filtered["x"] == 5.0
+    assert eng.state_store["nested"]["touched"] is True
+
+    # P2: PersistentLeaseRegistry blocks replay across simulated process restarts
+    reg_path = tmp_path / "leases.json"
+    reg1 = PersistentLeaseRegistry(reg_path)
+    lease_spec = DomainExtensionSpec(
+        domain="probe",
+        tool_prefixes=("pr_",),
+        bounds=(FieldBound("pw", 0.0, 10.0, 1.0),),
+        default_offline_lease=DisconnectedAutonomyLease(lease_id="def", issued_at_s=0.0),
+    )
+    e1 = UniversalDomainEngine(lease_spec, lease_root_secret="sec", lease_registry=reg1, require_trusted_contact=True)
+    # Without heartbeat and require_trusted_contact=True -> fail closed
+    assert e1.evaluate("pr_go", {"pw": 2.0, "observed_at_s": 100.0}, now_s=100.0).allowed is False
+
+    e1.record_trusted_heartbeat(100.0)
+    one_shot = mint_offline_lease(lease_id="l-1", domain="probe", issued_at_s=100.0, root_secret="sec")
+    assert e1.evaluate("pr_go", {"pw": 2.0, "observed_at_s": 105.0}, now_s=105.0, offline_lease=one_shot).allowed is True
+
+    # Simulated restart with new engine + fresh registry reading same file
+    reg2 = PersistentLeaseRegistry(reg_path)
+    e2 = UniversalDomainEngine(lease_spec, lease_root_secret="sec", lease_registry=reg2, require_trusted_contact=True)
+    rep = e2.evaluate("pr_go", {"pw": 2.0, "observed_at_s": 106.0}, now_s=106.0, offline_lease=one_shot)
+    assert rep.allowed is False and "replayed_offline_lease_nonce" in rep.reason
+
+    # Reusable lease works twice before expiry, then fails after expiry
+    reusable = mint_offline_lease(
+        lease_id="l-re",
+        domain="probe",
+        issued_at_s=100.0,
+        root_secret="sec",
+        nominal_ttl_s=10.0,
+        conservative_ttl_s=10.0,
+        reusable_until_expiry=True,
+    )
+    assert e2.evaluate("pr_go", {"pw": 2.0, "observed_at_s": 105.0}, now_s=105.0, offline_lease=reusable).allowed is True
+    assert e2.evaluate("pr_go", {"pw": 2.0, "observed_at_s": 108.0}, now_s=108.0, offline_lease=reusable).allowed is True
+    exp = e2.evaluate("pr_go", {"pw": 2.0, "observed_at_s": 200.0}, now_s=200.0, offline_lease=reusable)
+    assert exp.allowed is False and exp.reason == "offline_lease_hard_expired"

@@ -592,8 +592,16 @@ pub(crate) mod linux_landlock {
                         return Err(1);
                     }
                 } else {
-                    for ro in ["/usr", "/bin", "/sbin", "/lib", "/lib64", "/etc", "/dev", "/proc"] {
+                    for ro in ["/usr", "/bin", "/sbin", "/lib", "/lib64", "/etc", "/dev", "/proc", "/opt"] {
                         add_path(rs_fd, ro, ro_access);
+                    }
+                    for env_key in ["VIRTUAL_ENV", "CONDA_PREFIX"] {
+                        if let Ok(env_dir) = std::env::var(env_key) {
+                            let trimmed = env_dir.trim();
+                            if !trimmed.is_empty() {
+                                add_path(rs_fd, trimmed, ro_access);
+                            }
+                        }
                     }
                     add_path(rs_fd, "/tmp", rw_access);
                     for p in rw_paths {

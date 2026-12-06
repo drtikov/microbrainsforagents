@@ -1,8 +1,9 @@
-"""Mini-OS 17: Cross-Domain Autonomous Federation Bus & Multi-Domain 2PC (pure stdlib).
+"""Mini-OS 17: Federated Transactional Orchestration & Serializable Saga WAL Recovery (pure stdlib).
 
 Coordinates autonomous agents operating across distinct domains (e.g., industrial `plc` +
 `energy` grid + `supply_chain` + `finops`) via cryptographically signed `ResourceLeaseContract`
-allocations and atomic 2-Phase Commit + LIFO Saga compensation.
+allocations, non-mutating staged `PREPARE` across `UniversalDomainEngine` participants,
+kernel commit authority, and LIFO Saga compensation with serializable WAL recovery descriptors.
 """
 
 from __future__ import annotations
@@ -139,7 +140,7 @@ def verify_resource_lease(
 
 @dataclass
 class FederatedActionStep:
-    """Single domain participant in a multi-domain 2PC federation transaction."""
+    """Single domain participant in a federated transactional orchestration run."""
 
     step_id: str
     domain: str
@@ -150,10 +151,11 @@ class FederatedActionStep:
     min_lease_quantity: float = 0.0
     executor: Optional[Callable[[Dict[str, Any]], Any]] = None
     undo: Optional[Callable[[], Any]] = None
+    compensation_spec: Optional[Dict[str, Any]] = None  # Serializable {"action": str, "args": {...}} for WAL recovery
 
 
 class CrossDomainFederationBus:
-    """Coordinates cross-domain 2PC commits with lease attestation, WAL intent, and LIFO Saga rollback."""
+    """Coordinates staged cross-domain orchestration with non-mutating PREPARE and serializable Saga WAL recovery."""
 
     def __init__(
         self,
@@ -191,8 +193,11 @@ class CrossDomainFederationBus:
             k_begin = self.kernel.tx_begin(session_id, tx_id=tx_id)
             tx_id = str(k_begin.get("tx_id") or tx_id)
 
+        from .universal_runtime import UniversalDomainEngine
+
         prepared_steps: List[Dict[str, Any]] = []
-        # Phase 1: PREPARE (verify leases & evaluate every domain envelope without executing side effects)
+        domain_commits: List[Callable[[], None]] = []
+        # Phase 1: Non-mutating PREPARE (verify leases & stage domain evaluations without committing state)
         for step in steps:
             if step.required_lease is not None:
                 l_res = verify_resource_lease(
@@ -217,11 +222,12 @@ class CrossDomainFederationBus:
                         "compensations": [],
                     }
 
-            # Require undo handler when executing side effects on require_saga domains (P1-3)
+            # Require undo or compensation_spec when executing side effects on require_saga domains
             envelopes = getattr(self.gateway, "envelopes", None) or {}
             target_env = envelopes.get(step.domain)
             requires_saga = bool(getattr(getattr(target_env, "spec", None), "require_saga", False))
-            if requires_saga and step.executor is not None and step.undo is None:
+            has_comp = step.undo is not None or step.compensation_spec is not None
+            if requires_saga and step.executor is not None and not has_comp:
                 if self.kernel is not None:
                     self.kernel.tx_rollback(tx_id, reason="saga_undo_required_for_domain")
                 return {
@@ -236,11 +242,30 @@ class CrossDomainFederationBus:
                 }
 
             eval_args = dict(step.args)
-            if step.undo is not None or step.executor is None:
+            if has_comp or step.executor is None:
                 eval_args.setdefault("saga_registered", True)
                 eval_args.setdefault("saga_id", tx_id)
 
-            if hasattr(self.gateway, "_eval_specific_domain"):
+            if isinstance(target_env, UniversalDomainEngine):
+                if "observed_at_s" not in eval_args and not getattr(self.gateway, "strict_freshness", False):
+                    eval_args["observed_at_s"] = ts
+                prep_eval = target_env.prepare(step.tool_name, eval_args, now_s=ts)
+                if prep_eval.allowed:
+                    domain_commits.append(prep_eval.commit)
+                v_obj = prep_eval.verdict
+                upd = dict(eval_args)
+                if v_obj.action == "project" and isinstance(v_obj.filtered, Mapping):
+                    upd.update(v_obj.filtered)
+                verdict = {
+                    "matched": True,
+                    "domain": step.domain,
+                    "allowed": bool(v_obj.allowed),
+                    "action": v_obj.action,
+                    "reason": v_obj.reason,
+                    "updated_args": upd if v_obj.action == "project" else None,
+                    "verdict": v_obj.to_dict(),
+                }
+            elif hasattr(self.gateway, "_eval_specific_domain"):
                 verdict = self.gateway._eval_specific_domain(step.domain, step.tool_name, eval_args, now_s=ts)
             else:
                 verdict = self.gateway.evaluate_tool_call(step.tool_name, eval_args, now_s=ts)
@@ -295,18 +320,26 @@ class CrossDomainFederationBus:
                         "step_id": step.step_id,
                         "domain": step.domain,
                         "has_undo": step.undo is not None,
+                        "compensation_spec": step.compensation_spec,
                     }
                 )
                 out = step.executor(prep["updated_args"]) if step.executor is not None else None
                 self._append_saga_wal({"event": "STEP_EXECUTED", "tx_id": tx_id, "step_id": step.step_id})
                 exec_outputs.append({"step_id": step.step_id, "domain": step.domain, "output": out})
+
+            # Commit kernel transaction FIRST so WAL TX_COMMITTED stays strictly aligned with kernel decision
+            if self.kernel is not None:
+                self.kernel.tx_commit(tx_id)
         except Exception as exc:
             comp = saga.compensate_all()
             self._append_saga_wal(
                 {"event": "TX_COMPENSATED", "tx_id": tx_id, "error": str(exc), "compensations": comp}
             )
             if self.kernel is not None:
-                self.kernel.tx_rollback(tx_id, reason=f"commit_exception:{exc}")
+                try:
+                    self.kernel.tx_rollback(tx_id, reason=f"commit_exception:{exc}")
+                except Exception:
+                    pass
             return {
                 "committed": False,
                 "phase": "commit",
@@ -316,9 +349,10 @@ class CrossDomainFederationBus:
                 "compensations": comp,
             }
 
+        # Commit staged domain states/FSMs only after side effects AND kernel commit succeeded
+        for commit_fn in domain_commits:
+            commit_fn()
         self._append_saga_wal({"event": "TX_COMMITTED", "tx_id": tx_id})
-        if self.kernel is not None:
-            self.kernel.tx_commit(tx_id)
         return {
             "committed": True,
             "phase": "commit",
@@ -329,10 +363,77 @@ class CrossDomainFederationBus:
         }
 
 
+def recover_incomplete_federated_transactions(
+    saga_wal_path: Union[str, Path],
+    compensator_registry: Mapping[str, Callable[[Dict[str, Any]], Any]],
+) -> Dict[str, Any]:
+    """Crash recovery worker: execute serializable WAL `compensation_spec` handlers in LIFO order for unfinished txs."""
+    p = Path(saga_wal_path)
+    if not p.is_file():
+        return {"ok": True, "recovered_txs": [], "outcomes": []}
+
+    intents_by_tx: Dict[str, List[Dict[str, Any]]] = {}
+    terminal_txs: set[str] = set()
+    for line in p.read_text(encoding="utf-8", errors="replace").splitlines():
+        raw = line.strip()
+        if not raw:
+            continue
+        try:
+            rec = json.loads(raw)
+        except Exception:
+            continue
+        if not isinstance(rec, dict):
+            continue
+        ev = str(rec.get("event") or "")
+        tid = str(rec.get("tx_id") or "")
+        if not tid:
+            continue
+        if ev == "STEP_INTENT":
+            intents_by_tx.setdefault(tid, []).append(rec)
+        elif ev in {"TX_COMMITTED", "TX_COMPENSATED", "TX_RECOVERED_COMPENSATED"}:
+            terminal_txs.add(tid)
+
+    recovered_txs: List[str] = []
+    outcomes: List[Dict[str, Any]] = []
+    for tid, intents in intents_by_tx.items():
+        if tid in terminal_txs:
+            continue
+        tx_outcomes: List[Dict[str, Any]] = []
+        for intent in reversed(intents):
+            spec = intent.get("compensation_spec")
+            if not isinstance(spec, Mapping):
+                tx_outcomes.append({"step_id": intent.get("step_id"), "ok": False, "error": "missing_compensation_spec"})
+                continue
+            action = str(spec.get("action") or "")
+            fn = compensator_registry.get(action)
+            if fn is None:
+                tx_outcomes.append({"step_id": intent.get("step_id"), "ok": False, "error": f"unknown_compensator:{action}"})
+                continue
+            try:
+                fn(dict(spec.get("args") or {}))
+                tx_outcomes.append({"step_id": intent.get("step_id"), "action": action, "ok": True})
+            except Exception as exc:
+                tx_outcomes.append({"step_id": intent.get("step_id"), "action": action, "ok": False, "error": str(exc)})
+        recovered_txs.append(tid)
+        outcomes.append({"tx_id": tid, "compensations": tx_outcomes})
+        term = json.dumps(
+            {"ts": round(time.time(), 6), "event": "TX_RECOVERED_COMPENSATED", "tx_id": tid, "compensations": tx_outcomes},
+            sort_keys=True,
+            separators=(",", ":"),
+        )
+        with p.open("a", encoding="utf-8") as fh:
+            fh.write(term + "\n")
+            fh.flush()
+            os.fsync(fh.fileno())
+
+    return {"ok": True, "recovered_txs": recovered_txs, "outcomes": outcomes}
+
+
 __all__ = [
     "CrossDomainFederationBus",
     "FederatedActionStep",
     "ResourceLeaseContract",
     "mint_resource_lease",
+    "recover_incomplete_federated_transactions",
     "verify_resource_lease",
 ]

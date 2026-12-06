@@ -266,4 +266,4 @@ def test_manus_rejects_remote_sse_and_docker_uses_state_dir(tmp_path: Path, monk
     assert "AETHERIS_HOME" not in dockerfile
     assert "AETHERIS_STATE_DIR: /var/lib/aetheris" in compose
     assert "AETHERIS_HOME" not in compose
-    assert "mcp>=1.8.0,<2.0.0" in pyproject
+    assert "mcp>=1.30.0,<2.0.0" in pyproject
