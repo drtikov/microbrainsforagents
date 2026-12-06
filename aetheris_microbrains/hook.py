@@ -1081,14 +1081,18 @@ def evaluate_hook_payload(
             exit_code = 0
             host_action = "allow"
             hook_specific = {}
+            wrapped_cmd = None
             if norm.get("tool") == "execute_shell" and norm.get("cmd"):
                 wrapped_cmd = hv_updated_cmd or _build_sandbox_wrapped_command(
                     str(norm["cmd"]),
                     sandbox_mode=sandbox_wrap,
                     project_dir=ctx.get("project_dir"),
                 )
+            if wrapped_cmd or hv_updated_domain_args:
+                merged_args = dict(hv_updated_domain_args or {})
                 if wrapped_cmd:
-                    hook_specific = {"args": {"command": wrapped_cmd}}
+                    merged_args["command"] = wrapped_cmd
+                hook_specific = {"args": merged_args}
         else:
             perm = "ask"
             exit_code = 0

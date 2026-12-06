@@ -1110,6 +1110,15 @@ def main(argv: Optional[List[str]] = None) -> int:
     p_vfs.add_argument("--strategy", choices=["auto", "worktree", "overlay"], default="auto", help="Isolation strategy")
     p_vfs.add_argument("--json", action="store_true", help="Output JSON result")
 
+    p_kr = sub.add_parser("kernel-replay", help="Deterministically verify and replay a kernel WAL JSONL file (Mini-OS 14)")
+    p_kr.add_argument("wal", help="Path to kernel_wal.jsonl")
+    p_kr.add_argument("--json", action="store_true", help="Output full replay report as JSON")
+
+    p_bm = sub.add_parser("boot-manifest-verify", help="Verify HMAC-SHA256 signature on an Aetheris signed boot manifest (Mini-OS 15)")
+    p_bm.add_argument("manifest", help="Path to signed boot manifest JSON")
+    p_bm.add_argument("--key-env", default="AETHERIS_CAPABILITY_ROOT_SECRET", help="Env var holding root secret")
+    p_bm.add_argument("--json", action="store_true", help="Output verification result as JSON")
+
     for passthrough in ("audit", "doctor", "mcp-proxy", "meta-proxy", "pr-gate"):
         sub.add_parser(passthrough, add_help=False, help=f"Forward arguments to {passthrough}")
 
@@ -1603,6 +1612,29 @@ def main(argv: Optional[List[str]] = None) -> int:
         else:
             print(f"aborted={bool(aborted)} session={sid}")
         return 0 if aborted else 1
+
+    if known.command == "kernel-replay":
+        from .core.minios_runtime import replay_kernel_wal_deterministic
+
+        rep = replay_kernel_wal_deterministic(known.wal)
+        if known.json:
+            print(json.dumps(rep, indent=2, ensure_ascii=False))
+        else:
+            print(f"integrity_ok={rep.get('integrity_ok')} entries={rep.get('entries')} ops={rep.get('op_counts')}")
+        return 0 if rep.get("integrity_ok") else 2
+
+    if known.command == "boot-manifest-verify":
+        from .core.capability_tokens import resolve_capability_root_secret
+        from .core.minios_runtime import verify_boot_manifest
+
+        secret = str(os.environ.get(known.key_env) or "").strip() or resolve_capability_root_secret()
+        manifest_obj = json.loads(Path(known.manifest).read_text(encoding="utf-8"))
+        rep = verify_boot_manifest(manifest_obj, secret)
+        if known.json:
+            print(json.dumps(rep, indent=2, ensure_ascii=False))
+        else:
+            print(f"boot_manifest_ok={rep.get('ok')} reason={rep.get('reason')}")
+        return 0 if rep.get("ok") else 2
 
     if known.command == "install":
         if known.host == "auto":

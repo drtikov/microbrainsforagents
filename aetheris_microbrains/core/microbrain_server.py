@@ -1376,14 +1376,14 @@ async def robotics_embodied_firewall(req: EmbodiedFirewallRequest):
 
     def _sync_fw() -> Dict[str, Any]:
         from ..hosts.ros2_adapter import EmbodiedActionFirewall
-        from .capability_tokens import CapabilityToken, get_or_create_root_secret
+        from .capability_tokens import CapabilityToken, resolve_capability_root_secret
 
         token_obj = None
         if req.capability_token is not None:
             token_obj = CapabilityToken.from_dict(req.capability_token)
 
         server_root_secret = (
-            os.getenv("AETHERIS_CAPABILITY_ROOT_SECRET") or get_or_create_root_secret()
+            os.getenv("AETHERIS_CAPABILITY_ROOT_SECRET") or resolve_capability_root_secret()
             if token_obj is not None
             else None
         )

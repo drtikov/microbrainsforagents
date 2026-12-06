@@ -339,10 +339,10 @@ class MCPManifestPinner:
                     self.corrupted = True
                     return {}
                 return dict(pins_obj)
-            if os.environ.get("AETHERIS_REQUIRE_SIGNED_PINS", "").strip() == "1":
-                self.corrupted = True
-                return {}
-            return data
+            if os.environ.get("AETHERIS_ALLOW_UNSIGNED_PINS", "").strip() == "1":
+                return data
+            self.corrupted = True
+            return {}
         except Exception:
             self.corrupted = True
             return {}

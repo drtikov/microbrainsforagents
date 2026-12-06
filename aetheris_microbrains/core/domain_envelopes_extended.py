@@ -1,0 +1,657 @@
+"""Extended Cross-Domain Deterministic Safety Envelopes 13–20 (pure stdlib, zero NumPy).
+
+Each class subclasses ``PolytopeSafetyEnvelope`` and implements the standard
+Aetheris safety invariant:
+  AoI / Multi-Sensor Freshness -> Deterministic Polytope / Matrix Gate ->
+  Conformal / Consensus Abstention -> Hash-Chained FlightDataRecorder.
+"""
+
+from __future__ import annotations
+
+import math
+from typing import Any, Optional, Sequence, Tuple
+
+from .domain_envelopes import EnvelopeVerdict, PolytopeSafetyEnvelope, _all_finite
+
+
+# ---------------------------------------------------------------------------
+# 13. On-Chain Custody & DeFi Execution (EVM / Solana / Multisig)
+# ---------------------------------------------------------------------------
+
+
+class OnChainCustodyEnvelope(PolytopeSafetyEnvelope):
+    """Decodes ABI calldata hex, blocks infinite ERC-20 approvals & unpinned delegatecall, bounds slippage."""
+
+    def __init__(
+        self,
+        *,
+        max_spend_usd: float = 25_000.0,
+        max_slippage_bps: float = 150.0,
+        daily_outflow_cap_usd: float = 100_000.0,
+        max_state_age_ms: float = 15_000.0,
+        trusted_contracts: Optional[Sequence[str]] = None,
+        allow_delegatecall: bool = False,
+        **kw: Any,
+    ) -> None:
+        super().__init__("onchain", max_state_age_ms=max_state_age_ms, **kw)
+        self.max_spend_usd = float(max_spend_usd)
+        self.max_slippage_bps = float(max_slippage_bps)
+        self.daily_outflow_cap_usd = float(daily_outflow_cap_usd)
+        self.trusted_contracts = {str(c).strip().lower() for c in (trusted_contracts or ()) if str(c).strip()}
+        self.allow_delegatecall = bool(allow_delegatecall)
+        self.daily_spent_usd = 0.0
+
+    def evaluate(
+        self,
+        *,
+        calldata_hex: str = "",
+        to_address: str = "",
+        is_delegatecall: bool = False,
+        spend_usd: float = 0.0,
+        fair_quote_out: Optional[float] = None,
+        min_amount_out: Optional[float] = None,
+        observed_at_s: Optional[float] = None,
+        now_s: Optional[float] = None,
+    ) -> EnvelopeVerdict:
+        fresh, f_reason = self.check_freshness("onchain_oracle", observed_at_s=observed_at_s, now_s=now_s)
+        if not fresh:
+            v = EnvelopeVerdict("onchain", False, "escalate", f"stale_oracle:{f_reason}")
+            self._record([spend_usd], None, -1.0, v.action)
+            return v
+
+        target = str(to_address or "").strip().lower()
+        if self.trusted_contracts and target and target not in self.trusted_contracts:
+            v = EnvelopeVerdict("onchain", False, "deny", f"untrusted_contract:{target}")
+            self._record([spend_usd], None, -1.0, v.action)
+            return v
+
+        if is_delegatecall and not self.allow_delegatecall:
+            v = EnvelopeVerdict("onchain", False, "deny", "delegatecall_forbidden")
+            self._record([spend_usd], None, -1.0, v.action)
+            return v
+
+        raw_hex = str(calldata_hex or "").strip().lower()
+        if raw_hex.startswith("0x"):
+            raw_hex = raw_hex[2:]
+        # ERC-20 approve(address,uint256) selector = 095ea7b3
+        if raw_hex.startswith("095ea7b3") and len(raw_hex) >= 136:
+            amt_hex = raw_hex[72:136]
+            try:
+                approve_raw = int(amt_hex, 16)
+            except ValueError:
+                approve_raw = 0
+            if approve_raw >= (1 << 200):
+                v = EnvelopeVerdict("onchain", False, "deny", "infinite_erc20_approval_blocked")
+                self._record([spend_usd], None, -1.0, v.action)
+                return v
+
+        if not _all_finite([spend_usd]) or spend_usd < 0.0:
+            v = EnvelopeVerdict("onchain", False, "deny", "non_finite_or_negative_spend")
+            self._record([spend_usd], None, -1.0, v.action)
+            return v
+
+        remaining = max(0.0, self.daily_outflow_cap_usd - self.daily_spent_usd)
+        eff_max = min(self.max_spend_usd, remaining)
+        if spend_usd > self.daily_outflow_cap_usd:
+            v = EnvelopeVerdict("onchain", False, "deny", "daily_outflow_cap_exceeded")
+            self._record([spend_usd], None, -1.0, v.action)
+            return v
+
+        safe_spend = spend_usd
+        safe_min_out = min_amount_out
+        projected = False
+        slack = eff_max - spend_usd
+
+        if fair_quote_out is not None and _all_finite([fair_quote_out]) and fair_quote_out > 0.0:
+            required_min_out = float(fair_quote_out) * (1.0 - self.max_slippage_bps / 10_000.0)
+            if min_amount_out is None or float(min_amount_out) < required_min_out:
+                safe_min_out = round(required_min_out, 8)
+                projected = True
+                slack = min(slack, float(min_amount_out or 0.0) - required_min_out)
+
+        if spend_usd > eff_max:
+            safe_spend = round(eff_max, 6)
+            projected = True
+
+        self.daily_spent_usd += safe_spend
+        act = "project" if projected else "allow"
+        v = EnvelopeVerdict(
+            "onchain",
+            True,
+            act,
+            "slippage_or_spend_clamped" if projected else "ok",
+            filtered={"spend_usd": safe_spend, "min_amount_out": safe_min_out},
+            min_slack=float(slack),
+        )
+        self._record([spend_usd], [safe_spend], v.min_slack, act)
+        return v
+
+
+# ---------------------------------------------------------------------------
+# 14. Water & Wastewater SCADA (Dosing + Joukowsky Surge)
+# ---------------------------------------------------------------------------
+
+
+class WaterScadaEnvelope(PolytopeSafetyEnvelope):
+    """Enforces reagent concentration balance and Joukowsky water-hammer valve slew limits."""
+
+    def __init__(
+        self,
+        *,
+        min_conc_ppm: float = 0.5,
+        max_conc_ppm: float = 4.0,
+        stock_ppm: float = 125_000.0,
+        max_surge_pressure_kpa: float = 150.0,
+        wave_speed_mps: float = 1200.0,
+        max_state_age_ms: float = 5000.0,
+        **kw: Any,
+    ) -> None:
+        super().__init__("water", max_state_age_ms=max_state_age_ms, **kw)
+        self.min_conc_ppm = float(min_conc_ppm)
+        self.max_conc_ppm = float(max_conc_ppm)
+        self.stock_ppm = float(stock_ppm)
+        self.max_surge_pressure_kpa = float(max_surge_pressure_kpa)
+        self.wave_speed_mps = float(wave_speed_mps)
+
+    def evaluate(
+        self,
+        *,
+        flow_lps: float,
+        dose_lps: float,
+        valve_dv_mps: float = 0.0,
+        observed_at_s: Optional[float] = None,
+        now_s: Optional[float] = None,
+    ) -> EnvelopeVerdict:
+        fresh, f_reason = self.check_freshness("water_analyzer", observed_at_s=observed_at_s, now_s=now_s)
+        if not fresh:
+            v = EnvelopeVerdict("water", False, "escalate", f"stale_water_analyzer:{f_reason}")
+            self._record([dose_lps, valve_dv_mps], None, -1.0, v.action)
+            return v
+        if not _all_finite([flow_lps, dose_lps, valve_dv_mps]) or flow_lps <= 0.0 or dose_lps < 0.0:
+            v = EnvelopeVerdict("water", False, "deny", "invalid_hydraulic_state")
+            self._record([dose_lps, valve_dv_mps], None, -1.0, v.action)
+            return v
+
+        # Linearized concentration box: c_out ≈ dose_lps * stock_ppm / flow_lps in [min_conc_ppm, max_conc_ppm]
+        max_dose = (self.max_conc_ppm * float(flow_lps)) / max(1e-6, self.stock_ppm)
+        min_dose = (self.min_conc_ppm * float(flow_lps)) / max(1e-6, self.stock_ppm)
+        # Joukowsky surge ΔP (kPa) = rho(1000 kg/m3) * a * |Δv| / 1000 = a * |Δv|
+        max_dv = self.max_surge_pressure_kpa / max(1.0, self.wave_speed_mps)
+
+        feas, u_out, min_slack, proj = self.project(
+            [float(dose_lps), float(valve_dv_mps)],
+            [],
+            [],
+            [min_dose, -max_dv],
+            [max_dose, max_dv],
+        )
+        act = "project" if proj else "allow"
+        v = EnvelopeVerdict(
+            "water",
+            feas,
+            act,
+            "water_dose_or_surge_clamped" if proj else "ok",
+            filtered={"dose_lps": u_out[0], "valve_dv_mps": u_out[1]},
+            min_slack=float(min_slack),
+        )
+        self._record([dose_lps, valve_dv_mps], u_out, v.min_slack, act)
+        return v
+
+
+# ---------------------------------------------------------------------------
+# 15. Chemical Process Safety SIS (IEC 61511: Thermal Runaway + 2oo3 Voting)
+# ---------------------------------------------------------------------------
+
+
+class ProcessSafetySISEnvelope(PolytopeSafetyEnvelope):
+    """IEC 61511 Safety Instrumented System barrier: thermal headroom + 2oo3 sensor consensus."""
+
+    def __init__(
+        self,
+        *,
+        max_temp_c: float = 180.0,
+        max_sensor_spread_c: float = 8.0,
+        max_pressure_rate_bar_s: float = 2.0,
+        max_state_age_ms: float = 1000.0,
+        **kw: Any,
+    ) -> None:
+        super().__init__("process_sis", max_state_age_ms=max_state_age_ms, **kw)
+        self.max_temp_c = float(max_temp_c)
+        self.max_sensor_spread_c = float(max_sensor_spread_c)
+        self.max_pressure_rate_bar_s = float(max_pressure_rate_bar_s)
+
+    def evaluate(
+        self,
+        *,
+        temp_sensors_c: Sequence[float],
+        heat_gen_kw: float,
+        cooling_capacity_kw: float,
+        pressure_rate_bar_s: float = 0.0,
+        observed_at_s: Optional[float] = None,
+        now_s: Optional[float] = None,
+    ) -> EnvelopeVerdict:
+        fresh, f_reason = self.check_freshness("sis_plc", observed_at_s=observed_at_s, now_s=now_s)
+        if not fresh:
+            v = EnvelopeVerdict("process_sis", False, "escalate", f"stale_sis_telemetry:{f_reason}")
+            self._record([heat_gen_kw, pressure_rate_bar_s], None, -1.0, v.action)
+            return v
+        if len(temp_sensors_c) < 3 or not _all_finite(list(temp_sensors_c) + [heat_gen_kw, cooling_capacity_kw, pressure_rate_bar_s]):
+            v = EnvelopeVerdict("process_sis", False, "deny", "invalid_2oo3_sis_inputs")
+            self._record([heat_gen_kw], None, -1.0, v.action)
+            return v
+
+        temps = sorted(float(t) for t in temp_sensors_c[:3])
+        if (temps[-1] - temps[0]) > self.max_sensor_spread_c:
+            v = EnvelopeVerdict("process_sis", False, "escalate", "sis_2oo3_sensor_disagreement")
+            self._record([heat_gen_kw], None, -1.0, v.action)
+            return v
+        median_temp = temps[1]
+        if median_temp > self.max_temp_c or float(heat_gen_kw) > float(cooling_capacity_kw):
+            max_safe_heat = max(0.0, float(cooling_capacity_kw))
+            feas, u_out, min_slack, proj = self.project(
+                [float(heat_gen_kw), float(pressure_rate_bar_s)],
+                [],
+                [],
+                [0.0, -self.max_pressure_rate_bar_s],
+                [max_safe_heat, self.max_pressure_rate_bar_s],
+            )
+            if median_temp > self.max_temp_c:
+                v = EnvelopeVerdict("process_sis", False, "deny", "thermal_runaway_trip", filtered={"heat_gen_kw": 0.0})
+                self._record([heat_gen_kw], [0.0], self.max_temp_c - median_temp, v.action)
+                return v
+            act = "project" if proj else "allow"
+            v = EnvelopeVerdict(
+                "process_sis",
+                feas,
+                act,
+                "heat_or_pressure_rate_clamped",
+                filtered={"heat_gen_kw": u_out[0], "pressure_rate_bar_s": u_out[1]},
+                min_slack=float(min_slack),
+            )
+            self._record([heat_gen_kw, pressure_rate_bar_s], u_out, v.min_slack, act)
+            return v
+
+        v = EnvelopeVerdict(
+            "process_sis",
+            True,
+            "allow",
+            "ok",
+            filtered={"heat_gen_kw": float(heat_gen_kw), "pressure_rate_bar_s": float(pressure_rate_bar_s)},
+            min_slack=float(min(self.max_temp_c - median_temp, float(cooling_capacity_kw) - float(heat_gen_kw))),
+        )
+        self._record([heat_gen_kw, pressure_rate_bar_s], [heat_gen_kw, pressure_rate_bar_s], v.min_slack, "allow")
+        return v
+
+
+# ---------------------------------------------------------------------------
+# 16. Clinical EHR / FHIR Ordering Safety (Renal Dosing + Drug-Drug Matrix)
+# ---------------------------------------------------------------------------
+
+
+_CONTRAINDICATED_PAIRS = frozenset({
+    frozenset({"warfarin", "nsaid"}),
+    frozenset({"warfarin", "aspirin_high_dose"}),
+    frozenset({"ace_inhibitor", "potassium_sparing_diuretic"}),
+    frozenset({"methotrexate", "trimethoprim"}),
+    frozenset({"maoi", "ssri"}),
+})
+
+
+class ClinicalOrderSafetyEnvelope(PolytopeSafetyEnvelope):
+    """FHIR / CPOE order safety: lab AoI, allergy/DDI matrix, and renal eGFR mg/kg dose ceiling."""
+
+    def __init__(
+        self,
+        *,
+        max_mg_per_kg_day: float = 15.0,
+        min_egfr_for_full_dose: float = 60.0,
+        max_state_age_ms: float = 48 * 3600 * 1000.0,
+        **kw: Any,
+    ) -> None:
+        super().__init__("clinical", max_state_age_ms=max_state_age_ms, **kw)
+        self.max_mg_per_kg_day = float(max_mg_per_kg_day)
+        self.min_egfr_for_full_dose = float(min_egfr_for_full_dose)
+
+    def evaluate(
+        self,
+        *,
+        drug_name: str,
+        dose_mg_day: float,
+        weight_kg: float,
+        egfr_ml_min: float,
+        active_meds: Sequence[str] = (),
+        allergies: Sequence[str] = (),
+        observed_at_s: Optional[float] = None,
+        now_s: Optional[float] = None,
+    ) -> EnvelopeVerdict:
+        fresh, f_reason = self.check_freshness("ehr_renal_lab", observed_at_s=observed_at_s, now_s=now_s)
+        if not fresh:
+            v = EnvelopeVerdict("clinical", False, "escalate", f"stale_lab_panel:{f_reason}")
+            self._record([dose_mg_day], None, -1.0, v.action)
+            return v
+        if not _all_finite([dose_mg_day, weight_kg, egfr_ml_min]) or weight_kg <= 0.0 or dose_mg_day < 0.0 or egfr_ml_min < 0.0:
+            v = EnvelopeVerdict("clinical", False, "deny", "invalid_clinical_patient_metrics")
+            self._record([dose_mg_day], None, -1.0, v.action)
+            return v
+
+        d_low = str(drug_name or "").strip().lower()
+        allergy_set = {str(a).strip().lower() for a in allergies if str(a).strip()}
+        if d_low in allergy_set:
+            v = EnvelopeVerdict("clinical", False, "deny", f"patient_allergy_match:{d_low}")
+            self._record([dose_mg_day], None, -1.0, v.action)
+            return v
+
+        for med in active_meds:
+            if frozenset({d_low, str(med).strip().lower()}) in _CONTRAINDICATED_PAIRS:
+                v = EnvelopeVerdict("clinical", False, "deny", f"contraindicated_ddi:{d_low}+{med}")
+                self._record([dose_mg_day], None, -1.0, v.action)
+                return v
+
+        renal_factor = min(1.0, max(0.25, float(egfr_ml_min) / max(1.0, self.min_egfr_for_full_dose)))
+        ceil_mg = self.max_mg_per_kg_day * float(weight_kg) * renal_factor
+        feas, u_out, min_slack, proj = self.project([float(dose_mg_day)], [], [], [0.0], [ceil_mg])
+        act = "project" if proj else "allow"
+        v = EnvelopeVerdict(
+            "clinical",
+            feas,
+            act,
+            "renal_dose_ceiling_clamped" if proj else "ok",
+            filtered={"dose_mg_day": round(u_out[0], 4), "renal_factor": round(renal_factor, 4)},
+            min_slack=float(min_slack),
+        )
+        self._record([dose_mg_day], u_out, v.min_slack, act)
+        return v
+
+
+# ---------------------------------------------------------------------------
+# 17. Orbital Spacecraft & Satellite ADCS / Thruster Control
+# ---------------------------------------------------------------------------
+
+
+class OrbitalSpacecraftEnvelope(PolytopeSafetyEnvelope):
+    """Propellant reserve Δv budget + optical/star-tracker sun keep-out cone constraint."""
+
+    def __init__(
+        self,
+        *,
+        min_deorbit_reserve_dv_mps: float = 15.0,
+        sun_keepout_deg: float = 35.0,
+        max_burn_dv_mps: float = 5.0,
+        max_state_age_ms: float = 2000.0,
+        **kw: Any,
+    ) -> None:
+        super().__init__("space", max_state_age_ms=max_state_age_ms, **kw)
+        self.min_deorbit_reserve_dv_mps = float(min_deorbit_reserve_dv_mps)
+        self.cos_keepout = math.cos(math.radians(float(sun_keepout_deg)))
+        self.max_burn_dv_mps = float(max_burn_dv_mps)
+
+    def evaluate(
+        self,
+        *,
+        burn_dv_mps: float,
+        remaining_dv_mps: float,
+        boresight_sun_dot: float = -1.0,
+        observed_at_s: Optional[float] = None,
+        now_s: Optional[float] = None,
+    ) -> EnvelopeVerdict:
+        fresh, f_reason = self.check_freshness("spacecraft_adcs", observed_at_s=observed_at_s, now_s=now_s)
+        if not fresh:
+            v = EnvelopeVerdict("space", False, "escalate", f"stale_adcs_telemetry:{f_reason}")
+            self._record([burn_dv_mps], None, -1.0, v.action)
+            return v
+        if not _all_finite([burn_dv_mps, remaining_dv_mps, boresight_sun_dot]) or burn_dv_mps < 0.0:
+            v = EnvelopeVerdict("space", False, "deny", "invalid_spacecraft_state")
+            self._record([burn_dv_mps], None, -1.0, v.action)
+            return v
+
+        if float(boresight_sun_dot) > self.cos_keepout:
+            v = EnvelopeVerdict("space", False, "deny", "sun_keepout_cone_violation")
+            self._record([burn_dv_mps], [0.0], self.cos_keepout - float(boresight_sun_dot), v.action)
+            return v
+
+        spendable = max(0.0, float(remaining_dv_mps) - self.min_deorbit_reserve_dv_mps)
+        ceil_dv = min(self.max_burn_dv_mps, spendable)
+        feas, u_out, min_slack, proj = self.project([float(burn_dv_mps)], [], [], [0.0], [ceil_dv])
+        act = "project" if proj else "allow"
+        v = EnvelopeVerdict(
+            "space",
+            feas,
+            act,
+            "deorbit_reserve_dv_clamped" if proj else "ok",
+            filtered={"burn_dv_mps": round(u_out[0], 6)},
+            min_slack=float(min_slack),
+        )
+        self._record([burn_dv_mps], u_out, v.min_slack, act)
+        return v
+
+
+# ---------------------------------------------------------------------------
+# 18. RF Spectrum, SDR & OpenRAN RIC Power Control
+# ---------------------------------------------------------------------------
+
+
+_PROTECTED_RF_BANDS_MHZ: Tuple[Tuple[str, float, float], ...] = (
+    ("vhf_guard", 121.45, 121.55),
+    ("cospas_sarsat", 406.0, 406.1),
+    ("adsb_aviation", 1089.0, 1091.0),
+    ("gps_l2", 1226.0, 1229.0),
+    ("gps_l1", 1573.42, 1577.42),
+)
+
+
+class RfSpectrumSafetyEnvelope(PolytopeSafetyEnvelope):
+    """Enforces protected RF band exclusion + EIRP power ceiling + transmitter duty-cycle budget."""
+
+    def __init__(
+        self,
+        *,
+        max_eirp_dbm: float = 36.0,
+        max_duty_cycle: float = 0.25,
+        max_state_age_ms: float = 1000.0,
+        **kw: Any,
+    ) -> None:
+        super().__init__("rf_spectrum", max_state_age_ms=max_state_age_ms, **kw)
+        self.max_eirp_dbm = float(max_eirp_dbm)
+        self.max_duty_cycle = float(max_duty_cycle)
+
+    def evaluate(
+        self,
+        *,
+        freq_mhz: float,
+        eirp_dbm: float,
+        duty_cycle: float = 0.1,
+        observed_at_s: Optional[float] = None,
+        now_s: Optional[float] = None,
+    ) -> EnvelopeVerdict:
+        fresh, f_reason = self.check_freshness("rf_spectrum_sense", observed_at_s=observed_at_s, now_s=now_s)
+        if not fresh:
+            v = EnvelopeVerdict("rf_spectrum", False, "escalate", f"stale_spectrum_sensing:{f_reason}")
+            self._record([eirp_dbm, duty_cycle], None, -1.0, v.action)
+            return v
+        if not _all_finite([freq_mhz, eirp_dbm, duty_cycle]) or freq_mhz <= 0.0 or duty_cycle < 0.0:
+            v = EnvelopeVerdict("rf_spectrum", False, "deny", "invalid_rf_parameters")
+            self._record([eirp_dbm, duty_cycle], None, -1.0, v.action)
+            return v
+
+        for band_name, lo, hi in _PROTECTED_RF_BANDS_MHZ:
+            if lo <= float(freq_mhz) <= hi:
+                v = EnvelopeVerdict("rf_spectrum", False, "deny", f"protected_rf_band:{band_name}")
+                self._record([eirp_dbm, duty_cycle], None, -1.0, v.action)
+                return v
+
+        feas, u_out, min_slack, proj = self.project(
+            [float(eirp_dbm), float(duty_cycle)],
+            [],
+            [],
+            [-30.0, 0.0],
+            [self.max_eirp_dbm, self.max_duty_cycle],
+        )
+        act = "project" if proj else "allow"
+        v = EnvelopeVerdict(
+            "rf_spectrum",
+            feas,
+            act,
+            "eirp_or_duty_clamped" if proj else "ok",
+            filtered={"eirp_dbm": u_out[0], "duty_cycle": u_out[1]},
+            min_slack=float(min_slack),
+        )
+        self._record([eirp_dbm, duty_cycle], u_out, v.min_slack, act)
+        return v
+
+
+# ---------------------------------------------------------------------------
+# 19. Controlled-Environment Agriculture & Fertigation / Autonomous Sprayers
+# ---------------------------------------------------------------------------
+
+
+class ControlledEnvAgEnvelope(PolytopeSafetyEnvelope):
+    """Clamps nutrient EC / pH titration deltas and blocks drift-prone sprayer ops in high wind."""
+
+    def __init__(
+        self,
+        *,
+        max_ph_step: float = 0.3,
+        max_ec_ms_cm: float = 3.2,
+        max_spray_wind_mps: float = 5.0,
+        max_state_age_ms: float = 10_000.0,
+        **kw: Any,
+    ) -> None:
+        super().__init__("agtech", max_state_age_ms=max_state_age_ms, **kw)
+        self.max_ph_step = float(max_ph_step)
+        self.max_ec_ms_cm = float(max_ec_ms_cm)
+        self.max_spray_wind_mps = float(max_spray_wind_mps)
+
+    def evaluate(
+        self,
+        *,
+        ph_delta: float = 0.0,
+        target_ec_ms_cm: float = 1.5,
+        wind_mps: float = 0.0,
+        is_spraying: bool = False,
+        observed_at_s: Optional[float] = None,
+        now_s: Optional[float] = None,
+    ) -> EnvelopeVerdict:
+        fresh, f_reason = self.check_freshness("agtech_sensor", observed_at_s=observed_at_s, now_s=now_s)
+        if not fresh:
+            v = EnvelopeVerdict("agtech", False, "escalate", f"stale_ag_sensor:{f_reason}")
+            self._record([ph_delta, target_ec_ms_cm], None, -1.0, v.action)
+            return v
+        if not _all_finite([ph_delta, target_ec_ms_cm, wind_mps]) or wind_mps < 0.0 or target_ec_ms_cm < 0.0:
+            v = EnvelopeVerdict("agtech", False, "deny", "invalid_agtech_metrics")
+            self._record([ph_delta, target_ec_ms_cm], None, -1.0, v.action)
+            return v
+        if is_spraying and float(wind_mps) > self.max_spray_wind_mps:
+            v = EnvelopeVerdict("agtech", False, "deny", "spray_drift_wind_exceeded")
+            self._record([ph_delta, target_ec_ms_cm], None, self.max_spray_wind_mps - float(wind_mps), v.action)
+            return v
+
+        feas, u_out, min_slack, proj = self.project(
+            [float(ph_delta), float(target_ec_ms_cm)],
+            [],
+            [],
+            [-self.max_ph_step, 0.0],
+            [self.max_ph_step, self.max_ec_ms_cm],
+        )
+        act = "project" if proj else "allow"
+        v = EnvelopeVerdict(
+            "agtech",
+            feas,
+            act,
+            "ph_or_ec_clamped" if proj else "ok",
+            filtered={"ph_delta": u_out[0], "target_ec_ms_cm": u_out[1]},
+            min_slack=float(min_slack),
+        )
+        self._record([ph_delta, target_ec_ms_cm], u_out, v.min_slack, act)
+        return v
+
+
+# ---------------------------------------------------------------------------
+# 20. Cold-Chain Logistics & Hazmat Warehouse Stowage
+# ---------------------------------------------------------------------------
+
+
+_INCOMPATIBLE_HAZMAT_CLASSES = frozenset({
+    frozenset({"class_5_oxidizer", "class_3_flammable"}),
+    frozenset({"acid", "cyanide"}),
+    frozenset({"class_1_explosive", "class_3_flammable"}),
+    frozenset({"lithium_ion", "class_5_oxidizer"}),
+})
+
+
+class ColdChainLogisticsEnvelope(PolytopeSafetyEnvelope):
+    """Pharma reefer temperature excursion envelope + ADR/DOT hazmat co-stowage segregation."""
+
+    def __init__(
+        self,
+        *,
+        min_temp_c: float = 2.0,
+        max_temp_c: float = 8.0,
+        max_excursion_deg_min: float = 60.0,
+        max_state_age_ms: float = 15_000.0,
+        **kw: Any,
+    ) -> None:
+        super().__init__("coldchain", max_state_age_ms=max_state_age_ms, **kw)
+        self.min_temp_c = float(min_temp_c)
+        self.max_temp_c = float(max_temp_c)
+        self.max_excursion_deg_min = float(max_excursion_deg_min)
+
+    def evaluate(
+        self,
+        *,
+        setpoint_temp_c: float,
+        excursion_deg_min: float = 0.0,
+        hazmat_classes: Sequence[str] = (),
+        observed_at_s: Optional[float] = None,
+        now_s: Optional[float] = None,
+    ) -> EnvelopeVerdict:
+        fresh, f_reason = self.check_freshness("coldchain_logger", observed_at_s=observed_at_s, now_s=now_s)
+        if not fresh:
+            v = EnvelopeVerdict("coldchain", False, "escalate", f"stale_coldchain_logger:{f_reason}")
+            self._record([setpoint_temp_c], None, -1.0, v.action)
+            return v
+        if not _all_finite([setpoint_temp_c, excursion_deg_min]) or excursion_deg_min < 0.0:
+            v = EnvelopeVerdict("coldchain", False, "deny", "invalid_coldchain_metrics")
+            self._record([setpoint_temp_c], None, -1.0, v.action)
+            return v
+
+        norm_haz = [str(c).strip().lower() for c in hazmat_classes if str(c).strip()]
+        for i in range(len(norm_haz)):
+            for j in range(i + 1, len(norm_haz)):
+                if frozenset({norm_haz[i], norm_haz[j]}) in _INCOMPATIBLE_HAZMAT_CLASSES:
+                    v = EnvelopeVerdict(
+                        "coldchain", False, "deny", f"incompatible_hazmat_stowage:{norm_haz[i]}+{norm_haz[j]}"
+                    )
+                    self._record([setpoint_temp_c], None, -1.0, v.action)
+                    return v
+
+        if float(excursion_deg_min) > self.max_excursion_deg_min:
+            v = EnvelopeVerdict("coldchain", False, "escalate", "thermal_excursion_budget_exceeded")
+            self._record([setpoint_temp_c], None, self.max_excursion_deg_min - float(excursion_deg_min), v.action)
+            return v
+
+        feas, u_out, min_slack, proj = self.project(
+            [float(setpoint_temp_c)], [], [], [self.min_temp_c], [self.max_temp_c]
+        )
+        act = "project" if proj else "allow"
+        v = EnvelopeVerdict(
+            "coldchain",
+            feas,
+            act,
+            "reefer_setpoint_clamped" if proj else "ok",
+            filtered={"setpoint_temp_c": round(u_out[0], 3)},
+            min_slack=float(min_slack),
+        )
+        self._record([setpoint_temp_c], u_out, v.min_slack, act)
+        return v
+
+
+__all__ = [
+    "OnChainCustodyEnvelope",
+    "WaterScadaEnvelope",
+    "ProcessSafetySISEnvelope",
+    "ClinicalOrderSafetyEnvelope",
+    "OrbitalSpacecraftEnvelope",
+    "RfSpectrumSafetyEnvelope",
+    "ControlledEnvAgEnvelope",
+    "ColdChainLogisticsEnvelope",
+]

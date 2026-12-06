@@ -108,6 +108,9 @@ CORE_SECURITY_MODULES: Tuple[str, ...] = (
     "core/robotics_intelligence_layer",
     "core/shm_sensorimotor_bus",
     "core/robotics_policy_synthesizer",
+    "core/syscall_ring_shm",
+    "core/minios_runtime",
+    "core/domain_envelopes_extended",
 )
 
 LAB_RESEARCH_MODULES: Tuple[str, ...] = (

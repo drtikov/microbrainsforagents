@@ -272,7 +272,24 @@ struct ManagedProc {
     job_guard: Option<crate::sandbox::win_job::JobGuard>,
 }
 
-#[derive(Debug)]
+#[derive(Debug, Clone)]
+pub struct KernelCapHandle {
+    pub handle_id: String,
+    pub session_id: String,
+    pub rights_mask: u64,
+    pub expires_at_ms: u64,
+    pub revoked: bool,
+}
+
+#[derive(Debug, Clone)]
+pub struct KernelTxRecord {
+    pub tx_id: String,
+    pub session_id: String,
+    pub state: String,
+    pub vfs_merkle_root: String,
+    pub saga_steps: Vec<String>,
+}
+
 pub struct MicrokernelState {
     pub ifc_taints: HashMap<String, Vec<String>>,
     pub revoked_tokens: HashSet<String>,
@@ -284,6 +301,8 @@ pub struct MicrokernelState {
     pub mailboxes: HashMap<String, VecDeque<IpcMessage>>,
     pub channels: HashMap<String, TypedChannel>,
     pub session_checkpoints: HashMap<String, SessionCheckpoint>,
+    pub cap_handles: HashMap<String, KernelCapHandle>,
+    pub transactions: HashMap<String, KernelTxRecord>,
     pub scheduler: CriticalityScheduler,
     pub sched_classes: HashMap<String, u8>,
     pub dev_arbiter: DevLeaseArbiter<64>,
@@ -298,6 +317,8 @@ pub struct MicrokernelState {
     pub replaying_wal: bool,
     proc_seq: u64,
     ckpt_seq: u64,
+    cap_seq: u64,
+    tx_seq: u64,
     #[cfg(not(target_arch = "wasm32"))]
     procs: HashMap<String, ManagedProc>,
 }
@@ -548,6 +569,8 @@ impl MicrokernelState {
             mailboxes: HashMap::new(),
             channels: HashMap::new(),
             session_checkpoints: HashMap::new(),
+            cap_handles: HashMap::new(),
+            transactions: HashMap::new(),
             scheduler: CriticalityScheduler::new(),
             sched_classes: HashMap::new(),
             dev_arbiter: DevLeaseArbiter::new(),
@@ -562,6 +585,8 @@ impl MicrokernelState {
             replaying_wal: false,
             proc_seq: 0,
             ckpt_seq: 0,
+            cap_seq: 0,
+            tx_seq: 0,
             #[cfg(not(target_arch = "wasm32"))]
             procs: HashMap::new(),
         };
@@ -662,6 +687,12 @@ impl MicrokernelState {
                 "quota_charge" => self.rpc_quota_charge(&data).map(|_| ()),
                 "revoke_capability" => self.rpc_revoke_capability(&data).map(|_| ()),
                 "session_fork" => self.rpc_session_fork(&data).map(|_| ()),
+                "cap_mint_handle" => self.rpc_cap_mint_handle(&data).map(|_| ()),
+                "cap_revoke_handle" => self.rpc_cap_revoke_handle(&data).map(|_| ()),
+                "tx_begin" => self.rpc_tx_begin(&data).map(|_| ()),
+                "tx_prepare" => self.rpc_tx_prepare(&data).map(|_| ()),
+                "tx_commit" => self.rpc_tx_commit(&data).map(|_| ()),
+                "tx_rollback" => self.rpc_tx_rollback(&data).map(|_| ()),
                 "secret_register_enc" | "secret_register_aead" => {
                     let dec_opt: Option<String> = if let (Some(name), Some(nonce_hex), Some(chex), Some(tag_hex)) = (
                         data.get("name").and_then(|v| v.as_str()),
@@ -944,6 +975,14 @@ impl MicrokernelState {
             "dev_status" => self.rpc_dev_status(params),
             "vfs_register_mount" => self.rpc_vfs_register_mount(params),
             "vfs_unregister_mount" => self.rpc_vfs_unregister_mount(params),
+            "cap_mint_handle" => self.rpc_cap_mint_handle(params),
+            "cap_check_handle" => self.rpc_cap_check_handle(params),
+            "cap_revoke_handle" => self.rpc_cap_revoke_handle(params),
+            "tx_begin" => self.rpc_tx_begin(params),
+            "tx_prepare" => self.rpc_tx_prepare(params),
+            "tx_commit" => self.rpc_tx_commit(params),
+            "tx_rollback" => self.rpc_tx_rollback(params),
+            "sys_inspect" => self.rpc_sys_inspect(),
             _ => Err((-32601, format!("method not found: {method}"))),
         }
     }
@@ -2903,6 +2942,322 @@ impl MicrokernelState {
             ("ok", JsonValue::Bool(true)),
             ("session_id", JsonValue::Str(sid)),
             ("removed", JsonValue::Bool(removed)),
+        ]))
+    }
+
+    fn current_epoch_ms() -> u64 {
+        #[cfg(not(target_arch = "wasm32"))]
+        {
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .map(|d| d.as_millis() as u64)
+                .unwrap_or(0)
+        }
+        #[cfg(target_arch = "wasm32")]
+        {
+            0
+        }
+    }
+
+    fn rpc_cap_mint_handle(&mut self, params: &JsonValue) -> Result<JsonValue, (i32, String)> {
+        let sid = Self::normalize_session_id(params.get("session_id").and_then(|v| v.as_str()));
+        let rights_mask = params
+            .get("rights_mask")
+            .and_then(|v| v.as_i64())
+            .filter(|n| *n >= 0)
+            .map(|n| n as u64)
+            .unwrap_or(0);
+        let ttl_ms = params
+            .get("ttl_ms")
+            .and_then(|v| v.as_i64())
+            .filter(|n| *n >= 0)
+            .map(|n| n as u64)
+            .unwrap_or(60_000);
+        let now_ms = params
+            .get("now_ms")
+            .and_then(|v| v.as_i64())
+            .filter(|n| *n >= 0)
+            .map(|n| n as u64)
+            .unwrap_or_else(Self::current_epoch_ms);
+        let expires_at_ms = params
+            .get("expires_at_ms")
+            .and_then(|v| v.as_i64())
+            .filter(|n| *n >= 0)
+            .map(|n| n as u64)
+            .unwrap_or_else(|| now_ms.saturating_add(ttl_ms));
+
+        self.cap_seq = self.cap_seq.wrapping_add(1);
+        let handle_id = params
+            .get("handle_id")
+            .and_then(|v| v.as_str())
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .map(|s| s.to_string())
+            .unwrap_or_else(|| format!("cap-{}", self.cap_seq));
+
+        if !self.cap_handles.contains_key(&handle_id) && self.cap_handles.len() >= MAX_KERNEL_MAP_ENTRIES {
+            return Err((-32000, "capability handle capacity limit exceeded".to_string()));
+        }
+        self.cap_handles.insert(
+            handle_id.clone(),
+            KernelCapHandle {
+                handle_id: handle_id.clone(),
+                session_id: sid.clone(),
+                rights_mask,
+                expires_at_ms,
+                revoked: false,
+            },
+        );
+        self.append_wal(
+            "cap_mint_handle",
+            obj(vec![
+                ("handle_id", JsonValue::Str(handle_id.clone())),
+                ("session_id", JsonValue::Str(sid.clone())),
+                ("rights_mask", JsonValue::Number(rights_mask as f64)),
+                ("expires_at_ms", JsonValue::Number(expires_at_ms as f64)),
+            ]),
+        );
+        Ok(obj(vec![
+            ("ok", JsonValue::Bool(true)),
+            ("handle_id", JsonValue::Str(handle_id)),
+            ("session_id", JsonValue::Str(sid)),
+            ("rights_mask", JsonValue::Number(rights_mask as f64)),
+            ("expires_at_ms", JsonValue::Number(expires_at_ms as f64)),
+        ]))
+    }
+
+    fn rpc_cap_check_handle(&self, params: &JsonValue) -> Result<JsonValue, (i32, String)> {
+        let handle_id = params
+            .get("handle_id")
+            .and_then(|v| v.as_str())
+            .map(str::trim)
+            .unwrap_or("");
+        let required_mask = params
+            .get("required_mask")
+            .and_then(|v| v.as_i64())
+            .filter(|n| *n >= 0)
+            .map(|n| n as u64)
+            .unwrap_or(0);
+        let now_ms = params
+            .get("now_ms")
+            .and_then(|v| v.as_i64())
+            .filter(|n| *n >= 0)
+            .map(|n| n as u64)
+            .unwrap_or_else(Self::current_epoch_ms);
+
+        let Some(rec) = self.cap_handles.get(handle_id) else {
+            return Ok(obj(vec![
+                ("ok", JsonValue::Bool(true)),
+                ("authorized", JsonValue::Bool(false)),
+                ("reason", JsonValue::Str("unknown_cap_handle".to_string())),
+            ]));
+        };
+        if rec.revoked {
+            return Ok(obj(vec![
+                ("ok", JsonValue::Bool(true)),
+                ("authorized", JsonValue::Bool(false)),
+                ("reason", JsonValue::Str("cap_handle_revoked".to_string())),
+            ]));
+        }
+        if now_ms > rec.expires_at_ms {
+            return Ok(obj(vec![
+                ("ok", JsonValue::Bool(true)),
+                ("authorized", JsonValue::Bool(false)),
+                ("reason", JsonValue::Str("cap_handle_expired".to_string())),
+            ]));
+        }
+        if (rec.rights_mask & required_mask) != required_mask {
+            return Ok(obj(vec![
+                ("ok", JsonValue::Bool(true)),
+                ("authorized", JsonValue::Bool(false)),
+                ("reason", JsonValue::Str("insufficient_rights_mask".to_string())),
+            ]));
+        }
+        Ok(obj(vec![
+            ("ok", JsonValue::Bool(true)),
+            ("authorized", JsonValue::Bool(true)),
+            ("reason", JsonValue::Str("authorized".to_string())),
+            ("session_id", JsonValue::Str(rec.session_id.clone())),
+            ("rights_mask", JsonValue::Number(rec.rights_mask as f64)),
+        ]))
+    }
+
+    fn rpc_cap_revoke_handle(&mut self, params: &JsonValue) -> Result<JsonValue, (i32, String)> {
+        let handle_id = params
+            .get("handle_id")
+            .and_then(|v| v.as_str())
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .ok_or_else(|| (-32602, "missing handle_id".to_string()))?
+            .to_string();
+        let revoked = if let Some(rec) = self.cap_handles.get_mut(&handle_id) {
+            rec.revoked = true;
+            true
+        } else {
+            false
+        };
+        self.append_wal(
+            "cap_revoke_handle",
+            obj(vec![("handle_id", JsonValue::Str(handle_id.clone()))]),
+        );
+        Ok(obj(vec![
+            ("ok", JsonValue::Bool(true)),
+            ("handle_id", JsonValue::Str(handle_id)),
+            ("revoked", JsonValue::Bool(revoked)),
+        ]))
+    }
+
+    fn rpc_tx_begin(&mut self, params: &JsonValue) -> Result<JsonValue, (i32, String)> {
+        let sid = Self::normalize_session_id(params.get("session_id").and_then(|v| v.as_str()));
+        self.tx_seq = self.tx_seq.wrapping_add(1);
+        let tx_id = params
+            .get("tx_id")
+            .and_then(|v| v.as_str())
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .map(|s| s.to_string())
+            .unwrap_or_else(|| format!("tx-{}", self.tx_seq));
+        if !self.transactions.contains_key(&tx_id) && self.transactions.len() >= MAX_KERNEL_MAP_ENTRIES {
+            return Err((-32000, "transaction table limit exceeded".to_string()));
+        }
+        self.transactions.insert(
+            tx_id.clone(),
+            KernelTxRecord {
+                tx_id: tx_id.clone(),
+                session_id: sid.clone(),
+                state: "open".to_string(),
+                vfs_merkle_root: String::new(),
+                saga_steps: Vec::new(),
+            },
+        );
+        self.append_wal(
+            "tx_begin",
+            obj(vec![
+                ("tx_id", JsonValue::Str(tx_id.clone())),
+                ("session_id", JsonValue::Str(sid.clone())),
+            ]),
+        );
+        Ok(obj(vec![
+            ("ok", JsonValue::Bool(true)),
+            ("tx_id", JsonValue::Str(tx_id)),
+            ("session_id", JsonValue::Str(sid)),
+            ("state", JsonValue::Str("open".to_string())),
+        ]))
+    }
+
+    fn rpc_tx_prepare(&mut self, params: &JsonValue) -> Result<JsonValue, (i32, String)> {
+        let tx_id = params
+            .get("tx_id")
+            .and_then(|v| v.as_str())
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .ok_or_else(|| (-32602, "missing tx_id".to_string()))?
+            .to_string();
+        let merkle = params
+            .get("vfs_merkle_root")
+            .and_then(|v| v.as_str())
+            .unwrap_or("")
+            .to_string();
+        let saga_steps: Vec<String> = match params.get("saga_steps") {
+            Some(JsonValue::Array(items)) => items
+                .iter()
+                .filter_map(|v| v.as_str().map(|s| s.to_string()))
+                .collect(),
+            _ => Vec::new(),
+        };
+        let Some(rec) = self.transactions.get_mut(&tx_id) else {
+            return Err((-32000, format!("unknown tx_id: {tx_id}")));
+        };
+        if rec.state != "open" {
+            return Err((-32000, format!("tx {tx_id} cannot prepare from state {}", rec.state)));
+        }
+        rec.state = "prepared".to_string();
+        rec.vfs_merkle_root = merkle.clone();
+        rec.saga_steps = saga_steps.clone();
+        self.append_wal(
+            "tx_prepare",
+            obj(vec![
+                ("tx_id", JsonValue::Str(tx_id.clone())),
+                ("vfs_merkle_root", JsonValue::Str(merkle.clone())),
+                (
+                    "saga_steps",
+                    JsonValue::Array(saga_steps.into_iter().map(JsonValue::Str).collect()),
+                ),
+            ]),
+        );
+        Ok(obj(vec![
+            ("ok", JsonValue::Bool(true)),
+            ("tx_id", JsonValue::Str(tx_id)),
+            ("state", JsonValue::Str("prepared".to_string())),
+            ("vfs_merkle_root", JsonValue::Str(merkle)),
+        ]))
+    }
+
+    fn rpc_tx_commit(&mut self, params: &JsonValue) -> Result<JsonValue, (i32, String)> {
+        let tx_id = params
+            .get("tx_id")
+            .and_then(|v| v.as_str())
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .ok_or_else(|| (-32602, "missing tx_id".to_string()))?
+            .to_string();
+        let Some(rec) = self.transactions.get_mut(&tx_id) else {
+            return Err((-32000, format!("unknown tx_id: {tx_id}")));
+        };
+        if rec.state != "prepared" {
+            return Err((-32000, format!("tx {tx_id} must be prepared before commit (state={})", rec.state)));
+        }
+        rec.state = "committed".to_string();
+        self.append_wal("tx_commit", obj(vec![("tx_id", JsonValue::Str(tx_id.clone()))]));
+        Ok(obj(vec![
+            ("ok", JsonValue::Bool(true)),
+            ("tx_id", JsonValue::Str(tx_id)),
+            ("state", JsonValue::Str("committed".to_string())),
+        ]))
+    }
+
+    fn rpc_tx_rollback(&mut self, params: &JsonValue) -> Result<JsonValue, (i32, String)> {
+        let tx_id = params
+            .get("tx_id")
+            .and_then(|v| v.as_str())
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .ok_or_else(|| (-32602, "missing tx_id".to_string()))?
+            .to_string();
+        let Some(rec) = self.transactions.get_mut(&tx_id) else {
+            return Err((-32000, format!("unknown tx_id: {tx_id}")));
+        };
+        if rec.state == "committed" {
+            return Err((-32000, format!("tx {tx_id} already committed")));
+        }
+        rec.state = "aborted".to_string();
+        self.append_wal("tx_rollback", obj(vec![("tx_id", JsonValue::Str(tx_id.clone()))]));
+        Ok(obj(vec![
+            ("ok", JsonValue::Bool(true)),
+            ("tx_id", JsonValue::Str(tx_id)),
+            ("state", JsonValue::Str("aborted".to_string())),
+        ]))
+    }
+
+    fn rpc_sys_inspect(&self) -> Result<JsonValue, (i32, String)> {
+        #[cfg(not(target_arch = "wasm32"))]
+        let procs_count = self.procs.len();
+        #[cfg(target_arch = "wasm32")]
+        let procs_count = 0usize;
+
+        Ok(obj(vec![
+            ("ok", JsonValue::Bool(true)),
+            ("wal_entries", JsonValue::Number(self.wal_entries as f64)),
+            ("wal_head_hash", JsonValue::Str(self.wal_head_hash.clone())),
+            ("wal_integrity_ok", JsonValue::Bool(self.wal_integrity_ok)),
+            ("sessions_count", JsonValue::Number(self.ifc_taints.len() as f64)),
+            ("active_procs", JsonValue::Number(procs_count as f64)),
+            ("cap_handles_count", JsonValue::Number(self.cap_handles.len() as f64)),
+            ("transactions_count", JsonValue::Number(self.transactions.len() as f64)),
+            ("channels_count", JsonValue::Number(self.channels.len() as f64)),
+            ("secrets_count", JsonValue::Number(self.secrets.len() as f64)),
+            ("revoked_count", JsonValue::Number(self.revoked_tokens.len() as f64)),
+            ("state_merkle_root", JsonValue::Str(self.compute_state_merkle_root())),
         ]))
     }
 

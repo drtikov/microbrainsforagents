@@ -131,7 +131,7 @@ cd microbrainsforagents
 pip install -e .
 ```
 
-Importing `aetheris_microbrains` is side-effect clean: it does **not** mutate `sys.path` or shadow top-level project modules (`core`, `tools`, `memory`, `evolution`). Base installation (`pip install aetheris-microbrains`) has **zero third-party runtime dependencies**: all **96 security modules** use pure Python stdlib (`aetheris verify-core --strict`).
+Importing `aetheris_microbrains` is side-effect clean: it does **not** mutate `sys.path` or shadow top-level project modules (`core`, `tools`, `memory`, `evolution`). Base installation (`pip install aetheris-microbrains`) has **zero third-party runtime dependencies**: all **99 security modules** use pure Python stdlib (`aetheris verify-core --strict`).
 
 * **Naming clarity:** Repository name is `microbrainsforagents`, `pip` package name is `aetheris-microbrains`, and the Python import package is `aetheris_microbrains`.
 
@@ -974,7 +974,7 @@ Catching broken syntax, missing variables, or leaked keys locally in 1.3 ms stop
 Shields sensitive files (`.env`, `.ssh/`, `credentials.json`), prevents destructive commands (`rm -rf`, `DROP DATABASE`), and catches hidden code execution tricks (`eval`, `base64` decode into `exec`).
 
 ### 3. ⏱️ Sub-2 ms Overhead Ceiling (Latency Is Only Useful With Clean Abstention)
-Runs strictly on the Python standard library across its **96 core security modules** (plus optional zero-dependency Rust shim `aetheris-gate`), with pure NumPy reserved for optional Layer-2 routing and lab research modules. Sub-2 ms evaluation ensures the gate adds negligible overhead, **but speed alone is worthless if a router guesses wrong and starves the model of a needed tool**. That is why Layer 2 pairs fast routing with explicit conformal abstention (`abstain_reason`, `fallback_triggered`), full-catalog fallback, and empirical per-model capability twins (`economics_ledger.py`).
+Runs strictly on the Python standard library across its **99 core security modules** (plus optional zero-dependency Rust shim `aetheris-gate`), with pure NumPy reserved for optional Layer-2 routing and lab research modules. Sub-2 ms evaluation ensures the gate adds negligible overhead, **but speed alone is worthless if a router guesses wrong and starves the model of a needed tool**. That is why Layer 2 pairs fast routing with explicit conformal abstention (`abstain_reason`, `fallback_triggered`), full-catalog fallback, and empirical per-model capability twins (`economics_ledger.py`).
 
 ### 4. 🧭 Reliable Escalations, Safe Fallbacks & Audit Trail
 - **Safe Timeout Contracts & Fail-Closed Boundaries:** When an action needs human review (`ask`), an explicit timeout is set (default: 300s). If nobody answers, it **fails closed** (`default_on_timeout: "deny"`)—silence never grants permission. Missing context (e.g. unsupplied `file_content` for ambiguous diffs) likewise degrades safely to `"ask"` rather than auto-allowing.
@@ -1064,7 +1064,7 @@ Export forensic decision events as OpenTelemetry GenAI semantic convention spans
 ## Packaging, Minimal TCB & Pure-Stdlib Core Isolation (`verify-core`)
 
 Aetheris Microbrains strictly decouples production agent security from experimental lab research (`core/packaging_manifest.py`):
-- **96 Core Security Modules:** Run strictly on the Python standard library with zero third-party dependencies (zero NumPy or experimental imports on the decision path).
+- **99 Core Security Modules:** Run strictly on the Python standard library with zero third-party dependencies (zero NumPy or experimental imports on the decision path).
 - **12 Minimal TCB Modules (`MINIMAL_TCB_MODULES`):** The non-bypassable pre-flight Trusted Computing Base (`hook`, `l0_policy`, `layered_decision_engine`, `shell_inspector`, `ast_inspector`, `deferred_exec_guard`, `secrets`, `state_freshness`, `embodied_ast`, `flight_recorder`, `rust_shim`, `unitree_safety_bridge`) representing <10% of total repo surface.
 - **72 Lab/Research Modules:** Including robotics NumPy controllers, kinematic/dynamics solvers, and VLA gating, completely isolated from pre-flight enforcement.
 - **Consolidation Roadmap:** Explicitly maps redundant experimental modules to primary engines (`CONSOLIDATION_OVERLAP_MAP`) to drive architectural pruning over uncurated sprawl.
@@ -1129,7 +1129,7 @@ Microbrains v0.8 adds six production platform layers on top of the zero-NumPy st
 
 ### 🛡️ Agent/Robot Mini-OS Architecture
 
-Microbrains pairs its pre-flight policy gate with a full **Mini-OS isolation, resource-governance, transactional VFS, and formal TCB stack** (`Mini-OS 1–10`), turning the gate from a stateless filter into a deterministic OS-style supervisor for both autonomous coding agents and embodied robots:
+Microbrains pairs its pre-flight policy gate with a full **Mini-OS isolation, resource-governance, transactional VFS, and formal TCB stack** (`Mini-OS 1–15`: `CapHandle` kernel descriptor table, zero-copy `mmap` `SharedSyscallRing`, `2PC` + `SagaJournal`, `sys_inspect` / `kernel-replay`, and HMAC-signed boot manifests), turning the gate from a stateless filter into a deterministic OS-style supervisor for both autonomous coding agents and embodied robots:
 
 | Layer | Component | What It Does | Where It Lives |
 | :--- | :--- | :--- | :--- |
@@ -1340,7 +1340,7 @@ Reading the table:
 > [!WARNING]
 > Only the **safety columns come from real gates**. Task success is **simulated** (`sigmoid(skill[tier] − difficulty)`), so the quality/cost numbers depend on that assumed skill curve. H1 is **not confirmed** until the same harness is fed with real per-model outcomes from `economics_ledger.record_router_outcome()` (agents) and real robot trials. (`MetaComputeRouter.sync_from_ledger()` / `record_outcome()` now wire directly to `economics_ledger.jsonl`.)
 
-### 🌐 Cross-Domain Safety Envelopes (12 High-Consequence Domains & Live Gateway)
+### 🌐 Cross-Domain Safety Envelopes (20 High-Consequence Domains & Live Gateway)
 
 `core/domain_envelopes.py` and `core/domain_gateway.py` (pure stdlib, verified via `aetheris verify-core --strict`) generalize Microbrains' deterministic core sandwich—`StateFreshnessContract` (AoI/OCC) → Dykstra Polytope / AST Gate → Conformal Abstention → `FlightDataRecorder`—across twelve non-robotics high-consequence domains (`python examples/16_cross_domain_envelopes.py`):
 
@@ -1387,7 +1387,7 @@ The repository also includes standalone research modules (including the 18 neuro
 
 ## 🎯 Scope, Where It Fits & Alternatives
 
-* **Where Microbrains Fits:** A **pure-stdlib security core (96 modules with zero third-party runtime dependencies via `aetheris verify-core --strict`; optional `.[router]` adds `numpy` for Layer-2 routing)** for custom/local agents or harnesses that want polyglot AST diff checks, deferred-execution guards, secret brokering, allowlist-first `shlex` shell gating, Top-K tool narrowing, transactional `WorkspaceVFS`, and robotics/cross-domain runtime envelopes without wiring separate cloud services.
+* **Where Microbrains Fits:** A **pure-stdlib security core (99 modules with zero third-party runtime dependencies via `aetheris verify-core --strict`; optional `.[router]` adds `numpy` for Layer-2 routing)** for custom/local agents or harnesses that want polyglot AST diff checks, deferred-execution guards, secret brokering, allowlist-first `shlex` shell gating, Top-K tool narrowing, transactional `WorkspaceVFS`, and robotics/cross-domain runtime envelopes without wiring separate cloud services.
 * **Established Alternatives by Component:**
 
 | Capability | Microbrains Approach | Established Specialized Alternatives |

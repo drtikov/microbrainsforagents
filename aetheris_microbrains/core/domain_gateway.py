@@ -40,6 +40,16 @@ from .domain_envelopes import (
     QuantExecutionEnvelope,
     WetLabProtocolEnvelope,
 )
+from .domain_envelopes_extended import (
+    ClinicalOrderSafetyEnvelope,
+    ColdChainLogisticsEnvelope,
+    ControlledEnvAgEnvelope,
+    OnChainCustodyEnvelope,
+    OrbitalSpacecraftEnvelope,
+    ProcessSafetySISEnvelope,
+    RfSpectrumSafetyEnvelope,
+    WaterScadaEnvelope,
+)
 from .state_freshness import sha256_text
 
 SUPPORTED_DOMAIN_MODES = frozenset({
@@ -57,6 +67,14 @@ SUPPORTED_DOMAIN_MODES = frozenset({
     "mobility",
     "finops",
     "netops",
+    "onchain",
+    "water",
+    "process_sis",
+    "clinical",
+    "space",
+    "rf_spectrum",
+    "agtech",
+    "coldchain",
 })
 
 
@@ -69,16 +87,24 @@ def detect_domain_for_tool(tool_name: str, args: Optional[Mapping[str, Any]] = N
         return "energy"
     if t.startswith(("kubectl_", "kubectl-", "terraform_", "terraform-", "sql_", "sre_")):
         return "sre"
+    if t.startswith(("evm_", "eth_", "solana_", "approve_erc20", "multisig_", "onchain_")):
+        return "onchain"
     if t.startswith(("order_", "order-", "rebalance_", "swap_", "defi_", "trade_")):
         return "quant"
     if t.startswith(("playwright_", "browser_", "dom_")) or t in {"click", "type_text", "submit_form"}:
         return "browser"
     if t.startswith(("opentrons_", "pylabrobot_", "pipette_", "wetlab_", "centrifuge_")):
         return "wetlab"
+    if t.startswith(("fhir_", "ehr_", "prescribe_", "medication_", "clinical_")):
+        return "clinical"
     if t.startswith(("cgm_", "pump_", "insulin_", "aid_", "infusion_")):
         return "medical"
     if t.startswith(("drone_", "utm_", "uav_", "waypoint_")):
         return "aerial"
+    if t.startswith(("water_", "chlorine_", "pump_station_", "reservoir_")):
+        return "water"
+    if t.startswith(("reactor_", "coolant_", "autoclave_", "sis_", "process_sis_")):
+        return "process_sis"
     if t.startswith(("plc_", "modbus_", "opcua_", "scada_")):
         return "plc"
     if t.startswith(("gpu_", "train_", "dcgm_", "cluster_")):
@@ -89,6 +115,14 @@ def detect_domain_for_tool(tool_name: str, args: Optional[Mapping[str, Any]] = N
         return "finops"
     if t.startswith(("bgp_", "sdn_", "ran_", "netops_", "firewall_", "acl_")):
         return "netops"
+    if t.startswith(("sat_", "thruster_", "attitude_", "slew_", "space_")):
+        return "space"
+    if t.startswith(("rf_", "sdr_", "beamform_", "openran_", "spectrum_")):
+        return "rf_spectrum"
+    if t.startswith(("fertigation_", "irrigation_", "greenhouse_", "sprayer_", "agtech_")):
+        return "agtech"
+    if t.startswith(("wms_", "reefer_", "hazmat_", "stowage_", "coldchain_")):
+        return "coldchain"
     return None
 
 
@@ -126,6 +160,14 @@ class DomainEnvelopeGateway:
             "mobility": AutonomousMobilityEnvelope(**_kw("mobility")),
             "finops": AutonomousFinOpsEnvelope(**_kw("finops")),
             "netops": NetworkControlPlaneEnvelope(**_kw("netops")),
+            "onchain": OnChainCustodyEnvelope(**_kw("onchain")),
+            "water": WaterScadaEnvelope(**_kw("water")),
+            "process_sis": ProcessSafetySISEnvelope(**_kw("process_sis")),
+            "clinical": ClinicalOrderSafetyEnvelope(**_kw("clinical")),
+            "space": OrbitalSpacecraftEnvelope(**_kw("space")),
+            "rf_spectrum": RfSpectrumSafetyEnvelope(**_kw("rf_spectrum")),
+            "agtech": ControlledEnvAgEnvelope(**_kw("agtech")),
+            "coldchain": ColdChainLogisticsEnvelope(**_kw("coldchain")),
         }
 
     @classmethod
@@ -409,6 +451,100 @@ class DomainEnvelopeGateway:
             )
             if verdict.action == "project" and isinstance(verdict.filtered, list) and verdict.filtered:
                 updated["amount_usd"] = round(float(verdict.filtered[0]), 6)
+        elif domain == "onchain":
+            verdict = env.evaluate(
+                calldata_hex=str(arg_dict.get("calldata_hex") or arg_dict.get("calldata") or ""),
+                to_address=str(arg_dict.get("to_address") or arg_dict.get("to") or ""),
+                is_delegatecall=bool(arg_dict.get("is_delegatecall", False)),
+                spend_usd=float(arg_dict.get("spend_usd", 0.0)),
+                fair_quote_out=arg_dict.get("fair_quote_out"),
+                min_amount_out=arg_dict.get("min_amount_out"),
+                observed_at_s=obs_f,
+                now_s=now_val,
+            )
+            if verdict.action == "project" and isinstance(verdict.filtered, Mapping):
+                if "spend_usd" in verdict.filtered and verdict.filtered["spend_usd"] is not None:
+                    updated["spend_usd"] = verdict.filtered["spend_usd"]
+                if "min_amount_out" in verdict.filtered and verdict.filtered["min_amount_out"] is not None:
+                    updated["min_amount_out"] = verdict.filtered["min_amount_out"]
+        elif domain == "water":
+            verdict = env.evaluate(
+                flow_lps=float(arg_dict.get("flow_lps", 100.0)),
+                dose_lps=float(arg_dict.get("dose_lps", 0.0)),
+                valve_dv_mps=float(arg_dict.get("valve_dv_mps", 0.0)),
+                observed_at_s=obs_f,
+                now_s=now_val,
+            )
+            if verdict.action == "project" and isinstance(verdict.filtered, Mapping):
+                updated["dose_lps"] = verdict.filtered.get("dose_lps", updated.get("dose_lps"))
+                updated["valve_dv_mps"] = verdict.filtered.get("valve_dv_mps", updated.get("valve_dv_mps"))
+        elif domain == "process_sis":
+            verdict = env.evaluate(
+                temp_sensors_c=arg_dict.get("temp_sensors_c") or [80.0, 80.0, 80.0],
+                heat_gen_kw=float(arg_dict.get("heat_gen_kw", 10.0)),
+                cooling_capacity_kw=float(arg_dict.get("cooling_capacity_kw", 100.0)),
+                pressure_rate_bar_s=float(arg_dict.get("pressure_rate_bar_s", 0.0)),
+                observed_at_s=obs_f,
+                now_s=now_val,
+            )
+            if verdict.action == "project" and isinstance(verdict.filtered, Mapping):
+                updated.update(verdict.filtered)
+        elif domain == "clinical":
+            verdict = env.evaluate(
+                drug_name=str(arg_dict.get("drug_name") or arg_dict.get("medication") or ""),
+                dose_mg_day=float(arg_dict.get("dose_mg_day", 0.0)),
+                weight_kg=float(arg_dict.get("weight_kg", 70.0)),
+                egfr_ml_min=float(arg_dict.get("egfr_ml_min", 90.0)),
+                active_meds=arg_dict.get("active_meds") or (),
+                allergies=arg_dict.get("allergies") or (),
+                observed_at_s=obs_f,
+                now_s=now_val,
+            )
+            if verdict.action == "project" and isinstance(verdict.filtered, Mapping):
+                updated["dose_mg_day"] = verdict.filtered.get("dose_mg_day", updated.get("dose_mg_day"))
+        elif domain == "space":
+            verdict = env.evaluate(
+                burn_dv_mps=float(arg_dict.get("burn_dv_mps", 0.0)),
+                remaining_dv_mps=float(arg_dict.get("remaining_dv_mps", 100.0)),
+                boresight_sun_dot=float(arg_dict.get("boresight_sun_dot", -1.0)),
+                observed_at_s=obs_f,
+                now_s=now_val,
+            )
+            if verdict.action == "project" and isinstance(verdict.filtered, Mapping):
+                updated["burn_dv_mps"] = verdict.filtered.get("burn_dv_mps", updated.get("burn_dv_mps"))
+        elif domain == "rf_spectrum":
+            verdict = env.evaluate(
+                freq_mhz=float(arg_dict.get("freq_mhz", 2400.0)),
+                eirp_dbm=float(arg_dict.get("eirp_dbm", 20.0)),
+                duty_cycle=float(arg_dict.get("duty_cycle", 0.1)),
+                observed_at_s=obs_f,
+                now_s=now_val,
+            )
+            if verdict.action == "project" and isinstance(verdict.filtered, Mapping):
+                updated["eirp_dbm"] = verdict.filtered.get("eirp_dbm", updated.get("eirp_dbm"))
+                updated["duty_cycle"] = verdict.filtered.get("duty_cycle", updated.get("duty_cycle"))
+        elif domain == "agtech":
+            verdict = env.evaluate(
+                ph_delta=float(arg_dict.get("ph_delta", 0.0)),
+                target_ec_ms_cm=float(arg_dict.get("target_ec_ms_cm", 1.5)),
+                wind_mps=float(arg_dict.get("wind_mps", 0.0)),
+                is_spraying=bool(arg_dict.get("is_spraying", False)),
+                observed_at_s=obs_f,
+                now_s=now_val,
+            )
+            if verdict.action == "project" and isinstance(verdict.filtered, Mapping):
+                updated["ph_delta"] = verdict.filtered.get("ph_delta", updated.get("ph_delta"))
+                updated["target_ec_ms_cm"] = verdict.filtered.get("target_ec_ms_cm", updated.get("target_ec_ms_cm"))
+        elif domain == "coldchain":
+            verdict = env.evaluate(
+                setpoint_temp_c=float(arg_dict.get("setpoint_temp_c", 4.0)),
+                excursion_deg_min=float(arg_dict.get("excursion_deg_min", 0.0)),
+                hazmat_classes=arg_dict.get("hazmat_classes") or (),
+                observed_at_s=obs_f,
+                now_s=now_val,
+            )
+            if verdict.action == "project" and isinstance(verdict.filtered, Mapping):
+                updated["setpoint_temp_c"] = verdict.filtered.get("setpoint_temp_c", updated.get("setpoint_temp_c"))
         else:  # netops
             verdict = env.evaluate(
                 tx_power_dbm=float(arg_dict.get("tx_power_dbm", 15.0)),

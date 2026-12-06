@@ -872,6 +872,85 @@ class MicrokernelClient:
         """Remove kernel VFS mount confinement mapping for ``session_id``."""
         return self._rpc_call("vfs_unregister_mount", {"session_id": str(session_id)})
 
+    def cap_mint_handle(
+        self,
+        session_id: str,
+        rights_mask: int,
+        *,
+        ttl_ms: int = 60_000,
+        now_ms: Optional[int] = None,
+        handle_id: Optional[str] = None,
+    ) -> Dict[str, Any]:
+        """Mini-OS 11: Mint a scoped kernel capability descriptor (``CapHandle``)."""
+        params: Dict[str, Any] = {
+            "session_id": str(session_id),
+            "rights_mask": int(rights_mask),
+            "ttl_ms": int(ttl_ms),
+        }
+        if now_ms is not None:
+            params["now_ms"] = int(now_ms)
+        if handle_id is not None:
+            params["handle_id"] = str(handle_id)
+        return self._rpc_call("cap_mint_handle", params)
+
+    def cap_check_handle(
+        self,
+        handle_id: str,
+        required_mask: int,
+        *,
+        now_ms: Optional[int] = None,
+    ) -> Dict[str, Any]:
+        """Mini-OS 11: Verify kernel capability handle validity, revocation, expiry, and rights mask."""
+        params: Dict[str, Any] = {
+            "handle_id": str(handle_id),
+            "required_mask": int(required_mask),
+        }
+        if now_ms is not None:
+            params["now_ms"] = int(now_ms)
+        return self._rpc_call("cap_check_handle", params)
+
+    def cap_revoke_handle(self, handle_id: str) -> Dict[str, Any]:
+        """Mini-OS 11: Revoke a kernel capability handle."""
+        return self._rpc_call("cap_revoke_handle", {"handle_id": str(handle_id)})
+
+    def tx_begin(self, session_id: str, *, tx_id: Optional[str] = None) -> Dict[str, Any]:
+        """Mini-OS 13: Begin a kernel 2PC transaction."""
+        params: Dict[str, Any] = {"session_id": str(session_id)}
+        if tx_id is not None:
+            params["tx_id"] = str(tx_id)
+        return self._rpc_call("tx_begin", params)
+
+    def tx_prepare(
+        self,
+        tx_id: str,
+        *,
+        vfs_merkle_root: str = "",
+        saga_steps: Optional[Sequence[str]] = None,
+    ) -> Dict[str, Any]:
+        """Mini-OS 13: Prepare a 2PC transaction with VFS Merkle root and saga step list."""
+        params: Dict[str, Any] = {
+            "tx_id": str(tx_id),
+            "vfs_merkle_root": str(vfs_merkle_root or ""),
+        }
+        if saga_steps is not None:
+            params["saga_steps"] = [str(s) for s in saga_steps]
+        return self._rpc_call("tx_prepare", params)
+
+    def tx_commit(self, tx_id: str) -> Dict[str, Any]:
+        """Mini-OS 13: Commit a prepared kernel 2PC transaction."""
+        return self._rpc_call("tx_commit", {"tx_id": str(tx_id)})
+
+    def tx_rollback(self, tx_id: str, *, reason: Optional[str] = None) -> Dict[str, Any]:
+        """Mini-OS 13: Roll back / abort an open or prepared kernel 2PC transaction."""
+        params: Dict[str, Any] = {"tx_id": str(tx_id)}
+        if reason is not None:
+            params["reason"] = str(reason)
+        return self._rpc_call("tx_rollback", params)
+
+    def sys_inspect(self) -> Dict[str, Any]:
+        """Mini-OS 14: Live `/proc`-style kernel introspection snapshot."""
+        return self._rpc_call("sys_inspect", {})
+
 
 __all__ = [
     "KERNEL_STATE_FILENAME",
