@@ -7,6 +7,7 @@
 #include <algorithm>
 #include <array>
 #include <cmath>
+#include <limits>
 #include <string>
 #include <vector>
 
@@ -39,7 +40,12 @@ public:
     ramp_ms_ = get_node()->get_parameter("watchdog_ramp_ms").as_double();
     kd_ = get_node()->get_parameter("simplex_kd").as_double();
     const size_t dim = std::min<size_t>(joint_names_.size(), AETHERIS_RT_CBF_MAX_DIM);
-    reference_interfaces_.assign(dim, 0.0);
+    reference_interfaces_.assign(dim + 1, 0.0);
+    reference_interfaces_[dim] = std::numeric_limits<double>::quiet_NaN();
+    cmd_age_ms_ = 0.0;
+    last_cmd_seq_ = std::numeric_limits<double>::quiet_NaN();
+    prev_ref_.fill(0.0);
+    has_prev_ref_ = false;
     return dim > 0 ? controller_interface::CallbackReturn::SUCCESS
                    : controller_interface::CallbackReturn::ERROR;
   }
@@ -69,12 +75,19 @@ protected:
   std::vector<hardware_interface::CommandInterface> on_export_reference_interfaces() override
   {
     std::vector<hardware_interface::CommandInterface> refs;
-    refs.reserve(joint_names_.size());
-    for (size_t i = 0; i < joint_names_.size() && i < reference_interfaces_.size(); ++i) {
+    const size_t dim = std::min<size_t>(joint_names_.size(), AETHERIS_RT_CBF_MAX_DIM);
+    refs.reserve(dim + 1);
+    for (size_t i = 0; i < dim && i < reference_interfaces_.size(); ++i) {
       refs.emplace_back(
         get_node()->get_name(),
         joint_names_[i] + "/" + hardware_interface::HW_IF_POSITION,
         &reference_interfaces_[i]);
+    }
+    if (reference_interfaces_.size() > dim) {
+      refs.emplace_back(
+        get_node()->get_name(),
+        "watchdog/seq",
+        &reference_interfaces_[dim]);
     }
     return refs;
   }
@@ -94,8 +107,33 @@ protected:
       return controller_interface::return_type::OK;
     }
 
-    const double dt_ms = period.seconds() * 1000.0;
-    const double auth = aetheris_rt_cbf_watchdog_scale(dt_ms, ttl_ms_, ramp_ms_);
+    const double dt_ms = std::max(0.0, period.seconds() * 1000.0);
+    bool fresh_cmd = false;
+    if (reference_interfaces_.size() > dim && std::isfinite(reference_interfaces_[dim])) {
+      const double seq = reference_interfaces_[dim];
+      if (!std::isfinite(last_cmd_seq_) || seq != last_cmd_seq_) {
+        fresh_cmd = true;
+        last_cmd_seq_ = seq;
+      }
+    } else if (std::isfinite(last_cmd_seq_)) {
+      // watchdog/seq was invalidated (NaN): fail closed by letting cmd_age_ms_ advance
+      fresh_cmd = false;
+    } else {
+      for (size_t i = 0; i < dim && i < reference_interfaces_.size(); ++i) {
+        const double cur_ref = reference_interfaces_[i];
+        if (std::isfinite(cur_ref) && (!has_prev_ref_ ? (cur_ref != 0.0) : (cur_ref != prev_ref_[i]))) {
+          fresh_cmd = true;
+          break;
+        }
+      }
+    }
+    for (size_t i = 0; i < dim && i < reference_interfaces_.size(); ++i) {
+      prev_ref_[i] = reference_interfaces_[i];
+    }
+    has_prev_ref_ = true;
+
+    cmd_age_ms_ = fresh_cmd ? 0.0 : (cmd_age_ms_ + dt_ms);
+    const double auth = aetheris_rt_cbf_watchdog_scale(cmd_age_ms_, ttl_ms_, ramp_ms_);
 
     std::array<double, AETHERIS_RT_CBF_MAX_DIM> u_nom{};
     std::array<double, AETHERIS_RT_CBF_MAX_DIM> u_min{};
@@ -140,6 +178,10 @@ private:
   double ttl_ms_ = 50.0;
   double ramp_ms_ = 50.0;
   double kd_ = 2.0;
+  double cmd_age_ms_ = 0.0;
+  double last_cmd_seq_ = std::numeric_limits<double>::quiet_NaN();
+  std::array<double, AETHERIS_RT_CBF_MAX_DIM> prev_ref_{};
+  bool has_prev_ref_ = false;
 };
 
 }  // namespace aetheris_isaac_guard

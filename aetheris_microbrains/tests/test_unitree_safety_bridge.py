@@ -7,6 +7,7 @@ import threading
 import time
 
 import numpy as np
+import pytest
 
 from aetheris_microbrains.core.unitree_safety_bridge import (
     UNITREE_ROBOT_SPECS,
@@ -391,3 +392,27 @@ def test_watchdog_boundary_stopped_python_loop_external_timeout():
         stop_ctrl.set()
         watchdog.stop(timeout=1.0)
         ctrl_thread.join(timeout=1.0)
+
+
+def test_h1_shoulder_yaw_and_roll_are_mirrored_across_bridge_and_isaac():
+    """Ensure Unitree H1 left/right shoulder roll & yaw limits are mirrored and match Isaac profile."""
+    from aetheris_microbrains.core.unitree_safety_bridge import UNITREE_ROBOT_SPECS
+    from aetheris_microbrains.hosts.isaac_adapter import get_isaac_robot_profile
+
+    spec = UNITREE_ROBOT_SPECS["h1"]
+    isaac_prof = get_isaac_robot_profile("unitree_h1")
+
+    def bounds(joint_name: str, obj_names, mins, maxs):
+        idx = list(obj_names).index(joint_name)
+        return (mins[idx], maxs[idx])
+
+    assert bounds("left_shoulder_roll", spec.joint_names, spec.q_min, spec.q_max) == (-0.34, 3.11)
+    assert bounds("right_shoulder_roll", spec.joint_names, spec.q_min, spec.q_max) == (-3.11, 0.34)
+    assert bounds("left_shoulder_yaw", spec.joint_names, spec.q_min, spec.q_max) == (-1.3, 4.45)
+    assert bounds("right_shoulder_yaw", spec.joint_names, spec.q_min, spec.q_max) == (-4.45, 1.3)
+
+    for jbase in ("shoulder_pitch", "shoulder_roll", "shoulder_yaw", "elbow"):
+        for side in ("left", "right"):
+            sb = bounds(f"{side}_{jbase}", spec.joint_names, spec.q_min, spec.q_max)
+            ib = bounds(f"{side}_{jbase}_joint", isaac_prof.joint_names, isaac_prof.q_min, isaac_prof.q_max)
+            assert sb == pytest.approx(ib)

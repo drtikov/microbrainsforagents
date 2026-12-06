@@ -259,9 +259,9 @@ def merge_three_way(base_text: str, head_text: str, mount_text: str) -> Tuple[bo
                     conflicts.append(f"L{h1 + 1}")
             elif h1 < m2 and m1 < h2:
                 conflicts.append(f"L{max(h1, m1) + 1}-L{max(h2, m2)}")
-            elif h1 == h2 and m1 < h1 < m2:
+            elif h1 == h2 and m1 <= h1 <= m2:
                 conflicts.append(f"L{h1 + 1}")
-            elif m1 == m2 and h1 < m1 < h2:
+            elif m1 == m2 and h1 <= m1 <= h2:
                 conflicts.append(f"L{m1 + 1}")
     if conflicts:
         return False, "", conflicts

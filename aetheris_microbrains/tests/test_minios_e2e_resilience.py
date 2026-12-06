@@ -299,3 +299,20 @@ def test_docs_module_counts_match_packaging_manifest():
         assert all(n == expected_lab for n in lab_hits), (
             f"{doc_name} has stale lab module count(s): {lab_hits} (expected {expected_lab})"
         )
+
+
+def test_merge_three_way_disjoint_and_boundary_insertions():
+    """Verify disjoint insertions merge cleanly while boundary-touching ones fail closed."""
+    from aetheris_microbrains.core.workspace_vfs import merge_three_way
+
+    base = "a\nb\nc\nd\n"
+    # Head modifies line 1 ("a" -> "A"), mount inserts a line far below (after "c") -> clean merge
+    ok, merged, conflicts = merge_three_way(base, "A\nb\nc\nd\n", "a\nb\nc\nINS\nd\n")
+    assert ok is True
+    assert conflicts == []
+    assert merged == "A\nb\nc\nINS\nd\n"
+
+    # Boundary-touching insertion right next to head's modified line -> fail-closed conflict
+    ok_b, _, conflicts_b = merge_three_way(base, "A\nb\nc\nd\n", "a\nINS\nb\nc\nd\n")
+    assert ok_b is False
+    assert conflicts_b == ["L2"]

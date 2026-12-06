@@ -154,8 +154,18 @@ class GR00TActionChunkShield:
                     min_slack = min(min_slack, ee_dist - self.min_bimanual_dist_m)
                     break
 
+            # C1 smooth cosine blend across the first blend_steps BEFORE safety filtering
+            # so every blended command is verified against dq_max * dt and ESDF/CBF limits.
+            candidate_step = [float(x) for x in raw_step]
+            if self._prev_tail_row is not None and len(self._prev_tail_row) == len(candidate_step) and k < self.blend_steps:
+                w = 0.5 * (1.0 - math.cos(math.pi * float(k + 1) / float(self.blend_steps + 1)))
+                candidate_step = [
+                    self._prev_tail_row[j] + w * (candidate_step[j] - self._prev_tail_row[j])
+                    for j in range(len(candidate_step))
+                ]
+
             v = self.safety_filter.filter_step(
-                raw_step,
+                candidate_step,
                 q=q_est,
                 dq=dq_est,
                 dt=self.dt,
@@ -167,15 +177,10 @@ class GR00TActionChunkShield:
             if not v.allowed:
                 truncated_at = k
                 trunc_reason = f"{v.reason}_horizon_step_{k}"
-                hold = list(safe_steps[-1]) if safe_steps else step_safe
+                hold = list(safe_steps[-1]) if safe_steps else self.safety_filter._safe_hold_row(q_est, len(raw_step))
                 for _ in range(k, horizon):
                     safe_steps.append(list(hold))
                 break
-
-            # C1 smooth cosine blend across the first blend_steps when replanning chunks
-            if self._prev_tail_row is not None and len(self._prev_tail_row) == len(step_safe) and k < self.blend_steps:
-                w = 0.5 * (1.0 - math.cos(math.pi * float(k + 1) / float(self.blend_steps + 1)))
-                step_safe = [self._prev_tail_row[j] + w * (step_safe[j] - self._prev_tail_row[j]) for j in range(len(step_safe))]
 
             safe_steps.append(step_safe)
             if self.safety_filter.control_mode == "joint_pos":

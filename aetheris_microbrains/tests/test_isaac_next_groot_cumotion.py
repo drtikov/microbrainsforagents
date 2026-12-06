@@ -3,9 +3,13 @@
 from __future__ import annotations
 
 import json
+from pathlib import Path
 from types import SimpleNamespace
 import subprocess
 import sys
+import time
+
+import pytest
 
 
 def test_expanded_profiles_articulation_reader_and_joint_mapper():
@@ -230,3 +234,54 @@ def test_groot_chunk_shield_mimic_certifier_and_omnigraph(tmp_path):
     )
     assert ogn.compute(db) is True
     assert db.outputs.allowed is True and db.outputs.jointCommandSafe[0] <= 1.0
+
+
+def test_groot_c1_blend_respects_velocity_limit_and_k0_reject_holds_q_est():
+    """Verify C1 blend occurs before safety clamping and k==0 reject holds q_est."""
+    from aetheris_microbrains.hosts.isaac_groot_mimic import GR00TActionChunkShield
+
+    now = time.time()
+    shield = GR00TActionChunkShield(robot="franka_fr3", blend_steps=2, dt=0.02)
+    q0 = list(shield.profile.nominal_q)
+
+    # Chunk 1 populates _prev_tail_row near nominal_q
+    c1 = [list(q0), [q0[0] + 0.01] + q0[1:], [q0[0] + 0.02] + q0[1:]]
+    r1 = shield.filter_chunk(c1, q=q0, state_observed_at_s=now, now_s=now)
+    assert r1["allowed"] is True
+
+    # Robot moved on joint 0 to q0[0]+1.5 (inside [-2.74, 2.74]); C1 blend towards old _prev_tail_row
+    # must run BEFORE filter_step so emitted steps never violate dq_max * dt relative to q_moved.
+    q_moved = [q0[0] + 1.5] + q0[1:]
+    c2 = [[q_moved[0] + 0.02] + q_moved[1:], [q_moved[0] + 0.04] + q_moved[1:]]
+    r2 = shield.filter_chunk(c2, q=q_moved, state_observed_at_s=now, now_s=now)
+    dq_max = shield.safety_filter.profile.dq_max
+    for j in range(7):
+        step_delta = abs(r2["safe_chunk"][0][j] - q_moved[j])
+        assert step_delta <= dq_max[j] * shield.dt + 1e-6
+
+    # Reject on step k == 0 (stale state) must hold current safe q_est rather than rejected target
+    shield_hold = GR00TActionChunkShield(robot="franka_fr3", blend_steps=2, dt=0.02)
+    q_cur = [q0[0] + 0.2] + q0[1:]
+    c_bad = [[q0[0] + 2.0] + q0[1:], [q0[0] + 2.1] + q0[1:]]
+    r_stale = shield_hold.filter_chunk(
+        c_bad,
+        q=q_cur,
+        state_observed_at_s=now - 10.0,
+        now_s=now,
+    )
+    assert r_stale["allowed"] is False
+    assert r_stale["truncated_at_step"] == 0
+    assert r_stale["safe_chunk"][0] == pytest.approx(q_cur)
+    assert r_stale["safe_chunk"][1] == pytest.approx(q_cur)
+
+
+def test_ros2_control_shield_tracks_cmd_age_for_watchdog():
+    """Verify ros2_control shield passes accumulated cmd_age_ms_ to aetheris_rt_cbf_watchdog_scale."""
+    repo_root = Path(__file__).resolve().parents[2]
+    cpp = (repo_root / "rust" / "aetheris-gate" / "ros2_pkg" / "src" / "aetheris_ros2_control_shield.cpp").read_text(
+        encoding="utf-8"
+    )
+    assert "cmd_age_ms_" in cpp
+    assert "watchdog/seq" in cpp
+    assert "aetheris_rt_cbf_watchdog_scale(cmd_age_ms_, ttl_ms_, ramp_ms_)" in cpp
+    assert "aetheris_rt_cbf_watchdog_scale(dt_ms," not in cpp
