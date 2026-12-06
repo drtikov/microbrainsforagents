@@ -8,6 +8,7 @@ kernel commit authority, and LIFO Saga compensation with serializable WAL recove
 
 from __future__ import annotations
 
+import copy
 from dataclasses import dataclass, field
 import hashlib
 import hmac
@@ -16,7 +17,7 @@ import math
 import os
 from pathlib import Path
 import time
-from typing import Any, Callable, Dict, List, Mapping, Optional, Sequence, Union
+from typing import Any, Callable, Dict, List, Mapping, Optional, Sequence, Tuple, Union
 import uuid
 
 from .minios_runtime import SagaJournal
@@ -164,11 +165,25 @@ class CrossDomainFederationBus:
         root_secret: Union[str, bytes],
         kernel_client: Optional[Any] = None,
         saga_wal_path: Optional[Union[str, Path]] = None,
+        compensator_registry: Optional[Mapping[str, Callable[[Dict[str, Any]], Any]]] = None,
     ) -> None:
         self.gateway = gateway
         self.root_secret = root_secret
         self.kernel = kernel_client
         self.saga_wal_path: Optional[Path] = Path(saga_wal_path) if saga_wal_path is not None else None
+        self.compensator_registry: Dict[str, Callable[[Dict[str, Any]], Any]] = dict(compensator_registry or {})
+
+    def _resolve_undo(self, step: FederatedActionStep) -> Optional[Callable[[], Any]]:
+        """Resolve explicit callable undo or in-process compensator_registry binding from compensation_spec."""
+        if step.undo is not None:
+            return step.undo
+        if isinstance(step.compensation_spec, Mapping):
+            action = str(step.compensation_spec.get("action") or "")
+            fn = self.compensator_registry.get(action)
+            if fn is not None:
+                c_args = copy.deepcopy(dict(step.compensation_spec.get("args") or {}))
+                return lambda _fn=fn, _a=c_args: _fn(_a)
+        return None
 
     def _append_saga_wal(self, rec: Mapping[str, Any]) -> None:
         if self.saga_wal_path is None:
@@ -196,8 +211,11 @@ class CrossDomainFederationBus:
         from .universal_runtime import UniversalDomainEngine
 
         prepared_steps: List[Dict[str, Any]] = []
+        resolved_undos: List[Optional[Callable[[], Any]]] = []
         domain_commits: List[Callable[[], None]] = []
-        # Phase 1: Non-mutating PREPARE (verify leases & stage domain evaluations without committing state)
+        legacy_shadows: Dict[str, Any] = {}
+        pre_snapshots: Dict[str, Tuple[str, Any, Any, Any]] = {}
+        # Phase 1: Uniform non-mutating PREPARE across ALL 26 domains (universal + deep-copied legacy shadows)
         for step in steps:
             if step.required_lease is not None:
                 l_res = verify_resource_lease(
@@ -222,12 +240,11 @@ class CrossDomainFederationBus:
                         "compensations": [],
                     }
 
-            # Require undo or compensation_spec when executing side effects on require_saga domains
             envelopes = getattr(self.gateway, "envelopes", None) or {}
             target_env = envelopes.get(step.domain)
             requires_saga = bool(getattr(getattr(target_env, "spec", None), "require_saga", False))
-            has_comp = step.undo is not None or step.compensation_spec is not None
-            if requires_saga and step.executor is not None and not has_comp:
+            undo_fn = self._resolve_undo(step)
+            if requires_saga and step.executor is not None and undo_fn is None:
                 if self.kernel is not None:
                     self.kernel.tx_rollback(tx_id, reason="saga_undo_required_for_domain")
                 return {
@@ -240,13 +257,21 @@ class CrossDomainFederationBus:
                     "step_results": prepared_steps,
                     "compensations": [],
                 }
+            resolved_undos.append(undo_fn)
 
             eval_args = dict(step.args)
-            if has_comp or step.executor is None:
+            if undo_fn is not None or step.compensation_spec is not None or step.executor is None:
                 eval_args.setdefault("saga_registered", True)
                 eval_args.setdefault("saga_id", tx_id)
 
             if isinstance(target_env, UniversalDomainEngine):
+                if step.domain not in pre_snapshots:
+                    pre_snapshots[step.domain] = (
+                        "universal",
+                        target_env,
+                        copy.deepcopy(target_env.state_store),
+                        copy.deepcopy(target_env.fsm),
+                    )
                 if "observed_at_s" not in eval_args and not getattr(self.gateway, "strict_freshness", False):
                     eval_args["observed_at_s"] = ts
                 prep_eval = target_env.prepare(step.tool_name, eval_args, now_s=ts)
@@ -265,6 +290,20 @@ class CrossDomainFederationBus:
                     "updated_args": upd if v_obj.action == "project" else None,
                     "verdict": v_obj.to_dict(),
                 }
+            elif target_env is not None and hasattr(self.gateway, "_eval_specific_domain"):
+                # Evaluate legacy envelope on a deep-copied shadow instance so PREPARE never mutates live state
+                if step.domain not in pre_snapshots:
+                    pre_snapshots[step.domain] = ("legacy", target_env, None, None)
+                shadow = legacy_shadows.get(step.domain)
+                if shadow is None:
+                    shadow = copy.deepcopy(target_env)
+                    legacy_shadows[step.domain] = shadow
+                orig_ref = envelopes[step.domain]
+                envelopes[step.domain] = shadow
+                try:
+                    verdict = self.gateway._eval_specific_domain(step.domain, step.tool_name, eval_args, now_s=ts)
+                finally:
+                    envelopes[step.domain] = orig_ref
             elif hasattr(self.gateway, "_eval_specific_domain"):
                 verdict = self.gateway._eval_specific_domain(step.domain, step.tool_name, eval_args, now_s=ts)
             else:
@@ -305,21 +344,21 @@ class CrossDomainFederationBus:
                 saga_steps=[s.step_id for s in steps if s.undo is not None],
             )
 
-        # Phase 2: COMMIT (write INTENT + undo BEFORE side effects; LIFO Saga compensation on any error)
+        # Phase 2: COMMIT (write INTENT + resolved undo BEFORE side effects; atomic snapshot commit of all domains)
         saga = SagaJournal()
         exec_outputs: List[Dict[str, Any]] = []
         self._append_saga_wal({"event": "TX_PREPARED", "tx_id": tx_id, "steps": [s.step_id for s in steps]})
         try:
-            for step, prep in zip(steps, prepared_steps):
-                if step.undo is not None:
-                    saga.record(step.step_id, step.undo, domain=step.domain)
+            for step, prep, undo_fn in zip(steps, prepared_steps, resolved_undos):
+                if undo_fn is not None:
+                    saga.record(step.step_id, undo_fn, domain=step.domain)
                 self._append_saga_wal(
                     {
                         "event": "STEP_INTENT",
                         "tx_id": tx_id,
                         "step_id": step.step_id,
                         "domain": step.domain,
-                        "has_undo": step.undo is not None,
+                        "has_undo": undo_fn is not None,
                         "compensation_spec": step.compensation_spec,
                     }
                 )
@@ -349,9 +388,35 @@ class CrossDomainFederationBus:
                 "compensations": comp,
             }
 
-        # Commit staged domain states/FSMs only after side effects AND kernel commit succeeded
-        for commit_fn in domain_commits:
-            commit_fn()
+        # Atomic all-or-nothing commit of ALL domain states/shadows (universal + legacy) with full rollback on error
+        envelopes = getattr(self.gateway, "envelopes", None)
+        try:
+            for commit_fn in domain_commits:
+                commit_fn()
+            if isinstance(envelopes, dict):
+                for dom, shadow_env in legacy_shadows.items():
+                    envelopes[dom] = shadow_env
+        except Exception as exc:
+            # Roll back ALL participating domains to pre-commit snapshot so partial domain state is impossible
+            for dom, (kind, orig_env, orig_state, orig_fsm) in pre_snapshots.items():
+                if kind == "universal":
+                    orig_env.state_store = orig_state
+                    orig_env.fsm = orig_fsm
+                elif isinstance(envelopes, dict):
+                    envelopes[dom] = orig_env
+            comp = saga.compensate_all()
+            self._append_saga_wal(
+                {"event": "TX_DOMAIN_COMMIT_FAILED", "tx_id": tx_id, "error": str(exc), "compensations": comp}
+            )
+            return {
+                "committed": False,
+                "phase": "domain_commit",
+                "tx_id": tx_id,
+                "error": str(exc),
+                "step_results": prepared_steps,
+                "compensations": comp,
+            }
+
         self._append_saga_wal({"event": "TX_COMMITTED", "tx_id": tx_id})
         return {
             "committed": True,
@@ -367,13 +432,18 @@ def recover_incomplete_federated_transactions(
     saga_wal_path: Union[str, Path],
     compensator_registry: Mapping[str, Callable[[Dict[str, Any]], Any]],
 ) -> Dict[str, Any]:
-    """Crash recovery worker: execute serializable WAL `compensation_spec` handlers in LIFO order for unfinished txs."""
+    """Crash recovery worker: execute serializable WAL `compensation_spec` handlers in LIFO order.
+
+    Writes terminal `TX_RECOVERED_COMPENSATED` ONLY when every step succeeds; writes non-terminal
+    `TX_RECOVERY_PARTIAL` on any missing or failed compensator so retries safely resume remaining steps.
+    """
     p = Path(saga_wal_path)
     if not p.is_file():
-        return {"ok": True, "recovered_txs": [], "outcomes": []}
+        return {"ok": True, "recovered_txs": [], "partial_txs": [], "outcomes": []}
 
     intents_by_tx: Dict[str, List[Dict[str, Any]]] = {}
     terminal_txs: set[str] = set()
+    succeeded_steps_by_tx: Dict[str, set[str]] = {}
     for line in p.read_text(encoding="utf-8", errors="replace").splitlines():
         raw = line.strip()
         if not raw:
@@ -390,34 +460,60 @@ def recover_incomplete_federated_transactions(
             continue
         if ev == "STEP_INTENT":
             intents_by_tx.setdefault(tid, []).append(rec)
+        elif ev == "TX_RECOVERY_PARTIAL":
+            for sid in rec.get("succeeded_steps") or ():
+                succeeded_steps_by_tx.setdefault(tid, set()).add(str(sid))
         elif ev in {"TX_COMMITTED", "TX_COMPENSATED", "TX_RECOVERED_COMPENSATED"}:
             terminal_txs.add(tid)
 
     recovered_txs: List[str] = []
+    partial_txs: List[str] = []
     outcomes: List[Dict[str, Any]] = []
     for tid, intents in intents_by_tx.items():
         if tid in terminal_txs:
             continue
+        already_done = set(succeeded_steps_by_tx.get(tid, set()))
         tx_outcomes: List[Dict[str, Any]] = []
+        all_steps_ok = True
         for intent in reversed(intents):
+            sid = str(intent.get("step_id") or "")
+            if sid and sid in already_done:
+                continue
             spec = intent.get("compensation_spec")
             if not isinstance(spec, Mapping):
-                tx_outcomes.append({"step_id": intent.get("step_id"), "ok": False, "error": "missing_compensation_spec"})
+                all_steps_ok = False
+                tx_outcomes.append({"step_id": sid, "ok": False, "error": "missing_compensation_spec"})
                 continue
             action = str(spec.get("action") or "")
             fn = compensator_registry.get(action)
             if fn is None:
-                tx_outcomes.append({"step_id": intent.get("step_id"), "ok": False, "error": f"unknown_compensator:{action}"})
+                all_steps_ok = False
+                tx_outcomes.append({"step_id": sid, "ok": False, "error": f"unknown_compensator:{action}"})
                 continue
             try:
                 fn(dict(spec.get("args") or {}))
-                tx_outcomes.append({"step_id": intent.get("step_id"), "action": action, "ok": True})
+                if sid:
+                    already_done.add(sid)
+                tx_outcomes.append({"step_id": sid, "action": action, "ok": True})
             except Exception as exc:
-                tx_outcomes.append({"step_id": intent.get("step_id"), "action": action, "ok": False, "error": str(exc)})
-        recovered_txs.append(tid)
-        outcomes.append({"tx_id": tid, "compensations": tx_outcomes})
+                all_steps_ok = False
+                tx_outcomes.append({"step_id": sid, "action": action, "ok": False, "error": str(exc)})
+
+        if all_steps_ok and intents:
+            recovered_txs.append(tid)
+            ev_name = "TX_RECOVERED_COMPENSATED"
+        else:
+            partial_txs.append(tid)
+            ev_name = "TX_RECOVERY_PARTIAL"
+        outcomes.append({"tx_id": tid, "fully_recovered": all_steps_ok, "compensations": tx_outcomes})
         term = json.dumps(
-            {"ts": round(time.time(), 6), "event": "TX_RECOVERED_COMPENSATED", "tx_id": tid, "compensations": tx_outcomes},
+            {
+                "ts": round(time.time(), 6),
+                "event": ev_name,
+                "tx_id": tid,
+                "succeeded_steps": sorted(already_done),
+                "compensations": tx_outcomes,
+            },
             sort_keys=True,
             separators=(",", ":"),
         )
@@ -426,7 +522,12 @@ def recover_incomplete_federated_transactions(
             fh.flush()
             os.fsync(fh.fileno())
 
-    return {"ok": True, "recovered_txs": recovered_txs, "outcomes": outcomes}
+    return {
+        "ok": len(partial_txs) == 0,
+        "recovered_txs": recovered_txs,
+        "partial_txs": partial_txs,
+        "outcomes": outcomes,
+    }
 
 
 __all__ = [

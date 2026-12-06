@@ -603,3 +603,163 @@ def test_p1_p2_custom_validator_no_bypass_deepcopy_and_persistent_lease_registry
     assert e2.evaluate("pr_go", {"pw": 2.0, "observed_at_s": 108.0}, now_s=108.0, offline_lease=reusable).allowed is True
     exp = e2.evaluate("pr_go", {"pw": 2.0, "observed_at_s": 200.0}, now_s=200.0, offline_lease=reusable)
     assert exp.allowed is False and exp.reason == "offline_lease_hard_expired"
+
+
+def test_p1_all4_legacy_prepare_partial_recovery_atomic_commit_and_lease_fail_closed(tmp_path, monkeypatch):
+    # P1-1: Legacy envelope stateful PREPARE runs on shadow copy and NEVER mutates live state on abort
+    gw = DomainEnvelopeGateway(domain_mode="auto")
+    now_s = time.time()
+    before_steps = gw.envelopes["quant"].vol_monitor.steps
+    bus = CrossDomainFederationBus(gateway=gw, root_secret="fed-sec", saga_wal_path=tmp_path / "fed.jsonl")
+    legacy_abort = bus.execute_federated_transaction(
+        session_id="legacy-shadow",
+        steps=[
+            FederatedActionStep(
+                step_id="q1",
+                domain="quant",
+                tool_name="order_place",
+                args={"notional_frac": 0.1, "observed_vol": 0.25, "observed_at_s": now_s},
+                undo=lambda: None,
+            ),
+            FederatedActionStep(
+                step_id="sc_deny",
+                domain="supply_chain",
+                tool_name="supply_po",
+                args={"notional_usd": 999999.0, "observed_at_s": now_s},
+                undo=lambda: None,
+            ),
+        ],
+        now_s=now_s,
+    )
+    assert legacy_abort["committed"] is False
+    assert gw.envelopes["quant"].vol_monitor.steps == before_steps
+
+    # P1-2 (a): Failed/missing recovery compensator writes TX_RECOVERY_PARTIAL; retry resumes cleanly to TX_RECOVERED_COMPENSATED
+    partial_wal = tmp_path / "partial_rec.jsonl"
+    partial_wal.write_text(
+        "\n".join(
+            [
+                json.dumps({"event": "STEP_INTENT", "tx_id": "p-1", "step_id": "s1", "compensation_spec": {"action": "refund", "args": {"id": 1}}}),
+                json.dumps({"event": "STEP_INTENT", "tx_id": "p-1", "step_id": "s2", "compensation_spec": {"action": "release", "args": {"id": 2}}}),
+            ]
+        )
+        + "\n",
+        encoding="utf-8",
+    )
+    log_calls = []
+
+    def _boom_refund(_a):
+        raise RuntimeError("bank_down")
+
+    r1 = recover_incomplete_federated_transactions(
+        partial_wal,
+        {"release": lambda a: log_calls.append(("release", a["id"])), "refund": _boom_refund},
+    )
+    assert r1["ok"] is False and r1["partial_txs"] == ["p-1"] and r1["recovered_txs"] == []
+    assert log_calls == [("release", 2)]
+
+    r2 = recover_incomplete_federated_transactions(
+        partial_wal,
+        {"release": lambda a: log_calls.append(("release_again", a["id"])), "refund": lambda a: log_calls.append(("refund", a["id"]))},
+    )
+    assert r2["ok"] is True and r2["recovered_txs"] == ["p-1"]
+    assert log_calls == [("release", 2), ("refund", 1)]  # s2 NOT re-run; only s1 executed
+
+    # P1-2 (b): In-process compensator_registry resolves compensation_spec when undo=None
+    comp_trace = []
+    bus_reg = CrossDomainFederationBus(
+        gateway=gw,
+        root_secret="fed-sec",
+        compensator_registry={"undo_step": lambda a: comp_trace.append(a["tag"])},
+    )
+    res_inproc = bus_reg.execute_federated_transaction(
+        session_id="reg-undo",
+        steps=[
+            FederatedActionStep(
+                step_id="sc1",
+                domain="supply_chain",
+                tool_name="supply_po",
+                args={"order_qty": 10.0, "observed_at_s": now_s},
+                executor=lambda _a: comp_trace.append("exec_1"),
+                compensation_spec={"action": "undo_step", "args": {"tag": "comp_1"}},
+            ),
+            FederatedActionStep(
+                step_id="e_fail",
+                domain="energy",
+                tool_name="bess_dispatch",
+                args={"power_kw": 20.0, "soc": 0.5, "temp_c": 25.0, "observed_at_s": now_s},
+                executor=lambda _a: (_ for _ in ()).throw(RuntimeError("downstream_err")),
+                undo=lambda: comp_trace.append("comp_2"),
+            ),
+        ],
+        now_s=now_s,
+    )
+    assert res_inproc["committed"] is False
+    assert comp_trace == ["exec_1", "comp_2", "comp_1"]
+
+    # P1-3: Atomic multi-domain commit rollback when a later domain commit fails
+    gw_atomic = DomainEnvelopeGateway(domain_mode="auto")
+    atomic_wal = tmp_path / "atomic_dom.jsonl"
+    bus_atomic = CrossDomainFederationBus(gateway=gw_atomic, root_secret="fed-sec", saga_wal_path=atomic_wal)
+    assert gw_atomic.envelopes["telecom"].fsm.state == "IDLE"
+    real_prep = gw_atomic.envelopes["supply_chain"].prepare
+
+    def _bad_commit_prep(*a, **kw):
+        p = real_prep(*a, **kw)
+        p.commit = lambda: (_ for _ in ()).throw(RuntimeError("commit_crash"))
+        return p
+
+    monkeypatch.setattr(gw_atomic.envelopes["supply_chain"], "prepare", _bad_commit_prep)
+    a_res = bus_atomic.execute_federated_transaction(
+        session_id="atomic-1",
+        steps=[
+            FederatedActionStep(
+                step_id="t1",
+                domain="telecom",
+                tool_name="telecom_rollout",
+                args={"fsm_event": "start_canary", "traffic_shift_pct": 10.0, "observed_at_s": now_s},
+                undo=lambda: comp_trace.append("rollback_t1"),
+            ),
+            FederatedActionStep(
+                step_id="sc2",
+                domain="supply_chain",
+                tool_name="supply_po",
+                args={"order_qty": 10.0, "observed_at_s": now_s},
+                undo=lambda: None,
+            ),
+        ],
+        now_s=now_s,
+    )
+    assert a_res["committed"] is False and a_res["phase"] == "domain_commit"
+    assert gw_atomic.envelopes["telecom"].fsm.state == "IDLE"  # Rolled back completely!
+    assert "TX_DOMAIN_COMMIT_FAILED" in atomic_wal.read_text(encoding="utf-8")
+
+    # P1-4: Fail-closed corrupted PersistentLeaseRegistry + monotonic watermark eviction
+    corrupt_path = tmp_path / "corrupt_leases.json"
+    corrupt_path.write_text("{not valid json", encoding="utf-8")
+    spec_l = DomainExtensionSpec(
+        domain="probe_c",
+        tool_prefixes=("prc_",),
+        bounds=(FieldBound("x", 0.0, 10.0, 1.0),),
+        default_offline_lease=DisconnectedAutonomyLease(lease_id="d", issued_at_s=0.0),
+    )
+    e_corr = UniversalDomainEngine(spec_l, lease_root_secret="sec", lease_registry=PersistentLeaseRegistry(corrupt_path))
+    l_signed = mint_offline_lease(lease_id="l1", domain="probe_c", issued_at_s=100.0, root_secret="sec")
+    v_corr = e_corr.evaluate("prc_go", {"x": 2.0, "observed_at_s": 101.0}, now_s=101.0, offline_lease=l_signed)
+    assert v_corr.allowed is False and v_corr.reason == "lease_registry_corrupted"
+
+    # Eviction watermark prevents replay of evicted old nonces
+    wm_path = tmp_path / "wm_leases.json"
+    reg_wm = PersistentLeaseRegistry(wm_path, max_nonces=2)
+    old_lease = mint_offline_lease(lease_id="old", domain="probe_c", issued_at_s=100.0, root_secret="sec", nominal_ttl_s=500.0)
+    l2 = mint_offline_lease(lease_id="l2", domain="probe_c", issued_at_s=200.0, root_secret="sec", nominal_ttl_s=500.0)
+    l3 = mint_offline_lease(lease_id="l3", domain="probe_c", issued_at_s=300.0, root_secret="sec", nominal_ttl_s=500.0)
+    ew = UniversalDomainEngine(spec_l, lease_root_secret="sec", lease_registry=reg_wm)
+    ew.record_trusted_heartbeat(300.0)
+    assert ew.evaluate("prc_go", {"x": 2.0, "observed_at_s": 301.0}, now_s=301.0, offline_lease=old_lease).allowed is True
+    assert ew.evaluate("prc_go", {"x": 2.0, "observed_at_s": 302.0}, now_s=302.0, offline_lease=l2).allowed is True
+    assert ew.evaluate("prc_go", {"x": 2.0, "observed_at_s": 303.0}, now_s=303.0, offline_lease=l3).allowed is True
+    # Simulated restart: even with fresh memory & old_lease evicted from disk, watermark rejects it
+    ew_restart = UniversalDomainEngine(spec_l, lease_root_secret="sec", lease_registry=PersistentLeaseRegistry(wm_path, max_nonces=2))
+    old_replay = ew_restart.evaluate("prc_go", {"x": 2.0, "observed_at_s": 304.0}, now_s=304.0, offline_lease=old_lease)
+    assert old_replay.allowed is False and old_replay.reason == "offline_lease_below_watermark"

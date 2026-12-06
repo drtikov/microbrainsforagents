@@ -28,6 +28,7 @@ import uuid
 from .atomic import atomic_replace
 from .domain_envelopes import EnvelopeVerdict, _all_finite, _dykstra_project_stdlib
 from .flight_recorder import FlightDataRecorder
+from .runtime_paths import file_lock
 from .state_freshness import verify_sensor_freshness
 
 
@@ -499,32 +500,66 @@ class DisconnectedAutonomyLease:
         return {"allowed": False, "mode": "SAFE_HALT", "scale": 0.0, "offline_elapsed_s": elapsed}
 
 
+class LeaseRegistryCorruptedError(RuntimeError):
+    """Raised when `PersistentLeaseRegistry` backing storage fails integrity/JSON validation (fail-closed)."""
+
+
 class PersistentLeaseRegistry:
-    """Crash-safe atomic JSON registry persisting spent lease nonces and trusted heartbeats across restarts."""
+    """Locked, fail-closed JSON registry persisting spent lease nonces, eviction watermarks, and heartbeats."""
 
     def __init__(self, path: Union[str, Path], *, max_nonces: int = 10000) -> None:
         self.path = Path(path)
-        self.max_nonces = max(100, int(max_nonces))
+        self.max_nonces = max(1, int(max_nonces))
 
-    def _load(self) -> Dict[str, Any]:
+    def _ensure_dir(self) -> None:
+        self.path.parent.mkdir(parents=True, exist_ok=True)
+
+    def _load_unlocked(self) -> Dict[str, Any]:
         if not self.path.is_file():
-            return {"seen_nonces": [], "last_contact_by_domain": {}}
+            return {"seen_nonces": {}, "last_contact_by_domain": {}, "min_valid_issued_at_s": 0.0}
         try:
             raw = json.loads(self.path.read_text(encoding="utf-8"))
-        except Exception:
-            return {"seen_nonces": [], "last_contact_by_domain": {}}
+        except Exception as exc:
+            raise LeaseRegistryCorruptedError(f"corrupted_lease_registry:{self.path}:{exc}") from exc
         if not isinstance(raw, dict):
-            return {"seen_nonces": [], "last_contact_by_domain": {}}
-        nonces = [str(x) for x in (raw.get("seen_nonces") or [])]
-        contacts = {
-            str(k): float(v)
-            for k, v in (raw.get("last_contact_by_domain") or {}).items()
-            if isinstance(v, (int, float)) and not isinstance(v, bool) and math.isfinite(float(v))
-        }
-        return {"seen_nonces": nonces, "last_contact_by_domain": contacts}
+            raise LeaseRegistryCorruptedError(f"corrupted_lease_registry_type:{self.path}")
 
-    def _save(self, data: Mapping[str, Any]) -> None:
-        self.path.parent.mkdir(parents=True, exist_ok=True)
+        raw_nonces = raw.get("seen_nonces", {})
+        nonces_map: Dict[str, Dict[str, Any]] = {}
+        if isinstance(raw_nonces, list):
+            for x in raw_nonces:
+                nonces_map[str(x)] = {"issued_at_s": 0.0, "expires_at_s": None}
+        elif isinstance(raw_nonces, dict):
+            for k, meta in raw_nonces.items():
+                if not isinstance(meta, Mapping):
+                    raise LeaseRegistryCorruptedError(f"corrupted_lease_nonce_entry:{k}")
+                issued = float(meta.get("issued_at_s", 0.0))
+                exp_raw = meta.get("expires_at_s")
+                exp = float(exp_raw) if exp_raw is not None else None
+                nonces_map[str(k)] = {"issued_at_s": issued, "expires_at_s": exp}
+        else:
+            raise LeaseRegistryCorruptedError(f"corrupted_lease_nonces_container:{self.path}")
+
+        raw_contacts = raw.get("last_contact_by_domain", {})
+        if not isinstance(raw_contacts, dict):
+            raise LeaseRegistryCorruptedError(f"corrupted_lease_contacts:{self.path}")
+        contacts: Dict[str, float] = {}
+        for k, v in raw_contacts.items():
+            if isinstance(v, bool) or not isinstance(v, (int, float)) or not math.isfinite(float(v)):
+                raise LeaseRegistryCorruptedError(f"corrupted_lease_contact_value:{k}")
+            contacts[str(k)] = float(v)
+
+        wm_raw = raw.get("min_valid_issued_at_s", 0.0)
+        if isinstance(wm_raw, bool) or not isinstance(wm_raw, (int, float)) or not math.isfinite(float(wm_raw)):
+            raise LeaseRegistryCorruptedError(f"corrupted_lease_watermark:{self.path}")
+        return {
+            "seen_nonces": nonces_map,
+            "last_contact_by_domain": contacts,
+            "min_valid_issued_at_s": float(wm_raw),
+        }
+
+    def _save_unlocked(self, data: Mapping[str, Any]) -> None:
+        self._ensure_dir()
         fd, tmp_name = tempfile.mkstemp(prefix=f".{self.path.name}.", dir=str(self.path.parent))
         try:
             if os.name != "nt":
@@ -548,34 +583,78 @@ class PersistentLeaseRegistry:
             raise
 
     def has_nonce(self, nonce: str) -> bool:
-        return str(nonce) in set(self._load()["seen_nonces"])
+        self._ensure_dir()
+        with file_lock(self.path):
+            return str(nonce) in self._load_unlocked()["seen_nonces"]
 
-    def record_nonce(self, nonce: str) -> None:
+    def get_min_valid_issued_at(self) -> float:
+        self._ensure_dir()
+        with file_lock(self.path):
+            return float(self._load_unlocked()["min_valid_issued_at_s"])
+
+    def record_nonce(
+        self,
+        nonce: str,
+        *,
+        issued_at_s: float = 0.0,
+        expires_at_s: Optional[float] = None,
+        now_s: Optional[float] = None,
+    ) -> None:
         n = str(nonce).strip()
         if not n:
             return
-        data = self._load()
-        nonces: List[str] = list(data["seen_nonces"])
-        if n not in nonces:
-            nonces.append(n)
-            if len(nonces) > self.max_nonces:
-                nonces = nonces[-self.max_nonces :]
-            data["seen_nonces"] = nonces
-            self._save(data)
+        now_val = float(time.time() if now_s is None else now_s)
+        self._ensure_dir()
+        with file_lock(self.path):
+            data = self._load_unlocked()
+            nonces_map: Dict[str, Dict[str, Any]] = dict(data["seen_nonces"])
+            wm = float(data["min_valid_issued_at_s"])
+            if n not in nonces_map:
+                nonces_map[n] = {
+                    "issued_at_s": round(float(issued_at_s), 6),
+                    "expires_at_s": round(float(expires_at_s), 6) if expires_at_s is not None else None,
+                }
+                if len(nonces_map) > self.max_nonces:
+                    # 1. Evict entries already past expires_at_s first (safe: expiry check rejects them)
+                    expired_keys = [
+                        k
+                        for k, m in nonces_map.items()
+                        if k != n and m.get("expires_at_s") is not None and float(m["expires_at_s"]) < now_val
+                    ]
+                    for k in expired_keys:
+                        nonces_map.pop(k, None)
+                if len(nonces_map) > self.max_nonces:
+                    # 2. Force-evict oldest active nonces and raise min_valid_issued_at_s watermark so they can NEVER replay
+                    candidates = sorted(
+                        [(k, float(m.get("issued_at_s", 0.0))) for k, m in nonces_map.items() if k != n],
+                        key=lambda kv: kv[1],
+                    )
+                    excess = len(nonces_map) - self.max_nonces
+                    for k, iss in candidates[:excess]:
+                        nonces_map.pop(k, None)
+                        if iss > wm:
+                            wm = iss
+                data["seen_nonces"] = nonces_map
+                data["min_valid_issued_at_s"] = wm
+                self._save_unlocked(data)
 
     def get_last_contact(self, domain: str) -> Optional[float]:
-        val = self._load()["last_contact_by_domain"].get(str(domain))
-        return float(val) if val is not None else None
+        self._ensure_dir()
+        with file_lock(self.path):
+            val = self._load_unlocked()["last_contact_by_domain"].get(str(domain))
+            return float(val) if val is not None else None
 
     def set_last_contact(self, domain: str, ts: float) -> float:
-        data = self._load()
-        contacts: Dict[str, float] = dict(data["last_contact_by_domain"])
-        prev = contacts.get(str(domain))
-        new_val = float(ts) if prev is None else max(float(prev), float(ts))
-        contacts[str(domain)] = new_val
-        data["last_contact_by_domain"] = contacts
-        self._save(data)
-        return new_val
+        self._ensure_dir()
+        with file_lock(self.path):
+            data = self._load_unlocked()
+            contacts: Dict[str, float] = dict(data["last_contact_by_domain"])
+            prev = contacts.get(str(domain))
+            new_val = float(ts) if prev is None else max(float(prev), float(ts))
+            contacts[str(domain)] = new_val
+            data["last_contact_by_domain"] = contacts
+            self._save_unlocked(data)
+            return new_val
 
 
 def _canonical_offline_lease_bytes(lease: DisconnectedAutonomyLease) -> bytes:
@@ -666,8 +745,15 @@ def verify_offline_lease(
     if not lease.reusable_until_expiry:
         if seen_nonces is not None and lease.nonce in seen_nonces:
             return {"ok": False, "reason": f"replayed_offline_lease_nonce:{lease.nonce}"}
-        if lease_registry is not None and lease_registry.has_nonce(lease.nonce):
-            return {"ok": False, "reason": f"replayed_offline_lease_nonce:{lease.nonce}"}
+        if lease_registry is not None:
+            try:
+                wm = lease_registry.get_min_valid_issued_at()
+                if wm > 0.0 and float(lease.issued_at_s) <= wm + 1e-9:
+                    return {"ok": False, "reason": "offline_lease_below_watermark"}
+                if lease_registry.has_nonce(lease.nonce):
+                    return {"ok": False, "reason": f"replayed_offline_lease_nonce:{lease.nonce}"}
+            except LeaseRegistryCorruptedError:
+                return {"ok": False, "reason": "lease_registry_corrupted"}
 
     expected_sig = hmac.new(key, _canonical_offline_lease_bytes(lease), hashlib.sha256).hexdigest()
     if not hmac.compare_digest(str(lease.signature), expected_sig):
@@ -677,7 +763,15 @@ def verify_offline_lease(
         if seen_nonces is not None:
             seen_nonces.add(lease.nonce)
         if lease_registry is not None:
-            lease_registry.record_nonce(lease.nonce)
+            try:
+                lease_registry.record_nonce(
+                    lease.nonce,
+                    issued_at_s=lease.issued_at_s,
+                    expires_at_s=lease.expires_at_s,
+                    now_s=ts,
+                )
+            except LeaseRegistryCorruptedError:
+                return {"ok": False, "reason": "lease_registry_corrupted"}
     return {"ok": True, "reason": "ok"}
 
 
@@ -760,6 +854,8 @@ class UniversalDomainEngine:
         pending_fsm_event: Optional[str],
         now_val: float,
         pending_lease_nonce: Optional[str] = None,
+        pending_lease_issued_at: float = 0.0,
+        pending_lease_expires_at: Optional[float] = None,
     ) -> None:
         """Commit staged domain state, FSM transition, and single-use lease nonce only after all gates succeed."""
         self.state_store = staged_state
@@ -768,7 +864,12 @@ class UniversalDomainEngine:
         if pending_lease_nonce:
             self._seen_lease_nonces.add(pending_lease_nonce)
             if self._lease_registry is not None:
-                self._lease_registry.record_nonce(pending_lease_nonce)
+                self._lease_registry.record_nonce(
+                    pending_lease_nonce,
+                    issued_at_s=pending_lease_issued_at,
+                    expires_at_s=pending_lease_expires_at,
+                    now_s=now_val,
+                )
 
     def _record(self, action: str, args: Mapping[str, Any], verdict: EnvelopeVerdict) -> EnvelopeVerdict:
         self._tick += 1
@@ -859,7 +960,10 @@ class UniversalDomainEngine:
 
             trusted_contact = self._contact_provider() if self._contact_provider is not None else None
             if trusted_contact is None and self._lease_registry is not None:
-                trusted_contact = self._lease_registry.get_last_contact(self.domain)
+                try:
+                    trusted_contact = self._lease_registry.get_last_contact(self.domain)
+                except LeaseRegistryCorruptedError:
+                    return _deny(EnvelopeVerdict(self.domain, False, "deny", "lease_registry_corrupted"))
             if trusted_contact is None:
                 trusted_contact = self._trusted_last_contact_s
 
@@ -947,10 +1051,19 @@ class UniversalDomainEngine:
 
         def _make_allow(verdict: EnvelopeVerdict) -> PreparedDomainEvaluation:
             recorded = self._record(tool_name, arg_dict, verdict)
+            l_iss = float(lease.issued_at_s) if lease is not None else 0.0
+            l_exp = lease.expires_at_s if lease is not None else None
             return PreparedDomainEvaluation(
                 verdict=recorded,
                 allowed=True,
-                commit=lambda: self._commit_staged(staged_state, pending_fsm_event, now_val, pending_lease_nonce),
+                commit=lambda: self._commit_staged(
+                    staged_state,
+                    pending_fsm_event,
+                    now_val,
+                    pending_lease_nonce,
+                    l_iss,
+                    l_exp,
+                ),
             )
 
         # 8. Mandatory Box + Polytope Dykstra projection with monotonic perception + lease scaling
@@ -1147,6 +1260,7 @@ __all__ = [
     "FieldBound",
     "HumanAuthorityQuorum",
     "HumanAuthorityTicket",
+    "LeaseRegistryCorruptedError",
     "MonotonicPerceptionGate",
     "PerceptionAttestation",
     "PersistentLeaseRegistry",
