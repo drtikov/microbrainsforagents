@@ -40,6 +40,16 @@ public:
     ramp_ms_ = get_node()->get_parameter("watchdog_ramp_ms").as_double();
     kd_ = get_node()->get_parameter("simplex_kd").as_double();
     const size_t dim = std::min<size_t>(joint_names_.size(), AETHERIS_RT_CBF_MAX_DIM);
+    if (!q_min_.empty() || !q_max_.empty()) {
+      if (q_min_.size() != dim || q_max_.size() != dim) {
+        return controller_interface::CallbackReturn::ERROR;
+      }
+      for (size_t i = 0; i < dim; ++i) {
+        if (!std::isfinite(q_min_[i]) || !std::isfinite(q_max_[i]) || q_min_[i] > q_max_[i]) {
+          return controller_interface::CallbackReturn::ERROR;
+        }
+      }
+    }
     reference_interfaces_.assign(dim + 1, 0.0);
     reference_interfaces_[dim] = std::numeric_limits<double>::quiet_NaN();
     cmd_age_ms_ = 0.0;
@@ -162,10 +172,12 @@ protected:
       kd_, 64, 1e-6, u_safe.data(), &min_slack, &iters);
 
     for (size_t i = 0; i < dim; ++i) {
+      const double q_cur = state_interfaces_[2 * i].get_value();
+      const double q_hold = std::isfinite(q_cur) ? q_cur : 0.0;
       const double val =
         ((rc == AETHERIS_CBF_SAFE || rc == AETHERIS_CBF_SIMPLEX_FALLBACK) && std::isfinite(u_safe[i]))
           ? u_safe[i]
-          : u_nom[i];
+          : q_hold;
       command_interfaces_[i].set_value(val);
     }
     return controller_interface::return_type::OK;

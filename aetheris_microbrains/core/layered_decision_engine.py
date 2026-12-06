@@ -365,6 +365,23 @@ class PolicyConfig:
                             except re.error as exc:
                                 raise ValueError(f"PolicyConfig.custom_rules[{idx}].{rk} invalid regex: {exc}") from exc
                     validated_rules.append(dict(item))
+                if any(str(r.get("action") or "").strip().lower() == "allow" for r in validated_rules):
+                    import warnings
+                    from .policy_governance import verify_policy_patch
+
+                    allow_ids: List[str] = []
+                    for idx, rule_dict in enumerate(validated_rules):
+                        if str(rule_dict.get("action") or "").strip().lower() == "allow":
+                            v_res = verify_policy_patch(rule_dict)
+                            if not v_res.get("ok"):
+                                issues_str = ", ".join(str(x) for x in (v_res.get("issues") or ["invalid_allow_rule"]))
+                                raise ValueError(f"PolicyConfig.custom_rules[{idx}] rejected: {issues_str}")
+                            allow_ids.append(str(rule_dict.get("id") or idx))
+                    warnings.warn(
+                        f"PolicyConfig loaded allow custom_rules that can override escalations: {', '.join(allow_ids)}",
+                        UserWarning,
+                        stacklevel=2,
+                    )
                 kwargs[k] = tuple(validated_rules)
             elif k == "allow_inline_suppression":
                 if not isinstance(v, bool):

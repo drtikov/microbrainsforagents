@@ -195,7 +195,7 @@ pub extern "C" fn aetheris_wasm_alloc(len: usize) -> *mut u8 {
 
 /// Free a buffer previously allocated by `aetheris_wasm_alloc`.
 #[no_mangle]
-pub extern "C" fn aetheris_wasm_dealloc(ptr: *mut u8, len: usize) {
+pub unsafe extern "C" fn aetheris_wasm_dealloc(ptr: *mut u8, len: usize) {
     if ptr.is_null() {
         return;
     }
@@ -231,7 +231,7 @@ fn write_output_buf(s: &str, out_len: *mut usize) -> *mut u8 {
 
 /// WASM/C-ABI PreToolUse evaluator. Caller frees returned pointer via `aetheris_wasm_dealloc(ptr, out_len)`.
 #[no_mangle]
-pub extern "C" fn aetheris_wasm_eval_pretool(
+pub unsafe extern "C" fn aetheris_wasm_eval_pretool(
     input_ptr: *const u8,
     input_len: usize,
     host_ptr: *const u8,
@@ -249,7 +249,7 @@ pub extern "C" fn aetheris_wasm_eval_pretool(
 
 /// WASM/C-ABI DLP text scrubber. Caller frees returned pointer via `aetheris_wasm_dealloc(ptr, out_len)`.
 #[no_mangle]
-pub extern "C" fn aetheris_wasm_scrub(
+pub unsafe extern "C" fn aetheris_wasm_scrub(
     text_ptr: *const u8,
     text_len: usize,
     out_len: *mut usize,
@@ -261,7 +261,7 @@ pub extern "C" fn aetheris_wasm_scrub(
 
 /// WASM/C-ABI HMAC-SHA256 Macaroon capability verifier. Caller frees returned pointer via `aetheris_wasm_dealloc`.
 #[no_mangle]
-pub extern "C" fn aetheris_wasm_verify_capability(
+pub unsafe extern "C" fn aetheris_wasm_verify_capability(
     req_ptr: *const u8,
     req_len: usize,
     out_len: *mut usize,
@@ -273,7 +273,7 @@ pub extern "C" fn aetheris_wasm_verify_capability(
 
 /// WASM/C-ABI trajectory loop/churn/oscillation detector. Caller frees returned pointer via `aetheris_wasm_dealloc`.
 #[no_mangle]
-pub extern "C" fn aetheris_wasm_check_trajectory(
+pub unsafe extern "C" fn aetheris_wasm_check_trajectory(
     req_ptr: *const u8,
     req_len: usize,
     out_len: *mut usize,
@@ -292,7 +292,7 @@ pub extern "C" fn aetheris_wasm_check_trajectory(
 /// - `-1` = `InvalidInput` / `NullPtr`
 /// - `-2` = `DimMismatch`
 #[no_mangle]
-pub extern "C" fn aetheris_rt_cbf_project(
+pub unsafe extern "C" fn aetheris_rt_cbf_project(
     a_flat_ptr: *const f64,
     b_ptr: *const f64,
     m_barriers: usize,
@@ -369,7 +369,7 @@ pub extern "C" fn aetheris_rt_cbf_project(
 /// - `-1` = `InvalidInput` / `NullPtr`
 /// - `-2` = `DimMismatch`
 #[no_mangle]
-pub extern "C" fn aetheris_rt_cbf_filter_or_brake(
+pub unsafe extern "C" fn aetheris_rt_cbf_filter_or_brake(
     a_flat_ptr: *const f64,
     b_ptr: *const f64,
     m_barriers: usize,
@@ -719,7 +719,7 @@ pub fn filter_rt_cbf_json(input_json: &str) -> String {
 
 /// WASM/C-ABI one-call JSON teleop CBF filter. Caller frees returned pointer via `aetheris_wasm_dealloc(ptr, out_len)`.
 #[no_mangle]
-pub extern "C" fn aetheris_wasm_rt_cbf_filter(
+pub unsafe extern "C" fn aetheris_wasm_rt_cbf_filter(
     input_ptr: *const u8,
     input_len: usize,
     out_len: *mut usize,
@@ -741,7 +741,7 @@ pub extern "C" fn aetheris_rt_cbf_watchdog_scale(
 
 /// C-ABI zero-alloc Motor-PD CBF clamp for Unitree / RL position-target controllers.
 #[no_mangle]
-pub extern "C" fn aetheris_rt_pd_cbf_clamp(
+pub unsafe extern "C" fn aetheris_rt_pd_cbf_clamp(
     a_tau_flat_ptr: *const f64,
     b_tau_ptr: *const f64,
     m_barriers: usize,
@@ -836,7 +836,7 @@ pub extern "C" fn aetheris_rt_pd_cbf_clamp(
 
 /// WASM/C-ABI zero-alloc 2-bit packed ternary matvec. Returns 0 on success, -1 on invalid inputs.
 #[no_mangle]
-pub extern "C" fn aetheris_rt_ternary_matvec_i8(
+pub unsafe extern "C" fn aetheris_rt_ternary_matvec_i8(
     packed_ptr: *const u8,
     packed_len: usize,
     x_ptr: *const i8,
@@ -860,7 +860,7 @@ pub extern "C" fn aetheris_rt_ternary_matvec_i8(
 /// Zero-heap C-ABI serial-chain FK + minimum capsule clearance against an obstacle capsule.
 /// Returns NaN on null pointers, mismatched/out-of-range `n_joints`, or non-finite inputs.
 #[no_mangle]
-pub extern "C" fn aetheris_rt_fk_min_clearance(
+pub unsafe extern "C" fn aetheris_rt_fk_min_clearance(
     offsets_ptr: *const f64,
     axes_ptr: *const f64,
     q_ptr: *const f64,
@@ -921,7 +921,7 @@ pub extern "C" fn aetheris_rt_fk_min_clearance(
 
 /// Zero-heap C-ABI serial-chain FK self-collision clearance across non-adjacent links (`j >= i + 2`).
 #[no_mangle]
-pub extern "C" fn aetheris_rt_fk_self_collision_clearance(
+pub unsafe extern "C" fn aetheris_rt_fk_self_collision_clearance(
     offsets_ptr: *const f64,
     axes_ptr: *const f64,
     q_ptr: *const f64,
@@ -962,7 +962,7 @@ pub extern "C" fn aetheris_rt_fk_self_collision_clearance(
 
 /// Zero-heap C-ABI serial-chain FK minimum clearance above horizontal plane `z = floor_z`.
 #[no_mangle]
-pub extern "C" fn aetheris_rt_fk_floor_clearance(
+pub unsafe extern "C" fn aetheris_rt_fk_floor_clearance(
     offsets_ptr: *const f64,
     axes_ptr: *const f64,
     q_ptr: *const f64,
@@ -1112,7 +1112,7 @@ pub fn eval_domain_envelope_json(input_json: &str) -> String {
 
 /// WASM/C-ABI one-call cross-domain envelope evaluator (`D8`).
 #[no_mangle]
-pub extern "C" fn aetheris_wasm_domain_eval(
+pub unsafe extern "C" fn aetheris_wasm_domain_eval(
     input_ptr: *const u8,
     input_len: usize,
     out_len: *mut usize,
@@ -1124,7 +1124,7 @@ pub extern "C" fn aetheris_wasm_domain_eval(
 
 /// Zero-heap C-ABI branched kinematic-tree self-collision clearance (`R6`).
 #[no_mangle]
-pub extern "C" fn aetheris_rt_fk_tree_self_collision(
+pub unsafe extern "C" fn aetheris_rt_fk_tree_self_collision(
     offsets_ptr: *const f64,
     axes_ptr: *const f64,
     parents_ptr: *const i32,
@@ -1169,7 +1169,7 @@ pub extern "C" fn aetheris_rt_fk_tree_self_collision(
 /// Zero-heap C-ABI branched kinematic-tree self-collision clearance with explicit rigid `joint_origins`
 /// and non-coincident sibling collision checking (`R6`).
 #[no_mangle]
-pub extern "C" fn aetheris_rt_fk_tree_self_collision_with_origins(
+pub unsafe extern "C" fn aetheris_rt_fk_tree_self_collision_with_origins(
     origins_ptr: *const f64,
     link_vecs_ptr: *const f64,
     axes_ptr: *const f64,
@@ -1228,7 +1228,7 @@ pub extern "C" fn aetheris_rt_fk_tree_self_collision_with_origins(
 
 /// Zero-heap C-ABI branched kinematic-tree obstacle clearance (`R6`).
 #[no_mangle]
-pub extern "C" fn aetheris_rt_fk_tree_obstacle_clearance(
+pub unsafe extern "C" fn aetheris_rt_fk_tree_obstacle_clearance(
     offsets_ptr: *const f64,
     axes_ptr: *const f64,
     parents_ptr: *const i32,
@@ -1291,7 +1291,7 @@ pub extern "C" fn aetheris_rt_fk_tree_obstacle_clearance(
 
 /// Zero-heap C-ABI weighted CBF-QP solver with hard and soft barriers (`R13`).
 #[no_mangle]
-pub extern "C" fn aetheris_rt_cbf_weighted_qp(
+pub unsafe extern "C" fn aetheris_rt_cbf_weighted_qp(
     h_diag_ptr: *const f64,
     c_ptr: *const f64,
     a_flat_ptr: *const f64,
@@ -1381,7 +1381,7 @@ pub extern "C" fn aetheris_rt_cbf_weighted_qp(
 
 /// Zero-heap C-ABI GJK convex-polytope minimum distance and separating normal (`R15`).
 #[no_mangle]
-pub extern "C" fn aetheris_rt_gjk_distance(
+pub unsafe extern "C" fn aetheris_rt_gjk_distance(
     verts_a_xyz_ptr: *const f64,
     n_a: usize,
     verts_b_xyz_ptr: *const f64,
@@ -1438,7 +1438,7 @@ pub extern "C" fn aetheris_rt_gjk_distance(
 
 /// Zero-heap C-ABI trilinear 3D ESDF distance and unit gradient query (`R15`).
 #[no_mangle]
-pub extern "C" fn aetheris_rt_esdf_query(
+pub unsafe extern "C" fn aetheris_rt_esdf_query(
     grid_ptr: *const f64,
     nx: usize,
     ny: usize,
@@ -1500,7 +1500,7 @@ pub extern "C" fn aetheris_rt_esdf_query(
 /// Zero-heap C-ABI decentralized multi-agent separation CBF velocity filter.
 #[no_mangle]
 #[allow(clippy::too_many_arguments)]
-pub extern "C" fn aetheris_rt_swarm_cbf_filter(
+pub unsafe extern "C" fn aetheris_rt_swarm_cbf_filter(
     ego_pos_ptr: *const f64,
     ego_vel_ptr: *const f64,
     u_nom_ptr: *const f64,
@@ -1576,7 +1576,7 @@ pub extern "C" fn aetheris_rt_swarm_cbf_filter(
 
 /// Lock-free C-ABI atomic Seqlock writer for 8-byte-aligned ASMB shared-memory buffers (`R11`).
 #[no_mangle]
-pub extern "C" fn aetheris_rt_asmb_atomic_write(
+pub unsafe extern "C" fn aetheris_rt_asmb_atomic_write(
     shm_ptr: *mut u8,
     shm_len: usize,
     timestamp_ns: u64,
@@ -1634,7 +1634,7 @@ pub extern "C" fn aetheris_rt_asmb_atomic_write(
 
 /// Lock-free C-ABI atomic Seqlock reader for 8-byte-aligned ASMB shared-memory buffers (`R11`).
 #[no_mangle]
-pub extern "C" fn aetheris_rt_asmb_atomic_read(
+pub unsafe extern "C" fn aetheris_rt_asmb_atomic_read(
     shm_ptr: *const u8,
     shm_len: usize,
     state_dim: usize,
@@ -1736,13 +1736,15 @@ mod tests {
             core::ptr::copy_nonoverlapping(in_bytes.as_ptr(), in_ptr, in_bytes.len());
         }
         let mut out_len: usize = 0;
-        let out_ptr = aetheris_wasm_scrub(in_ptr, in_bytes.len(), &mut out_len as *mut usize);
+        let out_ptr = unsafe { aetheris_wasm_scrub(in_ptr, in_bytes.len(), &mut out_len as *mut usize) };
         let out_str = unsafe {
             let s = core::slice::from_raw_parts(out_ptr, out_len);
             std::str::from_utf8(s).unwrap().to_string()
         };
-        aetheris_wasm_dealloc(in_ptr, in_bytes.len());
-        aetheris_wasm_dealloc(out_ptr, out_len);
+        unsafe {
+            aetheris_wasm_dealloc(in_ptr, in_bytes.len());
+            aetheris_wasm_dealloc(out_ptr, out_len);
+        }
 
         let parsed_scrub = parse_json(&out_str).unwrap();
         assert_eq!(parsed_scrub.get("secrets_found").and_then(|v| v.as_bool()), Some(true));
@@ -1761,20 +1763,22 @@ mod tests {
         let mut slack = -99.0_f64;
         let mut iters = 0usize;
 
-        let rc = aetheris_rt_cbf_project(
-            a_flat.as_ptr(),
-            b_vec.as_ptr(),
-            2,
-            2,
-            u_nom.as_ptr(),
-            u_min.as_ptr(),
-            u_max.as_ptr(),
-            200,
-            1e-10,
-            u_out.as_mut_ptr(),
-            &mut slack as *mut f64,
-            &mut iters as *mut usize,
-        );
+        let rc = unsafe {
+            aetheris_rt_cbf_project(
+                a_flat.as_ptr(),
+                b_vec.as_ptr(),
+                2,
+                2,
+                u_nom.as_ptr(),
+                u_min.as_ptr(),
+                u_max.as_ptr(),
+                200,
+                1e-10,
+                u_out.as_mut_ptr(),
+                &mut slack as *mut f64,
+                &mut iters as *mut usize,
+            )
+        };
         assert_eq!(rc, 0);
         assert!((u_out[0] - 0.4).abs() < 1e-9);
         assert!((u_out[1] - (-0.2)).abs() < 1e-9);
@@ -1783,20 +1787,22 @@ mod tests {
 
         // 2. Zero barriers (m_barriers == 0) with null A/b and unbounded u_min/u_max
         let mut u_free = [0.0_f64; 2];
-        let rc_zero = aetheris_rt_cbf_project(
-            core::ptr::null(),
-            core::ptr::null(),
-            0,
-            2,
-            u_nom.as_ptr(),
-            core::ptr::null(),
-            core::ptr::null(),
-            200,
-            1e-9,
-            u_free.as_mut_ptr(),
-            core::ptr::null_mut(),
-            core::ptr::null_mut(),
-        );
+        let rc_zero = unsafe {
+            aetheris_rt_cbf_project(
+                core::ptr::null(),
+                core::ptr::null(),
+                0,
+                2,
+                u_nom.as_ptr(),
+                core::ptr::null(),
+                core::ptr::null(),
+                200,
+                1e-9,
+                u_free.as_mut_ptr(),
+                core::ptr::null_mut(),
+                core::ptr::null_mut(),
+            )
+        };
         assert_eq!(rc_zero, 0);
         assert_eq!(u_free, u_nom);
 
@@ -1810,94 +1816,104 @@ mod tests {
         let mut out_1 = [0.0_f64; 1];
         let mut slack_1 = 0.0_f64;
 
-        let rc_infeas = aetheris_rt_cbf_project(
-            a_bad.as_ptr(),
-            b_bad.as_ptr(),
-            2,
-            1,
-            u_nom_1.as_ptr(),
-            lo_1.as_ptr(),
-            hi_1.as_ptr(),
-            100,
-            1e-9,
-            out_1.as_mut_ptr(),
-            &mut slack_1 as *mut f64,
-            core::ptr::null_mut(),
-        );
+        let rc_infeas = unsafe {
+            aetheris_rt_cbf_project(
+                a_bad.as_ptr(),
+                b_bad.as_ptr(),
+                2,
+                1,
+                u_nom_1.as_ptr(),
+                lo_1.as_ptr(),
+                hi_1.as_ptr(),
+                100,
+                1e-9,
+                out_1.as_mut_ptr(),
+                &mut slack_1 as *mut f64,
+                core::ptr::null_mut(),
+            )
+        };
         assert_eq!(rc_infeas, 1);
 
-        let rc_brake = aetheris_rt_cbf_filter_or_brake(
-            a_bad.as_ptr(),
-            b_bad.as_ptr(),
-            2,
-            1,
-            u_nom_1.as_ptr(),
-            lo_1.as_ptr(),
-            hi_1.as_ptr(),
-            q_dot_1.as_ptr(),
-            2.0,
-            100,
-            1e-9,
-            out_1.as_mut_ptr(),
-            &mut slack_1 as *mut f64,
-            core::ptr::null_mut(),
-        );
+        let rc_brake = unsafe {
+            aetheris_rt_cbf_filter_or_brake(
+                a_bad.as_ptr(),
+                b_bad.as_ptr(),
+                2,
+                1,
+                u_nom_1.as_ptr(),
+                lo_1.as_ptr(),
+                hi_1.as_ptr(),
+                q_dot_1.as_ptr(),
+                2.0,
+                100,
+                1e-9,
+                out_1.as_mut_ptr(),
+                &mut slack_1 as *mut f64,
+                core::ptr::null_mut(),
+            )
+        };
         assert_eq!(rc_brake, 2);
         // -2.0 * 0.6 = -1.2 -> clipped to lo_1 = -1.0
         assert!((out_1[0] - (-1.0)).abs() < 1e-12);
 
         // 4. Null pointer and dimension mismatch error codes (-1 and -2)
         assert_eq!(
-            aetheris_rt_cbf_project(
-                core::ptr::null(),
-                b_bad.as_ptr(),
-                1,
-                1,
-                u_nom_1.as_ptr(),
-                core::ptr::null(),
-                core::ptr::null(),
-                50,
-                1e-9,
-                out_1.as_mut_ptr(),
-                core::ptr::null_mut(),
-                core::ptr::null_mut(),
-            ),
+            unsafe {
+                aetheris_rt_cbf_project(
+                    core::ptr::null(),
+                    b_bad.as_ptr(),
+                    1,
+                    1,
+                    u_nom_1.as_ptr(),
+                    core::ptr::null(),
+                    core::ptr::null(),
+                    50,
+                    1e-9,
+                    out_1.as_mut_ptr(),
+                    core::ptr::null_mut(),
+                    core::ptr::null_mut(),
+                )
+            },
             -1
         );
         assert_eq!(
-            aetheris_rt_cbf_project(
-                core::ptr::null(),
-                core::ptr::null(),
-                0,
-                0,
-                u_nom_1.as_ptr(),
-                core::ptr::null(),
-                core::ptr::null(),
-                50,
-                1e-9,
-                out_1.as_mut_ptr(),
-                core::ptr::null_mut(),
-                core::ptr::null_mut(),
-            ),
+            unsafe {
+                aetheris_rt_cbf_project(
+                    core::ptr::null(),
+                    core::ptr::null(),
+                    0,
+                    0,
+                    u_nom_1.as_ptr(),
+                    core::ptr::null(),
+                    core::ptr::null(),
+                    50,
+                    1e-9,
+                    out_1.as_mut_ptr(),
+                    core::ptr::null_mut(),
+                    core::ptr::null_mut(),
+                )
+            },
             -2
         );
         assert_eq!(
-            aetheris_rt_cbf_filter_or_brake(
-                core::ptr::null(),
-                core::ptr::null(),
-                0,
-                1,
-                u_nom_1.as_ptr(),
-                core::ptr::null(),
-                core::ptr::null(),
-                core::ptr::null(),
-                2.0,
-                50,
-                1e-9,
-                out_1.as_mut_ptr(),
-                core::ptr::null_mut(),
-                core::ptr::null_mut(),
-            ),
+            unsafe {
+                aetheris_rt_cbf_filter_or_brake(
+                    core::ptr::null(),
+                    core::ptr::null(),
+                    0,
+                    1,
+                    u_nom_1.as_ptr(),
+                    core::ptr::null(),
+                    core::ptr::null(),
+                    core::ptr::null(),
+                    2.0,
+                    50,
+                    1e-9,
+                    out_1.as_mut_ptr(),
+                    core::ptr::null_mut(),
+                    core::ptr::null_mut(),
+                )
+            },
             -1
         );
 
@@ -1910,25 +1926,27 @@ mod tests {
         let neigh = [0.6_f64, 0.0, 0.0, -1.0, 0.0, 0.0, 0.3, 4.0];
         let mut sw_out = [0.0_f64; 2];
         let mut sw_slack = 0.0_f64;
-        let rc_sw = aetheris_rt_swarm_cbf_filter(
-            ego_pos.as_ptr(),
-            ego_vel.as_ptr(),
-            u_nom_2.as_ptr(),
-            2,
-            0.3,
-            1.0,
-            neigh.as_ptr(),
-            1,
-            2.0,
-            u_min_2.as_ptr(),
-            u_max_2.as_ptr(),
-            1.5,
-            200,
-            1e-9,
-            sw_out.as_mut_ptr(),
-            &mut sw_slack as *mut f64,
-            core::ptr::null_mut(),
-        );
+        let rc_sw = unsafe {
+            aetheris_rt_swarm_cbf_filter(
+                ego_pos.as_ptr(),
+                ego_vel.as_ptr(),
+                u_nom_2.as_ptr(),
+                2,
+                0.3,
+                1.0,
+                neigh.as_ptr(),
+                1,
+                2.0,
+                u_min_2.as_ptr(),
+                u_max_2.as_ptr(),
+                1.5,
+                200,
+                1e-9,
+                sw_out.as_mut_ptr(),
+                &mut sw_slack as *mut f64,
+                core::ptr::null_mut(),
+            )
+        };
         assert_eq!(rc_sw, 0);
         assert!(sw_out[0] < 1.0);
         assert!(sw_slack >= -1e-6);
@@ -1939,12 +1957,12 @@ mod tests {
         let req_safe = r#"{"u_nominal":[-1.0,0.5],"A":[[2.0,0.0]],"b":[1.0],"u_min":[-2.0,-2.0],"u_max":[2.0,2.0],"q_dot":[0.4,-0.2],"kd":2.0,"max_iters":200,"tol":1e-9}"#;
         let in_b = req_safe.as_bytes();
         let mut out_len: usize = 0;
-        let out_ptr = aetheris_wasm_rt_cbf_filter(in_b.as_ptr(), in_b.len(), &mut out_len as *mut usize);
+        let out_ptr = unsafe { aetheris_wasm_rt_cbf_filter(in_b.as_ptr(), in_b.len(), &mut out_len as *mut usize) };
         let raw_safe = unsafe {
             let s = core::slice::from_raw_parts(out_ptr, out_len);
             std::str::from_utf8(s).unwrap().to_string()
         };
-        aetheris_wasm_dealloc(out_ptr, out_len);
+        unsafe { aetheris_wasm_dealloc(out_ptr, out_len) };
 
         let parsed = parse_json(&raw_safe).unwrap();
         assert_eq!(parsed.get("status").and_then(|v| v.as_str()), Some("safe"));

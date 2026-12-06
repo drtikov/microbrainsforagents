@@ -18,6 +18,7 @@ import hmac
 import json
 import math
 import os
+import queue
 import re
 import secrets
 import shlex
@@ -328,6 +329,7 @@ class StdioMCPDownstreamClient:
         allow_domains: Optional[Sequence[str]] = None,
         cgroup_session_id: Optional[str] = None,
         project_dir: Optional[Path | str] = None,
+        timeout: float = 30.0,
     ) -> None:
         argv = [str(x) for x in command if str(x)]
         if not argv:
@@ -343,6 +345,8 @@ class StdioMCPDownstreamClient:
         )
         self.cgroup_session_id = str(cgroup_session_id).strip() if cgroup_session_id else None
         self.project_dir = str(project_dir) if project_dir is not None else self.cwd
+        self.timeout = max(0.5, float(timeout))
+        self._lock = threading.RLock()
         self._proc: Optional[subprocess.Popen[str]] = None
 
     def effective_command(self) -> List[str]:
@@ -393,46 +397,71 @@ class StdioMCPDownstreamClient:
             except Exception:
                 pass
 
+    def _readline_with_timeout(self) -> str:
+        assert self._proc is not None and self._proc.stdout is not None
+        stdout = self._proc.stdout
+        q_out: "queue.Queue[Tuple[Optional[str], Optional[BaseException]]]" = queue.Queue(maxsize=1)
+
+        def _reader() -> None:
+            try:
+                q_out.put((stdout.readline(), None))
+            except BaseException as exc:
+                q_out.put((None, exc))
+
+        t = threading.Thread(target=_reader, daemon=True)
+        t.start()
+        try:
+            line, exc = q_out.get(timeout=self.timeout)
+        except queue.Empty as err:
+            self.close()
+            raise TimeoutError(f"Downstream MCP server timed out after {self.timeout:.1f}s") from err
+        if exc is not None:
+            raise RuntimeError(f"Downstream MCP server read error: {exc}") from exc
+        return line or ""
+
     def send_rpc(self, req: Dict[str, Any]) -> Dict[str, Any]:
-        self.start()
-        assert self._proc is not None and self._proc.stdin is not None and self._proc.stdout is not None
-        self._proc.stdin.write(json.dumps(req, ensure_ascii=False) + "\n")
-        self._proc.stdin.flush()
-        line = self._proc.stdout.readline()
-        if not line:
-            raise RuntimeError("Downstream MCP server closed stdout")
-        resp = json.loads(line)
-        if not isinstance(resp, dict):
-            raise RuntimeError("Downstream MCP server returned non-object JSON-RPC")
-        return resp
+        with self._lock:
+            self.start()
+            assert self._proc is not None and self._proc.stdin is not None and self._proc.stdout is not None
+            self._proc.stdin.write(json.dumps(req, ensure_ascii=False) + "\n")
+            self._proc.stdin.flush()
+            line = self._readline_with_timeout()
+            if not line:
+                raise RuntimeError("Downstream MCP server closed stdout")
+            resp = json.loads(line)
+            if not isinstance(resp, dict):
+                raise RuntimeError("Downstream MCP server returned non-object JSON-RPC")
+            return resp
 
     def fetch_tools(self) -> List[Dict[str, Any]]:
-        self.send_rpc({"jsonrpc": "2.0", "id": 0, "method": "initialize", "params": {"protocolVersion": MCP_PROTOCOL_VERSION}})
-        res = self.send_rpc({"jsonrpc": "2.0", "id": 1, "method": "tools/list", "params": {}})
-        tools = res.get("result", {}).get("tools", []) if isinstance(res.get("result"), dict) else []
-        return [t for t in tools if isinstance(t, dict)]
+        with self._lock:
+            self.send_rpc({"jsonrpc": "2.0", "id": 0, "method": "initialize", "params": {"protocolVersion": MCP_PROTOCOL_VERSION}})
+            res = self.send_rpc({"jsonrpc": "2.0", "id": 1, "method": "tools/list", "params": {}})
+            tools = res.get("result", {}).get("tools", []) if isinstance(res.get("result"), dict) else []
+            return [t for t in tools if isinstance(t, dict)]
 
     def close(self) -> None:
-        if self._proc is not None:
-            try:
-                if self._proc.stdin:
-                    self._proc.stdin.close()
-            except OSError:
-                pass
-            if self._proc.poll() is None:
-                self._proc.terminate()
+        with self._lock:
+            if self._proc is not None:
                 try:
-                    self._proc.wait(timeout=2.0)
-                except subprocess.TimeoutExpired:
+                    if self._proc.stdin:
+                        self._proc.stdin.close()
+                except OSError:
+                    pass
+                if self._proc.poll() is None:
+                    self._proc.terminate()
                     try:
-                        from .core.resource_governor import ResourceGovernor
+                        self._proc.wait(timeout=2.0)
+                    except subprocess.TimeoutExpired:
+                        try:
+                            from .core.resource_governor import ResourceGovernor
 
-                        ResourceGovernor.preempt_pids([int(self._proc.pid)])
-                    except Exception:
-                        pass
-                    if self._proc.poll() is None:
-                        self._proc.kill()
-            self._proc = None
+                            ResourceGovernor.preempt_pids([int(self._proc.pid)])
+                        except Exception:
+                            pass
+                        if self._proc.poll() is None:
+                            self._proc.kill()
+                self._proc = None
 
 
 def _parse_sse_jsonrpc(raw_text: str, req_id: Any = None) -> Dict[str, Any]:
@@ -494,9 +523,14 @@ class StreamableHTTPMCPDownstreamClient:
             if not hchk["safe"]:
                 raise ValueError(f"Unsafe custom headers: {', '.join(hchk['findings'])}")
         self.session_id: Optional[str] = None
+        self._lock = threading.RLock()
 
     def send_rpc(self, req: Dict[str, Any]) -> Dict[str, Any]:
         """Send a JSON-RPC 2.0 POST request, pinning `Mcp-Session-Id` and parsing JSON or SSE."""
+        with self._lock:
+            return self._send_rpc_locked(req)
+
+    def _send_rpc_locked(self, req: Dict[str, Any]) -> Dict[str, Any]:
         req_headers: Dict[str, str] = {
             "Content-Type": "application/json",
             "Accept": "application/json, text/event-stream",
@@ -541,16 +575,18 @@ class StreamableHTTPMCPDownstreamClient:
 
     def fetch_tools(self) -> List[Dict[str, Any]]:
         """Initialize the Streamable HTTP session (if needed) and list downstream tools."""
-        if self.session_id is None:
-            self.send_rpc(
-                {"jsonrpc": "2.0", "id": 0, "method": "initialize", "params": {"protocolVersion": MCP_PROTOCOL_VERSION}}
-            )
-        res = self.send_rpc({"jsonrpc": "2.0", "id": 1, "method": "tools/list", "params": {}})
-        tools = res.get("result", {}).get("tools", []) if isinstance(res.get("result"), dict) else []
-        return [t for t in tools if isinstance(t, dict)]
+        with self._lock:
+            if self.session_id is None:
+                self._send_rpc_locked(
+                    {"jsonrpc": "2.0", "id": 0, "method": "initialize", "params": {"protocolVersion": MCP_PROTOCOL_VERSION}}
+                )
+            res = self._send_rpc_locked({"jsonrpc": "2.0", "id": 1, "method": "tools/list", "params": {}})
+            tools = res.get("result", {}).get("tools", []) if isinstance(res.get("result"), dict) else []
+            return [t for t in tools if isinstance(t, dict)]
 
     def close(self) -> None:
-        self.session_id = None
+        with self._lock:
+            self.session_id = None
 
 
 class MCPProxyGateway:

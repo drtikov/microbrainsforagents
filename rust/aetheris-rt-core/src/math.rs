@@ -8,7 +8,7 @@ pub const TAU: f64 = core::f64::consts::TAU;
 pub const FRAC_PI_2: f64 = core::f64::consts::FRAC_PI_2;
 pub const FRAC_PI_4: f64 = core::f64::consts::FRAC_PI_4;
 
-const FRAC_2_PI: f64 = 0.6366197723675814_f64;
+const FRAC_2_PI: f64 = core::f64::consts::FRAC_2_PI;
 
 // 3-part Cody-Waite splits with 24 trailing zero mantissa bits in HI/MID so
 // `n * HI` and `n * MID` are exact for `|n| <= 2^24`.

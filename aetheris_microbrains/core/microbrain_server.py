@@ -1368,23 +1368,36 @@ async def robotics_vla_gate(req: VLAGateV1Request):
 @app.post("/v1/robotics/embodied-firewall")
 async def robotics_embodied_firewall(req: EmbodiedFirewallRequest):
     """Evaluate EmbodiedActionFirewall across ros2, moveit2, lerobot, or mavlink."""
+    if req.root_secret is not None or req.mission_secret is not None:
+        raise HTTPException(
+            status_code=400,
+            detail="Caller-supplied root_secret/mission_secret are forbidden; configure server-side secrets.",
+        )
+
     def _sync_fw() -> Dict[str, Any]:
         from ..hosts.ros2_adapter import EmbodiedActionFirewall
-        from .capability_tokens import CapabilityToken
+        from .capability_tokens import CapabilityToken, get_or_create_root_secret
 
         token_obj = None
         if req.capability_token is not None:
             token_obj = CapabilityToken.from_dict(req.capability_token)
+
+        server_root_secret = (
+            os.getenv("AETHERIS_CAPABILITY_ROOT_SECRET") or get_or_create_root_secret()
+            if token_obj is not None
+            else None
+        )
+        server_mission_secret = os.getenv("AETHERIS_MISSION_SECRET") or None
 
         fw = EmbodiedActionFirewall()
         return fw.evaluate_embodied_action(
             req.payload,
             protocol=req.protocol,
             capability_token=token_obj,
-            root_secret=req.root_secret,
+            root_secret=server_root_secret,
             hard_limits=req.hard_limits,
             mission_envelope=req.mission_envelope,
-            mission_secret=req.mission_secret,
+            mission_secret=server_mission_secret,
             scene_text=req.scene_text,
             carrying_payload_n=req.carrying_payload_n,
             current_position=req.current_position,

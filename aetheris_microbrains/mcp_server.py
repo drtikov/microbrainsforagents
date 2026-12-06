@@ -321,6 +321,13 @@ def build_mcp_server(
             from starlette.responses import JSONResponse
             from . import __version__
 
+            if resolved_profile != "local":
+                return JSONResponse({
+                    "status": "ok",
+                    "server": name,
+                    "version": __version__,
+                    "profile": resolved_profile,
+                })
             tools_registered = sorted(
                 getattr(getattr(server, "_tool_manager", None), "_tools", {}).keys()
             )
@@ -502,13 +509,15 @@ def main(argv: Optional[List[str]] = None) -> int:
         print("Remote profiles require authenticated Streamable HTTP; SSE is unsupported.", file=sys.stderr)
         return 1
 
-    from .manus_auth import is_loopback_host, resolve_bearer_token
+    from .manus_auth import BearerAuthMiddleware, is_loopback_host, resolve_bearer_token
 
+    is_http_transport = transport in {"streamable-http", "sse"}
+    protect_health = bool(args.protect_health or is_remote_profile)
     bearer_token = resolve_bearer_token(args.auth_token_env)
-    if transport == "streamable-http" and not bearer_token:
+    if is_http_transport and not bearer_token:
         if not (args.allow_unauthenticated_local and is_loopback_host(args.host)):
             print(
-                f"Refusing unauthenticated {args.profile!r} HTTP server on {args.host}:{args.port}. "
+                f"Refusing unauthenticated {args.profile!r} HTTP/SSE server on {args.host}:{args.port}. "
                 f"Set {args.auth_token_env} (or pass --allow-unauthenticated-local on loopback).",
                 file=sys.stderr,
             )
@@ -523,7 +532,7 @@ def main(argv: Optional[List[str]] = None) -> int:
                 enable_local_tools=bool(args.enable_local_tools),
                 allowed_project_root=args.allowed_project_root or None,
                 bearer_token=bearer_token,
-                protect_health=bool(args.protect_health),
+                protect_health=protect_health,
                 json_response=bool(args.json_response),
                 allow_unauthenticated_local=bool(args.allow_unauthenticated_local),
             )
@@ -537,6 +546,13 @@ def main(argv: Optional[List[str]] = None) -> int:
                 json_response=bool(args.json_response),
             )
             app = None
+            if transport == "sse":
+                if not hasattr(server, "sse_app"):
+                    print("SSE ASGI app unavailable; refusing unauthenticated/unwrapped SSE server.", file=sys.stderr)
+                    return 1
+                app = server.sse_app()
+                if bearer_token:
+                    app = BearerAuthMiddleware(app, bearer_token, path="/", protect_health=protect_health)
     except ImportError as exc:
         print(
             f"MCP SDK is required to run the MCP server ({exc}). Install with: pip install 'aetheris-microbrains[mcp]'",
@@ -544,7 +560,7 @@ def main(argv: Optional[List[str]] = None) -> int:
         )
         return 1
 
-    if app is not None and transport == "streamable-http":
+    if app is not None and is_http_transport:
         import uvicorn
 
         uvicorn.run(app, host=args.host, port=int(args.port))

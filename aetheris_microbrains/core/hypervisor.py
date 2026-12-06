@@ -358,21 +358,44 @@ class AgentHypervisor:
         write_globs: Optional[Tuple[str, ...]] = (f"{target_scope}/**", target_scope) if target_scope else None
 
         parent_tok = extract_capability_token(payload)
-        sub_caveat = CapabilityCaveat(
-            allowed_tools=allowed_tools,
-            read_globs=read_globs,
-            write_globs=write_globs,
-            subagent_id=sub_id,
-            depth_remaining=1,
-            expires_at=time.time() + 1800.0,
-        )
         if parent_tok is not None:
+            sub_caveat = CapabilityCaveat(
+                allowed_tools=allowed_tools,
+                read_globs=read_globs,
+                write_globs=write_globs,
+                subagent_id=sub_id,
+                depth_remaining=1,
+                expires_at=time.time() + 1800.0,
+            )
             child = attenuate_capability(parent_tok, sub_caveat)
         else:
+            # Fail-closed default when no parent capability token is attached:
+            # never mint an unrestricted wildcard root token from an unauthenticated spawn.
+            fallback_tools = allowed_tools if allowed_tools is not None else (
+                "read_file",
+                "list_dir",
+                "grep_search",
+                "glob",
+            )
+            fallback_write_globs: Tuple[str, ...] = ()
+            sub_caveat = CapabilityCaveat(
+                allowed_tools=fallback_tools,
+                read_globs=read_globs,
+                write_globs=fallback_write_globs,
+                subagent_id=sub_id,
+                depth_remaining=1,
+                expires_at=time.time() + 1800.0,
+            )
             root = mint_root_capability(
                 self.root_secret,
                 subject=f"session:{self.session_id}",
-                caveat=CapabilityCaveat(depth_remaining=2, expires_at=time.time() + 3600.0),
+                caveat=CapabilityCaveat(
+                    allowed_tools=fallback_tools,
+                    read_globs=read_globs,
+                    write_globs=fallback_write_globs,
+                    depth_remaining=2,
+                    expires_at=time.time() + 3600.0,
+                ),
             )
             child = attenuate_capability(root, sub_caveat)
         return child.to_dict()
@@ -882,7 +905,16 @@ class AgentHypervisor:
         """Revoke a capability token (cascading to child delegations when ``use_kernel=True``)."""
         if self._kernel_client is not None:
             return self._kernel_client.revoke_capability(token_id)
-        return {"ok": True, "token_id": str(token_id), "revoked": True, "backend": "local"}
+        from .capability_tokens import revoke_capability_token
+
+        res = revoke_capability_token(token_id, reason="hypervisor_revoke")
+        return {
+            "ok": bool(res.get("ok", True)),
+            "token_id": str(token_id),
+            "revoked": True,
+            "backend": "local_store",
+            "revoked_count": int(res.get("revoked_count", 0)),
+        }
 
     def secret_resolve_headers(
         self,

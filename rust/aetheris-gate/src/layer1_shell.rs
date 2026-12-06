@@ -409,7 +409,6 @@ fn check_single_segment_danger(tokens: &[String]) -> Option<(&'static str, &'sta
 
     if exe == "rm" {
         let mut has_r = false;
-        let mut has_f = false;
         let mut targets_critical = false;
         let mut after_double_dash = false;
         for t in &tokens[1..] {
@@ -419,21 +418,16 @@ fn check_single_segment_danger(tokens: &[String]) -> Option<(&'static str, &'sta
             }
             if !after_double_dash && t == "--recursive" {
                 has_r = true;
-            } else if !after_double_dash && t == "--force" {
-                has_f = true;
             } else if !after_double_dash && t.starts_with('-') && !t.starts_with("--") {
                 let low = t.to_ascii_lowercase();
                 if low.contains('r') {
                     has_r = true;
                 }
-                if low.contains('f') {
-                    has_f = true;
-                }
             } else if is_root_or_home_target(t) {
                 targets_critical = true;
             }
         }
-        if has_r && (has_f || targets_critical) && targets_critical {
+        if has_r && targets_critical {
             return Some((
                 "layer1_shell_parser_veto",
                 "destructive_rm_rf",

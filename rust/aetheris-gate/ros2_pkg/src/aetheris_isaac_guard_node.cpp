@@ -200,8 +200,8 @@ private:
         break;
       }
       u_nom[c_idx] = q_hold + auth * (raw_u - q_hold);
-      u_min[i] = (i < q_min_.size()) ? q_min_[i] : -3.1416;
-      u_max[i] = (i < q_max_.size()) ? q_max_[i] : 3.1416;
+      u_min[c_idx] = (c_idx < q_min_.size()) ? q_min_[c_idx] : -3.1416;
+      u_max[c_idx] = (c_idx < q_max_.size()) ? q_max_[c_idx] : 3.1416;
       q_dot[c_idx] = (c_idx < last_dq_.size()) ? last_dq_[c_idx] : 0.0;
     }
 

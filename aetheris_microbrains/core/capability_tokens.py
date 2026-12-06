@@ -356,13 +356,18 @@ def revoke_capability_token(token_id: str, *, reason: str = "revoked") -> Dict[s
             data = {}
         revoked = dict(data.get("revoked_ids") if isinstance(data.get("revoked_ids"), dict) else {})
         revoked[tid] = {"reason": str(reason or "revoked"), "revoked_at": round(time.time(), 6)}
+        min_issued_at = float(data.get("min_issued_at") or 0.0)
         if len(revoked) > 16384:
-            # Keep most recent revocations while honoring min_issued_at epoch for older tokens
+            # Keep most recent revocations and advance min_issued_at so evicted tokens never resurrect
             oldest = sorted(revoked.items(), key=lambda kv: float((kv[1] or {}).get("revoked_at", 0.0)))
+            evicted = oldest[:-16384]
+            if evicted:
+                max_evicted_ts = max(float((v or {}).get("revoked_at", 0.0)) for _, v in evicted)
+                min_issued_at = max(min_issued_at, max_evicted_ts)
             revoked = dict(oldest[-16384:])
         payload = {
             "version": 1,
-            "min_issued_at": float(data.get("min_issued_at") or 0.0),
+            "min_issued_at": min_issued_at,
             "revoked_ids": revoked,
         }
         path.parent.mkdir(parents=True, exist_ok=True)
