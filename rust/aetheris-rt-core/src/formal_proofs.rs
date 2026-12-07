@@ -350,7 +350,7 @@ mod kani_proofs {
     #[kani::proof]
     #[kani::unwind(36)]
     fn proof_ed25519_rejects_noncanonical_scalar_and_coordinates() {
-        use crate::security_tcb::ed25519_verify_rfc8032;
+        use crate::security_tcb::ed25519_precheck_canonical;
 
         const ED_P_LE: [u8; 32] = [
             0xed, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff,
@@ -380,19 +380,19 @@ mod kani_proofs {
         }
 
         let pk: [u8; 32] = kani::any();
-        let sig: [u8; 64] = kani::any();
-        let msg: [u8; 4] = kani::any();
+        let r_bytes: [u8; 32] = kani::any();
+        let s_bytes: [u8; 32] = kani::any();
 
-        let mut s_bytes = [0u8; 32];
-        s_bytes.copy_from_slice(&sig[32..64]);
         let mut pk_y = pk;
         pk_y[31] &= 0x7f;
-        let mut r_y = [0u8; 32];
-        r_y.copy_from_slice(&sig[..32]);
+        let mut r_y = r_bytes;
         r_y[31] &= 0x7f;
 
-        kani::assume(is_ge_le(&s_bytes, &ED_L_LE) || is_ge_le(&pk_y, &ED_P_LE) || is_ge_le(&r_y, &ED_P_LE));
-        assert!(!ed25519_verify_rfc8032(&pk, &msg, &sig));
+        if is_ge_le(&s_bytes, &ED_L_LE) || is_ge_le(&pk_y, &ED_P_LE) || is_ge_le(&r_y, &ED_P_LE) {
+            assert!(!ed25519_precheck_canonical(&pk, &r_bytes, &s_bytes));
+        } else {
+            assert!(ed25519_precheck_canonical(&pk, &r_bytes, &s_bytes));
+        }
     }
 }
 

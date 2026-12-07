@@ -1020,6 +1020,28 @@ pub fn ed25519_sign_rfc8032(seed: &[u8; 32], msg: &[u8]) -> [u8; 64] {
     sig
 }
 
+/// Constant-work non-canonical precheck for RFC 8032 Ed25519 inputs (`S < L`, `pubkey_y < p`, `R_y < p`).
+pub(crate) fn ed25519_precheck_canonical(
+    pubkey: &[u8; 32],
+    r_bytes: &[u8; 32],
+    s_bytes: &[u8; 32],
+) -> bool {
+    if cmp_le_bytes(s_bytes, &ED_L_LE) >= 0 {
+        return false;
+    }
+    let mut pk_canon = *pubkey;
+    pk_canon[31] &= 0x7f;
+    if cmp_le_bytes(&pk_canon, &ED_P_LE) >= 0 {
+        return false;
+    }
+    let mut r_canon = *r_bytes;
+    r_canon[31] &= 0x7f;
+    if cmp_le_bytes(&r_canon, &ED_P_LE) >= 0 {
+        return false;
+    }
+    true
+}
+
 /// Zero-heap `#![no_std]` strict RFC 8032 Ed25519 signature verifier (`SEC-5`).
 /// Enforces `S < L`, canonical encodings of both `pubkey` and `R`, prime-order subgroup
 /// membership (`[8]P != O` and `[L]P == O`) for both `pubkey` and `R`, and cofactored/group equality.
@@ -1029,17 +1051,7 @@ pub fn ed25519_verify_rfc8032(pubkey: &[u8; 32], msg: &[u8], sig: &[u8; 64]) -> 
     let mut s_bytes = [0u8; 32];
     s_bytes.copy_from_slice(&sig[32..64]);
 
-    if cmp_le_bytes(&s_bytes, &ED_L_LE) >= 0 {
-        return false;
-    }
-    let mut pk_canon = *pubkey;
-    pk_canon[31] &= 0x7f;
-    if cmp_le_bytes(&pk_canon, &ED_P_LE) >= 0 {
-        return false;
-    }
-    let mut r_canon = r_bytes;
-    r_canon[31] &= 0x7f;
-    if cmp_le_bytes(&r_canon, &ED_P_LE) >= 0 {
+    if !ed25519_precheck_canonical(pubkey, &r_bytes, &s_bytes) {
         return false;
     }
 
