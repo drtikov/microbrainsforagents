@@ -261,3 +261,14 @@ def test_plugin_shims_fail_closed_by_default_and_support_fail_open(tmp_path: Pat
             check=False,
         )
         assert proc_open.returncode == 0
+
+
+def test_kimi_cli_install_and_selftest(tmp_path) -> None:
+    from aetheris_microbrains.cli import SUPPORTED_HOSTS, detect_installed_hosts, main as cli_main
+
+    assert "kimi" in SUPPORTED_HOSTS
+    assert cli_main(["install", "kimi", "--self-test"]) == 0
+    assert cli_main(["install", "kimi", "--workspace", str(tmp_path)]) == 0
+    assert (tmp_path / "kimi.plugin.json").is_file()
+    assert (tmp_path / ".kimi-plugin" / "hooks" / "kimi_gate.py").is_file()
+    assert "kimi" in detect_installed_hosts(tmp_path)

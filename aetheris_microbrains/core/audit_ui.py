@@ -9,6 +9,7 @@ from __future__ import annotations
 import hmac
 import html
 import json
+import logging
 import secrets
 import threading
 import time
@@ -16,6 +17,8 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from typing import Any, Dict, List, Optional
 from urllib.parse import parse_qs, urlsplit
+
+_LOG = logging.getLogger(__name__)
 
 from .directive_vault import DirectiveVault
 from .economics_ledger import (
@@ -92,7 +95,8 @@ def _collect_hypervisor_summary(
                     data = json.loads(cp_file.read_text(encoding="utf-8"))
                     if isinstance(data, dict) and isinstance(data.get("files"), dict):
                         checkpoints += len(data["files"])
-                except Exception:
+                except (OSError, json.JSONDecodeError, ValueError, TypeError) as exc:
+                    _LOG.warning("Skipping unreadable checkpoint file %s: %s", cp_file, exc)
                     continue
     return {
         "rollbacks": rollbacks,
@@ -125,8 +129,8 @@ def _collect_router_summary(
                         rec = json.loads(s)
                         if isinstance(rec, dict):
                             events.append(rec)
-            except Exception:
-                pass
+            except (OSError, json.JSONDecodeError, ValueError) as exc:
+                _LOG.warning("Failed reading meta_ledger %s: %s", meta_file, exc)
 
     for ev in events:
         kind = str(ev.get("event_kind") or "")
@@ -198,7 +202,8 @@ def _collect_robotics_summary(state_dir: Optional[str | Path]) -> Dict[str, Any]
                     "frames": int(data.get("frames") or data.get("frame_count") or 0),
                     "summary": data,
                 }
-        except Exception:
+        except (OSError, json.JSONDecodeError, ValueError, TypeError) as exc:
+            _LOG.warning("Skipping unreadable flight recorder file %s: %s", cand, exc)
             continue
     return {"present": False, "frames": 0, "summary": None}
 
@@ -211,7 +216,8 @@ def _collect_ifc_taints(state_dir: Path) -> List[Dict[str, Any]]:
     for cand in sorted(taint_dir.glob("*.json")):
         try:
             data = json.loads(cand.read_text(encoding="utf-8"))
-        except Exception:
+        except (OSError, json.JSONDecodeError, ValueError) as exc:
+            _LOG.warning("Skipping unreadable IFC taint file %s: %s", cand, exc)
             continue
         if not isinstance(data, dict):
             continue

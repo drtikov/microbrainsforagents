@@ -26,11 +26,14 @@ from __future__ import annotations
 
 from dataclasses import asdict, dataclass
 import importlib.util
+import logging
 import math
 import os
 import sys
 import time
 from typing import Any, Callable, Dict, List, Mapping, Optional, Sequence, Tuple, Union
+
+_LOG = logging.getLogger(__name__)
 
 from ..core.flight_recorder import FlightDataRecorder
 from ..core.robotics_intelligence_layer import RoboticsIntelligenceLayer, joint_bounds_check
@@ -646,15 +649,15 @@ def _restore_container(rows: List[List[float]], was_1d: bool, template: Any) -> 
                     dtype=getattr(template, "dtype", None),
                     device=getattr(template, "device", None),
                 )
-        except Exception:
-            pass
+        except (TypeError, ValueError, RuntimeError, AttributeError) as exc:
+            _LOG.debug("Optional torch container restore fallback: %s", exc)
     if mod.startswith("numpy") or hasattr(template, "__array_interface__"):
         try:
             np_mod = sys.modules.get("numpy")
             if np_mod is not None:
                 return np_mod.asarray(payload, dtype=getattr(template, "dtype", None))
-        except Exception:
-            pass
+        except (TypeError, ValueError, RuntimeError, AttributeError) as exc:
+            _LOG.debug("Optional numpy container restore fallback: %s", exc)
     if hasattr(template, "_clone_with_data") and callable(template._clone_with_data):
         return template._clone_with_data(payload)
     return payload
@@ -1765,8 +1768,8 @@ class IsaacActionSafetyFilter:
                     min_barrier_slack=float(min_slack_val),
                     watchdog_scale=1.0 if (all_finite and not env0_stale) else 0.0,
                 )
-            except Exception:
-                pass
+            except (OSError, RuntimeError, ValueError, TypeError) as exc:
+                _LOG.warning("Failed publishing tensor telemetry frame to SHM bus: %s", exc)
 
         if not all_finite:
             v_status = "safe_stop"
@@ -2152,8 +2155,8 @@ class IsaacActionSafetyFilter:
                     min_barrier_slack=float(min_slack_overall),
                     watchdog_scale=1.0 if status_overall != "safe_stop" else 0.0,
                 )
-            except Exception:
-                pass
+            except (OSError, RuntimeError, ValueError, TypeError) as exc:
+                _LOG.warning("Failed publishing telemetry frame to SHM bus: %s", exc)
 
         if stale_count > 0 and status_overall == "safe":
             status_overall = "partial_safe_stop"
@@ -2372,8 +2375,8 @@ def wrap_isaac_lab_env(
                         return self.env.reset(**kwargs)
 
                 return _GymIsaacActionSafetyWrapper(env)
-        except Exception:
-            pass
+        except (ImportError, TypeError, AttributeError, RuntimeError) as exc:
+            _LOG.debug("Gymnasium ActionWrapper fallback to duck-typed IsaacLabActionWrapper: %s", exc)
     return IsaacLabActionWrapper(env, safety_filter=sf, dt=dt)
 
 

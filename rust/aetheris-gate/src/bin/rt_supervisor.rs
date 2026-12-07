@@ -209,8 +209,10 @@ pub fn pack_hg_damping_lowcmd_with_mode(n_slots: usize, kd: f32, mode_pr: u8, mo
         buf.extend_from_slice(&0u32.to_le_bytes());
     }
     let words: Vec<u32> = buf
-        .chunks_exact(4)
-        .map(|c| u32::from_le_bytes([c[0], c[1], c[2], c[3]]))
+        .as_chunks::<4>()
+        .0
+        .iter()
+        .map(|c| u32::from_le_bytes(*c))
         .collect();
     let crc = unitree_crc32(&words);
     buf.extend_from_slice(&crc.to_le_bytes());
@@ -248,8 +250,10 @@ pub fn pack_go_damping_lowcmd(n_slots: usize, kd: f32) -> Vec<u8> {
     // Trailer (<4B55BxI): bms(4B) + wireless_remote(40B) + led(12B) + fan(2B) + gpio(1B) + pad(1B) + reserve(4B)
     buf.extend_from_slice(&[0u8; 64]);
     let words: Vec<u32> = buf
-        .chunks_exact(4)
-        .map(|c| u32::from_le_bytes([c[0], c[1], c[2], c[3]]))
+        .as_chunks::<4>()
+        .0
+        .iter()
+        .map(|c| u32::from_le_bytes(*c))
         .collect();
     let crc = unitree_crc32(&words);
     buf.extend_from_slice(&crc.to_le_bytes());
@@ -830,8 +834,10 @@ mod tests {
         let pkt = pack_hg_damping_lowcmd(12, 3.0);
         assert_eq!(pkt.len(), 4 + 12 * 28 + 16 + 4);
         let pre_words: Vec<u32> = pkt[..pkt.len() - 4]
-            .chunks_exact(4)
-            .map(|c| u32::from_le_bytes([c[0], c[1], c[2], c[3]]))
+            .as_chunks::<4>()
+            .0
+            .iter()
+            .map(|c| u32::from_le_bytes(*c))
             .collect();
         let expected_crc = unitree_crc32(&pre_words);
         let got_crc = u32::from_le_bytes(pkt[pkt.len() - 4..].try_into().unwrap());
@@ -901,8 +907,10 @@ mod tests {
         assert_eq!(go_pkt.len(), 812);
         assert_eq!(&go_pkt[0..3], &[0xFE, 0xEF, 0xFF]);
         let pre_words: Vec<u32> = go_pkt[..go_pkt.len() - 4]
-            .chunks_exact(4)
-            .map(|c| u32::from_le_bytes([c[0], c[1], c[2], c[3]]))
+            .as_chunks::<4>()
+            .0
+            .iter()
+            .map(|c| u32::from_le_bytes(*c))
             .collect();
         let expected_crc = unitree_crc32(&pre_words);
         let got_crc = u32::from_le_bytes(go_pkt[go_pkt.len() - 4..].try_into().unwrap());

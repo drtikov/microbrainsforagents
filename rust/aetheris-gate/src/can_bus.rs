@@ -94,7 +94,7 @@ pub mod socketcan {
         fn ioctl(fd: i32, request: u64, ...) -> i32;
         fn setsockopt(fd: i32, level: i32, optname: i32, optval: *const i32, optlen: u32) -> i32;
         fn bind(fd: i32, addr: *const SockAddrCan, addrlen: u32) -> i32;
-        fn write(fd: i32, buf: *const u8, count: usize) -> isize;
+        fn write(fd: i32, buf: *const core::ffi::c_void, count: usize) -> isize;
         fn close(fd: i32) -> i32;
     }
 
@@ -164,7 +164,7 @@ pub mod socketcan {
 
         /// Write a 72-byte `canfd_frame` to the SocketCAN interface.
         pub fn write_frame(&self, frame: &[u8; CANFD_FRAME_LEN]) -> bool {
-            let n = unsafe { write(self.fd, frame.as_ptr(), CANFD_FRAME_LEN) };
+            let n = unsafe { write(self.fd, frame.as_ptr().cast::<core::ffi::c_void>(), CANFD_FRAME_LEN) };
             n == CANFD_FRAME_LEN as isize
         }
     }

@@ -1505,17 +1505,17 @@ pub unsafe extern "C" fn aetheris_rt_gjk_distance(
     let flat_b = unsafe { core::slice::from_raw_parts(verts_b_xyz_ptr, n_b * 3) };
     let mut va = [[0.0_f64; 3]; aetheris_rt_core::perception_3d::MAX_CONVEX_VERTS];
     let mut vb = [[0.0_f64; 3]; aetheris_rt_core::perception_3d::MAX_CONVEX_VERTS];
-    for (dst, chunk) in va[..n_a].iter_mut().zip(flat_a.chunks_exact(3)) {
+    for (dst, chunk) in va[..n_a].iter_mut().zip(flat_a.as_chunks::<3>().0.iter()) {
         if !chunk[0].is_finite() || !chunk[1].is_finite() || !chunk[2].is_finite() {
             return -1;
         }
-        *dst = [chunk[0], chunk[1], chunk[2]];
+        *dst = *chunk;
     }
-    for (dst, chunk) in vb[..n_b].iter_mut().zip(flat_b.chunks_exact(3)) {
+    for (dst, chunk) in vb[..n_b].iter_mut().zip(flat_b.as_chunks::<3>().0.iter()) {
         if !chunk[0].is_finite() || !chunk[1].is_finite() || !chunk[2].is_finite() {
             return -1;
         }
-        *dst = [chunk[0], chunk[1], chunk[2]];
+        *dst = *chunk;
     }
     let res = aetheris_rt_core::perception_3d::gjk_distance_convex(&va[..n_a], &vb[..n_b]);
     if !out_distance.is_null() {

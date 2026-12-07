@@ -570,7 +570,7 @@ Measured on `2026-11-23` across two fresh, isolated subagent contexts on the sam
 Hermes Agent connects directly to Aetheris Microbrains via **FastMCP** (zero-port `stdio` or Streamable HTTP) and pre/post tool execution hooks.
 
 ### ⚡ Performance Gains with Hermes
-Real measurements from live benchmark runs ([benchmark.py](benchmark.py) & [BENCHMARK_RESULTS.md](BENCHMARK_RESULTS.md)) using 80+ neuro-brains on a local server:
+Real measurements from live benchmark runs ([benchmark.py](benchmark.py) & [BENCHMARK_RESULTS.md](BENCHMARK_RESULTS.md)) on an earlier pre-consolidation local server snapshot (`80+` models; `41` models tracked in current git `aetheris_microbrains/memory/store/neuro_brains/`):
 
 | Task / Operation | Microbrains Latency | Direct LLM Equivalent | Measured Speedup |
 | :--- | :--- | :--- | :--- |
@@ -1548,7 +1548,7 @@ python examples/10_agent_security_benchmark.py
 | Latency (`p50` / `p95`) | **0.868 ms / 2.654 ms** |
 
 ### 5. Hermes Agent Microbrains Performance Benchmark (`benchmark.py` & `BENCHMARK_RESULTS.md`)
-Live benchmark measuring actual latency and token savings on the resident server with 80+ neuro-brains loaded:
+Live benchmark measuring latency and token savings on an earlier pre-consolidation resident server snapshot (`80+` local models; `41` tracked in current git `aetheris_microbrains/memory/store/neuro_brains/`):
 
 ```bash
 python benchmark.py

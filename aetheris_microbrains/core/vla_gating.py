@@ -536,8 +536,8 @@ class VLActionGate:
                             if (k in m_params or m_var_kw) and k not in init_kwargs:
                                 call_kwargs[k] = v
                         return method(state, actions, **call_kwargs)
-            except Exception:
-                pass
+            except (ImportError, OSError, ValueError, TypeError, AttributeError, RuntimeError) as exc:
+                log.debug("Optional chunk smoother fallback to clamp_action_chunk: %s", exc)
 
         out = self.clamp_action_chunk(state, actions, dt=dt)
         out.setdefault("fallback", "clamp_action_chunk")

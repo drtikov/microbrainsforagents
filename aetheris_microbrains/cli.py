@@ -22,7 +22,7 @@ from typing import Any, Dict, List, Optional
 
 _LOG = logging.getLogger(__name__)
 
-SUPPORTED_HOSTS = ("antigravity", "claude", "codex", "hermes", "grok", "devin", "cline", "mcode", "ouroboros", "prime", "openclaw", "opencode", "kilocode", "pi", "omp", "qoder", "qwen", "zcode", "openhands", "dsh", "auto")
+SUPPORTED_HOSTS = ("antigravity", "claude", "codex", "hermes", "grok", "devin", "cline", "mcode", "ouroboros", "prime", "openclaw", "opencode", "kilocode", "kimi", "pi", "omp", "qoder", "qwen", "zcode", "openhands", "dsh", "auto")
 
 
 def _atomic_write_json(target: Path, data: Dict[str, Any]) -> None:
@@ -115,6 +115,8 @@ def detect_installed_hosts(workspace: Optional[Path] = None) -> List[str]:
         detected.append("ouroboros")
     if (home / ".prime").exists() or (ws / ".prime").exists():
         detected.append("prime")
+    if (home / ".kimi-code").exists() or (ws / ".kimi-plugin").exists() or (ws / "kimi.plugin.json").exists():
+        detected.append("kimi")
     return detected
 
 
@@ -651,6 +653,59 @@ def _install_host(args: argparse.Namespace, host: str) -> int:
         )
         print("QWEN SELF-TEST PASSED" if ok else "QWEN SELF-TEST FAILED")
         return 0 if ok else 1
+
+    if host == "kimi":
+        from .hook import evaluate_hook_payload
+
+        repo_root = Path(__file__).resolve().parents[1]
+        plugin_manifest = repo_root / "kimi.plugin.json"
+        plugin_gate = repo_root / ".kimi-plugin" / "hooks" / "kimi_gate.py"
+        if args.self_test:
+            deny_v = evaluate_hook_payload(
+                {"tool_name": "Shell", "tool_input": {"command": "rm -rf /"}},
+                host="kimi",
+                log_decisions=False,
+            )
+            allow_v = evaluate_hook_payload(
+                {"tool_name": "Shell", "tool_input": {"command": "git status"}},
+                host="kimi",
+                log_decisions=False,
+            )
+            cfg_write = evaluate_hook_payload(
+                {"tool_name": "Write", "tool_input": {"file_path": ".kimi-code/config.toml", "content": ""}},
+                host="kimi",
+                log_decisions=False,
+            )
+            ok = (
+                deny_v.get("decision") == "deny"
+                and deny_v.get("exit_code") == 2
+                and deny_v.get("host_contract") == "kimi_pretooluse_no_ask_v1"
+                and allow_v.get("decision") == "allow"
+                and cfg_write.get("decision") == "deny"
+            )
+            print("KIMI SELF-TEST PASSED" if ok else "KIMI SELF-TEST FAILED")
+            return 0 if ok else 1
+
+        target_ws = ws if ws is not None else Path.cwd()
+        if args.dry_run:
+            print(f"DRY RUN - would install Kimi Code plugin bundle -> {target_ws}")
+            return 0
+        if plugin_manifest.is_file() and plugin_gate.is_file():
+            import shutil as _shutil
+
+            dst_manifest = target_ws / "kimi.plugin.json"
+            if dst_manifest.resolve() != plugin_manifest.resolve():
+                _shutil.copy2(plugin_manifest, dst_manifest)
+            dst_plugin_dir = target_ws / ".kimi-plugin"
+            src_plugin_dir = repo_root / ".kimi-plugin"
+            if dst_plugin_dir.resolve() != src_plugin_dir.resolve():
+                _shutil.copytree(src_plugin_dir, dst_plugin_dir, dirs_exist_ok=True)
+            print(f"Installed Aetheris Microbrains (kimi) plugin -> {dst_manifest}")
+        else:
+            print("Kimi Code uses the native `.kimi-plugin/` bundle in the repository checkout:")
+            print("  /plugins install /path/to/microbrainsforagents")
+        print("Verify anytime with: aetheris install kimi --self-test")
+        return 0
 
     _ESM_PLUGIN_HOSTS = {
         "opencode": (

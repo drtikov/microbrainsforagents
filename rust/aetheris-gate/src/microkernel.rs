@@ -512,10 +512,7 @@ fn is_ip_or_local_host(host_low: &str) -> bool {
         return true;
     }
     let parts: Vec<&str> = clean.split('.').collect();
-    if parts.len() == 4 && parts.iter().all(|p| !p.is_empty() && p.parse::<u8>().is_ok()) {
-        return true;
-    }
-    false
+    parts.len() == 4 && parts.iter().all(|p| !p.is_empty() && p.parse::<u8>().is_ok())
 }
 
 fn extract_url_host(url: &str) -> String {

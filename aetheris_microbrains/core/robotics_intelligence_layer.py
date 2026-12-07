@@ -28,10 +28,13 @@ Pure stdlib (no NumPy) so it can run next to any controller.
 
 from __future__ import annotations
 
+import logging
 import math
 import time
 from dataclasses import asdict, dataclass, field
 from typing import Any, Callable, Dict, List, Mapping, Optional, Sequence, Tuple
+
+_LOG = logging.getLogger(__name__)
 
 from .flight_recorder import FlightDataRecorder
 from .state_freshness import verify_sensor_freshness
@@ -569,8 +572,8 @@ def capsule_clearance_check(
                     clr = lib.fk_min_clearance(offsets, axes, q, link_radii, obs_p0, obs_p1, obs_r)
                     if math.isfinite(clr):
                         return clr - float(min_clearance)
-            except Exception:
-                pass
+            except (ImportError, OSError, RuntimeError, ValueError, TypeError, AttributeError) as exc:
+                _LOG.debug("Native Rust fk_min_clearance fallback to stdlib Rodrigues FK: %s", exc)
         # Exact pure-stdlib Rodrigues FK + capsule clearance fallback
         rot = ([1.0, 0.0, 0.0], [0.0, 1.0, 0.0], [0.0, 0.0, 1.0])
         pos = (0.0, 0.0, 0.0)
@@ -654,8 +657,8 @@ def self_collision_clearance_check(
                     clr = lib.fk_self_collision_clearance(offsets, axes, q, link_radii)
                     if math.isfinite(clr):
                         return clr - float(min_clearance)
-            except Exception:
-                pass
+            except (ImportError, OSError, RuntimeError, ValueError, TypeError, AttributeError) as exc:
+                _LOG.debug("Native Rust fk_self_collision_clearance fallback to stdlib Rodrigues FK: %s", exc)
         rot = ([1.0, 0.0, 0.0], [0.0, 1.0, 0.0], [0.0, 0.0, 1.0])
         pos = (0.0, 0.0, 0.0)
         pts = [pos]
