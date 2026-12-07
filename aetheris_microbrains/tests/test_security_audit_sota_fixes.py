@@ -5,6 +5,7 @@ from __future__ import annotations
 import base64
 import importlib.util
 import json
+import logging
 import sys
 import threading
 import time
@@ -757,8 +758,9 @@ def test_daemon_tcp_missing_payload_returns_escalate_verdict(tmp_path):
                 st = json.loads(state_path.read_text(encoding="utf-8"))
                 if isinstance(st, dict) and st.get("port") and st.get("auth"):
                     break
-            except Exception:
-                pass
+            except (OSError, json.JSONDecodeError) as exc:
+                st = None
+                logging.getLogger(__name__).debug("Waiting for daemon state file: %s", exc)
         time.sleep(0.02)
     assert st is not None, "Daemon failed to write state file in time"
 

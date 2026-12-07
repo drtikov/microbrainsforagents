@@ -5,6 +5,7 @@ from __future__ import annotations
 import contextlib
 import dataclasses
 import json
+import logging
 import os
 import subprocess
 import sys
@@ -32,8 +33,8 @@ def _reset_ouroboros_pydantic_validator_registry():
 
         for ref in [r for r in list(_cv._FUNCS) if str(r).startswith("ouroboros.")]:
             _cv._FUNCS.discard(ref)
-    except Exception:
-        pass
+    except (ImportError, AttributeError) as exc:
+        logging.getLogger(__name__).debug("Skipping pydantic v1 validator cleanup: %s", exc)
 
 
 def _make_fixture_token(parts: tuple[str, ...]) -> str:

@@ -649,6 +649,10 @@ pub(crate) mod linux_landlock {
         Ok(())
     }
 
+    /// Registers a Landlock path rule on the active ruleset file descriptor.
+    ///
+    /// # Safety
+    /// `rs_fd` must be a valid open Landlock ruleset file descriptor created by `landlock_create_ruleset`.
     unsafe fn add_path(rs_fd: i32, path: &str, access: u64) {
         if let Ok(cstr) = CString::new(path) {
             let fd = open(cstr.as_ptr(), O_PATH | O_CLOEXEC);

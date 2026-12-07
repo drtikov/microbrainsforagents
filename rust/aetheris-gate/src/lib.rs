@@ -208,6 +208,10 @@ pub unsafe extern "C" fn aetheris_wasm_dealloc(ptr: *mut u8, len: usize) {
     }
 }
 
+/// Converts a caller-supplied UTF-8 byte buffer pointer and length into a borrowed `Cow<str>`.
+///
+/// # Safety
+/// When `ptr` is non-null and `len > 0`, `ptr` must be valid for reads of `len` bytes for lifetime `'a`.
 unsafe fn read_utf8_cow<'a>(ptr: *const u8, len: usize) -> std::borrow::Cow<'a, str> {
     if ptr.is_null() || len == 0 {
         return std::borrow::Cow::Borrowed("");

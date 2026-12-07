@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+import logging
 import os
 import subprocess
 import sys
@@ -144,8 +145,8 @@ def test_zcode_gate_wrapper_subprocess_probes(tmp_path):
                 if port and auth:
                     with _sock.create_connection(("127.0.0.1", port), timeout=1.0) as s:
                         s.sendall((json.dumps({"auth": auth, "cmd": "shutdown"}) + "\n").encode("utf-8"))
-            except Exception:
-                pass
+            except (OSError, ValueError) as exc:
+                logging.getLogger(__name__).debug("Daemon shutdown cleanup skipped: %s", exc)
 
 
 def test_zcode_installer_and_cli_integration(tmp_path, capsys):

@@ -75,8 +75,9 @@ def main() -> int:
                 env["PYTHONPATH"] = f"{plugin_root}{os.pathsep}{prev_pp}" if prev_pp else str(plugin_root)
             proc = subprocess.run([gate_bin, "--auto-daemon", *final_argv], env=env, check=False)
             return int(proc.returncode)
-        except Exception:
-            pass
+        except OSError as exc:
+            if os.environ.get("AETHERIS_DEBUG") == "1":
+                print(f"[aetheris-microbrains] zcode rust gate fallback: {exc!r}", file=sys.stderr)
     try:
         _bootstrap_engine()
         from aetheris_microbrains.hook import main as hook_main
