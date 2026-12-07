@@ -34,8 +34,19 @@ from aetheris_microbrains.core.compliant_yield_and_momentum import (
 )
 from aetheris_microbrains.core.ed25519_and_uri_guard import (
     ContentAddressedAssetResolver,
+    _ed_decode_point,
+    _ed_encode_point,
+    _ed_point_add,
+    ed25519_is_small_order_point,
     ed25519_public_key_from_seed,
+    ed25519_public_key_native,
+    ed25519_public_key_python,
     ed25519_sign,
+    ed25519_sign_native,
+    ed25519_sign_python,
+    ed25519_validate_public_key,
+    ed25519_validate_public_key_native,
+    ed25519_validate_public_key_python,
     ed25519_verify,
     ed25519_verify_native,
     ed25519_verify_python,
@@ -534,25 +545,71 @@ def test_r20_mode_crossfade_supervisor() -> None:
 # ---------------------------------------------------------------------------
 
 
-def test_sec5_ed25519_rfc8032_and_fleet_mission_signing() -> None:
-    # RFC 8032 Section 7.1 Test Vector 1 (empty message)
-    seed1 = bytes.fromhex("9d61b19deffd5a60ba844af492ec2cc44449c5697b326919703bac031cae7f60")
-    pk1 = bytes.fromhex("d75a980182b10ab7d54bfed3c964073a0ee172f3daa62325af021a68f707511a")
-    sig1 = bytes.fromhex(
-        "e5564300c360ac729086e2cc806e828a84877f1eb8e5d974d873e06522490155"
-        "5fb8821590a33bacc61e39701cf9b46bd25bf5f0595bbe24655141438e7a100b"
-    )
-    assert ed25519_public_key_from_seed(seed1) == pk1
-    assert ed25519_sign(seed1, b"") == sig1
-    assert ed25519_verify_python(pk1, b"", sig1) is True
-    assert ed25519_verify(pk1, b"tampered", sig1) is False
-    native_ok = ed25519_verify_native(pk1, b"", sig1)
-    if native_ok is not None:
-        assert native_ok is True
+_ED25519_P = (1 << 255) - 19
+_ED25519_L = (1 << 252) + 27742317777372353535851937790883648493
+_E8_TORSION_HEX = (
+    "0000000000000000000000000000000000000000000000000000000000000000",
+    "0000000000000000000000000000000000000000000000000000000000000080",
+    "0100000000000000000000000000000000000000000000000000000000000000",
+    "26e8958fc2b227b045c3f489f2ef98f0d5dfac05d3c63339b13802886d53fc05",
+    "26e8958fc2b227b045c3f489f2ef98f0d5dfac05d3c63339b13802886d53fc85",
+    "c7176a703d4dd84fba3c0b760d10670f2a2053fa2c39ccc64ec7fd7792ac037a",
+    "c7176a703d4dd84fba3c0b760d10670f2a2053fa2c39ccc64ec7fd7792ac03fa",
+    "ecffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff7f",
+)
 
-    # Malleable signature with S >= L must fail strictly
-    bad_s = (sig1[:32] + ((1 << 252) + 27742317777372353535851937790883648493).to_bytes(32, "little"))
-    assert ed25519_verify_python(pk1, b"", bad_s) is False
+
+def test_sec5_ed25519_rfc8032_and_fleet_mission_signing() -> None:
+    # RFC 8032 Section 7.1 Test Vectors 1, 2, 3
+    vectors = (
+        (
+            bytes.fromhex("9d61b19deffd5a60ba844af492ec2cc44449c5697b326919703bac031cae7f60"),
+            bytes.fromhex("d75a980182b10ab7d54bfed3c964073a0ee172f3daa62325af021a68f707511a"),
+            b"",
+            bytes.fromhex(
+                "e5564300c360ac729086e2cc806e828a84877f1eb8e5d974d873e06522490155"
+                "5fb8821590a33bacc61e39701cf9b46bd25bf5f0595bbe24655141438e7a100b"
+            ),
+        ),
+        (
+            bytes.fromhex("4ccd089b28ff96da9db6c346ec114e0f5b8a319f35aba624da8cf6ed4fb8a6fb"),
+            bytes.fromhex("3d4017c3e843895a92b70aa74d1b7ebc9c982ccf2ec4968cc0cd55f12af4660c"),
+            b"\x72",
+            bytes.fromhex(
+                "92a009a9f0d4cab8720e820b5f642540a2b27b5416503f8fb3762223ebdb69da"
+                "085ac1e43e15996e458f3613d0f11d8c387b2eaeb4302aeeb00d291612bb0c00"
+            ),
+        ),
+        (
+            bytes.fromhex("c5aa8df43f9f837bedb7442f31dcb7b166d38535076f094b85ce3a2e0b4458f7"),
+            bytes.fromhex("fc51cd8e6218a1a38da47ed00230f0580816ed13ba3303ac5deb911548908025"),
+            b"\xaf\x82",
+            bytes.fromhex(
+                "6291d657deec24024827e69c3abe01a30ce548a284743a445e3680d7db5ac3ac"
+                "18ff9b538d16f290ae67f760984dc6594a7c15e9716ed28dc027beceea1ec40a"
+            ),
+        ),
+    )
+    for seed, pk, msg, sig in vectors:
+        assert ed25519_public_key_python(seed) == pk
+        assert ed25519_public_key_from_seed(seed) == pk
+        assert ed25519_sign_python(seed, msg) == sig
+        assert ed25519_sign(seed, msg) == sig
+        nat_pk = ed25519_public_key_native(seed)
+        nat_sig = ed25519_sign_native(seed, msg)
+        if nat_pk is not None:
+            assert nat_pk == pk
+        if nat_sig is not None:
+            assert nat_sig == sig
+        assert ed25519_validate_public_key_python(pk) is True
+        assert ed25519_validate_public_key(pk) is True
+        assert ed25519_verify_python(pk, msg, sig) is True
+        assert ed25519_verify(pk, b"tampered-" + msg, sig) is False
+        native_ok = ed25519_verify_native(pk, msg, sig)
+        if native_ok is not None:
+            assert native_ok is True
+
+    seed1, pk1, _, sig1 = vectors[0]
 
     bundle = create_signed_fleet_bundle(
         org_id="org-robotics-1",
@@ -565,6 +622,17 @@ def test_sec5_ed25519_rfc8032_and_fleet_mission_signing() -> None:
     v_bundle = verify_signed_fleet_bundle(bundle, trusted_verify_keys={"k1": pk1}, min_version=2)
     assert v_bundle["valid"] is True
 
+    # Offline HSM / precomputed signature flow (no seed supplied)
+    pre_bundle = create_signed_fleet_bundle(
+        org_id="org-robotics-1",
+        version=4,
+        policy={"profile": "prod"},
+        algorithm="ed25519",
+        precomputed_signature=bytes.fromhex(bundle["signature"]),
+        key_id="k1",
+    )
+    assert pre_bundle["signature"] == bundle["signature"]
+
     mission = mint_mission_envelope(
         mission_id="m-42",
         algorithm="ed25519",
@@ -574,6 +642,128 @@ def test_sec5_ed25519_rfc8032_and_fleet_mission_signing() -> None:
     )
     v_mission = verify_mission_envelope(mission, verify_key=pk1)
     assert v_mission["verified"] is True
+
+    pre_mission = mint_mission_envelope(
+        mission_id="m-42",
+        issued_at=mission.issued_at,
+        expires_at=mission.expires_at,
+        max_speed_mps=1.5,
+        algorithm="ed25519",
+        precomputed_signature=mission.signature_hex,
+        verify_key=pk1,
+        key_id="k1",
+    )
+    assert verify_mission_envelope(pre_mission, verify_key=pk1)["verified"] is True
+
+
+def test_sec5_ed25519_rejects_torsion_mixed_order_noncanonical_and_signing_guardrails(monkeypatch) -> None:
+    seed1 = bytes.fromhex("9d61b19deffd5a60ba844af492ec2cc44449c5697b326919703bac031cae7f60")
+    pk1 = bytes.fromhex("d75a980182b10ab7d54bfed3c964073a0ee172f3daa62325af021a68f707511a")
+    sig1 = bytes.fromhex(
+        "e5564300c360ac729086e2cc806e828a84877f1eb8e5d974d873e06522490155"
+        "5fb8821590a33bacc61e39701cf9b46bd25bf5f0595bbe24655141438e7a100b"
+    )
+    a1_pt = _ed_decode_point(pk1)
+    assert a1_pt is not None
+
+    # 1. All 8 canonical E[8] torsion points must be rejected as BOTH pubkey and R
+    identity_hex = "01" + "00" * 31
+    for t_hex in _E8_TORSION_HEX:
+        tp = bytes.fromhex(t_hex)
+        assert ed25519_is_small_order_point(tp) is True
+        assert ed25519_validate_public_key_python(tp) is False
+        nat_val = ed25519_validate_public_key_native(tp)
+        if nat_val is not None:
+            assert nat_val is False
+        forge_zero_s = tp + b"\x00" * 32
+        assert ed25519_verify_python(tp, b"arbitrary", forge_zero_s) is False
+        assert ed25519_verify_python(pk1, b"arbitrary", forge_zero_s) is False
+        assert ed25519_verify_python(tp, b"", sig1) is False
+        if nat_val is not None:
+            assert ed25519_verify_native(tp, b"arbitrary", forge_zero_s) is False
+            assert ed25519_verify_native(pk1, b"arbitrary", forge_zero_s) is False
+            assert ed25519_verify_native(tp, b"", sig1) is False
+
+        # 2. Mixed-order points (A1 + P8) for every non-identity P8 in E[8] must fail subgroup validation
+        if t_hex != identity_hex:
+            p8 = _ed_decode_point(tp)
+            assert p8 is not None
+            mixed = _ed_encode_point(_ed_point_add(a1_pt, p8))
+            assert ed25519_is_small_order_point(mixed) is False
+            assert ed25519_validate_public_key_python(mixed) is False
+            assert ed25519_verify_python(mixed, b"", sig1) is False
+            mixed_sig_r = mixed + sig1[32:]
+            assert ed25519_verify_python(pk1, b"", mixed_sig_r) is False
+            if nat_val is not None:
+                assert ed25519_validate_public_key_native(mixed) is False
+                assert ed25519_verify_native(mixed, b"", sig1) is False
+                assert ed25519_verify_native(pk1, b"", mixed_sig_r) is False
+
+    # 3. Non-canonical y >= p, negative zero, off-curve y, and non-canonical S >= L
+    non_canonical_pts = [
+        _ED25519_P.to_bytes(32, "little"),
+        (_ED25519_P + 1).to_bytes(32, "little"),
+        ((1 << 255) - 1).to_bytes(32, "little"),
+        bytes.fromhex("01" + "00" * 30 + "80"),  # x == 0, sign == 1 at y = 1
+        bytes.fromhex("ec" + "ff" * 31),  # x == 0, sign == 1 at y = p - 1
+        (2).to_bytes(32, "little"),  # off-curve y
+    ]
+    for bad_pt in non_canonical_pts:
+        assert ed25519_validate_public_key_python(bad_pt) is False
+        assert ed25519_verify_python(bad_pt, b"", sig1) is False
+        assert ed25519_verify_python(pk1, b"", bad_pt + sig1[32:]) is False
+        nat_pt = ed25519_validate_public_key_native(bad_pt)
+        if nat_pt is not None:
+            assert nat_pt is False
+            assert ed25519_verify_native(bad_pt, b"", sig1) is False
+            assert ed25519_verify_native(pk1, b"", bad_pt + sig1[32:]) is False
+
+    for bad_s in (_ED25519_L, _ED25519_L + 1, (1 << 256) - 1):
+        malleable = sig1[:32] + bad_s.to_bytes(32, "little")
+        assert ed25519_verify_python(pk1, b"", malleable) is False
+        nat_s = ed25519_verify_native(pk1, b"", malleable)
+        if nat_s is not None:
+            assert nat_s is False
+
+    # Fleet & Mission verifiers reject degenerate/small-order keys
+    id_pk = bytes.fromhex(identity_hex)
+    bad_bundle = create_signed_fleet_bundle(
+        org_id="org-deg",
+        version=1,
+        policy={"profile": "prod"},
+        algorithm="ed25519",
+        precomputed_signature=id_pk + b"\x00" * 32,
+    )
+    res_deg_b = verify_signed_fleet_bundle(bad_bundle, verify_key=id_pk)
+    assert res_deg_b["valid"] is False
+    assert res_deg_b["reason"] == "invalid_or_small_order_ed25519_key"
+
+    bad_mission = mint_mission_envelope(
+        mission_id="m-deg",
+        algorithm="ed25519",
+        precomputed_signature=id_pk + b"\x00" * 32,
+    )
+    res_deg_m = verify_mission_envelope(bad_mission, verify_key=id_pk)
+    assert res_deg_m["verified"] is False
+    assert res_deg_m["reason"] == "invalid_or_small_order_mission_key"
+
+    # 4. High-value key guardrails: disable Python fallback or disable all in-process signing
+    with monkeypatch.context() as mp:
+        mp.setattr("aetheris_microbrains.core.rust_shim.get_native_rt_gate_lib", lambda: None)
+        with pytest.raises(PermissionError):
+            ed25519_sign(seed1, b"", allow_non_ct_python_fallback=False)
+        with pytest.raises(PermissionError):
+            ed25519_public_key_from_seed(seed1, allow_non_ct_python_fallback=False)
+        mp.setenv("AETHERIS_ED25519_FORBID_PYTHON_SIGN", "1")
+        with pytest.raises(PermissionError):
+            ed25519_sign(seed1, b"")
+
+    with monkeypatch.context() as mp:
+        mp.setenv("AETHERIS_ED25519_EXTERNAL_SIGN_ONLY", "1")
+        with pytest.raises(PermissionError):
+            ed25519_sign(seed1, b"")
+        with pytest.raises(PermissionError):
+            ed25519_public_key_from_seed(seed1)
 
 
 def test_sec6_content_addressed_asset_resolver(tmp_path: Path) -> None:
@@ -708,9 +898,16 @@ def test_sec8_differential_fuzz_rust_python_and_naming_audit() -> None:
             nat_sig = ed25519_verify_native(pk, msg, sig)
             if nat_sig is not None:
                 assert nat_sig is True
+                assert ed25519_public_key_python(seed) == ed25519_public_key_native(seed)
+                assert ed25519_sign_python(seed, msg) == ed25519_sign_native(seed, msg)
                 flipped = bytes([sig[0] ^ 0x01]) + sig[1:]
                 assert ed25519_verify_python(pk, msg, flipped) is False
                 assert ed25519_verify_native(pk, msg, flipped) is False
+                tp = bytes.fromhex(_E8_TORSION_HEX[trial % len(_E8_TORSION_HEX)])
+                assert ed25519_verify_python(tp, msg, tp + sig[32:]) is False
+                assert ed25519_verify_native(tp, msg, tp + sig[32:]) is False
+                noise = rng.randbytes(64)
+                assert ed25519_verify_python(pk, msg, noise) == ed25519_verify_native(pk, msg, noise)
 
     # Audit touched modules and docs for zero unintended third-party vendor identifiers
     forbidden_tokens = (

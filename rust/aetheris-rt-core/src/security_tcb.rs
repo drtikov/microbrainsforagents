@@ -565,20 +565,34 @@ const ED_L_LE: [u8; 32] = [
     0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x10,
 ];
 
+fn zeroize_bytes(buf: &mut [u8]) {
+    let mut i = 0usize;
+    while i < buf.len() {
+        // SAFETY: `i < buf.len()` keeps the write strictly within `buf`.
+        unsafe {
+            core::ptr::write_volatile(buf.as_mut_ptr().add(i), 0u8);
+        }
+        i += 1;
+    }
+    core::sync::atomic::compiler_fence(core::sync::atomic::Ordering::SeqCst);
+}
+
 fn cmp_le_bytes(a: &[u8; 32], b: &[u8; 32]) -> i32 {
+    let mut gt: u8 = 0;
+    let mut lt: u8 = 0;
     let mut i = 31usize;
     loop {
-        if a[i] < b[i] {
-            return -1;
-        }
-        if a[i] > b[i] {
-            return 1;
-        }
+        let ai = a[i];
+        let bi = b[i];
+        let undecided = (!(gt | lt)) & 1;
+        gt |= undecided & u8::from(ai > bi);
+        lt |= undecided & u8::from(ai < bi);
         if i == 0 {
-            return 0;
+            break;
         }
         i -= 1;
     }
+    (gt as i32) - (lt as i32)
 }
 
 fn mod_l_64(h: &[u8; 64]) -> [u8; 32] {
@@ -595,39 +609,23 @@ fn mod_l_64(h: &[u8; 64]) -> [u8; 32] {
                 carry = (v >> 8) as u8;
                 k += 1;
             }
-            let mut ge = rem[32] != 0;
-            if !ge {
-                let mut i = 31usize;
-                loop {
-                    if rem[i] > ED_L_LE[i] {
-                        ge = true;
-                        break;
-                    }
-                    if rem[i] < ED_L_LE[i] {
-                        break;
-                    }
-                    if i == 0 {
-                        ge = true;
-                        break;
-                    }
-                    i -= 1;
-                }
+            let mut diff = [0u8; 33];
+            let mut borrow = 0u16;
+            let mut s = 0usize;
+            while s < 32 {
+                let d = (rem[s] as u16).wrapping_sub((ED_L_LE[s] as u16) + borrow);
+                diff[s] = (d & 0xff) as u8;
+                borrow = (d >> 15) & 1;
+                s += 1;
             }
-            if ge {
-                let mut borrow = 0u16;
-                let mut k = 0usize;
-                while k < 32 {
-                    let sub = (ED_L_LE[k] as u16) + borrow;
-                    if (rem[k] as u16) < sub {
-                        rem[k] = (256 + (rem[k] as u16) - sub) as u8;
-                        borrow = 1;
-                    } else {
-                        rem[k] = ((rem[k] as u16) - sub) as u8;
-                        borrow = 0;
-                    }
-                    k += 1;
-                }
-                rem[32] = rem[32].wrapping_sub(borrow as u8);
+            let d32 = (rem[32] as u16).wrapping_sub(borrow);
+            diff[32] = (d32 & 0xff) as u8;
+            let borrow_final = (d32 >> 15) & 1;
+            let swap_mask = core::hint::black_box((borrow_final as u8).wrapping_sub(1));
+            let mut m = 0usize;
+            while m < 33 {
+                rem[m] ^= swap_mask & (rem[m] ^ diff[m]);
+                m += 1;
             }
             bit -= 1;
         }
@@ -780,6 +778,20 @@ fn fe_unpack(p: &[u8; 32]) -> Fe {
     o
 }
 
+#[inline(never)]
+fn ed_cmov(r: &mut [Fe; 4], t: &[Fe; 4], cond: u8) {
+    let mask = core::hint::black_box(0i64.wrapping_sub((cond & 1) as i64));
+    let mut coord = 0usize;
+    while coord < 4 {
+        let mut limb = 0usize;
+        while limb < 16 {
+            r[coord][limb] ^= mask & (r[coord][limb] ^ t[coord][limb]);
+            limb += 1;
+        }
+        coord += 1;
+    }
+}
+
 fn ed_add(p: &mut [Fe; 4], q: &[Fe; 4]) {
     let a = fe_mul(&fe_sub(&p[1], &p[0]), &fe_sub(&q[1], &q[0]));
     let b = fe_mul(&fe_add(&p[1], &p[0]), &fe_add(&q[1], &q[0]));
@@ -807,9 +819,9 @@ fn ed_scalarmult(q: &[Fe; 4], s: &[u8; 32]) -> [Fe; 4] {
         let mut bit = 7i32;
         while bit >= 0 {
             ed_double(&mut r);
-            if ((s[byte_idx] >> bit) & 1) != 0 {
-                ed_add(&mut r, q);
-            }
+            let mut sum = r;
+            ed_add(&mut sum, q);
+            ed_cmov(&mut r, &sum, (s[byte_idx] >> bit) & 1);
             bit -= 1;
         }
         if byte_idx == 0 {
@@ -834,7 +846,7 @@ fn ed_pack(q: &[Fe; 4]) -> [u8; 32] {
     r
 }
 
-fn ed_unpack_neg(p: &[u8; 32]) -> Option<[Fe; 4]> {
+fn ed_unpack_canonical(p: &[u8; 32]) -> Option<[Fe; 4]> {
     let mut y_bytes = *p;
     y_bytes[31] &= 0x7f;
     if cmp_le_bytes(&y_bytes, &ED_P_LE) >= 0 {
@@ -847,26 +859,170 @@ fn ed_unpack_neg(p: &[u8; 32]) -> Option<[Fe; 4]> {
     let den7 = fe_mul(&fe_sq(&den3), &den);
     let mut x = fe_mul(&fe_mul(&num, &den3), &fe_pow2523(&fe_mul(&num, &den7)));
     let chk = fe_pack(&fe_sub(&fe_mul(&den, &fe_sq(&x)), &num));
-    if chk != [0u8; 32] {
+    if !ct_eq_32(&chk, &[0u8; 32]) {
         x = fe_mul(&x, &ED_SQRT_M1);
         let chk2 = fe_pack(&fe_sub(&fe_mul(&den, &fe_sq(&x)), &num));
-        if chk2 != [0u8; 32] {
+        if !ct_eq_32(&chk2, &[0u8; 32]) {
             return None;
         }
     }
     let x_bytes = fe_pack(&x);
     let x_sign = (p[31] >> 7) & 1;
-    if x_bytes == [0u8; 32] && x_sign == 1 {
+    if ct_eq_32(&x_bytes, &[0u8; 32]) && x_sign == 1 {
         return None;
     }
-    if (x_bytes[0] & 1) == x_sign {
-        x = fe_sub(&FE_ZERO, &x);
+    if (x_bytes[0] & 1) != x_sign {
+        x = fe_unpack(&fe_pack(&fe_sub(&FE_ZERO, &x)));
     }
-    Some([x, y, FE_ONE, fe_mul(&x, &y)])
+    let pt = [x, y, FE_ONE, fe_mul(&x, &y)];
+    if !ct_eq_32(&ed_pack(&pt), p) {
+        return None;
+    }
+    Some(pt)
+}
+
+fn ed_is_identity(pt: &[Fe; 4]) -> bool {
+    let x0 = fe_pack(&pt[0]);
+    let y_bytes = fe_pack(&pt[1]);
+    let z_bytes = fe_pack(&pt[2]);
+    !ct_eq_32(&z_bytes, &[0u8; 32]) && ct_eq_32(&x0, &[0u8; 32]) && ct_eq_32(&y_bytes, &z_bytes)
+}
+
+fn ed_is_small_order(pt: &[Fe; 4]) -> bool {
+    let mut p8 = *pt;
+    ed_double(&mut p8);
+    ed_double(&mut p8);
+    ed_double(&mut p8);
+    ed_is_identity(&p8)
+}
+
+fn ed_is_in_prime_subgroup_non_identity(pt: &[Fe; 4]) -> bool {
+    if ed_is_small_order(pt) {
+        return false;
+    }
+    let l_pt = ed_scalarmult(pt, &ED_L_LE);
+    ed_is_identity(&l_pt)
+}
+
+fn ed_points_eq(a: &[Fe; 4], b: &[Fe; 4]) -> bool {
+    let za = fe_pack(&a[2]);
+    let zb = fe_pack(&b[2]);
+    if ct_eq_32(&za, &[0u8; 32]) || ct_eq_32(&zb, &[0u8; 32]) {
+        return false;
+    }
+    let x1z2 = fe_pack(&fe_mul(&a[0], &b[2]));
+    let x2z1 = fe_pack(&fe_mul(&b[0], &a[2]));
+    let y1z2 = fe_pack(&fe_mul(&a[1], &b[2]));
+    let y2z1 = fe_pack(&fe_mul(&b[1], &a[2]));
+    ct_eq_32(&x1z2, &x2z1) && ct_eq_32(&y1z2, &y2z1)
+}
+
+/// Return `true` iff `enc` canonically decodes to one of the 8 Edwards25519 torsion points in `E[8]`.
+pub fn ed25519_is_small_order_bytes(enc: &[u8; 32]) -> bool {
+    match ed_unpack_canonical(enc) {
+        Some(pt) => ed_is_small_order(&pt),
+        None => false,
+    }
+}
+
+/// Return `true` iff `pubkey` canonically encodes a non-identity point in the prime-order subgroup `<B>`.
+pub fn ed25519_validate_pubkey_rfc8032(pubkey: &[u8; 32]) -> bool {
+    let mut y_canon = *pubkey;
+    y_canon[31] &= 0x7f;
+    if cmp_le_bytes(&y_canon, &ED_P_LE) >= 0 {
+        return false;
+    }
+    match ed_unpack_canonical(pubkey) {
+        Some(pt) => ed_is_in_prime_subgroup_non_identity(&pt),
+        None => false,
+    }
+}
+
+fn ed_clamp_scalar_and_prefix(seed: &[u8; 32]) -> ([u8; 32], [u8; 32]) {
+    let mut digest = sha512_zero_heap(seed);
+    let mut a = [0u8; 32];
+    a.copy_from_slice(&digest[..32]);
+    a[0] &= 248;
+    a[31] &= 63;
+    a[31] |= 64;
+    let mut prefix = [0u8; 32];
+    prefix.copy_from_slice(&digest[32..64]);
+    zeroize_bytes(&mut digest);
+    (a, prefix)
+}
+
+/// Derive a 32-byte RFC 8032 Ed25519 public key from a 32-byte seed without heap allocation.
+pub fn ed25519_public_key_rfc8032(seed: &[u8; 32]) -> [u8; 32] {
+    let (mut a_scalar, mut prefix) = ed_clamp_scalar_and_prefix(seed);
+    let a_pt = ed_scalarmult_base(&a_scalar);
+    let pk = ed_pack(&a_pt);
+    zeroize_bytes(&mut a_scalar);
+    zeroize_bytes(&mut prefix);
+    pk
+}
+
+/// Produce a deterministic 64-byte RFC 8032 Ed25519 signature without heap allocation.
+pub fn ed25519_sign_rfc8032(seed: &[u8; 32], msg: &[u8]) -> [u8; 64] {
+    let (mut a_scalar, mut prefix) = ed_clamp_scalar_and_prefix(seed);
+    let pk = ed_pack(&ed_scalarmult_base(&a_scalar));
+
+    let mut r_hasher = Sha512::new();
+    r_hasher.update(&prefix);
+    r_hasher.update(msg);
+    let mut r_hash = r_hasher.finalize();
+    let mut r_scalar = mod_l_64(&r_hash);
+    let r_pt = ed_scalarmult_base(&r_scalar);
+    let r_enc = ed_pack(&r_pt);
+
+    let mut k_hasher = Sha512::new();
+    k_hasher.update(&r_enc);
+    k_hasher.update(&pk);
+    k_hasher.update(msg);
+    let mut k_hash = k_hasher.finalize();
+    let mut k_scalar = mod_l_64(&k_hash);
+
+    let mut acc = [0u8; 64];
+    let mut i = 0usize;
+    while i < 32 {
+        let mut carry = 0u32;
+        let mut j = 0usize;
+        while j < 32 {
+            let prod = (k_scalar[i] as u32) * (a_scalar[j] as u32) + (acc[i + j] as u32) + carry;
+            acc[i + j] = (prod & 0xff) as u8;
+            carry = prod >> 8;
+            j += 1;
+        }
+        acc[i + 32] = ((acc[i + 32] as u32) + carry) as u8;
+        i += 1;
+    }
+    let mut carry16 = 0u16;
+    let mut t = 0usize;
+    while t < 64 {
+        let rb = if t < 32 { r_scalar[t] as u16 } else { 0 };
+        let sum = (acc[t] as u16) + rb + carry16;
+        acc[t] = (sum & 0xff) as u8;
+        carry16 = sum >> 8;
+        t += 1;
+    }
+    let s_scalar = mod_l_64(&acc);
+
+    zeroize_bytes(&mut a_scalar);
+    zeroize_bytes(&mut prefix);
+    zeroize_bytes(&mut r_hash);
+    zeroize_bytes(&mut r_scalar);
+    zeroize_bytes(&mut k_hash);
+    zeroize_bytes(&mut k_scalar);
+    zeroize_bytes(&mut acc);
+
+    let mut sig = [0u8; 64];
+    sig[..32].copy_from_slice(&r_enc);
+    sig[32..64].copy_from_slice(&s_scalar);
+    sig
 }
 
 /// Zero-heap `#![no_std]` strict RFC 8032 Ed25519 signature verifier (`SEC-5`).
-/// Rejects non-canonical `S >= L`, non-canonical points `y >= p`, zero-x negative sign, and forged/tampered messages.
+/// Enforces `S < L`, canonical encodings of both `pubkey` and `R`, prime-order subgroup
+/// membership (`[8]P != O` and `[L]P == O`) for both `pubkey` and `R`, and cofactored/group equality.
 pub fn ed25519_verify_rfc8032(pubkey: &[u8; 32], msg: &[u8], sig: &[u8; 64]) -> bool {
     let mut r_bytes = [0u8; 32];
     r_bytes.copy_from_slice(&sig[..32]);
@@ -876,13 +1032,26 @@ pub fn ed25519_verify_rfc8032(pubkey: &[u8; 32], msg: &[u8], sig: &[u8; 64]) -> 
     if cmp_le_bytes(&s_bytes, &ED_L_LE) >= 0 {
         return false;
     }
-    let neg_a = match ed_unpack_neg(pubkey) {
-        Some(pt) => pt,
-        None => return false,
-    };
+    let mut pk_canon = *pubkey;
+    pk_canon[31] &= 0x7f;
+    if cmp_le_bytes(&pk_canon, &ED_P_LE) >= 0 {
+        return false;
+    }
     let mut r_canon = r_bytes;
     r_canon[31] &= 0x7f;
     if cmp_le_bytes(&r_canon, &ED_P_LE) >= 0 {
+        return false;
+    }
+
+    let a_pt = match ed_unpack_canonical(pubkey) {
+        Some(pt) => pt,
+        None => return false,
+    };
+    let r_pt = match ed_unpack_canonical(&r_bytes) {
+        Some(pt) => pt,
+        None => return false,
+    };
+    if !ed_is_in_prime_subgroup_non_identity(&a_pt) || !ed_is_in_prime_subgroup_non_identity(&r_pt) {
         return false;
     }
 
@@ -892,9 +1061,8 @@ pub fn ed25519_verify_rfc8032(pubkey: &[u8; 32], msg: &[u8], sig: &[u8; 64]) -> 
     hasher.update(msg);
     let k = mod_l_64(&hasher.finalize());
 
-    let mut lhs = ed_scalarmult_base(&s_bytes);
-    let rhs_neg = ed_scalarmult(&neg_a, &k);
-    ed_add(&mut lhs, &rhs_neg);
-    let computed_r = ed_pack(&lhs);
-    ct_eq_32(&computed_r, &r_bytes)
+    let lhs = ed_scalarmult_base(&s_bytes);
+    let mut rhs = ed_scalarmult(&a_pt, &k);
+    ed_add(&mut rhs, &r_pt);
+    ed_points_eq(&lhs, &rhs) && ct_eq_32(&ed_pack(&lhs), &ed_pack(&rhs))
 }

@@ -26,7 +26,7 @@ import unicodedata
 from dataclasses import dataclass
 from typing import Any, Dict, Iterable, List, Mapping, Optional, Sequence, Tuple, Union
 
-from .ed25519_and_uri_guard import ed25519_sign, ed25519_verify
+from .ed25519_and_uri_guard import ed25519_sign, ed25519_validate_public_key, ed25519_verify
 from .mcp_security import detect_prompt_injection
 
 
@@ -901,6 +901,8 @@ def mint_mission_envelope(
     pinned_actuator_whitelist: Optional[Iterable[str]] = None,
     algorithm: str = "hmac-sha256",
     ed25519_seed: Optional[Union[bytes, str]] = None,
+    precomputed_signature: Optional[Union[bytes, str]] = None,
+    verify_key: Optional[Union[bytes, str]] = None,
     key_id: Optional[str] = None,
 ) -> SignedMissionEnvelope:
     """Mint an immutable HMAC-SHA256 or Ed25519 signed ``SignedMissionEnvelope``."""
@@ -926,10 +928,25 @@ def mint_mission_envelope(
     )
     payload_bytes = _canonical_json_bytes(unsigned.payload_dict())
     if alg == "ed25519":
-        seed_src = ed25519_seed if ed25519_seed is not None else secret
-        if seed_src is None:
-            raise ValueError("ed25519_seed (or 32-byte seed secret) is required for ed25519 mission envelopes")
-        sig_hex = ed25519_sign(seed_src, payload_bytes).hex()
+        if precomputed_signature is not None:
+            if isinstance(precomputed_signature, (bytes, bytearray)):
+                sig_bytes = bytes(precomputed_signature)
+            elif isinstance(precomputed_signature, str):
+                sig_bytes = bytes.fromhex(precomputed_signature.strip())
+            else:
+                raise TypeError("precomputed_signature must be bytes or 128-char hex string")
+            if len(sig_bytes) != 64:
+                raise ValueError("precomputed_signature for ed25519 mission envelopes must be 64 bytes")
+            if verify_key is not None and (
+                not ed25519_validate_public_key(verify_key) or not ed25519_verify(verify_key, payload_bytes, sig_bytes)
+            ):
+                raise ValueError("precomputed_signature failed verification against supplied verify_key")
+            sig_hex = sig_bytes.hex()
+        else:
+            seed_src = ed25519_seed if ed25519_seed is not None else secret
+            if seed_src is None:
+                raise ValueError("ed25519_seed (or precomputed_signature) is required for ed25519 mission envelopes")
+            sig_hex = ed25519_sign(seed_src, payload_bytes).hex()
     else:
         if secret is None:
             raise ValueError("secret is required for hmac-sha256 mission envelopes")
@@ -1011,6 +1028,14 @@ def verify_mission_envelope(
                 "valid": False,
                 "decision": "deny",
                 "reason": "missing_mission_verify_key",
+                "mission_id": env.mission_id,
+            }
+        if not ed25519_validate_public_key(resolved_vk):
+            return {
+                "verified": False,
+                "valid": False,
+                "decision": "deny",
+                "reason": "invalid_or_small_order_mission_key",
                 "mission_id": env.mission_id,
             }
         if len(provided_sig) != 64 or not ed25519_verify(resolved_vk, _canonical_json_bytes(env.payload_dict()), provided_sig):

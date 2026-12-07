@@ -1992,6 +1992,79 @@ pub unsafe extern "C" fn aetheris_rt_ed25519_verify(
     }
 }
 
+/// Zero-heap C-ABI strict RFC 8032 Ed25519 public-key validator (`SEC-5`).
+/// Returns 1 iff `pubkey32_ptr` canonically encodes a non-identity point in the prime-order subgroup `<B>`,
+/// 0 if invalid/small-order/mixed-order, and -1 on null pointer.
+///
+/// # Safety
+/// `pubkey32_ptr` must be readable for 32 bytes.
+#[no_mangle]
+pub unsafe extern "C" fn aetheris_rt_ed25519_validate_pubkey(pubkey32_ptr: *const u8) -> i32 {
+    if pubkey32_ptr.is_null() {
+        return -1;
+    }
+    let pk_slice = unsafe { core::slice::from_raw_parts(pubkey32_ptr, 32) };
+    let mut pk = [0u8; 32];
+    pk.copy_from_slice(pk_slice);
+    if aetheris_rt_core::security_tcb::ed25519_validate_pubkey_rfc8032(&pk) {
+        1
+    } else {
+        0
+    }
+}
+
+/// Zero-heap C-ABI RFC 8032 Ed25519 public-key derivation (`SEC-5`).
+/// Returns 0 on success, -1 on null pointer.
+///
+/// # Safety
+/// `seed32_ptr` must be readable for 32 bytes and `out_pubkey32_ptr` writable for 32 bytes.
+#[no_mangle]
+pub unsafe extern "C" fn aetheris_rt_ed25519_pubkey(
+    seed32_ptr: *const u8,
+    out_pubkey32_ptr: *mut u8,
+) -> i32 {
+    if seed32_ptr.is_null() || out_pubkey32_ptr.is_null() {
+        return -1;
+    }
+    let seed_slice = unsafe { core::slice::from_raw_parts(seed32_ptr, 32) };
+    let mut seed = [0u8; 32];
+    seed.copy_from_slice(seed_slice);
+    let pk = aetheris_rt_core::security_tcb::ed25519_public_key_rfc8032(&seed);
+    let out_slice = unsafe { core::slice::from_raw_parts_mut(out_pubkey32_ptr, 32) };
+    out_slice.copy_from_slice(&pk);
+    0
+}
+
+/// Zero-heap C-ABI RFC 8032 Ed25519 deterministic signer (`SEC-5`).
+/// Returns 0 on success, -1 on null pointer.
+///
+/// # Safety
+/// `seed32_ptr` must be readable for 32 bytes, `msg_ptr` for `msg_len` bytes when `msg_len > 0`,
+/// and `out_sig64_ptr` must be writable for 64 bytes.
+#[no_mangle]
+pub unsafe extern "C" fn aetheris_rt_ed25519_sign(
+    seed32_ptr: *const u8,
+    msg_ptr: *const u8,
+    msg_len: usize,
+    out_sig64_ptr: *mut u8,
+) -> i32 {
+    if seed32_ptr.is_null() || out_sig64_ptr.is_null() || (msg_len > 0 && msg_ptr.is_null()) {
+        return -1;
+    }
+    let seed_slice = unsafe { core::slice::from_raw_parts(seed32_ptr, 32) };
+    let msg_slice = if msg_len == 0 {
+        &[][..]
+    } else {
+        unsafe { core::slice::from_raw_parts(msg_ptr, msg_len) }
+    };
+    let mut seed = [0u8; 32];
+    seed.copy_from_slice(seed_slice);
+    let sig = aetheris_rt_core::security_tcb::ed25519_sign_rfc8032(&seed, msg_slice);
+    let out_slice = unsafe { core::slice::from_raw_parts_mut(out_sig64_ptr, 64) };
+    out_slice.copy_from_slice(&sig);
+    0
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

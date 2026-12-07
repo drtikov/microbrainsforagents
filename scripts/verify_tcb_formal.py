@@ -123,6 +123,14 @@ HARNESS_PROOF_CATALOG: Dict[str, Dict[str, str]] = {
         "proof_boundaries": "Symbolic u64 capability bitmasks and u32 IfcTaintMask lattice intersections.",
         "not_proven": "Out-of-band covert timing channels outside tracked tool/IPC boundaries.",
     },
+    "proof_ed25519_rejects_noncanonical_scalar_and_coordinates": {
+        "property_proven": (
+            "Strict RFC 8032 Ed25519 verifier deterministically rejects non-canonical scalars (S >= L) "
+            "and non-canonical y-coordinates (y >= p) on either pubkey or signature commitment R without panicking."
+        ),
+        "proof_boundaries": "Symbolic [u8; 32] pubkey, [u8; 64] signature, and bounded [u8; 4] message inputs.",
+        "not_proven": "Cryptographic discrete-logarithm hardness or SHA-512 collision resistance.",
+    },
 }
 
 

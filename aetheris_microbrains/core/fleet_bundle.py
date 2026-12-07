@@ -15,7 +15,7 @@ import time
 from pathlib import Path
 from typing import Any, Dict, Mapping, Optional
 
-from .ed25519_and_uri_guard import ed25519_sign, ed25519_verify
+from .ed25519_and_uri_guard import ed25519_sign, ed25519_validate_public_key, ed25519_verify
 from .runtime_paths import verify_jsonl_hash_chain
 
 BUNDLE_SCHEMA_VERSION = 1
@@ -89,6 +89,8 @@ def create_signed_fleet_bundle(
     signing_key: Optional[bytes | str] = None,
     algorithm: str = BUNDLE_ALGORITHM,
     ed25519_seed: Optional[bytes | str] = None,
+    precomputed_signature: Optional[bytes | str] = None,
+    verify_key: Optional[bytes | str] = None,
     key_id: Optional[str] = None,
     ttl_sec: Optional[float] = 86400.0,
     issued_at: Optional[float] = None,
@@ -109,14 +111,25 @@ def create_signed_fleet_bundle(
         raise ValueError(f"Unsupported fleet bundle algorithm: {algorithm!r}")
 
     key_bytes: Optional[bytes] = None
+    seed_src: Optional[bytes | str] = None
+    pre_sig_bytes: Optional[bytes] = None
     if alg == BUNDLE_ALGORITHM:
         key_bytes = _normalize_signing_key(signing_key)
         if key_bytes is None:
             raise ValueError("signing_key must be non-empty bytes or str")
+    elif precomputed_signature is not None:
+        if isinstance(precomputed_signature, (bytes, bytearray)):
+            pre_sig_bytes = bytes(precomputed_signature)
+        elif isinstance(precomputed_signature, str):
+            pre_sig_bytes = bytes.fromhex(precomputed_signature.strip())
+        else:
+            raise TypeError("precomputed_signature must be bytes or 128-char hex string")
+        if len(pre_sig_bytes) != 64:
+            raise ValueError("precomputed_signature for ed25519 must be exactly 64 bytes")
     else:
         seed_src = ed25519_seed if ed25519_seed is not None else signing_key
         if seed_src is None:
-            raise ValueError("ed25519_seed (or 32-byte seed signing_key) is required for ed25519 bundles")
+            raise ValueError("ed25519_seed (or precomputed_signature) is required for ed25519 bundles")
 
     issued_ts = float(time.time() if issued_at is None else issued_at)
     if not math.isfinite(issued_ts):
@@ -141,7 +154,16 @@ def create_signed_fleet_bundle(
     canonical_body = _canonical_json(body)
     bundle_sha256 = hashlib.sha256(canonical_body.encode("utf-8")).hexdigest()
     if alg == ED25519_BUNDLE_ALGORITHM:
-        signature = ed25519_sign(seed_src, canonical_body.encode("utf-8")).hex()
+        payload_bytes = canonical_body.encode("utf-8")
+        if pre_sig_bytes is not None:
+            if verify_key is not None and (
+                not ed25519_validate_public_key(verify_key) or not ed25519_verify(verify_key, payload_bytes, pre_sig_bytes)
+            ):
+                raise ValueError("precomputed_signature failed verification against supplied verify_key")
+            signature = pre_sig_bytes.hex()
+        else:
+            assert seed_src is not None
+            signature = ed25519_sign(seed_src, payload_bytes).hex()
     else:
         assert key_bytes is not None
         signature = hmac.new(key_bytes, canonical_body.encode("utf-8"), hashlib.sha256).hexdigest()
@@ -261,6 +283,8 @@ def verify_signed_fleet_bundle(
             resolved_vk = trusted_verify_keys[kid]
         if resolved_vk is None:
             return _fail("missing_ed25519_verify_key", org_val, ver_val, sha_val)
+        if not ed25519_validate_public_key(resolved_vk):
+            return _fail("invalid_or_small_order_ed25519_key", org_val, ver_val, sha_val)
         if not ed25519_verify(resolved_vk, canonical_body.encode("utf-8"), bytes.fromhex(raw_sig)):
             return _fail("invalid_signature", org_val, ver_val, sha_val)
     else:

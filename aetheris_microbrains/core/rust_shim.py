@@ -569,6 +569,29 @@ def _configure_cdll_signatures(lib: ctypes.CDLL) -> ctypes.CDLL:
     except AttributeError:
         pass
 
+    try:
+        lib.aetheris_rt_ed25519_validate_pubkey.argtypes = [_U8_PTR]
+        lib.aetheris_rt_ed25519_validate_pubkey.restype = ctypes.c_int32
+    except AttributeError:
+        pass
+
+    try:
+        lib.aetheris_rt_ed25519_pubkey.argtypes = [_U8_PTR, _U8_PTR]
+        lib.aetheris_rt_ed25519_pubkey.restype = ctypes.c_int32
+    except AttributeError:
+        pass
+
+    try:
+        lib.aetheris_rt_ed25519_sign.argtypes = [
+            _U8_PTR,
+            _U8_PTR,
+            ctypes.c_size_t,
+            _U8_PTR,
+        ]
+        lib.aetheris_rt_ed25519_sign.restype = ctypes.c_int32
+    except AttributeError:
+        pass
+
     return lib
 
 
@@ -1718,6 +1741,57 @@ class NativeRTGateLib:
         )
         _ = msg_arr
         return rc == 1
+
+    def ed25519_validate_pubkey(self, pubkey32: bytes) -> bool:
+        """Invoke strict prime-order subgroup ``aetheris_rt_ed25519_validate_pubkey`` C-ABI symbol."""
+        if not hasattr(self._lib, "aetheris_rt_ed25519_validate_pubkey"):
+            raise AttributeError("cdylib missing aetheris_rt_ed25519_validate_pubkey; rebuild release cdylib")
+        if len(pubkey32) != 32:
+            return False
+        pk_arr = (ctypes.c_uint8 * 32)(*pubkey32)
+        rc = int(self._lib.aetheris_rt_ed25519_validate_pubkey(ctypes.cast(pk_arr, _U8_PTR)))
+        return rc == 1
+
+    def ed25519_pubkey(self, seed32: bytes) -> bytes:
+        """Derive 32-byte RFC 8032 Ed25519 public key via `#![no_std]` ``aetheris_rt_ed25519_pubkey`` C-ABI."""
+        if not hasattr(self._lib, "aetheris_rt_ed25519_pubkey"):
+            raise AttributeError("cdylib missing aetheris_rt_ed25519_pubkey; rebuild release cdylib")
+        if len(seed32) != 32:
+            raise ValueError("seed32 must be 32 bytes")
+        seed_arr = (ctypes.c_uint8 * 32)(*seed32)
+        out_arr = (ctypes.c_uint8 * 32)()
+        rc = int(self._lib.aetheris_rt_ed25519_pubkey(ctypes.cast(seed_arr, _U8_PTR), ctypes.cast(out_arr, _U8_PTR)))
+        if rc != 0:
+            raise ValueError(f"aetheris_rt_ed25519_pubkey failed (rc={rc})")
+        return bytes(out_arr)
+
+    def ed25519_sign(self, seed32: bytes, msg: bytes) -> bytes:
+        """Sign message deterministically via `#![no_std]` ``aetheris_rt_ed25519_sign`` C-ABI."""
+        if not hasattr(self._lib, "aetheris_rt_ed25519_sign"):
+            raise AttributeError("cdylib missing aetheris_rt_ed25519_sign; rebuild release cdylib")
+        if len(seed32) != 32:
+            raise ValueError("seed32 must be 32 bytes")
+        seed_arr = (ctypes.c_uint8 * 32)(*seed32)
+        out_arr = (ctypes.c_uint8 * 64)()
+        msg_b = bytes(msg)
+        if msg_b:
+            msg_arr = (ctypes.c_uint8 * len(msg_b))(*msg_b)
+            msg_ptr = ctypes.cast(msg_arr, _U8_PTR)
+        else:
+            msg_arr = None
+            msg_ptr = _U8_PTR()
+        rc = int(
+            self._lib.aetheris_rt_ed25519_sign(
+                ctypes.cast(seed_arr, _U8_PTR),
+                msg_ptr,
+                ctypes.c_size_t(len(msg_b)),
+                ctypes.cast(out_arr, _U8_PTR),
+            )
+        )
+        _ = msg_arr
+        if rc != 0:
+            raise ValueError(f"aetheris_rt_ed25519_sign failed (rc={rc})")
+        return bytes(out_arr)
 
 
 def swarm_cbf_filter_stdlib(

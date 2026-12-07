@@ -4,8 +4,10 @@ from __future__ import annotations
 
 import base64
 import hashlib
+import hmac
 import ipaddress
 import logging
+import os
 from pathlib import Path
 import socket
 import ssl
@@ -98,7 +100,94 @@ def _ed_decode_point(enc: bytes) -> Optional[Tuple[int, int, int, int]]:
         return None
     if (x & 1) != sign:
         x = (_ED_P - x) % _ED_P
-    return (x, y, 1, (x * y) % _ED_P)
+    pt = (x, y, 1, (x * y) % _ED_P)
+    if not hmac.compare_digest(_ed_encode_point(pt), enc):
+        return None
+    return pt
+
+
+def _ed_is_identity(pt: Tuple[int, int, int, int]) -> bool:
+    x, y, z, _t = pt
+    z_mod = z % _ED_P
+    return z_mod != 0 and (x % _ED_P) == 0 and (y % _ED_P) == z_mod
+
+
+def _ed_is_small_order(pt: Tuple[int, int, int, int]) -> bool:
+    cur = pt
+    for _ in range(3):
+        cur = _ed_point_add(cur, cur)
+    return _ed_is_identity(cur)
+
+
+def _ed_is_in_prime_subgroup_non_identity(pt: Tuple[int, int, int, int]) -> bool:
+    if _ed_is_small_order(pt):
+        return False
+    return _ed_is_identity(_ed_scalarmult(pt, _ED_L))
+
+
+def _ed_points_equal(p: Tuple[int, int, int, int], q: Tuple[int, int, int, int]) -> bool:
+    x1, y1, z1, _t1 = p
+    x2, y2, z2, _t2 = q
+    z1m = z1 % _ED_P
+    z2m = z2 % _ED_P
+    if z1m == 0 or z2m == 0:
+        return False
+    proj_eq = ((x1 * z2m - x2 * z1m) % _ED_P == 0) and ((y1 * z2m - y2 * z1m) % _ED_P == 0)
+    return proj_eq and hmac.compare_digest(_ed_encode_point(p), _ed_encode_point(q))
+
+
+def _check_signing_policy() -> None:
+    if str(os.environ.get("AETHERIS_ED25519_EXTERNAL_SIGN_ONLY") or "").strip() == "1":
+        raise PermissionError(
+            "In-process Ed25519 private-key signing is disabled by AETHERIS_ED25519_EXTERNAL_SIGN_ONLY=1; "
+            "sign externally (e.g. HSM) and pass precomputed_signature."
+        )
+
+
+def ed25519_is_small_order_point(enc32: bytes | str) -> bool:
+    """Return ``True`` iff ``enc32`` canonically encodes one of the 8 Edwards25519 small-order points in ``E[8]``."""
+    try:
+        raw = coerce_ed25519_key_bytes(enc32, expected_len=32)
+    except (TypeError, ValueError):
+        return False
+    pt = _ed_decode_point(raw)
+    return pt is not None and _ed_is_small_order(pt)
+
+
+def ed25519_validate_public_key_python(pubkey32: bytes | str) -> bool:
+    """Validate canonical Ed25519 public key encoding and strict prime-order subgroup membership (``[8]P != O``, ``[L]P == O``)."""
+    try:
+        pk = coerce_ed25519_key_bytes(pubkey32, expected_len=32)
+    except (TypeError, ValueError):
+        return False
+    pt = _ed_decode_point(pk)
+    return pt is not None and _ed_is_in_prime_subgroup_non_identity(pt)
+
+
+def ed25519_validate_public_key_native(pubkey32: bytes | str) -> Optional[bool]:
+    """Invoke `#![no_std]` native prime-order Ed25519 public-key validator when available, else ``None``."""
+    try:
+        pk = coerce_ed25519_key_bytes(pubkey32, expected_len=32)
+    except (TypeError, ValueError):
+        return False
+    from .rust_shim import get_native_rt_gate_lib
+
+    rt = get_native_rt_gate_lib()
+    if rt is None:
+        return None
+    try:
+        return bool(rt.ed25519_validate_pubkey(pk))
+    except AttributeError as exc:
+        _LOG.debug("Native Ed25519 pubkey validator unavailable; falling back to Python: %s", exc)
+        return None
+
+
+def ed25519_validate_public_key(pubkey32: bytes | str) -> bool:
+    """Validate Ed25519 public key canonicality & prime-order subgroup membership, preferring native Rust."""
+    native = ed25519_validate_public_key_native(pubkey32)
+    if native is not None:
+        return native
+    return ed25519_validate_public_key_python(pubkey32)
 
 
 def _ed_clamp_secret_scalar(seed32: bytes) -> Tuple[int, bytes]:
@@ -129,15 +218,57 @@ def coerce_ed25519_key_bytes(raw_key: bytes | str, *, expected_len: int = 32) ->
     return out
 
 
-def ed25519_public_key_from_seed(seed32: bytes | str) -> bytes:
-    """Derive 32-byte RFC 8032 Ed25519 public key from a 32-byte secret seed."""
+def ed25519_public_key_python(seed32: bytes | str) -> bytes:
+    """Derive 32-byte RFC 8032 Ed25519 public key in pure Python.
+
+    WARNING: Python ``int`` (PyLong) arithmetic is NOT constant-time; prefer native Rust or HSM derivation
+    for high-value production keys.
+    """
     seed = coerce_ed25519_key_bytes(seed32, expected_len=32)
     scalar, _prefix = _ed_clamp_secret_scalar(seed)
     return _ed_encode_point(_ed_scalarmult(_ED_B, scalar))
 
 
-def ed25519_sign(seed32: bytes | str, msg: bytes) -> bytes:
-    """Produce a 64-byte deterministic RFC 8032 Ed25519 signature."""
+def ed25519_public_key_native(seed32: bytes | str) -> Optional[bytes]:
+    """Derive 32-byte RFC 8032 Ed25519 public key via `#![no_std]` native C-ABI when loaded, else ``None``."""
+    seed = coerce_ed25519_key_bytes(seed32, expected_len=32)
+    from .rust_shim import get_native_rt_gate_lib
+
+    rt = get_native_rt_gate_lib()
+    if rt is None:
+        return None
+    try:
+        return rt.ed25519_pubkey(seed)
+    except AttributeError as exc:
+        _LOG.debug("Native Ed25519 pubkey derivation unavailable: %s", exc)
+        return None
+
+
+def ed25519_public_key_from_seed(
+    seed32: bytes | str,
+    *,
+    allow_non_ct_python_fallback: bool = True,
+) -> bytes:
+    """Derive 32-byte RFC 8032 Ed25519 public key, preferring branchless `#![no_std]` Rust over Python PyLong."""
+    _check_signing_policy()
+    native = ed25519_public_key_native(seed32)
+    if native is not None:
+        return native
+    if not allow_non_ct_python_fallback or str(os.environ.get("AETHERIS_ED25519_FORBID_PYTHON_SIGN") or "").strip() == "1":
+        raise PermissionError(
+            "Pure-Python Ed25519 secret-key scalar multiplication is non-constant-time and disabled when "
+            "native Rust TCB is unavailable."
+        )
+    return ed25519_public_key_python(seed32)
+
+
+def ed25519_sign_python(seed32: bytes | str, msg: bytes) -> bytes:
+    """Produce a 64-byte deterministic RFC 8032 Ed25519 signature in pure Python.
+
+    WARNING: Python ``int`` (PyLong) modular multiplication is variable-time and NOT safe against timing
+    side-channels for high-value production signing keys. Independent cryptographic audit required before
+    relying on local signing in adversarial shared environments.
+    """
     seed = coerce_ed25519_key_bytes(seed32, expected_len=32)
     a_scalar, prefix = _ed_clamp_secret_scalar(seed)
     pubkey = _ed_encode_point(_ed_scalarmult(_ED_B, a_scalar))
@@ -151,8 +282,47 @@ def ed25519_sign(seed32: bytes | str, msg: bytes) -> bytes:
     return r_enc + s.to_bytes(32, "little")
 
 
+def ed25519_sign_native(seed32: bytes | str, msg: bytes) -> Optional[bytes]:
+    """Produce a 64-byte deterministic RFC 8032 Ed25519 signature via `#![no_std]` native C-ABI when loaded."""
+    seed = coerce_ed25519_key_bytes(seed32, expected_len=32)
+    from .rust_shim import get_native_rt_gate_lib
+
+    rt = get_native_rt_gate_lib()
+    if rt is None:
+        return None
+    try:
+        return rt.ed25519_sign(seed, bytes(msg))
+    except AttributeError as exc:
+        _LOG.debug("Native Ed25519 sign symbol unavailable: %s", exc)
+        return None
+
+
+def ed25519_sign(
+    seed32: bytes | str,
+    msg: bytes,
+    *,
+    allow_non_ct_python_fallback: bool = True,
+) -> bytes:
+    """Produce a 64-byte deterministic RFC 8032 Ed25519 signature, preferring branchless `#![no_std]` Rust."""
+    _check_signing_policy()
+    native = ed25519_sign_native(seed32, msg)
+    if native is not None:
+        return native
+    if not allow_non_ct_python_fallback or str(os.environ.get("AETHERIS_ED25519_FORBID_PYTHON_SIGN") or "").strip() == "1":
+        raise PermissionError(
+            "Pure-Python Ed25519 signing uses variable-time PyLong arithmetic and is disabled when "
+            "native Rust TCB is unavailable."
+        )
+    return ed25519_sign_python(seed32, msg)
+
+
 def ed25519_verify_python(pubkey32: bytes | str, msg: bytes, sig64: bytes) -> bool:
-    """Strict pure-stdlib Python RFC 8032 Ed25519 signature verifier."""
+    """Strict pure-stdlib Python RFC 8032 Ed25519 signature verifier.
+
+    Enforces `0 <= S < L`, canonical encodings of both `pubkey` and `R`, strict prime-order subgroup
+    membership (`[8]P != O` and `[L]P == O`, excluding all torsion & mixed-order points) on both `A` and `R`,
+    and projective + canonical-byte group equation equality.
+    """
     try:
         pk = coerce_ed25519_key_bytes(pubkey32, expected_len=32)
     except (TypeError, ValueError):
@@ -168,10 +338,12 @@ def ed25519_verify_python(pubkey32: bytes | str, msg: bytes, sig64: bytes) -> bo
     r_pt = _ed_decode_point(r_bytes)
     if a_pt is None or r_pt is None:
         return False
+    if not _ed_is_in_prime_subgroup_non_identity(a_pt) or not _ed_is_in_prime_subgroup_non_identity(r_pt):
+        return False
     k_int = int.from_bytes(hashlib.sha512(r_bytes + pk + bytes(msg)).digest(), "little") % _ED_L
     lhs = _ed_scalarmult(_ED_B, s_int)
     rhs = _ed_point_add(r_pt, _ed_scalarmult(a_pt, k_int))
-    return _ed_encode_point(lhs) == _ed_encode_point(rhs)
+    return _ed_points_equal(lhs, rhs)
 
 
 def ed25519_verify_native(pubkey32: bytes | str, msg: bytes, sig64: bytes) -> Optional[bool]:
@@ -430,8 +602,16 @@ class ContentAddressedAssetResolver:
 __all__ = [
     "ContentAddressedAssetResolver",
     "coerce_ed25519_key_bytes",
+    "ed25519_is_small_order_point",
     "ed25519_public_key_from_seed",
+    "ed25519_public_key_native",
+    "ed25519_public_key_python",
     "ed25519_sign",
+    "ed25519_sign_native",
+    "ed25519_sign_python",
+    "ed25519_validate_public_key",
+    "ed25519_validate_public_key_native",
+    "ed25519_validate_public_key_python",
     "ed25519_verify",
     "ed25519_verify_native",
     "ed25519_verify_python",

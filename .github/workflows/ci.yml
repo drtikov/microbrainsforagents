@@ -166,3 +166,4 @@ jobs:
             --harness proof_scheduler_rt0_non_starvation
             --harness proof_mode_crossfade_preconditions_and_damping_anchor
             --harness proof_ifc_subagent_caveat_monotonic_non_laundering
+            --harness proof_ed25519_rejects_noncanonical_scalar_and_coordinates
