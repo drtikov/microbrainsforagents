@@ -186,6 +186,7 @@ mod kani_proofs {
     }
 
     #[kani::proof]
+    #[kani::unwind(66)]
     fn proof_revocation_ring_deterministic_and_complete() {
         use crate::micro_os::RevocationRing;
         let mut ring = RevocationRing::<2>::new();
