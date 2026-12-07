@@ -3,10 +3,10 @@
 [![Python 3.10+](https://img.shields.io/badge/python-3.10+-blue.svg)](https://www.python.org/downloads/)
 [![License: Apache 2.0](https://img.shields.io/badge/License-Apache_2.0-blue.svg)](LICENSE)
 [![Zero-Dep Core](https://img.shields.io/badge/Core-Pure_Stdlib-success.svg)](#0-micro-benchmark-decide-real-world-latency-distribution)
-[![Latency](https://img.shields.io/badge/Engine-%3C1ms-brightgreen.svg)](#0-micro-benchmark-decide-real-world-latency-distribution)
+[![Latency](https://img.shields.io/badge/Warm%20In--Process-%3C1ms-brightgreen.svg)](#0-micro-benchmark-decide-real-world-latency-distribution)
 [![Security Posture](https://img.shields.io/badge/Role-Defense--in--Depth-orange.svg)](SECURITY.md)
 
-**Aetheris Microbrains** is a deterministic, sub-2ms pre-flight policy engine and cache-aware tool router for autonomous LLM coding agents (**Claude Code**, **Grok Build**, **Devin**, **Cline**, **MiniMax Code**, **Ouroboros**, **Prime Agent**, **ZCode**, **Google Antigravity**, **Codex**, **OpenClaw**, **OpenCode**, **Kilo Code**, **Pi**, **OMP (Oh My Pi)**, **Qoder**, **Qwen Code**, **Hermes Agent**, **DeepSeek Harness**, **SWE-agent**, **OpenHands**).
+**Aetheris Microbrains** is a deterministic pre-flight policy engine and cache-aware tool router for autonomous LLM coding agents (**sub-millisecond warm in-process policy evaluation; workload-dependent end-to-end latency** across large AST diffs, daemon transport, and cold-spawn hooks) (**Claude Code**, **Grok Build**, **Devin**, **Cline**, **MiniMax Code**, **Ouroboros**, **Prime Agent**, **ZCode**, **Google Antigravity**, **Codex**, **OpenClaw**, **OpenCode**, **Kilo Code**, **Pi**, **OMP (Oh My Pi)**, **Qoder**, **Qwen Code**, **Hermes Agent**, **DeepSeek Harness**, **SWE-agent**, **OpenHands**).
 
 It sits directly in front of tool execution and shell invocation. By analyzing diffs via polyglot AST and structural scanners (Python, JS/TS, Go, Rust, SQL, Terraform, Dockerfile), checking supply-chain deferred execution targets, and tokenizing shell commands via wrapper-aware inspection before execution, it intercepts syntax errors, destructive commands, and secret exfiltration locally on CPU—saving expensive multi-turn error recovery loops and prompt tokens.
 
@@ -24,7 +24,7 @@ It sits directly in front of tool execution and shell invocation. By analyzing d
        └─────────┬─────────┘
                  │ Tool call / Diff / Shell command
                  ▼
-      ⚡ [ AETHERIS PRE-FLIGHT GATE ]  ── (<2 ms local CPU evaluation)
+      ⚡ [ AETHERIS PRE-FLIGHT GATE ]  ── (sub-ms warm in-process; workload-dependent E2E)
             │
             ├── 🛑 Hard Deny: Syntax error, leaked API key, rm -rf, .env exfiltration
             │       ↳ Intercepted locally. Zero wasted retry tokens.
