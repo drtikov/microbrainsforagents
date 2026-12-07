@@ -3849,9 +3849,9 @@ def _is_destructive_rm_target(arg: str, policy: Optional[PolicyConfig] = None) -
         return False
     exact_danger = {
         "/", "/*", "~", "~/", "$home", "${home}", "*", ".", "./", "./*", "..", "c:", "c:/",
-        "/tmp", "/tmp/", "/tmp/*",
-        "/var/tmp", "/var/tmp/", "/var/tmp/*",
-        "/private/tmp", "/private/tmp/", "/private/tmp/*",
+        "/tmp", "/tmp/", "/tmp/*",  # nosec B108 - destructive rm -rf denylist, not temp-file usage
+        "/var/tmp", "/var/tmp/", "/var/tmp/*",  # nosec B108
+        "/private/tmp", "/private/tmp/", "/private/tmp/*",  # nosec B108
         ".git", ".git/", "./.git", "./.git/",
     }
     if norm in exact_danger or norm.rstrip("/").endswith("/.git"):
@@ -3859,7 +3859,7 @@ def _is_destructive_rm_target(arg: str, policy: Optional[PolicyConfig] = None) -
     if norm.startswith(("~/", "$home/", "${home}/")) or ".." in [seg for seg in norm.split("/") if seg]:
         return True
     # Concrete scratch subdirectories inside /tmp/ /var/tmp/ /private/tmp/ escalate instead of hard-denying
-    for tmp_pref in ("/tmp/", "/var/tmp/", "/private/tmp/"):
+    for tmp_pref in ("/tmp/", "/var/tmp/", "/private/tmp/"):  # nosec B108 - prefix check in rm guard
         if norm.startswith(tmp_pref):
             rest = norm[len(tmp_pref) :].strip("/")
             if rest and not any(ch in rest for ch in ("*", "?", "[", "$")) and not is_protected_path(norm, policy=policy):

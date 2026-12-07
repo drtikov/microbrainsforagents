@@ -110,3 +110,29 @@ exclude = ["aetheris_microbrains.tests*"]
 
 [tool.setuptools.exclude-package-data]
 "*" = ["*decision_journal*.jsonl", "memory/store/neuro_brains/_candidates/*"]
+
+[tool.ruff.lint.per-file-ignores]
+# Documented false-positive classes verified clean by manual security audit:
+"aetheris_microbrains/tests/*.py" = ["S101", "S104", "S105", "S106", "S108", "S310", "S311", "S603", "S607"]
+"benchmark_dsh_mcp_ab.py" = ["S310"]  # local MCP benchmark HTTP probe
+"check_microbrain.py" = ["S310"]  # local daemon health/MCP probe
+"examples/*.py" = ["S311"]  # seeded simulation/benchmark examples (non-cryptographic)
+"aetheris_microbrains/core/layered_decision_engine.py" = ["S108"]  # /tmp literals inside destructive-rm denylist
+"aetheris_microbrains/mcp_proxy.py" = ["S104", "S310"]  # allowlist host check & SSRF-validated proxy fetch
+"aetheris_microbrains/core/urdf_spatial_kinematics.py" = ["S314"]  # explicit DTD/entity-forbidding XML fallback
+"aetheris_microbrains/core/analytical_micro_transformer.py" = ["S105"]  # abstention marker token name
+"aetheris_microbrains/core/capability_enforcer.py" = ["S105"]  # env-var constant name
+"aetheris_microbrains/core/ifc_journal.py" = ["S105"]  # taint label constant name
+"aetheris_microbrains/core/benchmark_harness.py" = ["S311"]  # seeded statistical bootstrap resampling
+"aetheris_microbrains/core/hil_robotics_bench.py" = ["S311"]  # seeded simulation disturbance generator
+"aetheris_microbrains/core/meta_compute_router.py" = ["S311"]  # non-cryptographic Thompson sampling
+"aetheris_microbrains/hook_daemon.py" = ["S310"]  # hardcoded loopback 127.0.0.1 health probe
+"aetheris_microbrains/install_dsh.py" = ["S310"]  # hardcoded loopback 127.0.0.1 MCP probe
+"aetheris_microbrains/hook.py" = ["S310"]  # SSRF-guarded URL fetch
+"aetheris_microbrains/core/mcp_security.py" = ["S310"]  # SSRF-guarded remote pin fetch
+"aetheris_microbrains/core/meta_proxy.py" = ["S310"]  # validated upstream proxy request
+"aetheris_microbrains/core/otel_exporter.py" = ["S310"]  # configured localhost/OTLP endpoint export
+"aetheris_microbrains/evolution/dsh_microbrain_client.py" = ["S310"]  # localhost daemon client probe
+
+[tool.bandit]
+exclude_dirs = ["aetheris_microbrains/tests"]

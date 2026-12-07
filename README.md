@@ -1423,11 +1423,25 @@ The repository also includes standalone research modules (including the 18 neuro
 
 ## 🧪 Testing & Reproducible Benchmarks
 
-Run the verification suite (**`1,142` tests collected** in checkout; exact executed/skipped counts depend on installed optional extras such as `nir`, `onnx`, `mujoco`, and built native Rust binaries):
+Run the verification suite (**`1,158` tests collected** in checkout; exact executed/skipped counts depend on installed optional extras such as `gpu`/`opencl`, `torch`, `onnx`, `nir`, `mujoco`, Linux kernel ABI, external repos, and built native/WASM Rust binaries):
 
 ```bash
 pytest aetheris_microbrains/tests -q
 ```
+
+<details>
+<summary>Expected environmental skips (non-defect skips depending on host capabilities)</summary>
+
+| Skip Class | Reason / Guard Condition |
+| :--- | :--- |
+| **GPU / OpenCL (`3`)** | Skips when no OpenCL-capable device or PyOpenCL runtime is present. |
+| **PyTorch (`2`)** | Skips when optional `torch` runtime is not installed. |
+| **Linux Landlock ABI (`1`)** | Skips outside Linux or when host kernel predates Landlock ABI 5.13+. |
+| **External Ouroboros repo (`2`)** | Skips unless `OUROBOROS_REPO_DIR` points to a local Ouroboros checkout. |
+| **Negative `onnx`-absent tests (`2`)** | Invert to not-applicable when `onnx` / `onnxruntime` is installed (`[guard-ml]`). |
+| **Native / WASM Rust targets** | Skips conditionally only if `aetheris_gate` cdylib or `aetheris_gate.wasm` has not yet been compiled. |
+
+</details>
 
 ### 📋 Evidence Base & Readiness Boundaries (Verified vs. Open)
 

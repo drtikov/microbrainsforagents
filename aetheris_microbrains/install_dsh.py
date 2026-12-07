@@ -34,7 +34,7 @@ def _check_server(port: int = DEFAULT_PORT, timeout_s: float = 2.0) -> int:
     url = f"http://127.0.0.1:{int(port)}/mcp"
     req = urllib.request.Request(url, method="GET")
     try:
-        with urllib.request.urlopen(req, timeout=timeout_s) as resp:
+        with urllib.request.urlopen(req, timeout=timeout_s) as resp:  # nosec B310 - hardcoded 127.0.0.1 probe
             print(f"DSH MCP SERVER REACHABLE ({url} -> HTTP {resp.status})")
             return 0
     except urllib.error.HTTPError as exc:

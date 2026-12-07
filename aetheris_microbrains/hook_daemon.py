@@ -480,7 +480,7 @@ def ping_daemon(
             port = int(info.get("port") or 0)
             if not port:
                 return None
-            with urllib.request.urlopen(f"http://127.0.0.1:{port}/health", timeout=timeout) as resp:
+            with urllib.request.urlopen(f"http://127.0.0.1:{port}/health", timeout=timeout) as resp:  # nosec B310 - hardcoded loopback probe
                 return json.loads(resp.read().decode("utf-8"))
         auth_value = str(info.get("auth") or "")
         conn = _connect_daemon_socket(info, timeout)

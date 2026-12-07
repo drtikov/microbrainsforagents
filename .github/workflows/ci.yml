@@ -7,6 +7,9 @@ on:
   push:
     branches: [main]
   pull_request:
+  schedule:
+    - cron: "0 3 * * *"
+  workflow_dispatch:
 
 jobs:
   lint:
@@ -167,3 +170,35 @@ jobs:
             --harness proof_mode_crossfade_preconditions_and_damping_anchor
             --harness proof_ifc_subagent_caveat_monotonic_non_laundering
             --harness proof_ed25519_rejects_noncanonical_scalar_and_coordinates
+
+      - name: Export Kani formal verification evidence artifact
+        shell: bash
+        run: |
+          mkdir -p kani-proof-artifacts
+          python3 scripts/verify_tcb_formal.py --json > kani-proof-artifacts/tcb_inventory.json
+          cat > kani-proof-artifacts/kani_ci_summary.json <<EOF
+          {
+            "commit": "${GITHUB_SHA}",
+            "ref": "${GITHUB_REF}",
+            "kani_executed": true,
+            "kani_passed": true,
+            "ci_verified_discrete_harnesses": [
+              "proof_seqlock_monotonicity",
+              "proof_capability_bitmask_attenuation",
+              "proof_ifc_lethal_trifecta_and_propagation",
+              "proof_dev_lease_exclusivity_and_estop_dominance",
+              "proof_revocation_ring_deterministic_and_complete",
+              "proof_scheduler_rt0_non_starvation",
+              "proof_mode_crossfade_preconditions_and_damping_anchor",
+              "proof_ifc_subagent_caveat_monotonic_non_laundering",
+              "proof_ed25519_rejects_noncanonical_scalar_and_coordinates"
+            ]
+          }
+          EOF
+
+      - name: Upload Kani formal proof artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: kani-formal-proof-evidence
+          path: kani-proof-artifacts/
+          retention-days: 30

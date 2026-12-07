@@ -1340,7 +1340,7 @@ class MCPStreamableHTTPServer:
             return False
         allowed: Set[str] = set(self._LOOPBACK_HOSTS) | self.allowed_hosts
         norm_bind = self.host.strip("[]").lower()
-        if norm_bind not in {"0.0.0.0", "::"}:
+        if norm_bind not in {"0.0.0.0", "::"}:  # nosec B104 - Host allowlist exclusion comparison, not socket bind
             allowed.add(norm_bind)
         return hostname in {h.strip("[]") for h in allowed}
 

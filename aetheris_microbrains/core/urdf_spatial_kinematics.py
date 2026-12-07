@@ -370,7 +370,7 @@ def _safe_parse_urdf_xml(xml_str: str) -> ET.Element:
         except Exception as exc:
             raise ValueError(f"Invalid URDF XML: {exc}") from exc
     else:
-        parser = ET.XMLParser()
+        parser = ET.XMLParser()  # nosec B314 - expat handlers below forbid DTD/entity expansion
         expat_parser = getattr(parser, "parser", None)
         if expat_parser is not None:
 
@@ -383,7 +383,7 @@ def _safe_parse_urdf_xml(xml_str: str) -> ET.Element:
             expat_parser.ExternalEntityRefHandler = _forbid
 
         try:
-            root = ET.fromstring(xml_str, parser=parser)
+            root = ET.fromstring(xml_str, parser=parser)  # nosec B314 - hardened expat parser attached
         except ET.ParseError as exc:
             raise ValueError(f"Invalid URDF XML: {exc}") from exc
 
