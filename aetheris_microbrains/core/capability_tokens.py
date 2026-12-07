@@ -224,6 +224,7 @@ class CapabilityCaveat:
     max_contact_force_n: Optional[float] = None
     allowed_actuators: Optional[Tuple[str, ...]] = None
     geofence_polytope: Optional[Tuple[Tuple[Tuple[float, ...], float], ...]] = None
+    sealed_taints: Optional[Tuple[str, ...]] = None
 
     def __post_init__(self) -> None:
         object.__setattr__(self, "allowed_tools", _coerce_str_tuple(self.allowed_tools, "allowed_tools"))
@@ -247,6 +248,12 @@ class CapabilityCaveat:
             object.__setattr__(self, "max_contact_force_n", float(self.max_contact_force_n))
         object.__setattr__(self, "allowed_actuators", _coerce_str_tuple(self.allowed_actuators, "allowed_actuators"))
         object.__setattr__(self, "geofence_polytope", _coerce_geofence_polytope(self.geofence_polytope))
+        raw_taints = _coerce_str_tuple(self.sealed_taints, "sealed_taints")
+        if raw_taints is not None:
+            norm_taints = tuple(dict.fromkeys(str(t).strip().upper() for t in raw_taints if str(t).strip()))
+            object.__setattr__(self, "sealed_taints", norm_taints)
+        else:
+            object.__setattr__(self, "sealed_taints", None)
 
     def to_dict(self) -> Dict[str, Any]:
         """Serialize caveat into a deterministic JSON-compatible mapping."""
@@ -272,6 +279,8 @@ class CapabilityCaveat:
             data["allowed_actuators"] = list(self.allowed_actuators)
         if self.geofence_polytope is not None:
             data["geofence_polytope"] = [[list(normal), offset] for normal, offset in self.geofence_polytope]
+        if self.sealed_taints is not None:
+            data["sealed_taints"] = list(self.sealed_taints)
         return data
 
     @classmethod
@@ -292,6 +301,7 @@ class CapabilityCaveat:
             max_contact_force_n=data.get("max_contact_force_n"),
             allowed_actuators=tuple(data["allowed_actuators"]) if data.get("allowed_actuators") is not None else None,
             geofence_polytope=data.get("geofence_polytope"),
+            sealed_taints=tuple(data["sealed_taints"]) if data.get("sealed_taints") is not None else None,
         )
 
 
@@ -1000,3 +1010,17 @@ def propagate_subagent_taint(
         "prompt_injection_seen": bool(parent_state.prompt_injection_seen),
         "corrupted": bool(getattr(parent_state, "corrupted", False)),
     }
+
+
+def extract_effective_taints(token: CapabilityToken) -> Tuple[str, ...]:
+    """Return deduplicated append-only union of ``sealed_taints`` across a capability caveat chain."""
+    if not isinstance(token, CapabilityToken):
+        return ()
+    seen: Dict[str, None] = {}
+    for cav in token.caveats:
+        if cav.sealed_taints:
+            for lbl in cav.sealed_taints:
+                clean = str(lbl or "").strip().upper()
+                if clean and clean not in seen:
+                    seen[clean] = None
+    return tuple(seen.keys())

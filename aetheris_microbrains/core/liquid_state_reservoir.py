@@ -8,7 +8,7 @@ using an in-memory sparse recurrent liquid without requiring backpropagation thr
 from __future__ import annotations
 import math
 import numpy as np
-from typing import Any, Dict, List, Optional, Tuple, Union
+from typing import Any, Dict, List, Mapping, Optional, Tuple, Union
 
 class LiquidStateReservoir:
     """A recurrent sparse reservoir that maintains temporal memory over sequences of actions."""
@@ -373,4 +373,34 @@ class LiquidStateReservoir:
         self.state = np.zeros(self.reservoir_dim, dtype=np.float32)
         self.step_counter = 0
         self._last_step_ts = None
+
+    def step_with_carry(
+        self,
+        input_vector: Union[List[float], np.ndarray],
+        carry: Optional[Mapping[str, Any]] = None,
+    ) -> Tuple[Dict[str, Any], Dict[str, np.ndarray]]:
+        """Pure-functional explicit-carry step returning `(output_dict, {'updated_hidden': next_s})` without mutating `self`."""
+
+        u = np.asarray(input_vector, dtype=np.float32).flatten()
+        if len(u) < self.input_dim:
+            u = np.pad(u, (0, self.input_dim - len(u)))
+        else:
+            u = u[: self.input_dim]
+
+        if carry is not None and isinstance(carry, Mapping) and "hidden" in carry:
+            s_in = np.asarray(carry["hidden"], dtype=np.float32).reshape(self.reservoir_dim)
+        else:
+            s_in = np.zeros(self.reservoir_dim, dtype=np.float32)
+
+        pre_act = np.dot(self.W_res, s_in) + np.dot(self.W_in, u)
+        non_lin = np.tanh(pre_act)
+        s_next = ((1.0 - self.leak_rate) * s_in + self.leak_rate * non_lin).astype(np.float32)
+        out: Dict[str, Any] = {
+            "reservoir_energy": round(float(np.linalg.norm(s_next)), 4),
+            "full_state": s_next.tolist(),
+            "updated_hidden": s_next,
+        }
+        if self.readout_trained and self.W_readout is not None:
+            out["readout_prediction"] = np.dot(s_next, self.W_readout).tolist()
+        return out, {"updated_hidden": s_next}
 

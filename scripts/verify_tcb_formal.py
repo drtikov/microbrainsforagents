@@ -107,6 +107,22 @@ HARNESS_PROOF_CATALOG: Dict[str, Dict[str, str]] = {
         "proof_boundaries": "3D Cartesian scalar/vector ISO/TS 15066 quadratic speed clamp over symbolic f64 inputs.",
         "not_proven": "Sensor occlusion latency, multi-link Jacobian reflected mass estimation error, or physical brake wear.",
     },
+    "proof_mode_crossfade_preconditions_and_damping_anchor": {
+        "property_proven": (
+            "Out-of-range transition preconditions reject mode switches, motor disconnects trigger fault latches, "
+            "and completed fall-tuck maneuvers always latch zero stiffness (kp = 0.0)."
+        ),
+        "proof_boundaries": "Single-tick mode termination, transition precondition, raised-cosine blend, and 1-DoF tuck ramp.",
+        "not_proven": "Multi-step rigid-body ground impact impulses or hardware firmware PWM fault response.",
+    },
+    "proof_ifc_subagent_caveat_monotonic_non_laundering": {
+        "property_proven": (
+            "Attenuated child capability bitmasks stay strict subsets of parent caps while parent untrusted IFC taints "
+            "propagate monotonically without laundering into child contexts and block lethal-trifecta egress."
+        ),
+        "proof_boundaries": "Symbolic u64 capability bitmasks and u32 IfcTaintMask lattice intersections.",
+        "not_proven": "Out-of-band covert timing channels outside tracked tool/IPC boundaries.",
+    },
 }
 
 

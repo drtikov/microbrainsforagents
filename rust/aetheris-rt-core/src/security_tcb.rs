@@ -340,3 +340,561 @@ impl QuotaAccumulator {
         !self.preempted
     }
 }
+
+// ---------------------------------------------------------------------------
+// SEC-5: Zero-Heap `#![no_std]` SHA-512 & RFC 8032 Ed25519 Signature Verifier
+// ---------------------------------------------------------------------------
+
+const SHA512_K: [u64; 80] = [
+    0x428a2f98d728ae22, 0x7137449123ef65cd, 0xb5c0fbcfec4d3b2f, 0xe9b5dba58189dbbc,
+    0x3956c25bf348b538, 0x59f111f1b605d019, 0x923f82a4af194f9b, 0xab1c5ed5da6d8118,
+    0xd807aa98a3030242, 0x12835b0145706fbe, 0x243185be4ee4b28c, 0x550c7dc3d5ffb4e2,
+    0x72be5d74f27b896f, 0x80deb1fe3b1696b1, 0x9bdc06a725c71235, 0xc19bf174cf692694,
+    0xe49b69c19ef14ad2, 0xefbe4786384f25e3, 0x0fc19dc68b8cd5b5, 0x240ca1cc77ac9c65,
+    0x2de92c6f592b0275, 0x4a7484aa6ea6e483, 0x5cb0a9dcbd41fbd4, 0x76f988da831153b5,
+    0x983e5152ee66dfab, 0xa831c66d2db43210, 0xb00327c898fb213f, 0xbf597fc7beef0ee4,
+    0xc6e00bf33da88fc2, 0xd5a79147930aa725, 0x06ca6351e003826f, 0x142929670a0e6e70,
+    0x27b70a8546d22ffc, 0x2e1b21385c26c926, 0x4d2c6dfc5ac42aed, 0x53380d139d95b3df,
+    0x650a73548baf63de, 0x766a0abb3c77b2a8, 0x81c2c92e47edaee6, 0x92722c851482353b,
+    0xa2bfe8a14cf10364, 0xa81a664bbc423001, 0xc24b8b70d0f89791, 0xc76c51a30654be30,
+    0xd192e819d6ef5218, 0xd69906245565a910, 0xf40e35855771202a, 0x106aa07032bbd1b8,
+    0x19a4c116b8d2d0c8, 0x1e376c085141ab53, 0x2748774cdf8eeb99, 0x34b0bcb5e19b48a8,
+    0x391c0cb3c5c95a63, 0x4ed8aa4ae3418acb, 0x5b9cca4f7763e373, 0x682e6ff3d6b2b8a3,
+    0x748f82ee5defb2fc, 0x78a5636f43172f60, 0x84c87814a1f0ab72, 0x8cc702081a6439ec,
+    0x90befffa23631e28, 0xa4506cebde82bde9, 0xbef9a3f7b2c67915, 0xc67178f2e372532b,
+    0xca273eceea26619c, 0xd186b8c721c0c207, 0xeada7dd6cde0eb1e, 0xf57d4f7fee6ed178,
+    0x06f067aa72176fba, 0x0a637dc5a2c898a6, 0x113f9804bef90dae, 0x1b710b35131c471b,
+    0x28db77f523047d84, 0x32caab7b40c72493, 0x3c9ebe0a15c9bebc, 0x431d67c49c100d4c,
+    0x4cc5d4becb3e42b6, 0x597f299cfc657e2a, 0x5fcb6fab3ad6faec, 0x6c44198c4a475817,
+];
+
+/// Stack-only streaming SHA-512 hasher (zero heap allocation).
+#[derive(Clone, Copy)]
+pub struct Sha512 {
+    h: [u64; 8],
+    block: [u8; 128],
+    block_len: usize,
+    total_len: u128,
+}
+
+impl Default for Sha512 {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+impl Sha512 {
+    pub const fn new() -> Self {
+        Self {
+            h: [
+                0x6a09e667f3bcc908,
+                0xbb67ae8584caa73b,
+                0x3c6ef372fe94f82b,
+                0xa54ff53a5f1d36f1,
+                0x510e527fade682d1,
+                0x9b05688c2b3e6c1f,
+                0x1f83d9abfb41bd6b,
+                0x5be0cd19137e2179,
+            ],
+            block: [0u8; 128],
+            block_len: 0,
+            total_len: 0,
+        }
+    }
+
+    fn compress(h: &mut [u64; 8], chunk: &[u8; 128]) {
+        let mut w = [0u64; 80];
+        let mut i = 0usize;
+        while i < 16 {
+            w[i] = u64::from_be_bytes([
+                chunk[i * 8],
+                chunk[i * 8 + 1],
+                chunk[i * 8 + 2],
+                chunk[i * 8 + 3],
+                chunk[i * 8 + 4],
+                chunk[i * 8 + 5],
+                chunk[i * 8 + 6],
+                chunk[i * 8 + 7],
+            ]);
+            i += 1;
+        }
+        while i < 80 {
+            let s0 = w[i - 15].rotate_right(1) ^ w[i - 15].rotate_right(8) ^ (w[i - 15] >> 7);
+            let s1 = w[i - 2].rotate_right(19) ^ w[i - 2].rotate_right(61) ^ (w[i - 2] >> 6);
+            w[i] = w[i - 16]
+                .wrapping_add(s0)
+                .wrapping_add(w[i - 7])
+                .wrapping_add(s1);
+            i += 1;
+        }
+        let [mut a, mut b, mut c, mut d, mut e, mut f, mut g, mut hh] = *h;
+        let mut r = 0usize;
+        while r < 80 {
+            let s1 = e.rotate_right(14) ^ e.rotate_right(18) ^ e.rotate_right(41);
+            let ch = (e & f) ^ ((!e) & g);
+            let temp1 = hh
+                .wrapping_add(s1)
+                .wrapping_add(ch)
+                .wrapping_add(SHA512_K[r])
+                .wrapping_add(w[r]);
+            let s0 = a.rotate_right(28) ^ a.rotate_right(34) ^ a.rotate_right(39);
+            let maj = (a & b) ^ (a & c) ^ (b & c);
+            let temp2 = s0.wrapping_add(maj);
+
+            hh = g;
+            g = f;
+            f = e;
+            e = d.wrapping_add(temp1);
+            d = c;
+            c = b;
+            b = a;
+            a = temp1.wrapping_add(temp2);
+            r += 1;
+        }
+        h[0] = h[0].wrapping_add(a);
+        h[1] = h[1].wrapping_add(b);
+        h[2] = h[2].wrapping_add(c);
+        h[3] = h[3].wrapping_add(d);
+        h[4] = h[4].wrapping_add(e);
+        h[5] = h[5].wrapping_add(f);
+        h[6] = h[6].wrapping_add(g);
+        h[7] = h[7].wrapping_add(hh);
+    }
+
+    pub fn update(&mut self, data: &[u8]) {
+        let mut offset = 0usize;
+        self.total_len = self.total_len.wrapping_add(data.len() as u128);
+        if self.block_len > 0 {
+            let need = 128 - self.block_len;
+            let take = if data.len() < need { data.len() } else { need };
+            self.block[self.block_len..self.block_len + take].copy_from_slice(&data[..take]);
+            self.block_len += take;
+            offset += take;
+            if self.block_len == 128 {
+                let blk = self.block;
+                Self::compress(&mut self.h, &blk);
+                self.block_len = 0;
+            }
+        }
+        while offset + 128 <= data.len() {
+            let mut blk = [0u8; 128];
+            blk.copy_from_slice(&data[offset..offset + 128]);
+            Self::compress(&mut self.h, &blk);
+            offset += 128;
+        }
+        let rem = data.len() - offset;
+        if rem > 0 {
+            self.block[..rem].copy_from_slice(&data[offset..]);
+            self.block_len = rem;
+        }
+    }
+
+    pub fn finalize(mut self) -> [u8; 64] {
+        let bit_len = self.total_len.wrapping_mul(8);
+        self.block[self.block_len] = 0x80;
+        self.block_len += 1;
+        if self.block_len > 112 {
+            let mut z = self.block_len;
+            while z < 128 {
+                self.block[z] = 0;
+                z += 1;
+            }
+            let blk = self.block;
+            Self::compress(&mut self.h, &blk);
+            self.block_len = 0;
+        }
+        let mut z = self.block_len;
+        while z < 112 {
+            self.block[z] = 0;
+            z += 1;
+        }
+        self.block[112..128].copy_from_slice(&bit_len.to_be_bytes());
+        let blk = self.block;
+        Self::compress(&mut self.h, &blk);
+
+        let mut out = [0u8; 64];
+        let mut i = 0usize;
+        while i < 8 {
+            out[i * 8..i * 8 + 8].copy_from_slice(&self.h[i].to_be_bytes());
+            i += 1;
+        }
+        out
+    }
+}
+
+/// Zero-heap SHA-512 digest.
+pub fn sha512_zero_heap(data: &[u8]) -> [u8; 64] {
+    let mut h = Sha512::new();
+    h.update(data);
+    h.finalize()
+}
+
+type Fe = [i64; 16];
+
+const FE_ZERO: Fe = [0; 16];
+const FE_ONE: Fe = [1, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0];
+
+const ED_D: Fe = [
+    0x78a3, 0x1359, 0x4dca, 0x75eb, 0xd8ab, 0x4141, 0x0a4d, 0x0070,
+    0xe898, 0x7779, 0x4079, 0x8cc7, 0xfe73, 0x2b6f, 0x6cee, 0x5203,
+];
+const ED_D2: Fe = [
+    0xf159, 0x26b2, 0x9b94, 0xebd6, 0xb156, 0x8283, 0x149a, 0x00e0,
+    0xd130, 0xeef3, 0x80f2, 0x198e, 0xfce7, 0x56df, 0xd9dc, 0x2406,
+];
+const ED_SQRT_M1: Fe = [
+    0xa0b0, 0x4a0e, 0x1b27, 0xc4ee, 0xe478, 0xad2f, 0x1806, 0x2f43,
+    0xd7a7, 0x3dfb, 0x0099, 0x2b4d, 0xdf0b, 0x4fc1, 0x2480, 0x2b83,
+];
+const ED_BX: Fe = [
+    0xd51a, 0x8f25, 0x2d60, 0xc956, 0xa7b2, 0x9525, 0xc760, 0x692c,
+    0xdc5c, 0xfdd6, 0xe231, 0xc0a4, 0x53fe, 0xcd6e, 0x36d3, 0x2169,
+];
+const ED_BY: Fe = [
+    0x6658, 0x6666, 0x6666, 0x6666, 0x6666, 0x6666, 0x6666, 0x6666,
+    0x6666, 0x6666, 0x6666, 0x6666, 0x6666, 0x6666, 0x6666, 0x6666,
+];
+
+const ED_P_LE: [u8; 32] = [
+    0xed, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff,
+    0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0x7f,
+];
+
+const ED_L_LE: [u8; 32] = [
+    0xed, 0xd3, 0xf5, 0x5c, 0x1a, 0x63, 0x12, 0x58, 0xd6, 0x9c, 0xf7, 0xa2, 0xde, 0xf9, 0xde, 0x14,
+    0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x10,
+];
+
+fn cmp_le_bytes(a: &[u8; 32], b: &[u8; 32]) -> i32 {
+    let mut i = 31usize;
+    loop {
+        if a[i] < b[i] {
+            return -1;
+        }
+        if a[i] > b[i] {
+            return 1;
+        }
+        if i == 0 {
+            return 0;
+        }
+        i -= 1;
+    }
+}
+
+fn mod_l_64(h: &[u8; 64]) -> [u8; 32] {
+    let mut rem = [0u8; 33];
+    let mut byte_idx = 63usize;
+    loop {
+        let mut bit = 7i32;
+        while bit >= 0 {
+            let mut carry = (h[byte_idx] >> bit) & 1;
+            let mut k = 0usize;
+            while k < 33 {
+                let v = ((rem[k] as u16) << 1) | (carry as u16);
+                rem[k] = (v & 0xff) as u8;
+                carry = (v >> 8) as u8;
+                k += 1;
+            }
+            let mut ge = rem[32] != 0;
+            if !ge {
+                let mut i = 31usize;
+                loop {
+                    if rem[i] > ED_L_LE[i] {
+                        ge = true;
+                        break;
+                    }
+                    if rem[i] < ED_L_LE[i] {
+                        break;
+                    }
+                    if i == 0 {
+                        ge = true;
+                        break;
+                    }
+                    i -= 1;
+                }
+            }
+            if ge {
+                let mut borrow = 0u16;
+                let mut k = 0usize;
+                while k < 32 {
+                    let sub = (ED_L_LE[k] as u16) + borrow;
+                    if (rem[k] as u16) < sub {
+                        rem[k] = (256 + (rem[k] as u16) - sub) as u8;
+                        borrow = 1;
+                    } else {
+                        rem[k] = ((rem[k] as u16) - sub) as u8;
+                        borrow = 0;
+                    }
+                    k += 1;
+                }
+                rem[32] = rem[32].wrapping_sub(borrow as u8);
+            }
+            bit -= 1;
+        }
+        if byte_idx == 0 {
+            break;
+        }
+        byte_idx -= 1;
+    }
+    let mut out = [0u8; 32];
+    out.copy_from_slice(&rem[..32]);
+    out
+}
+
+fn fe_car25519(o: &mut Fe) {
+    let mut pass = 0usize;
+    while pass < 3 {
+        let mut i = 0usize;
+        while i < 16 {
+            let c = o[i] >> 16;
+            o[i] -= c << 16;
+            if i == 15 {
+                o[0] += c * 38;
+            } else {
+                o[i + 1] += c;
+            }
+            i += 1;
+        }
+        pass += 1;
+    }
+}
+
+fn fe_add(a: &Fe, b: &Fe) -> Fe {
+    let mut o = FE_ZERO;
+    let mut i = 0usize;
+    while i < 16 {
+        o[i] = a[i] + b[i];
+        i += 1;
+    }
+    o
+}
+
+fn fe_sub(a: &Fe, b: &Fe) -> Fe {
+    let mut o = FE_ZERO;
+    let mut i = 0usize;
+    while i < 16 {
+        o[i] = a[i] - b[i];
+        i += 1;
+    }
+    o
+}
+
+fn fe_mul(a: &Fe, b: &Fe) -> Fe {
+    let mut t = [0i64; 31];
+    let mut i = 0usize;
+    while i < 16 {
+        let mut j = 0usize;
+        while j < 16 {
+            t[i + j] += a[i] * b[j];
+            j += 1;
+        }
+        i += 1;
+    }
+    let mut o = FE_ZERO;
+    i = 0;
+    while i < 15 {
+        t[i] += 38 * t[i + 16];
+        i += 1;
+    }
+    i = 0;
+    while i < 16 {
+        o[i] = t[i];
+        i += 1;
+    }
+    fe_car25519(&mut o);
+    o
+}
+
+fn fe_sq(a: &Fe) -> Fe {
+    fe_mul(a, a)
+}
+
+fn fe_pow2523(z: &Fe) -> Fe {
+    let mut t = *z;
+    let mut i = 250isize;
+    while i >= 0 {
+        t = fe_sq(&t);
+        if i != 1 {
+            t = fe_mul(&t, z);
+        }
+        i -= 1;
+    }
+    t
+}
+
+fn fe_inv(z: &Fe) -> Fe {
+    let mut c = *z;
+    let mut i = 253isize;
+    while i >= 0 {
+        c = fe_sq(&c);
+        if i != 2 && i != 4 {
+            c = fe_mul(&c, z);
+        }
+        i -= 1;
+    }
+    c
+}
+
+fn fe_pack(n: &Fe) -> [u8; 32] {
+    let mut t = *n;
+    fe_car25519(&mut t);
+    let mut pass = 0usize;
+    while pass < 2 {
+        let mut m = FE_ZERO;
+        m[0] = t[0] - 0xffed;
+        let mut i = 1usize;
+        while i < 15 {
+            m[i] = t[i] - 0xffff - ((m[i - 1] >> 16) & 1);
+            m[i - 1] &= 0xffff;
+            i += 1;
+        }
+        m[15] = t[15] - 0x7fff - ((m[14] >> 16) & 1);
+        let b = (m[15] >> 16) & 1;
+        m[14] &= 0xffff;
+        let mask = 0 - (1 - b);
+        let mut k = 0usize;
+        while k < 16 {
+            t[k] ^= mask & (t[k] ^ m[k]);
+            k += 1;
+        }
+        pass += 1;
+    }
+    let mut o = [0u8; 32];
+    let mut i = 0usize;
+    while i < 16 {
+        o[2 * i] = (t[i] & 0xff) as u8;
+        o[2 * i + 1] = ((t[i] >> 8) & 0xff) as u8;
+        i += 1;
+    }
+    o
+}
+
+fn fe_unpack(p: &[u8; 32]) -> Fe {
+    let mut o = FE_ZERO;
+    let mut i = 0usize;
+    while i < 16 {
+        o[i] = (p[2 * i] as i64) + ((p[2 * i + 1] as i64) << 8);
+        i += 1;
+    }
+    o[15] &= 0x7fff;
+    o
+}
+
+fn ed_add(p: &mut [Fe; 4], q: &[Fe; 4]) {
+    let a = fe_mul(&fe_sub(&p[1], &p[0]), &fe_sub(&q[1], &q[0]));
+    let b = fe_mul(&fe_add(&p[1], &p[0]), &fe_add(&q[1], &q[0]));
+    let c = fe_mul(&fe_mul(&p[3], &q[3]), &ED_D2);
+    let d = fe_mul(&fe_add(&p[2], &p[2]), &q[2]);
+    let e = fe_sub(&b, &a);
+    let f = fe_sub(&d, &c);
+    let g = fe_add(&d, &c);
+    let h = fe_add(&b, &a);
+    p[0] = fe_mul(&e, &f);
+    p[1] = fe_mul(&h, &g);
+    p[2] = fe_mul(&g, &f);
+    p[3] = fe_mul(&e, &h);
+}
+
+fn ed_double(p: &mut [Fe; 4]) {
+    let q = *p;
+    ed_add(p, &q);
+}
+
+fn ed_scalarmult(q: &[Fe; 4], s: &[u8; 32]) -> [Fe; 4] {
+    let mut r = [FE_ZERO, FE_ONE, FE_ONE, FE_ZERO];
+    let mut byte_idx = 31usize;
+    loop {
+        let mut bit = 7i32;
+        while bit >= 0 {
+            ed_double(&mut r);
+            if ((s[byte_idx] >> bit) & 1) != 0 {
+                ed_add(&mut r, q);
+            }
+            bit -= 1;
+        }
+        if byte_idx == 0 {
+            break;
+        }
+        byte_idx -= 1;
+    }
+    r
+}
+
+fn ed_scalarmult_base(s: &[u8; 32]) -> [Fe; 4] {
+    let base = [ED_BX, ED_BY, FE_ONE, fe_mul(&ED_BX, &ED_BY)];
+    ed_scalarmult(&base, s)
+}
+
+fn ed_pack(q: &[Fe; 4]) -> [u8; 32] {
+    let zi = fe_inv(&q[2]);
+    let tx = fe_mul(&q[0], &zi);
+    let ty = fe_mul(&q[1], &zi);
+    let mut r = fe_pack(&ty);
+    r[31] ^= (fe_pack(&tx)[0] & 1) << 7;
+    r
+}
+
+fn ed_unpack_neg(p: &[u8; 32]) -> Option<[Fe; 4]> {
+    let mut y_bytes = *p;
+    y_bytes[31] &= 0x7f;
+    if cmp_le_bytes(&y_bytes, &ED_P_LE) >= 0 {
+        return None;
+    }
+    let y = fe_unpack(p);
+    let num = fe_sub(&fe_sq(&y), &FE_ONE);
+    let den = fe_add(&fe_mul(&ED_D, &fe_sq(&y)), &FE_ONE);
+    let den3 = fe_mul(&fe_sq(&den), &den);
+    let den7 = fe_mul(&fe_sq(&den3), &den);
+    let mut x = fe_mul(&fe_mul(&num, &den3), &fe_pow2523(&fe_mul(&num, &den7)));
+    let chk = fe_pack(&fe_sub(&fe_mul(&den, &fe_sq(&x)), &num));
+    if chk != [0u8; 32] {
+        x = fe_mul(&x, &ED_SQRT_M1);
+        let chk2 = fe_pack(&fe_sub(&fe_mul(&den, &fe_sq(&x)), &num));
+        if chk2 != [0u8; 32] {
+            return None;
+        }
+    }
+    let x_bytes = fe_pack(&x);
+    let x_sign = (p[31] >> 7) & 1;
+    if x_bytes == [0u8; 32] && x_sign == 1 {
+        return None;
+    }
+    if (x_bytes[0] & 1) == x_sign {
+        x = fe_sub(&FE_ZERO, &x);
+    }
+    Some([x, y, FE_ONE, fe_mul(&x, &y)])
+}
+
+/// Zero-heap `#![no_std]` strict RFC 8032 Ed25519 signature verifier (`SEC-5`).
+/// Rejects non-canonical `S >= L`, non-canonical points `y >= p`, zero-x negative sign, and forged/tampered messages.
+pub fn ed25519_verify_rfc8032(pubkey: &[u8; 32], msg: &[u8], sig: &[u8; 64]) -> bool {
+    let mut r_bytes = [0u8; 32];
+    r_bytes.copy_from_slice(&sig[..32]);
+    let mut s_bytes = [0u8; 32];
+    s_bytes.copy_from_slice(&sig[32..64]);
+
+    if cmp_le_bytes(&s_bytes, &ED_L_LE) >= 0 {
+        return false;
+    }
+    let neg_a = match ed_unpack_neg(pubkey) {
+        Some(pt) => pt,
+        None => return false,
+    };
+    let mut r_canon = r_bytes;
+    r_canon[31] &= 0x7f;
+    if cmp_le_bytes(&r_canon, &ED_P_LE) >= 0 {
+        return false;
+    }
+
+    let mut hasher = Sha512::new();
+    hasher.update(&r_bytes);
+    hasher.update(pubkey);
+    hasher.update(msg);
+    let k = mod_l_64(&hasher.finalize());
+
+    let mut lhs = ed_scalarmult_base(&s_bytes);
+    let rhs_neg = ed_scalarmult(&neg_a, &k);
+    ed_add(&mut lhs, &rhs_neg);
+    let computed_r = ed_pack(&lhs);
+    ct_eq_32(&computed_r, &r_bytes)
+}

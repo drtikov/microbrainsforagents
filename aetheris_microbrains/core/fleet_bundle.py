@@ -15,10 +15,12 @@ import time
 from pathlib import Path
 from typing import Any, Dict, Mapping, Optional
 
+from .ed25519_and_uri_guard import ed25519_sign, ed25519_verify
 from .runtime_paths import verify_jsonl_hash_chain
 
 BUNDLE_SCHEMA_VERSION = 1
 BUNDLE_ALGORITHM = "hmac-sha256"
+ED25519_BUNDLE_ALGORITHM = "ed25519"
 ATTESTATION_SCHEMA_VERSION = 1
 
 
@@ -84,11 +86,14 @@ def create_signed_fleet_bundle(
     version: int,
     policy: Mapping[str, Any],
     mcp_pins: Optional[Mapping[str, Any]] = None,
-    signing_key: bytes | str,
+    signing_key: Optional[bytes | str] = None,
+    algorithm: str = BUNDLE_ALGORITHM,
+    ed25519_seed: Optional[bytes | str] = None,
+    key_id: Optional[str] = None,
     ttl_sec: Optional[float] = 86400.0,
     issued_at: Optional[float] = None,
 ) -> Dict[str, Any]:
-    """Create a canonicalized, HMAC-SHA256 signed fleet policy and MCP pin bundle."""
+    """Create a canonicalized, HMAC-SHA256 or Ed25519 signed fleet policy and MCP pin bundle."""
     clean_org = str(org_id or "").strip()
     if not clean_org:
         raise ValueError("org_id must be a non-empty string")
@@ -99,9 +104,19 @@ def create_signed_fleet_bundle(
     if mcp_pins is not None and not isinstance(mcp_pins, Mapping):
         raise TypeError("mcp_pins must be a mapping or None")
 
-    key_bytes = _normalize_signing_key(signing_key)
-    if key_bytes is None:
-        raise ValueError("signing_key must be non-empty bytes or str")
+    alg = str(algorithm or BUNDLE_ALGORITHM).strip().lower()
+    if alg not in {BUNDLE_ALGORITHM, ED25519_BUNDLE_ALGORITHM}:
+        raise ValueError(f"Unsupported fleet bundle algorithm: {algorithm!r}")
+
+    key_bytes: Optional[bytes] = None
+    if alg == BUNDLE_ALGORITHM:
+        key_bytes = _normalize_signing_key(signing_key)
+        if key_bytes is None:
+            raise ValueError("signing_key must be non-empty bytes or str")
+    else:
+        seed_src = ed25519_seed if ed25519_seed is not None else signing_key
+        if seed_src is None:
+            raise ValueError("ed25519_seed (or 32-byte seed signing_key) is required for ed25519 bundles")
 
     issued_ts = float(time.time() if issued_at is None else issued_at)
     if not math.isfinite(issued_ts):
@@ -125,24 +140,33 @@ def create_signed_fleet_bundle(
     )
     canonical_body = _canonical_json(body)
     bundle_sha256 = hashlib.sha256(canonical_body.encode("utf-8")).hexdigest()
-    signature = hmac.new(key_bytes, canonical_body.encode("utf-8"), hashlib.sha256).hexdigest()
+    if alg == ED25519_BUNDLE_ALGORITHM:
+        signature = ed25519_sign(seed_src, canonical_body.encode("utf-8")).hex()
+    else:
+        assert key_bytes is not None
+        signature = hmac.new(key_bytes, canonical_body.encode("utf-8"), hashlib.sha256).hexdigest()
 
-    return {
+    out: Dict[str, Any] = {
         **body,
-        "algorithm": BUNDLE_ALGORITHM,
+        "algorithm": alg,
         "bundle_sha256": bundle_sha256,
         "signature": signature,
     }
+    if key_id is not None and str(key_id).strip():
+        out["key_id"] = str(key_id).strip()
+    return out
 
 
 def verify_signed_fleet_bundle(
     bundle: Mapping[str, Any],
     *,
-    signing_key: bytes | str,
+    signing_key: Optional[bytes | str] = None,
+    verify_key: Optional[bytes | str] = None,
+    trusted_verify_keys: Optional[Mapping[str, bytes | str]] = None,
     min_version: int = 0,
     now: Optional[float] = None,
 ) -> Dict[str, Any]:
-    """Fail-closed verification of bundle structure, HMAC-SHA256, expiry, and anti-rollback."""
+    """Fail-closed verification of bundle structure, HMAC-SHA256 or Ed25519 signature, expiry, and anti-rollback."""
     def _fail(
         reason: str,
         org_val: Optional[str] = None,
@@ -167,10 +191,6 @@ def verify_signed_fleet_bundle(
     raw_sha = bundle.get("bundle_sha256")
     sha_val = raw_sha if isinstance(raw_sha, str) else None
 
-    key_bytes = _normalize_signing_key(signing_key)
-    if key_bytes is None:
-        return _fail("invalid_signing_key", org_val, ver_val, sha_val)
-
     required_keys = (
         "schema_version",
         "org_id",
@@ -189,7 +209,8 @@ def verify_signed_fleet_bundle(
 
     if bundle.get("schema_version") != BUNDLE_SCHEMA_VERSION:
         return _fail("unsupported_schema_version", org_val, ver_val, sha_val)
-    if bundle.get("algorithm") != BUNDLE_ALGORITHM:
+    alg = str(bundle.get("algorithm") or "").strip().lower()
+    if alg not in {BUNDLE_ALGORITHM, ED25519_BUNDLE_ALGORITHM}:
         return _fail("unsupported_algorithm", org_val, ver_val, sha_val)
     if org_val is None:
         return _fail("invalid_org_id", None, ver_val, sha_val)
@@ -210,7 +231,10 @@ def verify_signed_fleet_bundle(
     if not _is_hex64(raw_sha):
         return _fail("invalid_bundle_sha256", org_val, ver_val, sha_val)
     raw_sig = bundle.get("signature")
-    if not _is_hex64(raw_sig):
+    if not isinstance(raw_sig, str):
+        return _fail("invalid_signature_format", org_val, ver_val, sha_val)
+    sig_hex_len = 128 if alg == ED25519_BUNDLE_ALGORITHM else 64
+    if len(raw_sig) != sig_hex_len or any(c not in "0123456789abcdefABCDEF" for c in raw_sig):
         return _fail("invalid_signature_format", org_val, ver_val, sha_val)
 
     try:
@@ -228,11 +252,25 @@ def verify_signed_fleet_bundle(
         return _fail("non_canonical_payload", org_val, ver_val, sha_val)
 
     expected_sha = hashlib.sha256(canonical_body.encode("utf-8")).hexdigest()
-    expected_sig = hmac.new(key_bytes, canonical_body.encode("utf-8"), hashlib.sha256).hexdigest()
+    if alg == ED25519_BUNDLE_ALGORITHM:
+        resolved_vk = verify_key
+        if resolved_vk is None and trusted_verify_keys is not None:
+            kid = str(bundle.get("key_id") or "").strip()
+            if not kid or kid not in trusted_verify_keys:
+                return _fail("untrusted_or_missing_key_id", org_val, ver_val, sha_val)
+            resolved_vk = trusted_verify_keys[kid]
+        if resolved_vk is None:
+            return _fail("missing_ed25519_verify_key", org_val, ver_val, sha_val)
+        if not ed25519_verify(resolved_vk, canonical_body.encode("utf-8"), bytes.fromhex(raw_sig)):
+            return _fail("invalid_signature", org_val, ver_val, sha_val)
+    else:
+        key_bytes = _normalize_signing_key(signing_key)
+        if key_bytes is None:
+            return _fail("invalid_signing_key", org_val, ver_val, sha_val)
+        expected_sig = hmac.new(key_bytes, canonical_body.encode("utf-8"), hashlib.sha256).hexdigest()
+        if not hmac.compare_digest(str(raw_sig).lower(), expected_sig):
+            return _fail("invalid_signature", org_val, ver_val, sha_val)
 
-    # Check HMAC signature before hash/expiry/version so unauthenticated modifications fail closed.
-    if not hmac.compare_digest(str(raw_sig).lower(), expected_sig):
-        return _fail("invalid_signature", org_val, ver_val, sha_val)
     if not hmac.compare_digest(str(raw_sha).lower(), expected_sha):
         return _fail("bundle_sha256_mismatch", org_val, ver_val, sha_val)
 
@@ -249,6 +287,7 @@ def verify_signed_fleet_bundle(
     return {
         "valid": True,
         "reason": "ok",
+        "algorithm": alg,
         "org_id": org_val,
         "version": ver_val,
         "bundle_sha256": expected_sha,

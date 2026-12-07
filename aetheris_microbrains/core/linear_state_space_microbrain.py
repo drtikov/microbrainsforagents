@@ -7,7 +7,7 @@ Ingests long compiler outputs, git diffs, and execution logs without memory expl
 
 from __future__ import annotations
 import math
-from typing import Any, Dict, List, Optional, Tuple, Union
+from typing import Any, Dict, List, Mapping, Optional, Tuple, Union
 import numpy as np
 
 class LinearStateSpaceMicroBrain:
@@ -332,4 +332,31 @@ class LinearStateSpaceMicroBrain:
         self.prev_u = np.zeros(self.d_model, dtype=np.float32)
         self.has_prev_u = False
         self.processed_tokens_count = 0
+
+    def step_with_carry(
+        self,
+        input_vector: Union[List[float], np.ndarray],
+        carry: Optional[Mapping[str, Any]] = None,
+    ) -> Tuple[Dict[str, Any], Dict[str, np.ndarray]]:
+        """Pure-functional explicit-carry step returning `(output_dict, {'updated_hidden': next_h})` without mutating `self`."""
+        u = np.asarray(input_vector, dtype=np.float32).flatten()
+        if len(u) < self.d_model:
+            u = np.pad(u, (0, self.d_model - len(u)))
+        else:
+            u = u[: self.d_model]
+
+        if carry is not None and "hidden" in carry:
+            h_in = np.asarray(carry["hidden"], dtype=np.float32).reshape(self.d_model, self.d_state)
+        else:
+            h_in = np.zeros((self.d_model, self.d_state), dtype=np.float32)
+
+        A_bar, B_bar = self._discretize(u)
+        h_next = (A_bar * h_in + B_bar * u[:, None]).astype(np.float32)
+        y = (np.sum(h_next * self.C_proj, axis=-1) + self.D * u).astype(np.float32)
+        out = {
+            "output_vector": y.tolist(),
+            "updated_hidden": h_next,
+            "state_energy": round(float(np.linalg.norm(h_next)), 4),
+        }
+        return out, {"updated_hidden": h_next}
 

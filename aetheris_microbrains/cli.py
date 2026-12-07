@@ -1181,6 +1181,13 @@ def main(argv: Optional[List[str]] = None) -> int:
     p_vd.add_argument("--json", action="store_true", help="Output domain verification report as JSON")
     p_vd.add_argument("--strict", action="store_true", help="Exit non-zero if any domain spec fails formal verification")
 
+    p_vb = sub.add_parser("verify-bundle", help="Verify offline embodied policy bundle contract & ONNX I/O signature")
+    p_vb.add_argument("bundle_dir", help="Path to exported embodied policy bundle directory")
+    p_vb.add_argument("--control-dt", type=float, default=0.02, help="Expected control step interval (seconds)")
+    p_vb.add_argument("--hardware-revision", default=None, help="Require matching hardware_revision string")
+    p_vb.add_argument("--verify-key", default=None, help="Optional Ed25519 hex/base64 public key for bundle verification")
+    p_vb.add_argument("--json", action="store_true", help="Output bundle verification report as JSON")
+
     p_am = sub.add_parser("audit-merkle", help="Compute RFC-6962 Merkle root and optional inclusion proof over a JSONL log (SEC-4)")
     p_am.add_argument("log_path", help="Path to JSONL audit / WAL / flight log")
     p_am.add_argument("--index", type=int, default=None, help="Zero-based leaf index for RFC-6962 inclusion proof")
@@ -1713,6 +1720,22 @@ def main(argv: Optional[List[str]] = None) -> int:
         else:
             print(f"domains_ok={rep.get('ok')} passed={rep.get('passed')}/{rep.get('total')}")
         return 0 if rep.get("ok") else (2 if known.strict else 2)
+
+    if known.command == "verify-bundle":
+        from .core.embodied_bundle_verifier import verify_embodied_policy_bundle
+
+        hw_revs = [known.hardware_revision] if known.hardware_revision else None
+        rep = verify_embodied_policy_bundle(
+            known.bundle_dir,
+            expected_control_dt=float(known.control_dt),
+            supported_hardware_revisions=hw_revs,
+            verify_key=known.verify_key,
+        )
+        if known.json:
+            print(json.dumps(rep, indent=2, ensure_ascii=False))
+        else:
+            print(f"bundle_ok={rep.get('ok')} problems={len(rep.get('problems') or [])}")
+        return 0 if rep.get("ok") else 2
 
     if known.command == "audit-merkle":
         from .core.security_hardening import MerkleAuditVerifier

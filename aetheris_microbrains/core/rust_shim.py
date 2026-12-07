@@ -523,6 +523,52 @@ def _configure_cdll_signatures(lib: ctypes.CDLL) -> ctypes.CDLL:
     except AttributeError:
         pass
 
+    try:
+        lib.aetheris_rt_bus_current.argtypes = [
+            ctypes.c_double,
+            ctypes.c_double,
+            ctypes.c_double,
+            ctypes.c_double,
+            ctypes.c_double,
+            ctypes.c_double,
+        ]
+        lib.aetheris_rt_bus_current.restype = ctypes.c_double
+    except AttributeError:
+        pass
+
+    try:
+        lib.aetheris_rt_scale_bus_torques.argtypes = [
+            _F64_PTR,
+            _F64_PTR,
+            _F64_PTR,
+            _F64_PTR,
+            _F64_PTR,
+            _U8_PTR,
+            ctypes.c_size_t,
+            _F64_PTR,
+            ctypes.c_size_t,
+            ctypes.c_double,
+            ctypes.c_double,
+            ctypes.c_double,
+            _F64_PTR,
+            _F64_PTR,
+            _I32_PTR,
+        ]
+        lib.aetheris_rt_scale_bus_torques.restype = ctypes.c_int32
+    except AttributeError:
+        pass
+
+    try:
+        lib.aetheris_rt_ed25519_verify.argtypes = [
+            _U8_PTR,
+            _U8_PTR,
+            ctypes.c_size_t,
+            _U8_PTR,
+        ]
+        lib.aetheris_rt_ed25519_verify.restype = ctypes.c_int32
+    except AttributeError:
+        pass
+
     return lib
 
 
@@ -1569,6 +1615,109 @@ class NativeRTGateLib:
             "iterations": int(out_iters.value),
             "used_native_rust": True,
         }
+
+    def bus_current(self, tau: float, omega: float, a: float, n: float, eta: float, v_bus: float) -> float:
+        """Invoke zero-alloc ``aetheris_rt_bus_current`` C-ABI symbol."""
+        if not hasattr(self._lib, "aetheris_rt_bus_current"):
+            raise AttributeError("cdylib missing aetheris_rt_bus_current; rebuild release cdylib")
+        return float(
+            self._lib.aetheris_rt_bus_current(
+                ctypes.c_double(float(tau)),
+                ctypes.c_double(float(omega)),
+                ctypes.c_double(float(a)),
+                ctypes.c_double(float(n)),
+                ctypes.c_double(float(eta)),
+                ctypes.c_double(float(v_bus)),
+            )
+        )
+
+    def scale_bus_torques(
+        self,
+        tau_nom: Sequence[float],
+        omega: Sequence[float],
+        a: Sequence[float],
+        n: Sequence[float],
+        eta: Sequence[float],
+        bus_id: Sequence[int],
+        bus_limits_a: Sequence[float],
+        *,
+        v_bus: float,
+        idle_current_a: float = 0.0,
+        max_total_current_a: float = 1e9,
+    ) -> Tuple[List[float], float, bool]:
+        """Invoke zero-alloc ``aetheris_rt_scale_bus_torques`` C-ABI symbol."""
+        if not hasattr(self._lib, "aetheris_rt_scale_bus_torques"):
+            raise AttributeError("cdylib missing aetheris_rt_scale_bus_torques; rebuild release cdylib")
+        nj = len(tau_nom)
+        nb = len(bus_limits_a)
+        if (
+            nj == 0
+            or nb == 0
+            or len(omega) != nj
+            or len(a) != nj
+            or len(n) != nj
+            or len(eta) != nj
+            or len(bus_id) != nj
+        ):
+            raise ValueError("mismatched joint/branch dimensions for scale_bus_torques")
+        t_arr = (ctypes.c_double * nj)(*(float(x) for x in tau_nom))
+        w_arr = (ctypes.c_double * nj)(*(float(x) for x in omega))
+        a_arr = (ctypes.c_double * nj)(*(float(x) for x in a))
+        n_arr = (ctypes.c_double * nj)(*(float(x) for x in n))
+        e_arr = (ctypes.c_double * nj)(*(float(x) for x in eta))
+        b_arr = (ctypes.c_uint8 * nj)(*(int(x) for x in bus_id))
+        bl_arr = (ctypes.c_double * nb)(*(float(x) for x in bus_limits_a))
+        out_arr = (ctypes.c_double * nj)()
+        out_scale = ctypes.c_double(0.0)
+        out_int = ctypes.c_int32(0)
+        rc = int(
+            self._lib.aetheris_rt_scale_bus_torques(
+                ctypes.cast(t_arr, _F64_PTR),
+                ctypes.cast(w_arr, _F64_PTR),
+                ctypes.cast(a_arr, _F64_PTR),
+                ctypes.cast(n_arr, _F64_PTR),
+                ctypes.cast(e_arr, _F64_PTR),
+                ctypes.cast(b_arr, _U8_PTR),
+                ctypes.c_size_t(nj),
+                ctypes.cast(bl_arr, _F64_PTR),
+                ctypes.c_size_t(nb),
+                ctypes.c_double(float(v_bus)),
+                ctypes.c_double(float(idle_current_a)),
+                ctypes.c_double(float(max_total_current_a)),
+                ctypes.cast(out_arr, _F64_PTR),
+                ctypes.byref(out_scale),
+                ctypes.byref(out_int),
+            )
+        )
+        if rc != 0:
+            raise ValueError(f"aetheris_rt_scale_bus_torques failed (rc={rc})")
+        return [float(out_arr[i]) for i in range(nj)], float(out_scale.value), bool(out_int.value)
+
+    def ed25519_verify(self, pubkey32: bytes, msg: bytes, sig64: bytes) -> bool:
+        """Invoke strict RFC 8032 ``aetheris_rt_ed25519_verify`` C-ABI symbol."""
+        if not hasattr(self._lib, "aetheris_rt_ed25519_verify"):
+            raise AttributeError("cdylib missing aetheris_rt_ed25519_verify; rebuild release cdylib")
+        if len(pubkey32) != 32 or len(sig64) != 64:
+            return False
+        pk_arr = (ctypes.c_uint8 * 32)(*pubkey32)
+        sig_arr = (ctypes.c_uint8 * 64)(*sig64)
+        msg_b = bytes(msg)
+        if msg_b:
+            msg_arr = (ctypes.c_uint8 * len(msg_b))(*msg_b)
+            msg_ptr = ctypes.cast(msg_arr, _U8_PTR)
+        else:
+            msg_arr = None
+            msg_ptr = _U8_PTR()
+        rc = int(
+            self._lib.aetheris_rt_ed25519_verify(
+                ctypes.cast(pk_arr, _U8_PTR),
+                msg_ptr,
+                ctypes.c_size_t(len(msg_b)),
+                ctypes.cast(sig_arr, _U8_PTR),
+            )
+        )
+        _ = msg_arr
+        return rc == 1
 
 
 def swarm_cbf_filter_stdlib(

@@ -26,6 +26,7 @@ import unicodedata
 from dataclasses import dataclass
 from typing import Any, Dict, Iterable, List, Mapping, Optional, Sequence, Tuple, Union
 
+from .ed25519_and_uri_guard import ed25519_sign, ed25519_verify
 from .mcp_security import detect_prompt_injection
 
 
@@ -786,6 +787,8 @@ class SignedMissionEnvelope:
     max_speed_mps: Optional[float] = None
     pinned_actuator_whitelist: Optional[Tuple[str, ...]] = None
     signature_hex: str = ""
+    algorithm: str = "hmac-sha256"
+    key_id: Optional[str] = None
 
     def __post_init__(self) -> None:
         clean_id = str(self.mission_id or "").strip()
@@ -820,10 +823,17 @@ class SignedMissionEnvelope:
             object.__setattr__(self, "pinned_actuator_whitelist", acts)
 
         object.__setattr__(self, "signature_hex", str(self.signature_hex or "").strip().lower())
+        alg = str(self.algorithm or "hmac-sha256").strip().lower()
+        if alg not in {"hmac-sha256", "ed25519"}:
+            raise ValueError(f"Unsupported SignedMissionEnvelope algorithm: {self.algorithm!r}")
+        object.__setattr__(self, "algorithm", alg)
+        if self.key_id is not None:
+            clean_kid = str(self.key_id).strip() or None
+            object.__setattr__(self, "key_id", clean_kid)
 
     def payload_dict(self) -> Dict[str, Any]:
-        """Return canonical unsigned payload dictionary covered by HMAC-SHA256."""
-        return {
+        """Return canonical unsigned payload dictionary covered by HMAC-SHA256 / Ed25519."""
+        out: Dict[str, Any] = {
             "mission_id": self.mission_id,
             "issued_at": self.issued_at,
             "expires_at": self.expires_at,
@@ -843,6 +853,11 @@ class SignedMissionEnvelope:
                 else None
             ),
         }
+        if self.algorithm != "hmac-sha256":
+            out["algorithm"] = self.algorithm
+        if self.key_id is not None:
+            out["key_id"] = self.key_id
+        return out
 
     def to_dict(self) -> Dict[str, Any]:
         """Serialize mission envelope including ``signature_hex``."""
@@ -867,11 +882,13 @@ class SignedMissionEnvelope:
                 else None
             ),
             signature_hex=str(data.get("signature_hex") or ""),
+            algorithm=str(data.get("algorithm") or "hmac-sha256"),
+            key_id=data.get("key_id"),
         )
 
 
 def mint_mission_envelope(
-    secret: Union[bytes, str],
+    secret: Optional[Union[bytes, str]] = None,
     mission_id: Optional[str] = None,
     *,
     issued_at: Optional[float] = None,
@@ -882,9 +899,14 @@ def mint_mission_envelope(
     forbid_payload_drop_outside_zones: bool = True,
     max_speed_mps: Optional[float] = None,
     pinned_actuator_whitelist: Optional[Iterable[str]] = None,
+    algorithm: str = "hmac-sha256",
+    ed25519_seed: Optional[Union[bytes, str]] = None,
+    key_id: Optional[str] = None,
 ) -> SignedMissionEnvelope:
-    """Mint an immutable HMAC-SHA256 signed ``SignedMissionEnvelope``."""
-    secret_bytes = _secret_to_bytes(secret)
+    """Mint an immutable HMAC-SHA256 or Ed25519 signed ``SignedMissionEnvelope``."""
+    alg = str(algorithm or "hmac-sha256").strip().lower()
+    if alg not in {"hmac-sha256", "ed25519"}:
+        raise ValueError(f"Unsupported SignedMissionEnvelope algorithm: {algorithm!r}")
     clean_id = str(mission_id).strip() if mission_id is not None else f"mission-{secrets.token_hex(8)}"
     issued = float(time.time() if issued_at is None else issued_at)
     expires = float(issued + float(ttl_s) if expires_at is None else expires_at)
@@ -899,8 +921,20 @@ def mint_mission_envelope(
         max_speed_mps=max_speed_mps,
         pinned_actuator_whitelist=tuple(pinned_actuator_whitelist) if pinned_actuator_whitelist is not None else None,
         signature_hex="",
+        algorithm=alg,
+        key_id=key_id,
     )
-    sig_hex = hmac.new(secret_bytes, _canonical_json_bytes(unsigned.payload_dict()), hashlib.sha256).hexdigest()
+    payload_bytes = _canonical_json_bytes(unsigned.payload_dict())
+    if alg == "ed25519":
+        seed_src = ed25519_seed if ed25519_seed is not None else secret
+        if seed_src is None:
+            raise ValueError("ed25519_seed (or 32-byte seed secret) is required for ed25519 mission envelopes")
+        sig_hex = ed25519_sign(seed_src, payload_bytes).hex()
+    else:
+        if secret is None:
+            raise ValueError("secret is required for hmac-sha256 mission envelopes")
+        secret_bytes = _secret_to_bytes(secret)
+        sig_hex = hmac.new(secret_bytes, payload_bytes, hashlib.sha256).hexdigest()
     return SignedMissionEnvelope(
         mission_id=unsigned.mission_id,
         issued_at=unsigned.issued_at,
@@ -911,16 +945,20 @@ def mint_mission_envelope(
         max_speed_mps=unsigned.max_speed_mps,
         pinned_actuator_whitelist=unsigned.pinned_actuator_whitelist,
         signature_hex=sig_hex,
+        algorithm=alg,
+        key_id=unsigned.key_id,
     )
 
 
 def verify_mission_envelope(
     envelope: Union[SignedMissionEnvelope, Mapping[str, Any]],
-    secret: Union[bytes, str],
+    secret: Optional[Union[bytes, str]] = None,
     *,
     now: Optional[float] = None,
+    verify_key: Optional[Union[bytes, str]] = None,
+    trusted_verify_keys: Optional[Mapping[str, Union[bytes, str]]] = None,
 ) -> Dict[str, Any]:
-    """Verify ``SignedMissionEnvelope`` authenticity and freshness in constant time."""
+    """Verify ``SignedMissionEnvelope`` authenticity (HMAC-SHA256 or Ed25519) and freshness in constant time."""
     if isinstance(envelope, Mapping):
         try:
             env = SignedMissionEnvelope.from_dict(envelope)
@@ -944,17 +982,6 @@ def verify_mission_envelope(
         }
 
     try:
-        secret_bytes = _secret_to_bytes(secret)
-    except (TypeError, ValueError):
-        return {
-            "verified": False,
-            "valid": False,
-            "decision": "deny",
-            "reason": "invalid_mission_secret",
-            "mission_id": env.mission_id,
-        }
-
-    try:
         provided_sig = bytes.fromhex(env.signature_hex)
     except ValueError:
         return {
@@ -965,24 +992,65 @@ def verify_mission_envelope(
             "mission_id": env.mission_id,
         }
 
-    if len(provided_sig) != 32:
-        return {
-            "verified": False,
-            "valid": False,
-            "decision": "deny",
-            "reason": "invalid_mission_signature",
-            "mission_id": env.mission_id,
-        }
-
-    expected_sig = hmac.new(secret_bytes, _canonical_json_bytes(env.payload_dict()), hashlib.sha256).digest()
-    if not hmac.compare_digest(expected_sig, provided_sig):
-        return {
-            "verified": False,
-            "valid": False,
-            "decision": "deny",
-            "reason": "invalid_mission_signature",
-            "mission_id": env.mission_id,
-        }
+    if env.algorithm == "ed25519":
+        resolved_vk = verify_key
+        if resolved_vk is None and trusted_verify_keys is not None:
+            kid = str(env.key_id or "").strip()
+            if not kid or kid not in trusted_verify_keys:
+                return {
+                    "verified": False,
+                    "valid": False,
+                    "decision": "deny",
+                    "reason": "untrusted_mission_key_id",
+                    "mission_id": env.mission_id,
+                }
+            resolved_vk = trusted_verify_keys[kid]
+        if resolved_vk is None:
+            return {
+                "verified": False,
+                "valid": False,
+                "decision": "deny",
+                "reason": "missing_mission_verify_key",
+                "mission_id": env.mission_id,
+            }
+        if len(provided_sig) != 64 or not ed25519_verify(resolved_vk, _canonical_json_bytes(env.payload_dict()), provided_sig):
+            return {
+                "verified": False,
+                "valid": False,
+                "decision": "deny",
+                "reason": "invalid_mission_signature",
+                "mission_id": env.mission_id,
+            }
+    else:
+        try:
+            if secret is None:
+                raise ValueError("missing_secret")
+            secret_bytes = _secret_to_bytes(secret)
+        except (TypeError, ValueError):
+            return {
+                "verified": False,
+                "valid": False,
+                "decision": "deny",
+                "reason": "invalid_mission_secret",
+                "mission_id": env.mission_id,
+            }
+        if len(provided_sig) != 32:
+            return {
+                "verified": False,
+                "valid": False,
+                "decision": "deny",
+                "reason": "invalid_mission_signature",
+                "mission_id": env.mission_id,
+            }
+        expected_sig = hmac.new(secret_bytes, _canonical_json_bytes(env.payload_dict()), hashlib.sha256).digest()
+        if not hmac.compare_digest(expected_sig, provided_sig):
+            return {
+                "verified": False,
+                "valid": False,
+                "decision": "deny",
+                "reason": "invalid_mission_signature",
+                "mission_id": env.mission_id,
+            }
 
     current_time = float(time.time() if now is None else now)
     if not math.isfinite(current_time):

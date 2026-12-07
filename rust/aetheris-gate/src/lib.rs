@@ -1872,6 +1872,126 @@ pub unsafe extern "C" fn aetheris_rt_iso15066_clamp(
     0
 }
 
+/// Zero-heap C-ABI single-actuator power-law bus-current calculation (`R19`).
+#[no_mangle]
+pub extern "C" fn aetheris_rt_bus_current(
+    tau: f64,
+    omega: f64,
+    a: f64,
+    n: f64,
+    eta: f64,
+    v_bus: f64,
+) -> f64 {
+    aetheris_rt_core::power_cbf::bus_current_f64(tau, omega, a, n, eta, v_bus)
+}
+
+/// Zero-heap C-ABI multi-bus and total-pack current-limited torque scaling (`R19`).
+///
+/// # Safety
+/// Pointer arguments must point to valid buffers matching `n_joints` / `n_branches` elements; `out_scale` and `out_intervened` may be null.
+#[no_mangle]
+#[allow(clippy::too_many_arguments)]
+pub unsafe extern "C" fn aetheris_rt_scale_bus_torques(
+    tau_nom_ptr: *const f64,
+    omega_ptr: *const f64,
+    a_ptr: *const f64,
+    n_ptr: *const f64,
+    eta_ptr: *const f64,
+    bus_id_ptr: *const u8,
+    n_joints: usize,
+    bus_limits_ptr: *const f64,
+    n_branches: usize,
+    v_bus: f64,
+    idle_current_a: f64,
+    max_total_current_a: f64,
+    tau_out_ptr: *mut f64,
+    out_scale: *mut f64,
+    out_intervened: *mut i32,
+) -> i32 {
+    if tau_nom_ptr.is_null()
+        || omega_ptr.is_null()
+        || a_ptr.is_null()
+        || n_ptr.is_null()
+        || eta_ptr.is_null()
+        || bus_id_ptr.is_null()
+        || bus_limits_ptr.is_null()
+        || tau_out_ptr.is_null()
+        || n_joints == 0
+        || n_joints > aetheris_rt_core::power_cbf::MAX_JOINTS_POWER
+        || n_branches == 0
+        || n_branches > aetheris_rt_core::power_cbf::MAX_BUS_BRANCHES
+    {
+        return -1;
+    }
+    let tau_nom = unsafe { core::slice::from_raw_parts(tau_nom_ptr, n_joints) };
+    let omega = unsafe { core::slice::from_raw_parts(omega_ptr, n_joints) };
+    let a = unsafe { core::slice::from_raw_parts(a_ptr, n_joints) };
+    let n = unsafe { core::slice::from_raw_parts(n_ptr, n_joints) };
+    let eta = unsafe { core::slice::from_raw_parts(eta_ptr, n_joints) };
+    let bus_id = unsafe { core::slice::from_raw_parts(bus_id_ptr, n_joints) };
+    let bus_limits = unsafe { core::slice::from_raw_parts(bus_limits_ptr, n_branches) };
+    let tau_out = unsafe { core::slice::from_raw_parts_mut(tau_out_ptr, n_joints) };
+
+    let (scale, intervened) = aetheris_rt_core::power_cbf::scale_torques_for_bus_limits(
+        tau_nom,
+        &aetheris_rt_core::power_cbf::BusPowerParams {
+            omega,
+            a,
+            n,
+            eta,
+            bus_id,
+            bus_limits_a: bus_limits,
+            v_bus,
+            idle_current_a,
+            max_total_current_a,
+        },
+        tau_out,
+    );
+    if !out_scale.is_null() {
+        unsafe {
+            *out_scale = scale;
+        }
+    }
+    if !out_intervened.is_null() {
+        unsafe {
+            *out_intervened = if intervened { 1 } else { 0 };
+        }
+    }
+    0
+}
+
+/// Zero-heap C-ABI strict RFC 8032 Ed25519 signature verifier (`SEC-5`). Returns 1 if valid, 0 if invalid, -1 on null pointers.
+///
+/// # Safety
+/// `pubkey32_ptr` must be readable for 32 bytes, `sig64_ptr` for 64 bytes, and `msg_ptr` for `msg_len` bytes when `msg_len > 0`.
+#[no_mangle]
+pub unsafe extern "C" fn aetheris_rt_ed25519_verify(
+    pubkey32_ptr: *const u8,
+    msg_ptr: *const u8,
+    msg_len: usize,
+    sig64_ptr: *const u8,
+) -> i32 {
+    if pubkey32_ptr.is_null() || sig64_ptr.is_null() || (msg_len > 0 && msg_ptr.is_null()) {
+        return -1;
+    }
+    let pk_slice = unsafe { core::slice::from_raw_parts(pubkey32_ptr, 32) };
+    let sig_slice = unsafe { core::slice::from_raw_parts(sig64_ptr, 64) };
+    let msg_slice = if msg_len == 0 {
+        &[][..]
+    } else {
+        unsafe { core::slice::from_raw_parts(msg_ptr, msg_len) }
+    };
+    let mut pk = [0u8; 32];
+    pk.copy_from_slice(pk_slice);
+    let mut sig = [0u8; 64];
+    sig.copy_from_slice(sig_slice);
+    if aetheris_rt_core::security_tcb::ed25519_verify_rfc8032(&pk, msg_slice, &sig) {
+        1
+    } else {
+        0
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

@@ -30,9 +30,11 @@ from .capability_enforcer import (
 from .capability_tokens import (
     CapabilityCaveat,
     attenuate_capability,
+    extract_effective_taints,
     mint_root_capability,
     resolve_capability_root_secret,
 )
+from .ifc_journal import IFCTaintLattice
 from .kernel_enforcer import compile_capability_to_kernel_policy
 from .meta_compute_router import DEFAULT_TIERS, MetaComputeRouter
 from .microkernel_client import MicrokernelClient
@@ -363,6 +365,28 @@ class AgentHypervisor:
         write_globs: Optional[Tuple[str, ...]] = (f"{target_scope}/**", target_scope) if target_scope else None
 
         parent_tok = extract_capability_token(payload)
+        ifc_lattice = IFCTaintLattice(state_dir=self.state_dir.parent)
+        active_taints: List[str] = list(ifc_lattice.get_taints(self.session_id))
+        for raw_src in (payload.get("ifc_taints"), tool_input.get("ifc_taints")):
+            if isinstance(raw_src, (list, tuple, set)):
+                for item in raw_src:
+                    lbl = str(item or "").strip().upper()
+                    if lbl and lbl not in active_taints:
+                        active_taints.append(lbl)
+        if parent_tok is not None:
+            for lbl in extract_effective_taints(parent_tok):
+                if lbl not in active_taints:
+                    active_taints.append(lbl)
+        sealed_taints_tuple: Optional[Tuple[str, ...]] = tuple(active_taints) if active_taints else None
+        if sealed_taints_tuple:
+            ifc_lattice.add_taint(
+                f"{self.session_id}:sub:{sub_id}",
+                list(sealed_taints_tuple),
+                tool_name="subagent_spawn",
+                source="hypervisor_parent",
+                reason="sealed_taint_inheritance",
+            )
+
         if parent_tok is not None:
             sub_caveat = CapabilityCaveat(
                 allowed_tools=allowed_tools,
@@ -371,6 +395,7 @@ class AgentHypervisor:
                 subagent_id=sub_id,
                 depth_remaining=1,
                 expires_at=time.time() + 1800.0,
+                sealed_taints=sealed_taints_tuple,
             )
             child = attenuate_capability(parent_tok, sub_caveat)
         else:
@@ -390,6 +415,7 @@ class AgentHypervisor:
                 subagent_id=sub_id,
                 depth_remaining=1,
                 expires_at=time.time() + 1800.0,
+                sealed_taints=sealed_taints_tuple,
             )
             root = mint_root_capability(
                 self.root_secret,
@@ -400,6 +426,7 @@ class AgentHypervisor:
                     write_globs=fallback_write_globs,
                     depth_remaining=2,
                     expires_at=time.time() + 3600.0,
+                    sealed_taints=sealed_taints_tuple,
                 ),
             )
             child = attenuate_capability(root, sub_caveat)
@@ -490,6 +517,25 @@ class AgentHypervisor:
                 "preempted_pids": preempted_pids,
             }
 
+        # SEC-7: Enforce sealed IFC taints carried in Macaroon caveats (cannot be laundered across subagents)
+        sealed_from_tok = extract_effective_taints(tok) if tok is not None else ()
+        eff_tool_input: Dict[str, Any] = dict(tool_input)
+        if sealed_from_tok:
+            IFCTaintLattice(state_dir=self.state_dir.parent).add_taint(
+                self.session_id,
+                list(sealed_from_tok),
+                tool_name=tool_raw or str(norm.get("tool") or ""),
+                source="sealed_capability_caveat",
+                reason="non_launderable_subagent_taint",
+            )
+            existing_inp_taints = list(eff_tool_input.get("ifc_taints") or ()) if isinstance(
+                eff_tool_input.get("ifc_taints"), (list, tuple, set)
+            ) else []
+            for st in sealed_from_tok:
+                if st not in existing_inp_taints:
+                    existing_inp_taints.append(st)
+            eff_tool_input["ifc_taints"] = existing_inp_taints
+
         # 1b) Optional Cross-Domain Safety Envelope evaluation & stateful projection
         eff_req_replay = self.require_replay_guard if require_replay_guard is None else bool(require_replay_guard)
         eff_domain = str(domain_mode or os.getenv("AETHERIS_DOMAIN_MODE") or "none").strip().lower()
@@ -509,7 +555,7 @@ class AgentHypervisor:
             dom_gw.load_state(_read_json_dict(self.domain_state_path))
             dom_res = dom_gw.evaluate_tool_call(
                 tool_raw or str(norm.get("tool") or ""),
-                tool_input,
+                eff_tool_input,
             )
             _write_json_dict(self.domain_state_path, dom_gw.export_state())
             if dom_res.get("matched"):
@@ -533,7 +579,7 @@ class AgentHypervisor:
                 session_id=self.session_id,
                 domain="hypervisor",
                 tool_name=tool_raw or str(norm.get("tool") or ""),
-                args=tool_input,
+                args=eff_tool_input,
                 extra_meta=payload,
                 require_seq=eff_req_replay,
                 consume=False,

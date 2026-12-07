@@ -321,7 +321,12 @@ class PolicyConfig:
     # enabled, a clean proposed Python diff importing a local project module
     # whose own source contains AST-vetoed constructs escalates (never denies).
     import_taint_enabled: bool = False
-    profile: str = "strict"  # "strict" (default), "dev", or "guardrails" (low-friction block-bad-first)
+    require_replay_guard: Optional[bool] = None
+    profile: str = "strict"  # "strict" (default), "dev", "guardrails", "prod", or "embodied"
+
+    def __post_init__(self) -> None:
+        if self.require_replay_guard is None:
+            self.require_replay_guard = str(self.profile or "").strip().lower() in {"prod", "embodied"}
 
     @classmethod
     def from_dict(cls, data: Dict[str, Any]) -> PolicyConfig:
@@ -383,16 +388,18 @@ class PolicyConfig:
                         stacklevel=2,
                     )
                 kwargs[k] = tuple(validated_rules)
-            elif k == "allow_inline_suppression":
+            elif k in {"allow_inline_suppression", "require_replay_guard", "import_taint_enabled"}:
                 if not isinstance(v, bool):
-                    raise ValueError(f"PolicyConfig.allow_inline_suppression must be a bool, got {type(v).__name__}")
+                    raise ValueError(f"PolicyConfig.{k} must be a bool, got {type(v).__name__}")
                 kwargs[k] = v
             else:
                 kwargs[k] = v
+        if "require_replay_guard" not in kwargs and str(kwargs.get("profile") or "").strip().lower() in {"prod", "embodied"}:
+            kwargs["require_replay_guard"] = True
         cfg = cls(**kwargs)
-        if cfg.profile not in {"strict", "dev", "guardrails"}:
+        if cfg.profile not in {"strict", "dev", "guardrails", "prod", "embodied"}:
             raise ValueError(
-                f"Invalid PolicyConfig.profile: {cfg.profile!r} (expected 'strict', 'dev', or 'guardrails')"
+                f"Invalid PolicyConfig.profile: {cfg.profile!r} (expected 'strict', 'dev', 'guardrails', 'prod', or 'embodied')"
             )
         if cfg.default_on_escalation_timeout not in {"deny", "escalate"}:
             raise ValueError(

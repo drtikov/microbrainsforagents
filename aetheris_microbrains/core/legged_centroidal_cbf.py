@@ -1078,3 +1078,83 @@ class SwingFootClearanceBarrier(BarrierConstraint):
             hard=self.hard,
             eps=self.eps,
         )
+
+
+class AdaptiveFrictionSlipMonitor:
+    """Online stance foot slip & slope monitor that monotonically tightens effective friction cones (`R21`)."""
+
+    def __init__(
+        self,
+        n_feet: int = 4,
+        *,
+        mu_nominal: float = 0.7,
+        mu_min: float = 0.15,
+        slip_vel_thresh_mps: float = 0.08,
+        contraction_rate: float = 0.5,
+        recovery_rate: float = 0.02,
+    ) -> None:
+        if int(n_feet) < 1 or float(mu_nominal) <= 0.0 or float(mu_min) <= 0.0:
+            raise ValueError("n_feet, mu_nominal, and mu_min must be strictly positive")
+        self.n_feet = int(n_feet)
+        self.mu_nominal = float(mu_nominal)
+        self.mu_min = min(float(mu_min), self.mu_nominal)
+        self.slip_vel_thresh_mps = max(1e-4, float(slip_vel_thresh_mps))
+        self.contraction_rate = max(0.0, min(1.0, float(contraction_rate)))
+        self.recovery_rate = max(0.0, float(recovery_rate))
+        self.mu_hat = np.full(self.n_feet, self.mu_nominal, dtype=np.float64)
+
+    def reset(self) -> None:
+        self.mu_hat.fill(self.mu_nominal)
+
+    def update(
+        self,
+        foot_velocities: Sequence[Sequence[float]],
+        contact_mask: Sequence[bool],
+        *,
+        surface_normals: Optional[Sequence[Sequence[float]]] = None,
+    ) -> Dict[str, Any]:
+        """Update per-foot `mu_hat` on stance slip and project friction cone through local terrain slope normals."""
+        v_arr = np.asarray(foot_velocities, dtype=np.float64)
+        c_arr = np.asarray(contact_mask, dtype=bool).reshape(-1)
+        if v_arr.ndim != 2 or v_arr.shape[0] != self.n_feet or v_arr.shape[1] < 2 or c_arr.shape[0] != self.n_feet:
+            raise ValueError("foot_velocities and contact_mask shapes must match n_feet")
+
+        normals = (
+            np.asarray(surface_normals, dtype=np.float64)
+            if surface_normals is not None
+            else np.tile(np.array([0.0, 0.0, 1.0], dtype=np.float64), (self.n_feet, 1))
+        )
+        if normals.shape != (self.n_feet, 3):
+            raise ValueError(f"surface_normals must have shape ({self.n_feet}, 3), got {normals.shape}")
+
+        slipping_feet: List[int] = []
+        mu_effective = np.zeros(self.n_feet, dtype=np.float64)
+        for i in range(self.n_feet):
+            v_tan = float(np.linalg.norm(v_arr[i, :2]))
+            if c_arr[i] and v_tan > self.slip_vel_thresh_mps:
+                slipping_feet.append(i)
+                self.mu_hat[i] = max(self.mu_min, self.mu_hat[i] * (1.0 - self.contraction_rate))
+            elif c_arr[i]:
+                self.mu_hat[i] = min(self.mu_nominal, self.mu_hat[i] + self.recovery_rate)
+
+            n_vec = normals[i]
+            n_norm = float(np.linalg.norm(n_vec))
+            if not math.isfinite(n_norm) or n_norm <= 1e-9 or n_vec[2] <= 1e-3:
+                mu_effective[i] = 0.05
+            else:
+                nu = n_vec / n_norm
+                n_xy = math.hypot(float(nu[0]), float(nu[1]))
+                n_z = float(nu[2])
+                mu_i = float(self.mu_hat[i])
+                mu_eff = (mu_i * n_z - n_xy) / max(1e-6, n_z + mu_i * n_xy)
+                mu_effective[i] = max(0.05, mu_eff)
+
+        global_mu = float(np.min(mu_effective)) if self.n_feet > 0 else self.mu_min
+        polygon_margin_m = 0.02 * max(0.0, self.mu_nominal - global_mu) / max(1e-6, self.mu_nominal)
+        return {
+            "slipping_feet": slipping_feet,
+            "mu_hat": self.mu_hat.tolist(),
+            "mu_effective": mu_effective.tolist(),
+            "recommended_allocator_mu": global_mu,
+            "recommended_polygon_margin_m": polygon_margin_m,
+        }

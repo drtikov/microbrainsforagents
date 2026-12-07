@@ -199,3 +199,100 @@ pub fn cos_f64(x: f64) -> f64 {
         _ => sin_poly_9(r),
     }
 }
+
+/// Pure-`core` natural logarithm accurate to `< 1e-13` for positive finite inputs.
+#[inline]
+pub fn ln_f64(x: f64) -> f64 {
+    if x.is_nan() || x < 0.0 {
+        return f64::NAN;
+    }
+    if x == 0.0 {
+        return f64::NEG_INFINITY;
+    }
+    if x == f64::INFINITY {
+        return f64::INFINITY;
+    }
+    let (scaled, exp_bias) = if x < f64::MIN_POSITIVE {
+        (x * 18014398509481984.0_f64, -54_i64)
+    } else {
+        (x, 0_i64)
+    };
+    let bits = scaled.to_bits();
+    let mut e = (((bits >> 52) & 0x7FF) as i64) - 1023 + exp_bias;
+    let mut m = f64::from_bits((bits & 0x000F_FFFF_FFFF_FFFF) | 0x3FF0_0000_0000_0000);
+    if m > core::f64::consts::SQRT_2 {
+        m *= 0.5;
+        e += 1;
+    }
+    let z = (m - 1.0) / (m + 1.0);
+    let z2 = z * z;
+    let mut acc = 1.0_f64 / 13.0_f64;
+    acc = (1.0_f64 / 11.0_f64) + z2 * acc;
+    acc = (1.0_f64 / 9.0_f64) + z2 * acc;
+    acc = (1.0_f64 / 7.0_f64) + z2 * acc;
+    acc = (1.0_f64 / 5.0_f64) + z2 * acc;
+    acc = (1.0_f64 / 3.0_f64) + z2 * acc;
+    acc = 1.0_f64 + z2 * acc;
+    2.0 * z * acc + (e as f64) * core::f64::consts::LN_2
+}
+
+const LN2_HI: f64 = 0.6931471803691238_f64;
+const LN2_LO: f64 = 1.9082149292705877e-10_f64;
+
+/// Pure-`core` exponential `e^x` accurate to `< 1e-13`.
+#[inline]
+pub fn exp_f64(x: f64) -> f64 {
+    if x.is_nan() {
+        return f64::NAN;
+    }
+    if x > 709.782712893384_f64 {
+        return f64::INFINITY;
+    }
+    if x < -745.1332191019412_f64 {
+        return 0.0;
+    }
+    let k_f = floor_f64(x * core::f64::consts::LOG2_E + 0.5);
+    let k = k_f as i64;
+    let r = (x - k_f * LN2_HI) - k_f * LN2_LO;
+    let mut p = 1.0_f64 / 39916800.0_f64;
+    p = (1.0_f64 / 3628800.0_f64) + r * p;
+    p = (1.0_f64 / 362880.0_f64) + r * p;
+    p = (1.0_f64 / 40320.0_f64) + r * p;
+    p = (1.0_f64 / 5040.0_f64) + r * p;
+    p = (1.0_f64 / 720.0_f64) + r * p;
+    p = (1.0_f64 / 120.0_f64) + r * p;
+    p = (1.0_f64 / 24.0_f64) + r * p;
+    p = (1.0_f64 / 6.0_f64) + r * p;
+    p = 0.5_f64 + r * p;
+    p = 1.0_f64 + r * p;
+    p = 1.0_f64 + r * p;
+    let k1 = k / 2;
+    let k2 = k - k1;
+    let s1 = f64::from_bits(((k1 + 1023) as u64) << 52);
+    let s2 = f64::from_bits(((k2 + 1023) as u64) << 52);
+    (p * s1) * s2
+}
+
+/// Pure-`core` non-negative power `base^exp` failing closed (`NaN`) on invalid/non-finite inputs.
+#[inline]
+pub fn pow_pos_f64(base: f64, exp: f64) -> f64 {
+    if !is_finite_f64(base) || !is_finite_f64(exp) || base < 0.0 {
+        return f64::NAN;
+    }
+    if base == 0.0 {
+        return if exp > 0.0 {
+            0.0
+        } else if exp == 0.0 {
+            1.0
+        } else {
+            f64::NAN
+        };
+    }
+    if exp == 0.0 {
+        return 1.0;
+    }
+    if exp == 1.0 {
+        return base;
+    }
+    exp_f64(exp * ln_f64(base))
+}

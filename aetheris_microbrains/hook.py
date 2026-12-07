@@ -328,8 +328,10 @@ def _resolve_hook_policy(
     else:
         policy = PolicyConfig()
     resolved_profile = str(profile or os.getenv("AETHERIS_PROFILE") or "").strip().lower()
-    if resolved_profile in {"strict", "dev", "guardrails"}:
+    if resolved_profile in {"strict", "dev", "guardrails", "prod", "embodied"}:
         policy.profile = resolved_profile
+        if resolved_profile in {"prod", "embodied"}:
+            policy.require_replay_guard = True
     if strict_ast:
         policy.strict_ast_allowlist = True
     return policy
@@ -875,6 +877,7 @@ def evaluate_hook_payload(
             root_goal=str(payload.get("root_goal") or "") if isinstance(payload, dict) else None,
             domain_mode=eff_domain,
             domain_config=eff_domain_cfg,
+            require_replay_guard=bool(getattr(policy, "require_replay_guard", False)),
         )
         ov_dec = hv_pre.get("override_decision")
         dv = hv_pre.get("domain_verdict")
@@ -911,6 +914,7 @@ def evaluate_hook_payload(
             domain_mode=eff_domain or "auto",
             domain_config=eff_domain_cfg,
             replay_guard=ReplayWindowGuard(get_state_dir() / "hook_domain_replay_window.json"),
+            require_replay_guard=bool(getattr(policy, "require_replay_guard", False)),
         )
         dv = gw.evaluate_tool_call(
             t_raw_dom or str(norm.get("tool") or ""),
@@ -974,7 +978,7 @@ def evaluate_hook_payload(
             tool_name=t_raw_s2 or str(norm.get("tool") or ""),
             args=r_inp_s2 if isinstance(r_inp_s2, dict) else {},
             extra_meta=payload if isinstance(payload, dict) else None,
-            require_seq=False,
+            require_seq=bool(getattr(policy, "require_replay_guard", False)),
             consume=(dec == "allow"),
         )
         if not sec2_hook["ok"]:
@@ -2141,9 +2145,9 @@ def main(argv: Optional[list[str]] = None) -> int:
         )
         parser.add_argument(
             "--profile",
-            choices=["strict", "dev", "guardrails"],
+            choices=["strict", "dev", "guardrails", "prod", "embodied"],
             default=str(os.getenv("AETHERIS_PROFILE") or "").strip().lower() or None,
-            help="Policy profile (strict, dev, or guardrails; or set AETHERIS_PROFILE)",
+            help="Policy profile (strict, dev, guardrails, prod, or embodied; or set AETHERIS_PROFILE)",
         )
         parser.add_argument(
             "--policy",

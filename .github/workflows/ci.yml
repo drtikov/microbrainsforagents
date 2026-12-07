@@ -146,4 +146,23 @@ jobs:
       - name: Run Node.js WASM SDK tests
         run: node --test wasm-sdk/test_wasm_sdk.mjs
       - name: Run Rust/WASM Python verification tests
-        run: python -m pytest aetheris_microbrains/tests/test_rust_wasm_core.py aetheris_microbrains/tests/test_native_rt_ffi_and_wasm_teleop.py aetheris_microbrains/tests/test_humanoid_64dof_rust_cbf.py aetheris_microbrains/tests/test_differentiable_clf_cbf.py aetheris_microbrains/tests/test_robotics_r1_r5_and_domains_d1_d3.py aetheris_microbrains/tests/test_robotics_r6_r10_and_domains_d4_d8.py aetheris_microbrains/tests/test_robotics_r11_r16_and_minios.py aetheris_microbrains/tests/test_minios_5_to_10.py aetheris_microbrains/tests/test_hypervisor_and_pillars.py aetheris_microbrains/tests/test_micro_os_tiers_1_to_3.py aetheris_microbrains/tests/test_minios_e2e_resilience.py aetheris_microbrains/tests/test_minios_11_to_15.py aetheris_microbrains/tests/test_proposals_1_to_4.py aetheris_microbrains/tests/test_redteam_hardening.py aetheris_microbrains/tests/test_robotics_intelligence_layer.py aetheris_microbrains/tests/test_robotics_next_and_cross_domain.py aetheris_microbrains/tests/test_robotics_r17_r18_minios_22_25_sec_and_domains_27_30.py aetheris_microbrains/tests/test_wasm_sdk_and_ci.py -q
+        run: python -m pytest aetheris_microbrains/tests/test_rust_wasm_core.py aetheris_microbrains/tests/test_native_rt_ffi_and_wasm_teleop.py aetheris_microbrains/tests/test_humanoid_64dof_rust_cbf.py aetheris_microbrains/tests/test_differentiable_clf_cbf.py aetheris_microbrains/tests/test_robotics_r1_r5_and_domains_d1_d3.py aetheris_microbrains/tests/test_robotics_r6_r10_and_domains_d4_d8.py aetheris_microbrains/tests/test_robotics_r11_r16_and_minios.py aetheris_microbrains/tests/test_minios_5_to_10.py aetheris_microbrains/tests/test_hypervisor_and_pillars.py aetheris_microbrains/tests/test_micro_os_tiers_1_to_3.py aetheris_microbrains/tests/test_minios_e2e_resilience.py aetheris_microbrains/tests/test_minios_11_to_15.py aetheris_microbrains/tests/test_proposals_1_to_4.py aetheris_microbrains/tests/test_redteam_hardening.py aetheris_microbrains/tests/test_robotics_intelligence_layer.py aetheris_microbrains/tests/test_robotics_next_and_cross_domain.py aetheris_microbrains/tests/test_robotics_r17_r18_minios_22_25_sec_and_domains_27_30.py aetheris_microbrains/tests/test_wasm_sdk_and_ci.py aetheris_microbrains/tests/test_differential_fuzz_and_proposals.py -q
+
+  kani-proofs:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v6
+      - name: Verify discrete no_std TCB formal proofs with Kani
+        uses: model-checking/kani-github-action@v1.1
+        with:
+          working-directory: rust/aetheris-rt-core
+          args: >-
+            --default-unwind 16
+            --harness proof_seqlock_monotonicity
+            --harness proof_capability_bitmask_attenuation
+            --harness proof_ifc_lethal_trifecta_and_propagation
+            --harness proof_dev_lease_exclusivity_and_estop_dominance
+            --harness proof_revocation_ring_deterministic_and_complete
+            --harness proof_scheduler_rt0_non_starvation
+            --harness proof_mode_crossfade_preconditions_and_damping_anchor
+            --harness proof_ifc_subagent_caveat_monotonic_non_laundering

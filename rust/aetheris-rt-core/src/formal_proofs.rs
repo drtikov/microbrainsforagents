@@ -253,6 +253,98 @@ mod kani_proofs {
             assert!(speed_sq <= cap * cap + 1e-6);
         }
     }
+
+    #[kani::proof]
+    fn proof_mode_crossfade_preconditions_and_damping_anchor() {
+        use crate::mode_crossfade::{
+            check_mode_terminations, check_transition_precondition, crossfade_blend_alpha,
+            ModeFault, TerminationCheckInput, TransitionCheck,
+        };
+        use crate::momentum_and_fall::{fall_tuck_step, FallTuckParams};
+
+        let vel: f64 = kani::any();
+        let ok_pre = check_transition_precondition(&TransitionCheck {
+            cmd_vel_norm: vel,
+            max_cmd_vel: 1.0,
+            tilt_rad: 0.1,
+            max_tilt_rad: 0.4,
+            base_height: 0.7,
+            height_min: 0.4,
+            height_max: 0.9,
+        });
+        if !vel.is_finite() || vel > 1.0 {
+            assert!(!ok_pre);
+        }
+
+        let disc: u64 = kani::any();
+        let fault = check_mode_terminations(&TerminationCheckInput {
+            proj_grav_xyz: [0.0, 0.0, -9.81],
+            max_tilt_rad: 0.8,
+            q: &[0.0],
+            q_min: &[-1.0],
+            q_max: &[1.0],
+            dq: &[0.0],
+            max_dq: 10.0,
+            disconnect_mask: disc,
+            allow_disconnects: false,
+        });
+        if disc != 0 {
+            assert_eq!(fault, ModeFault::MotorDisconnect);
+        }
+
+        let mut out_q = [0.0_f64; 1];
+        let mut out_kp = [0.0_f64; 1];
+        let mut out_kd = [0.0_f64; 1];
+        let ok_tuck = fall_tuck_step(
+            &FallTuckParams {
+                elapsed_s: 0.5,
+                duration_s: 0.3,
+                q_start: &[0.2],
+                q_tuck: &[-0.5],
+                kp_nom: &[50.0],
+                kd_tuck: &[3.0],
+            },
+            &mut out_q,
+            &mut out_kp,
+            &mut out_kd,
+        );
+        assert!(ok_tuck);
+        assert_eq!(out_kp[0], 0.0);
+
+        let a0 = crossfade_blend_alpha(0, 10);
+        let a10 = crossfade_blend_alpha(10, 10);
+        assert!(a0 >= 0.0 && a0 <= 1.0);
+        assert_eq!(a10, 1.0);
+    }
+
+    #[kani::proof]
+    fn proof_ifc_subagent_caveat_monotonic_non_laundering() {
+        use crate::security_tcb::{
+            IfcTaintMask, TAINT_EXTERNAL_REPO, TAINT_SECRET_READ, TAINT_UNTRUSTED_WEB,
+        };
+
+        let parent_caps: u64 = kani::any();
+        let child_mask: u64 = kani::any();
+        let parent_taints_raw: u32 = kani::any();
+        let extra_raw: u32 = kani::any();
+
+        let attenuated_caps = attenuate_capability_mask(parent_caps, child_mask);
+        assert!(capability_mask_is_subset(attenuated_caps, parent_caps));
+
+        let parent_taint = IfcTaintMask(parent_taints_raw).observe(TAINT_UNTRUSTED_WEB);
+        let sealed_child_taint = parent_taint.propagate_from(IfcTaintMask(extra_raw));
+        // Parent's untrusted origin can never be laundered across child propagation
+        assert!((sealed_child_taint.0 & parent_taint.0) == parent_taint.0);
+        assert!(sealed_child_taint.has_untrusted_input());
+
+        let with_secret = sealed_child_taint.observe(TAINT_SECRET_READ);
+        assert!(with_secret.is_lethal_trifecta_egress());
+        assert!(!with_secret.allows_egress());
+
+        let repo_taint = IfcTaintMask(0).observe(TAINT_EXTERNAL_REPO);
+        let propagated = repo_taint.propagate_from(sealed_child_taint);
+        assert!(propagated.has_untrusted_input());
+    }
 }
 
 #[cfg(test)]
@@ -987,5 +1079,143 @@ mod tests {
         let mut empty_dec = [0u8; 0];
         let empty_tag = chacha20_poly1305_encrypt(&key, &nonce, b"", b"", &mut empty_ct).unwrap();
         assert!(chacha20_poly1305_decrypt(&key, &nonce, b"", &empty_ct, &empty_tag, &mut empty_dec));
+    }
+
+    #[test]
+    fn r19_r20_r21_power_mode_momentum_and_ed25519_checks() {
+        use crate::math::{exp_f64, ln_f64, pow_pos_f64};
+        use crate::mode_crossfade::{
+            check_mode_terminations, check_transition_precondition, crossfade_blend_alpha,
+            ModeFault, TerminationCheckInput, TransitionCheck,
+        };
+        use crate::momentum_and_fall::{
+            fall_tuck_step, FallTuckParams, GeneralizedMomentumObserver,
+        };
+        use crate::power_cbf::{
+            bus_current_f64, rc2_max_safe_current, scale_torques_for_bus_limits, BusPowerParams,
+        };
+        use crate::security_tcb::{ed25519_verify_rfc8032, sha512_zero_heap};
+
+        assert!((ln_f64(exp_f64(1.75)) - 1.75).abs() < 1e-12);
+        assert!((pow_pos_f64(2.5, 2.4) - 2.5_f64.powf(2.4)).abs() < 1e-11);
+        assert!(bus_current_f64(f64::NAN, 1.0, 0.05, 2.4, 0.8, 48.0).is_nan());
+
+        let i_mot = bus_current_f64(5.0, 2.0, 0.05, 2.4, 0.8, 48.0);
+        let i_reg = bus_current_f64(5.0, -2.0, 0.05, 2.4, 0.8, 48.0);
+        assert!(i_mot > 0.0 && i_reg < i_mot);
+
+        let i_safe = rc2_max_safe_current(4.0, 13, 0.2, 0.1, 0.05, 42.0);
+        assert!((i_safe - 194.0).abs() < 1e-9);
+
+        let tau_nom = [12.0_f64, 12.0, 10.0, 10.0];
+        let mut tau_out = [0.0_f64; 4];
+        let (scale, intervened) = scale_torques_for_bus_limits(
+            &tau_nom,
+            &BusPowerParams {
+                omega: &[3.0, 3.0, 3.0, 3.0],
+                a: &[0.05; 4],
+                n: &[2.4; 4],
+                eta: &[0.8; 4],
+                bus_id: &[0, 0, 1, 1],
+                bus_limits_a: &[1.5, 1.5],
+                v_bus: 48.0,
+                idle_current_a: 0.5,
+                max_total_current_a: 2.8,
+            },
+            &mut tau_out,
+        );
+        assert!(intervened && scale > 0.0 && scale < 1.0);
+        let total_i: f64 = 0.5
+            + tau_out
+                .iter()
+                .map(|&t| bus_current_f64(t, 3.0, 0.05, 2.4, 0.8, 48.0))
+                .sum::<f64>();
+        assert!(total_i <= 2.8 + 1e-6);
+
+        assert_eq!(
+            check_mode_terminations(&TerminationCheckInput {
+                proj_grav_xyz: [0.0, 0.0, -9.81],
+                max_tilt_rad: 0.7,
+                q: &[0.1, -0.2],
+                q_min: &[-1.0, -1.0],
+                q_max: &[1.0, 1.0],
+                dq: &[0.5, 0.5],
+                max_dq: 5.0,
+                disconnect_mask: 0,
+                allow_disconnects: false,
+            }),
+            ModeFault::None
+        );
+        assert_eq!(
+            check_mode_terminations(&TerminationCheckInput {
+                proj_grav_xyz: [8.0, 0.0, -2.0],
+                max_tilt_rad: 0.5,
+                q: &[0.0],
+                q_min: &[-1.0],
+                q_max: &[1.0],
+                dq: &[0.0],
+                max_dq: 5.0,
+                disconnect_mask: 0,
+                allow_disconnects: false,
+            }),
+            ModeFault::BadProjectedGravity
+        );
+        assert!(check_transition_precondition(&TransitionCheck {
+            cmd_vel_norm: 0.2,
+            max_cmd_vel: 0.5,
+            tilt_rad: 0.05,
+            max_tilt_rad: 0.3,
+            base_height: 0.65,
+            height_min: 0.4,
+            height_max: 0.85,
+        }));
+        assert!((crossfade_blend_alpha(5, 10) - 0.5).abs() < 1e-12);
+
+        let mut obs = GeneralizedMomentumObserver::<2>::new();
+        assert!(obs.step(&[0.2, 0.2], &[1.0, 0.0], &[0.0, 0.0], &[0.0, 0.0], 25.0, 0.002));
+        assert!(obs.residual[0].abs() > 1.0);
+
+        let mut tq = [0.0_f64; 2];
+        let mut tkp = [0.0_f64; 2];
+        let mut tkd = [0.0_f64; 2];
+        assert!(fall_tuck_step(
+            &FallTuckParams {
+                elapsed_s: 0.3,
+                duration_s: 0.3,
+                q_start: &[0.0, 0.0],
+                q_tuck: &[0.5, -0.8],
+                kp_nom: &[40.0, 40.0],
+                kd_tuck: &[2.0, 2.0],
+            },
+            &mut tq,
+            &mut tkp,
+            &mut tkd,
+        ));
+        assert_eq!(tkp, [0.0, 0.0]);
+        assert!((tq[0] - 0.5).abs() < 1e-12 && (tq[1] - (-0.8)).abs() < 1e-12);
+
+        // SHA-512("abc") FIPS 180-4 vector
+        let h_abc = sha512_zero_heap(b"abc");
+        assert_eq!(
+            &h_abc[..8],
+            &[0xdd, 0xaf, 0x35, 0xa1, 0x93, 0x61, 0x7a, 0xba]
+        );
+
+        // RFC 8032 Section 7.1 TEST 1 (empty message)
+        let pk1: [u8; 32] = [
+            0xd7, 0x5a, 0x98, 0x01, 0x82, 0xb1, 0x0a, 0xb7, 0xd5, 0x4b, 0xfe, 0xd3, 0xc9, 0x64, 0x07, 0x3a,
+            0x0e, 0xe1, 0x72, 0xf3, 0xda, 0xa6, 0x23, 0x25, 0xaf, 0x02, 0x1a, 0x68, 0xf7, 0x07, 0x51, 0x1a,
+        ];
+        let sig1: [u8; 64] = [
+            0xe5, 0x56, 0x43, 0x00, 0xc3, 0x60, 0xac, 0x72, 0x90, 0x86, 0xe2, 0xcc, 0x80, 0x6e, 0x82, 0x8a,
+            0x84, 0x87, 0x7f, 0x1e, 0xb8, 0xe5, 0xd9, 0x74, 0xd8, 0x73, 0xe0, 0x65, 0x22, 0x49, 0x01, 0x55,
+            0x5f, 0xb8, 0x82, 0x15, 0x90, 0xa3, 0x3b, 0xac, 0xc6, 0x1e, 0x39, 0x70, 0x1c, 0xf9, 0xb4, 0x6b,
+            0xd2, 0x5b, 0xf5, 0xf0, 0x59, 0x5b, 0xbe, 0x24, 0x65, 0x51, 0x41, 0x43, 0x8e, 0x7a, 0x10, 0x0b,
+        ];
+        assert!(ed25519_verify_rfc8032(&pk1, b"", &sig1));
+        assert!(!ed25519_verify_rfc8032(&pk1, b"tampered", &sig1));
+        let mut bad_sig1 = sig1;
+        bad_sig1[63] ^= 0x80;
+        assert!(!ed25519_verify_rfc8032(&pk1, b"", &bad_sig1));
     }
 }

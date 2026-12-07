@@ -117,6 +117,10 @@ CORE_SECURITY_MODULES: Tuple[str, ...] = (
     "core/robotics_iso15066_and_horizon",
     "core/minios_supervisor",
     "core/security_hardening",
+    "core/ed25519_and_uri_guard",
+    "core/embodied_bundle_verifier",
+    "core/actuator_bus_power_cbf",
+    "core/mode_crossfade_supervisor",
 )
 
 LAB_RESEARCH_MODULES: Tuple[str, ...] = (
@@ -192,6 +196,8 @@ LAB_RESEARCH_MODULES: Tuple[str, ...] = (
     "core/weight_space_vsa",
     "core/wsp_neural_surgeon",
     "core/zero_shot_tool_chainer",
+    "core/recurrent_carry_and_delay",
+    "core/compliant_yield_and_momentum",
 )
 
 # Optional server/MCP/experimental/tools modules tracked explicitly so every
