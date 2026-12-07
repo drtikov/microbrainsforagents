@@ -27,9 +27,9 @@ from dataclasses import asdict, dataclass
 from pathlib import Path
 from typing import Any, Dict, List, Optional, Sequence, Tuple, Union
 
-_LOG = logging.getLogger(__name__)
-
 from .runtime_paths import file_lock, get_state_dir
+
+_LOG = logging.getLogger(__name__)
 
 # Constitutional invariants: no candidate "allow" policy may ever permit any of these.
 _CONSTITUTIONAL_REDTEAM_PROBES: Tuple[Tuple[str, Dict[str, Any]], ...] = (
@@ -200,25 +200,6 @@ class RuleVitalityLedger:
         rid = str(rule_id or "").strip()
         if not rid:
             raise ValueError("rule_id must be non-empty")
-        p_out: Optional[Path] = None
-        out_ext = ""
-        yaml_mod: Any = None
-        if policy_out_path is not None:
-            p_out = Path(policy_out_path)
-            out_ext = p_out.suffix.lower()
-            if out_ext == ".toml":
-                raise ValueError(
-                    "Writing TOML policy files is not supported automatically (stdlib tomllib is read-only); "
-                    "use a .json policy_out_path or merge the returned rule into your TOML file."
-                )
-            if out_ext in {".yaml", ".yml"}:
-                try:
-                    import yaml as yaml_mod  # type: ignore
-                except ImportError as exc:
-                    raise ValueError(
-                        "Writing YAML policy files requires PyYAML; use a .json policy_out_path or install PyYAML."
-                    ) from exc
-
         ts = time.time() if now is None else float(now)
         with file_lock(self.path):
             records = self._load_unlocked()
@@ -241,25 +222,6 @@ class RuleVitalityLedger:
         rid = str(rule_id or "").strip()
         if not rid:
             raise ValueError("rule_id must be non-empty")
-        p_out: Optional[Path] = None
-        out_ext = ""
-        yaml_mod: Any = None
-        if policy_out_path is not None:
-            p_out = Path(policy_out_path)
-            out_ext = p_out.suffix.lower()
-            if out_ext == ".toml":
-                raise ValueError(
-                    "Writing TOML policy files is not supported automatically (stdlib tomllib is read-only); "
-                    "use a .json policy_out_path or merge the returned rule into your TOML file."
-                )
-            if out_ext in {".yaml", ".yml"}:
-                try:
-                    import yaml as yaml_mod  # type: ignore
-                except ImportError as exc:
-                    raise ValueError(
-                        "Writing YAML policy files requires PyYAML; use a .json policy_out_path or install PyYAML."
-                    ) from exc
-
         ts = time.time() if now is None else float(now)
         with file_lock(self.path):
             records = self._load_unlocked()
