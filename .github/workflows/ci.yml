@@ -175,14 +175,16 @@ jobs:
         shell: bash
         run: |
           mkdir -p kani-proof-artifacts
-          python3 scripts/verify_tcb_formal.py --json > kani-proof-artifacts/tcb_inventory.json
-          cat > kani-proof-artifacts/kani_ci_summary.json <<EOF
-          {
-            "commit": "${GITHUB_SHA}",
-            "ref": "${GITHUB_REF}",
-            "kani_executed": true,
-            "kani_passed": true,
-            "ci_verified_discrete_harnesses": [
+          python3 - <<'PY'
+          import json
+          import os
+          from pathlib import Path
+          import sys
+          sys.path.insert(0, str(Path.cwd() / "scripts"))
+          from verify_tcb_formal import audit_tcb_sources, build_proof_evidence
+          src = Path("rust/aetheris-rt-core/src")
+          audit = audit_tcb_sources(src)
+          ci_harnesses = {
               "proof_seqlock_monotonicity",
               "proof_capability_bitmask_attenuation",
               "proof_ifc_lethal_trifecta_and_propagation",
@@ -191,10 +193,25 @@ jobs:
               "proof_scheduler_rt0_non_starvation",
               "proof_mode_crossfade_preconditions_and_damping_anchor",
               "proof_ifc_subagent_caveat_monotonic_non_laundering",
-              "proof_ed25519_rejects_noncanonical_scalar_and_coordinates"
-            ]
+              "proof_ed25519_rejects_noncanonical_scalar_and_coordinates",
           }
-          EOF
+          evidence = []
+          for h in audit["kani_harnesses"]:
+              short = h.split("::", 1)[-1]
+              executed = short in ci_harnesses
+              evidence.extend(build_proof_evidence([h], kani_executed=executed, kani_passed=executed))
+          payload = {
+              "commit": os.environ.get("GITHUB_SHA", ""),
+              "ref": os.environ.get("GITHUB_REF", ""),
+              "has_no_std": audit["has_no_std"],
+              "std_violations": audit["std_violations"],
+              "tcb_sloc": audit["tcb_sloc"],
+              "harnesses_total": len(audit["kani_harnesses"]),
+              "ci_verified_harnesses_count": sum(1 for item in evidence if item["execution_status"] == "proven_by_kani"),
+              "proof_evidence": evidence,
+          }
+          Path("kani-proof-artifacts/kani_formal_evidence.json").write_text(json.dumps(payload, indent=2), encoding="utf-8")
+          PY
 
       - name: Upload Kani formal proof artifact
         uses: actions/upload-artifact@v4
