@@ -9,6 +9,7 @@ Strengthens synaptic resilience without modifying production files on disk.
 from __future__ import annotations
 import glob
 import json
+import logging
 import math
 import os
 from pathlib import Path
@@ -16,6 +17,8 @@ from typing import Any, Dict, List, Optional, Tuple, Union
 import numpy as np
 
 from .synaptic_metaplasticity_engine import SynapticMetaplasticityEngine
+
+_LOG = logging.getLogger(__name__)
 
 class CounterfactualDreamEngine:
     """Generates synthetic counterfactual scenarios to harden micro-brains during offline sleep."""
@@ -150,8 +153,8 @@ class CounterfactualDreamEngine:
                     reward_signal=reward,
                 )
                 consolidation_count += 1
-            except Exception:
-                pass
+            except (KeyError, IndexError, ValueError, TypeError, RuntimeError) as exc:
+                _LOG.debug("Counterfactual dream update skipped: %s", exc)
 
         self.dream_cycles_completed += 1
 

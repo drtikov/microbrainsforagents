@@ -62,7 +62,8 @@ class PlasticityCycleScheduler:
                     if age_days >= min_age_days:
                         domain = name.replace("neuro_", "")
                         stale.append(domain)
-                except Exception:
+                except (OSError, json.JSONDecodeError, ValueError, TypeError) as exc:
+                    log.debug("Skipping unreadable brain metadata %s: %s", meta_file, exc)
                     continue
         except Exception as exc:
             log.debug("Auto-discovery of stale brains fallback: %s", exc)

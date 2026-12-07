@@ -85,8 +85,8 @@ class MicroMoEOrchestrator:
                     vocab = meta.get("vocab", {})
                     if isinstance(vocab, dict):
                         tokens.extend(list(vocab.keys())[:32])
-                except Exception:
-                    pass
+                except (OSError, json.JSONDecodeError, ValueError, TypeError) as exc:
+                    logger.debug("Skipping unreadable vocab metadata %s: %s", meta_path, exc)
         return tokens
 
     def _sync_experts(self):

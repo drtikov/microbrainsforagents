@@ -208,7 +208,8 @@ class MicrobrainTelemetry:
                         try:
                             d = json.loads(line)
                             events.append(TelemetryEvent(**d))
-                        except Exception:
+                        except (json.JSONDecodeError, TypeError, ValueError) as exc:
+                            log.debug("Skipping malformed telemetry event line: %s", exc)
                             continue
 
         if not events:

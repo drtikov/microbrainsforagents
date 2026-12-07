@@ -39,6 +39,7 @@ from .core.mcp_security import MCPManifestPinner, detect_prompt_injection, safe_
 from .core.runtime_paths import get_state_dir
 from .core.secret_broker import SecretBroker
 from .core.secrets import scrub_tool_output
+from .core.security_hardening import ReplayWindowGuard, verify_action_intent_and_replay
 from .core.trajectory_engine import fold_untrusted_output
 
 _LOG = logging.getLogger(__name__)
@@ -615,6 +616,8 @@ class MCPProxyGateway:
         sensor_verifier: Optional[Any] = None,
         flight_recorder: Optional[Any] = None,
         domain_mode: str = "none",
+        replay_guard_path: Optional[Path | str] = None,
+        require_replay_guard: bool = False,
     ) -> None:
         base = Path(state_dir) if state_dir is not None else get_state_dir()
         resolved_pin = Path(pin_path) if pin_path is not None else (base / "mcp_manifest_pins.json")
@@ -633,12 +636,19 @@ class MCPProxyGateway:
         self.root_secret = root_secret
         self.sensor_verifier = sensor_verifier
         self.flight_recorder = flight_recorder
+        self.require_replay_guard: bool = bool(require_replay_guard)
+        resolved_replay = Path(replay_guard_path) if replay_guard_path is not None else (base / "mcp_replay_window.json")
+        self.replay_guard = ReplayWindowGuard(resolved_replay)
         self.domain_mode = str(domain_mode or "none").strip().lower()
         self.domain_gateway: Optional[Any] = None
         if self.domain_mode != "none":
             from .core.domain_gateway import DomainEnvelopeGateway
 
-            self.domain_gateway = DomainEnvelopeGateway(domain_mode=self.domain_mode)
+            self.domain_gateway = DomainEnvelopeGateway(
+                domain_mode=self.domain_mode,
+                replay_guard=self.replay_guard,
+                require_replay_guard=self.require_replay_guard,
+            )
         self._quarantined: Set[str] = set()
         self._pinned_prefix: List[str] = []
         self._servers: Dict[str, List[Dict[str, Any]]] = {}
@@ -832,10 +842,7 @@ class MCPProxyGateway:
                         "layer": 0,
                     }
 
-        if self.embodied_mode or is_embodied_mcp_tool(tname, args_dict):
-            return self._evaluate_embodied_tool_call(srv, tname, args_dict)
-
-        if self.domain_gateway is not None:
+        if self.domain_gateway is not None and not (self.embodied_mode or is_embodied_mcp_tool(tname, args_dict)):
             dom_res = self.domain_gateway.evaluate_tool_call(tname, args_dict)
             if dom_res.get("matched"):
                 d_act = str(dom_res.get("action") or "allow")
@@ -864,12 +871,56 @@ class MCPProxyGateway:
                     "domain_verdict": dom_res,
                 }
 
-        from .core.layered_decision_engine import decide
-
-        return decide(
-            {"tool": f"mcp__{srv}__{tname}", "arguments": args_dict},
-            policy=self.policy,
+        replay_sid = str(args_dict.get("session_id") or srv or "mcp").strip() or "mcp"
+        sec2_res = verify_action_intent_and_replay(
+            guard=self.replay_guard,
+            session_id=replay_sid,
+            domain=f"mcp:{srv}",
+            tool_name=tname,
+            args=args_dict,
+            require_seq=self.require_replay_guard,
+            consume=False,
         )
+        if not sec2_res["ok"] and sec2_res["reason"] == "action_intent_hash_mismatch":
+            sec2_alt = verify_action_intent_and_replay(
+                guard=self.replay_guard,
+                session_id=replay_sid,
+                domain="mcp",
+                tool_name=tname,
+                args=args_dict,
+                require_seq=self.require_replay_guard,
+                consume=False,
+            )
+            if sec2_alt["ok"]:
+                sec2_res = sec2_alt
+        if not sec2_res["ok"]:
+            return {
+                "decision": "deny",
+                "reason_code": f"mcp_proxy_replay_guard:{sec2_res['reason']}",
+                "label": f"MCP Proxy SEC-2 replay / intent guard blocked ({sec2_res['reason']})",
+                "layer": 0,
+            }
+
+        if self.embodied_mode or is_embodied_mcp_tool(tname, args_dict):
+            eval_out = self._evaluate_embodied_tool_call(srv, tname, args_dict)
+        else:
+            from .core.layered_decision_engine import decide
+
+            eval_out = decide(
+                {"tool": f"mcp__{srv}__{tname}", "arguments": args_dict},
+                policy=self.policy,
+            )
+
+        if eval_out.get("decision") == "allow" and sec2_res.get("seq_no") is not None:
+            rec_r = self.replay_guard.check_and_record(replay_sid, int(sec2_res["seq_no"]))
+            if not rec_r.get("ok"):
+                return {
+                    "decision": "deny",
+                    "reason_code": f"mcp_proxy_replay_guard:{rec_r.get('reason')}",
+                    "label": f"MCP Proxy SEC-2 replay guard blocked ({rec_r.get('reason')})",
+                    "layer": 0,
+                }
+        return eval_out
 
     def _evaluate_embodied_tool_call(
         self,

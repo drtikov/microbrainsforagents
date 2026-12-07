@@ -92,7 +92,8 @@ def _find_downstream_dependents(repo_dir: Path, target_module: str) -> List[str]
                 dependents.append(rel)
                 if len(dependents) >= 5:
                     break
-        except Exception:
+        except (OSError, ValueError) as exc:
+            log.debug("Skipping unreadable dependent module during counterfactual scan: %s", exc)
             continue
     return dependents
 

@@ -11,8 +11,11 @@ population can be actively curated instead of only grown.
 
 from __future__ import annotations
 
+import logging
 from typing import Any, Dict, List, Optional
 from ..core.brain_nursery import AutonomousBrainNursery
+
+_LOG = logging.getLogger(__name__)
 
 schema = {
     "name": "neuro_brain_incubator",
@@ -253,8 +256,8 @@ def run(
             vsa = get_weight_space_vsa()
             vsa.store_brain_weights(fused.name, fused.weights)
             vsa.save()
-        except Exception:
-            pass
+        except (ImportError, OSError, ValueError, RuntimeError) as exc:
+            _LOG.warning("VSA store after merge_slerp failed: %s", exc)
         return {
             "success": True,
             "action": "merge_slerp",
@@ -277,8 +280,8 @@ def run(
             vsa = get_weight_space_vsa()
             vsa.store_brain_weights(fused.name, fused.weights)
             vsa.save()
-        except Exception:
-            pass
+        except (ImportError, OSError, ValueError, RuntimeError) as exc:
+            _LOG.warning("VSA store after merge_ties failed: %s", exc)
         return {
             "success": True,
             "action": "merge_ties",

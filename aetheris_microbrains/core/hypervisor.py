@@ -40,6 +40,7 @@ from .os_sandbox import build_os_sandbox_command
 from .resource_governor import QuotaBudget, ResourceGovernor
 from .runtime_paths import file_lock, get_state_dir
 from .secrets import scrub_tool_output
+from .security_hardening import ReplayWindowGuard, verify_action_intent_and_replay
 from .trajectory_engine import TrajectoryEngine
 from .workspace_vfs import TransactionalWorkspaceVFS
 
@@ -173,6 +174,7 @@ class AgentHypervisor:
         max_trajectory_actions: int = 200,
         quota_budget: Optional[Union[QuotaBudget, Mapping[str, Any]]] = None,
         use_kernel: Optional[bool] = None,
+        require_replay_guard: bool = False,
     ) -> None:
         self.session_id = str(session_id or "default").strip() or "default"
         base_dir = Path(state_dir) if state_dir is not None else (get_state_dir() / "hypervisor")
@@ -182,6 +184,9 @@ class AgentHypervisor:
         self.meta_path = self.state_dir / f"{self.slug}_meta.json"
         self.trajectory_path = self.state_dir / f"{self.slug}_trajectory.json"
         self.domain_state_path = self.state_dir / f"{self.slug}_domain_state.json"
+        self.replay_guard_path = self.state_dir / f"{self.slug}_replay_window.json"
+        self.require_replay_guard: bool = bool(require_replay_guard)
+        self._replay_guard = ReplayWindowGuard(self.replay_guard_path)
         self.root_secret = root_secret if root_secret else _default_root_secret()
         self.ledger_path = ledger_path
         self.max_trajectory_actions = int(max_trajectory_actions)
@@ -420,6 +425,7 @@ class AgentHypervisor:
         strict_domain_freshness: bool = False,
         domain_state_provider: Optional[Any] = None,
         domain_config: Optional[Mapping[str, Any]] = None,
+        require_replay_guard: Optional[bool] = None,
     ) -> Dict[str, Any]:
         """Run unified hypervisor pre-execution checks, attenuation, sandbox, and checkpoints."""
         tool_low = str(tool_raw or norm.get("tool") or "").strip().lower()
@@ -485,6 +491,7 @@ class AgentHypervisor:
             }
 
         # 1b) Optional Cross-Domain Safety Envelope evaluation & stateful projection
+        eff_req_replay = self.require_replay_guard if require_replay_guard is None else bool(require_replay_guard)
         eff_domain = str(domain_mode or os.getenv("AETHERIS_DOMAIN_MODE") or "none").strip().lower()
         dom_updated_args: Optional[Dict[str, Any]] = None
         dom_res: Optional[Dict[str, Any]] = None
@@ -496,6 +503,8 @@ class AgentHypervisor:
                 strict_freshness=bool(strict_domain_freshness or os.getenv("AETHERIS_DOMAIN_STRICT") == "1"),
                 state_provider=domain_state_provider,
                 domain_config=domain_config,
+                replay_guard=self._replay_guard,
+                require_replay_guard=eff_req_replay,
             )
             dom_gw.load_state(_read_json_dict(self.domain_state_path))
             dom_res = dom_gw.evaluate_tool_call(
@@ -515,6 +524,29 @@ class AgentHypervisor:
                     }
                 if dom_res.get("updated_args") is not None:
                     dom_updated_args = dom_res["updated_args"]
+
+        # 1c) SEC-2: Action-intent binding & sliding replay guard for non-domain-matched tools
+        sec2_pending_seq: Optional[int] = None
+        if not (dom_res and dom_res.get("matched")):
+            sec2_res = verify_action_intent_and_replay(
+                guard=self._replay_guard,
+                session_id=self.session_id,
+                domain="hypervisor",
+                tool_name=tool_raw or str(norm.get("tool") or ""),
+                args=tool_input,
+                extra_meta=payload,
+                require_seq=eff_req_replay,
+                consume=False,
+            )
+            if not sec2_res["ok"]:
+                return {
+                    "override_decision": "deny",
+                    "reason_code": f"replay_guard_{sec2_res['reason']}",
+                    "label": f"Replay / action-intent guard rejected action ({sec2_res['reason']}).",
+                    "layer": 0,
+                }
+            if sec2_res.get("seq_no") is not None:
+                sec2_pending_seq = int(sec2_res["seq_no"])
 
         # 2) Trajectory loop & drift circuit-breaker
         traj_store = TrajectoryEngine(
@@ -611,6 +643,16 @@ class AgentHypervisor:
             )
             if wrapped:
                 out["updated_cmd"] = wrapped
+
+        if sec2_pending_seq is not None:
+            rec_r = self._replay_guard.check_and_record(self.session_id, sec2_pending_seq)
+            if not rec_r.get("ok"):
+                return {
+                    "override_decision": "deny",
+                    "reason_code": f"replay_guard_{rec_r.get('reason')}",
+                    "label": f"Replay / action-intent guard rejected action ({rec_r.get('reason')}).",
+                    "layer": 0,
+                }
 
         return out
 

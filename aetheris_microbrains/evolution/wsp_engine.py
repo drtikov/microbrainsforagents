@@ -364,8 +364,8 @@ class WSPEngine:
         try:
             with open(REPETITIVE_FAILURES_FILE, "w", encoding="utf-8") as f:
                 json.dump(tracker, f, indent=2)
-        except Exception:
-            pass
+        except (OSError, TypeError, ValueError) as exc:
+            logger.warning("Failed to save repetitive failure tracker %s: %s", REPETITIVE_FAILURES_FILE, exc)
 
     # -------------------------------------------------------------------------
     # Pillar 3: Epigenetic LoRA Lens Switching

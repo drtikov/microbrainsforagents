@@ -523,3 +523,152 @@ def test_domain30_rail_signaling():
         now_s=now_s,
     )
     assert ok["allowed"] is True and ok["updated_args"]["target_speed_kmh"] == pytest.approx(300.0)
+
+
+def test_sec2_runtime_wiring_across_engine_gateway_hypervisor_mcp_and_hook(tmp_path, monkeypatch):
+    from aetheris_microbrains.core.hypervisor import AgentHypervisor
+    from aetheris_microbrains.hook import evaluate_hook_payload
+    from aetheris_microbrains.mcp_proxy import MCPProxyGateway
+
+    monkeypatch.setenv("AETHERIS_STATE_DIR", str(tmp_path / "state"))
+    now_s = time.time()
+
+    # 1. UniversalDomainEngine + persistent ReplayWindowGuard: failed PREPARE does not consume seq_no
+    replay_path = tmp_path / "engine_replay.json"
+    spec = DomainExtensionSpec(
+        domain="sec2_test",
+        tool_prefixes=("act_",),
+        bounds=(FieldBound("rate", 0.0, 10.0, 1.0),),
+        require_replay_guard=True,
+    )
+    eng = UniversalDomainEngine(spec, replay_guard=ReplayWindowGuard(replay_path, window_size=8))
+    miss = eng.evaluate("act_step", {"rate": 2.0, "observed_at_s": now_s}, now_s=now_s)
+    assert miss.allowed is False and miss.reason == "replay_sequence_required"
+
+    # Non-finite field fails PREPARE before commit(); seq_no=1 must stay unconsumed
+    bad_prep = eng.evaluate(
+        "act_step",
+        {"rate": float("nan"), "observed_at_s": now_s, "session_id": "s1", "seq_no": 1},
+        now_s=now_s,
+    )
+    assert bad_prep.allowed is False
+
+    base = {"rate": 3.0, "observed_at_s": now_s}
+    good_h = ActionIntentBinder.compute_action_hash(
+        session_id="s1",
+        domain="sec2_test",
+        tool_name="act_step",
+        args=base,
+        seq_no=1,
+    )
+    tampered = eng.evaluate(
+        "act_step",
+        {"rate": 9.0, "observed_at_s": now_s, "session_id": "s1", "seq_no": 1, "action_hash": good_h},
+        now_s=now_s,
+    )
+    assert tampered.allowed is False and tampered.reason == "action_intent_hash_mismatch"
+
+    ok1 = eng.evaluate(
+        "act_step",
+        {**base, "session_id": "s1", "seq_no": 1, "action_hash": good_h},
+        now_s=now_s,
+    )
+    assert ok1.allowed is True
+    rep1 = eng.evaluate(
+        "act_step",
+        {**base, "session_id": "s1", "seq_no": 1, "action_hash": good_h},
+        now_s=now_s,
+    )
+    assert rep1.allowed is False and "replayed_sequence_number:1" in rep1.reason
+
+    # 2. DomainEnvelopeGateway covering legacy envelopes + cartridges (even without observed_at_s in caller payload)
+    gw = DomainEnvelopeGateway(domain_mode="auto", replay_guard=ReplayWindowGuard(tmp_path / "gw_replay.json"), require_replay_guard=True)
+    e_base = {"power_kw": 20.0, "chiller_kw": 50.0, "soc": 0.5, "temp_c": 25.0}
+    e_hash = ActionIntentBinder.compute_action_hash(
+        session_id="e-sess",
+        domain="energy",
+        tool_name="bess_dispatch",
+        args=e_base,
+        seq_no=4,
+    )
+    e_ok = gw.evaluate_tool_call("bess_dispatch", {**e_base, "session_id": "e-sess", "seq_no": 4, "action_hash": e_hash}, now_s=now_s)
+    assert e_ok["allowed"] is True
+    e_rep = gw.evaluate_tool_call("bess_dispatch", {**e_base, "session_id": "e-sess", "seq_no": 4, "action_hash": e_hash}, now_s=now_s)
+    assert e_rep["allowed"] is False and "replayed_sequence_number:4" in e_rep["reason"]
+
+    # 3. AgentHypervisor fail-closed replay & parameter binding
+    hv = AgentHypervisor("hv-sec2", state_dir=tmp_path / "hv")
+    hv_args = {"file_path": "notes.txt", "seq_no": 10}
+    hv_hash = ActionIntentBinder.compute_action_hash(
+        session_id="hv-sec2",
+        domain="hypervisor",
+        tool_name="read_file",
+        args={"file_path": "notes.txt"},
+        seq_no=10,
+    )
+    r_hv_ok = hv.pre_tool(
+        payload={"tool_name": "read_file", "tool_input": {**hv_args, "action_hash": hv_hash}},
+        tool_raw="read_file",
+        norm={"tool": "read_file", "path": "notes.txt"},
+        tool_input={**hv_args, "action_hash": hv_hash},
+        cwd=str(tmp_path),
+        gate_decision="allow",
+    )
+    assert r_hv_ok["override_decision"] is None
+    r_hv_rep = hv.pre_tool(
+        payload={"tool_name": "read_file", "tool_input": {**hv_args, "action_hash": hv_hash}},
+        tool_raw="read_file",
+        norm={"tool": "read_file", "path": "notes.txt"},
+        tool_input={**hv_args, "action_hash": hv_hash},
+        cwd=str(tmp_path),
+        gate_decision="allow",
+    )
+    assert r_hv_rep["override_decision"] == "deny" and "replayed_sequence_number:10" in r_hv_rep["reason_code"]
+
+    # 4. MCPProxyGateway fail-closed replay & corrupted replay state
+    from aetheris_microbrains.core.layered_decision_engine import PolicyConfig
+
+    px = MCPProxyGateway(
+        state_dir=tmp_path / "mcp",
+        policy=PolicyConfig(trusted_mcp_servers=("srv",)),
+        require_replay_guard=True,
+    )
+    m_missing = px.evaluate_tool_call("srv", "search_docs", {"q": "alpha"})
+    assert m_missing["decision"] == "deny" and "replay_sequence_required" in m_missing["reason_code"]
+    m_hash = ActionIntentBinder.compute_action_hash(
+        session_id="mcp-1",
+        domain="mcp:srv",
+        tool_name="search_docs",
+        args={"q": "alpha"},
+        seq_no=2,
+    )
+    assert px.evaluate_tool_call("srv", "search_docs", {"q": "alpha", "session_id": "mcp-1", "seq_no": 2, "action_hash": m_hash})["decision"] == "allow"
+    m_rep = px.evaluate_tool_call("srv", "search_docs", {"q": "alpha", "session_id": "mcp-1", "seq_no": 2, "action_hash": m_hash})
+    assert m_rep["decision"] == "deny" and "replayed_sequence_number:2" in m_rep["reason_code"]
+    (tmp_path / "mcp" / "mcp_replay_window.json").write_text("{corrupt", encoding="utf-8")
+    m_corrupt = px.evaluate_tool_call("srv", "search_docs", {"q": "alpha", "session_id": "mcp-1", "seq_no": 3})
+    assert m_corrupt["decision"] == "deny" and "replay_state_corrupted" in m_corrupt["reason_code"]
+
+    # 5. evaluate_hook_payload standalone + hypervisor replay block
+    h_payload = {
+        "tool_name": "read_file",
+        "session_id": "hk-1",
+        "cwd": str(tmp_path),
+        "seq_no": 7,
+        "tool_input": {"file_path": str(replay_path)},
+    }
+    v1 = evaluate_hook_payload(h_payload)
+    assert v1["decision"] == "allow"
+    v2 = evaluate_hook_payload(h_payload)
+    assert v2["decision"] == "deny" and "replayed_sequence_number:7" in v2["reason_code"]
+
+    hv_payload = {
+        "tool_name": "read_file",
+        "session_id": "hk-hv-1",
+        "cwd": str(tmp_path),
+        "seq_no": 12,
+        "tool_input": {"file_path": str(replay_path)},
+    }
+    assert evaluate_hook_payload(hv_payload, hypervisor=True)["decision"] == "allow"
+    hv_rep = evaluate_hook_payload(hv_payload, hypervisor=True)
+    assert hv_rep["decision"] == "deny" and "replayed_sequence_number:12" in hv_rep["reason_code"]

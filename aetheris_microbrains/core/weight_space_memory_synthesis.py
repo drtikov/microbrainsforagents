@@ -5,6 +5,7 @@ enabling instant sub-millisecond associative recall without parsing large JSONL 
 """
 
 from __future__ import annotations
+import logging
 import os
 import json
 import hashlib
@@ -13,6 +14,8 @@ from typing import Any, Dict, List, Optional, Tuple, Union
 import numpy as np
 
 from .runtime_paths import get_state_dir
+
+_LOG = logging.getLogger(__name__)
 
 
 class WeightSpaceMemorySynthesizer:
@@ -56,8 +59,8 @@ class WeightSpaceMemorySynthesizer:
                 self.memory_dir.mkdir(parents=True, exist_ok=True)
                 with open(self.memory_brain_path, "w", encoding="utf-8") as f:
                     json.dump(meta, f, indent=2)
-            except Exception:
-                pass
+            except (OSError, TypeError, ValueError) as exc:
+                _LOG.warning("Failed to save weight-space memory metadata %s: %s", self.memory_brain_path, exc)
 
     def _embed_text(self, text: str) -> np.ndarray:
         """Deterministic text embedding into d=64 sphere."""

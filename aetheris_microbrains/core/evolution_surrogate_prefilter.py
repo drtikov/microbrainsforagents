@@ -124,7 +124,8 @@ class ResidentHDCExperienceMemory:
                                         "failed": bool(is_fail),
                                         "ts": self._parse_ts(ev.get("timestamp")),
                                     })
-                        except Exception:
+                        except (json.JSONDecodeError, ValueError, TypeError, KeyError) as exc:
+                            logger.debug("Skipping malformed HDC experience event line: %s", exc)
                             continue
             except Exception as exc:
                 logger.debug("HDC Experience Memory journal harvest: %s", exc)

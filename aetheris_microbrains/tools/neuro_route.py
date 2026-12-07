@@ -16,7 +16,10 @@ by the ConcentricSpiralDAG synaptogenesis node is driven by real usage.
 
 from __future__ import annotations
 
+import logging
 from typing import Any, Dict, List, Optional
+
+_LOG = logging.getLogger(__name__)
 
 schema = {
     "name": "neuro_route",
@@ -84,8 +87,8 @@ def main(
                     prediction_error=max(0.0, 1.0 - confidence),
                     success=is_route_success,
                 )
-        except Exception:
-            pass
+        except (ImportError, ValueError, TypeError, RuntimeError) as exc:
+            _LOG.debug("Synaptogenesis recording skipped: %s", exc)
         result["action"] = "route"
         result.setdefault("success", True)
         return result
@@ -174,7 +177,8 @@ def main(
                     predictions.append(pred)
                     confidences.append(float(conf))
                     experts_consulted.append(dom)
-            except Exception:
+            except (KeyError, ValueError, TypeError, RuntimeError) as exc:
+                _LOG.debug("Skipping expert %s in conformal route: %s", dom, exc)
                 continue
 
         min_agreement = float(kwargs.get("min_agreement", 0.70))

@@ -29,7 +29,14 @@ from .atomic import atomic_replace
 from .domain_envelopes import EnvelopeVerdict, _all_finite, _dykstra_project_stdlib
 from .flight_recorder import FlightDataRecorder
 from .runtime_paths import file_lock
-from .security_hardening import ActionIntentBinder, ArgumentSmugglingDetector, IFCDomainActuationGuard
+from .security_hardening import (
+    ACTION_INTENT_META_KEYS,
+    ActionIntentBinder,
+    ArgumentSmugglingDetector,
+    IFCDomainActuationGuard,
+    ReplayWindowGuard,
+    verify_action_intent_and_replay,
+)
 from .state_freshness import verify_sensor_freshness
 
 
@@ -796,6 +803,7 @@ class DomainExtensionSpec:
     require_saga: bool = False
     max_age_s: float = 30.0
     enforce_tool_prefixes: bool = True
+    require_replay_guard: bool = False
     default_offline_lease: Optional[DisconnectedAutonomyLease] = None
     custom_validator: Optional[Callable[[str, Mapping[str, Any], Dict[str, Any]], Optional[EnvelopeVerdict]]] = None
 
@@ -820,6 +828,8 @@ class UniversalDomainEngine:
         lease_root_secret: Optional[Union[str, bytes]] = None,
         lease_registry: Optional[PersistentLeaseRegistry] = None,
         require_trusted_contact: bool = False,
+        replay_guard: Optional[ReplayWindowGuard] = None,
+        require_replay_guard: Optional[bool] = None,
     ) -> None:
         self.spec = spec
         self.domain = str(spec.domain)
@@ -832,6 +842,10 @@ class UniversalDomainEngine:
         self._lease_root_secret: Optional[Union[str, bytes]] = lease_root_secret
         self._lease_registry: Optional[PersistentLeaseRegistry] = lease_registry
         self._require_trusted_contact: bool = bool(require_trusted_contact)
+        self._replay_guard: ReplayWindowGuard = replay_guard if replay_guard is not None else ReplayWindowGuard()
+        self._require_replay_guard: bool = bool(
+            spec.require_replay_guard if require_replay_guard is None else require_replay_guard
+        )
         self._trusted_last_contact_s: Optional[float] = None
         self._contact_provider: Optional[Callable[[], Optional[float]]] = None
         self._seen_lease_nonces: Set[str] = set()
@@ -857,8 +871,14 @@ class UniversalDomainEngine:
         pending_lease_nonce: Optional[str] = None,
         pending_lease_issued_at: float = 0.0,
         pending_lease_expires_at: Optional[float] = None,
+        pending_replay_session: Optional[str] = None,
+        pending_replay_seq: Optional[int] = None,
     ) -> None:
-        """Commit staged domain state, FSM transition, and single-use lease nonce only after all gates succeed."""
+        """Commit staged domain state, FSM transition, single-use lease nonce, and SEC-2 replay seq only after all gates succeed."""
+        if pending_replay_seq is not None and pending_replay_session:
+            rep_res = self._replay_guard.check_and_record(pending_replay_session, int(pending_replay_seq))
+            if not rep_res.get("ok"):
+                raise RuntimeError(f"replay_commit_rejected:{rep_res.get('reason')}")
         self.state_store = staged_state
         if self.fsm is not None and pending_fsm_event is not None:
             self.fsm.commit_transition(pending_fsm_event, now_s=now_val)
@@ -903,6 +923,7 @@ class UniversalDomainEngine:
         offline_lease: Optional[DisconnectedAutonomyLease] = None,
         human_ticket: Optional[HumanAuthorityTicket] = None,
         quorum: Optional[HumanAuthorityQuorum] = None,
+        _check_replay_guard: bool = True,
     ) -> PreparedDomainEvaluation:
         """Non-mutating PREPARE phase returning staged commit callback for atomic orchestration."""
         now_val = float(time.time() if now_s is None else now_s)
@@ -931,17 +952,56 @@ class UniversalDomainEngine:
                 )
             )
 
-        # 0c. SEC-1: IFC untrusted provenance -> domain actuation guard (unless declassified by M-of-N quorum)
-        raw_taints = arg_dict.get("ifc_taints")
-        if raw_taints is not None and not isinstance(raw_taints, (str, bytes)):
-            act_hash = str(
-                arg_dict.get("action_hash")
-                or ActionIntentBinder.compute_action_hash(
-                    session_id=str(arg_dict.get("session_id") or ""),
+        # 0c. SEC-2: Parameter-bound intent hash & sliding replay window (non-mutating peek; consumed strictly in commit())
+        pending_replay_session: Optional[str] = None
+        pending_replay_seq: Optional[int] = None
+        replay_sid = str(arg_dict.get("session_id") or self.domain).strip() or self.domain
+        bind_sid = str(arg_dict.get("session_id") or "")
+        if _check_replay_guard:
+            sec2_res = verify_action_intent_and_replay(
+                guard=self._replay_guard,
+                session_id=replay_sid,
+                domain=self.domain,
+                tool_name=tool_name,
+                args=arg_dict,
+                require_seq=self._require_replay_guard,
+                consume=False,
+            )
+            # If caller computed action_hash with session_id="" while replay uses domain fallback, check both cleanly
+            if (
+                not sec2_res["ok"]
+                and sec2_res["reason"] == "action_intent_hash_mismatch"
+                and bind_sid != replay_sid
+            ):
+                sec2_res = verify_action_intent_and_replay(
+                    guard=self._replay_guard,
+                    session_id=bind_sid,
                     domain=self.domain,
                     tool_name=tool_name,
-                    args={k: v for k, v in arg_dict.items() if k not in {"ifc_taints", "action_hash"}},
+                    args=arg_dict,
+                    require_seq=False,
+                    consume=False,
                 )
+                if sec2_res["ok"] and sec2_res.get("seq_no") is not None:
+                    sec2_res = self._replay_guard.peek(replay_sid, int(sec2_res["seq_no"]))
+                    sec2_res["seq_no"] = arg_dict.get("seq_no") if arg_dict.get("seq_no") is not None else (
+                        arg_dict.get("intent_seq") if arg_dict.get("intent_seq") is not None else arg_dict.get("replay_seq")
+                    )
+            if not sec2_res["ok"]:
+                return _deny(EnvelopeVerdict(self.domain, False, "deny", str(sec2_res["reason"])))
+            if sec2_res.get("seq_no") is not None:
+                pending_replay_session = replay_sid
+                pending_replay_seq = int(sec2_res["seq_no"])
+
+        # 0d. SEC-1: IFC untrusted provenance -> domain actuation guard (unless declassified by M-of-N quorum)
+        raw_taints = arg_dict.get("ifc_taints")
+        if raw_taints is not None and not isinstance(raw_taints, (str, bytes)):
+            act_hash = ActionIntentBinder.compute_action_hash(
+                session_id=bind_sid,
+                domain=self.domain,
+                tool_name=tool_name,
+                args={k: v for k, v in arg_dict.items() if k not in ACTION_INTENT_META_KEYS},
+                seq_no=pending_replay_seq,
             )
             ifc_res = IFCDomainActuationGuard.evaluate(
                 raw_taints,
@@ -1099,6 +1159,8 @@ class UniversalDomainEngine:
                     pending_lease_nonce,
                     l_iss,
                     l_exp,
+                    pending_replay_session,
+                    pending_replay_seq,
                 ),
             )
 

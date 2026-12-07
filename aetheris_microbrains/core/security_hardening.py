@@ -13,13 +13,14 @@ Provides:
 from __future__ import annotations
 
 import hashlib
+import hmac
 import ipaddress
 import json
 import os
 from pathlib import Path
 import re
 import tempfile
-from typing import Any, Dict, Iterable, List, Mapping, Optional, Sequence, Union
+from typing import Any, Dict, Iterable, List, Mapping, Optional, Sequence, Tuple, Union
 import unicodedata
 from urllib.parse import urlparse
 
@@ -105,6 +106,15 @@ class IFCDomainActuationGuard:
 # ---------------------------------------------------------------------------
 
 
+ACTION_INTENT_META_KEYS: frozenset[str] = frozenset({
+    "ifc_taints",
+    "action_hash",
+    "seq_no",
+    "intent_seq",
+    "replay_seq",
+})
+
+
 class ReplayStateCorruptedError(RuntimeError):
     """Raised fail-closed when persisted anti-replay window state is corrupted."""
 
@@ -130,6 +140,43 @@ class ActionIntentBinder:
         }
         canonical = json.dumps(envelope, sort_keys=True, separators=(",", ":"), ensure_ascii=False, allow_nan=False).encode("utf-8")
         return hashlib.sha256(b"aetheris-action-intent-v1|" + canonical).hexdigest()
+
+    @classmethod
+    def verify_action_hash(
+        cls,
+        *,
+        expected_hash: str,
+        session_id: str,
+        domain: str,
+        tool_name: str,
+        args: Mapping[str, Any],
+        seq_no: Optional[int] = None,
+    ) -> Dict[str, Any]:
+        exp_str = str(expected_hash or "").strip().lower()
+        if not exp_str:
+            return {"ok": False, "reason": "missing_action_intent_hash"}
+        clean_args = {k: v for k, v in args.items() if k not in ACTION_INTENT_META_KEYS}
+        candidate_with_sid = cls.compute_action_hash(
+            session_id=session_id,
+            domain=domain,
+            tool_name=tool_name,
+            args=clean_args,
+            seq_no=seq_no,
+        )
+        if hmac.compare_digest(exp_str, candidate_with_sid):
+            return {"ok": True, "reason": "ok", "action_hash": candidate_with_sid}
+        if "session_id" in clean_args and str(clean_args["session_id"]) == str(session_id):
+            clean_no_sid = {k: v for k, v in clean_args.items() if k != "session_id"}
+            candidate_no_sid = cls.compute_action_hash(
+                session_id=session_id,
+                domain=domain,
+                tool_name=tool_name,
+                args=clean_no_sid,
+                seq_no=seq_no,
+            )
+            if hmac.compare_digest(exp_str, candidate_no_sid):
+                return {"ok": True, "reason": "ok", "action_hash": candidate_no_sid}
+        return {"ok": False, "reason": "action_intent_hash_mismatch"}
 
 
 class ReplayWindowGuard:
@@ -189,41 +236,66 @@ class ReplayWindowGuard:
                 pass
             raise
 
+    def _evaluate_seq(
+        self,
+        state: Mapping[str, Dict[str, int]],
+        sid: str,
+        seq_no: int,
+    ) -> Tuple[Dict[str, Any], Optional[Dict[str, int]]]:
+        cur = state.get(sid)
+        mask_limit = (1 << self.window_size) - 1
+        if cur is None:
+            return {"ok": True, "reason": "ok", "max_seq": seq_no}, {"max_seq": seq_no, "bitmap": 1}
+
+        max_seq = int(cur["max_seq"])
+        bitmap = int(cur["bitmap"])
+        if seq_no > max_seq:
+            shift = seq_no - max_seq
+            if shift >= self.window_size:
+                bitmap = 1
+            else:
+                bitmap = ((bitmap << shift) | 1) & mask_limit
+            return {"ok": True, "reason": "ok", "max_seq": seq_no}, {"max_seq": seq_no, "bitmap": bitmap}
+
+        diff = max_seq - seq_no
+        if diff >= self.window_size:
+            return {"ok": False, "reason": f"sequence_outside_replay_window:{seq_no}<={max_seq - self.window_size}"}, None
+        bit = 1 << diff
+        if (bitmap & bit) != 0:
+            return {"ok": False, "reason": f"replayed_sequence_number:{seq_no}"}, None
+        return {"ok": True, "reason": "ok", "max_seq": max_seq}, {"max_seq": max_seq, "bitmap": bitmap | bit}
+
+    def peek(self, session_id: str, seq_no: int) -> Dict[str, Any]:
+        """Verify sequence number against sliding window without mutating or persisting state."""
+        sid = str(session_id).strip()
+        if not sid or isinstance(seq_no, bool) or not isinstance(seq_no, int) or seq_no <= 0:
+            return {"ok": False, "reason": "invalid_sequence_number"}
+        try:
+            if self.path is not None:
+                if not self.path.exists():
+                    state: Dict[str, Dict[str, int]] = {}
+                else:
+                    with file_lock(self.path):
+                        state = self._load_unlocked()
+            else:
+                state = self._load_unlocked()
+        except ReplayStateCorruptedError:
+            return {"ok": False, "reason": "replay_state_corrupted"}
+        verdict, _next_entry = self._evaluate_seq(state, sid, seq_no)
+        return verdict
+
     def check_and_record(self, session_id: str, seq_no: int) -> Dict[str, Any]:
         sid = str(session_id).strip()
         if not sid or isinstance(seq_no, bool) or not isinstance(seq_no, int) or seq_no <= 0:
             return {"ok": False, "reason": "invalid_sequence_number"}
 
         def _apply(state: Dict[str, Dict[str, int]]) -> Dict[str, Any]:
-            cur = state.get(sid)
-            mask_limit = (1 << self.window_size) - 1
-            if cur is None:
-                state[sid] = {"max_seq": seq_no, "bitmap": 1}
-                self._save_unlocked(state)
-                return {"ok": True, "reason": "ok", "max_seq": seq_no}
-
-            max_seq = int(cur["max_seq"])
-            bitmap = int(cur["bitmap"])
-            if seq_no > max_seq:
-                shift = seq_no - max_seq
-                if shift >= self.window_size:
-                    bitmap = 1
-                else:
-                    bitmap = ((bitmap << shift) | 1) & mask_limit
-                state[sid] = {"max_seq": seq_no, "bitmap": bitmap}
-                self._save_unlocked(state)
-                return {"ok": True, "reason": "ok", "max_seq": seq_no}
-
-            diff = max_seq - seq_no
-            if diff >= self.window_size:
-                return {"ok": False, "reason": f"sequence_outside_replay_window:{seq_no}<={max_seq - self.window_size}"}
-            bit = 1 << diff
-            if (bitmap & bit) != 0:
-                return {"ok": False, "reason": f"replayed_sequence_number:{seq_no}"}
-            bitmap |= bit
-            state[sid] = {"max_seq": max_seq, "bitmap": bitmap}
+            verdict, next_entry = self._evaluate_seq(state, sid, seq_no)
+            if not verdict["ok"] or next_entry is None:
+                return verdict
+            state[sid] = next_entry
             self._save_unlocked(state)
-            return {"ok": True, "reason": "ok", "max_seq": max_seq}
+            return verdict
 
         try:
             if self.path is not None:
@@ -233,6 +305,63 @@ class ReplayWindowGuard:
             return _apply(self._load_unlocked())
         except ReplayStateCorruptedError:
             return {"ok": False, "reason": "replay_state_corrupted"}
+
+
+def verify_action_intent_and_replay(
+    *,
+    guard: ReplayWindowGuard,
+    session_id: str,
+    domain: str,
+    tool_name: str,
+    args: Mapping[str, Any],
+    extra_meta: Optional[Mapping[str, Any]] = None,
+    require_seq: bool = False,
+    consume: bool = False,
+) -> Dict[str, Any]:
+    """Verify optional/required SEC-2 sequence replay window and parameter-bound `action_hash`."""
+    meta = extra_meta if isinstance(extra_meta, Mapping) else {}
+    seq_vals: List[Any] = []
+    for key in ("seq_no", "intent_seq", "replay_seq"):
+        if key in args and args[key] is not None:
+            seq_vals.append(args[key])
+        elif key in meta and meta[key] is not None:
+            seq_vals.append(meta[key])
+
+    raw_seq: Any = None
+    if seq_vals:
+        first_seq = seq_vals[0]
+        if any(type(v) is not type(first_seq) or v != first_seq for v in seq_vals[1:]):
+            return {"ok": False, "reason": "ambiguous_sequence_number", "enforced": True, "seq_no": None}
+        raw_seq = first_seq
+
+    if raw_seq is not None and (isinstance(raw_seq, bool) or not isinstance(raw_seq, int) or raw_seq <= 0):
+        return {"ok": False, "reason": "invalid_sequence_number", "enforced": True, "seq_no": None}
+
+    raw_hash = args.get("action_hash") if "action_hash" in args else meta.get("action_hash")
+    if raw_hash is not None:
+        h_res = ActionIntentBinder.verify_action_hash(
+            expected_hash=str(raw_hash),
+            session_id=session_id,
+            domain=domain,
+            tool_name=tool_name,
+            args=args,
+            seq_no=int(raw_seq) if raw_seq is not None else None,
+        )
+        if not h_res["ok"]:
+            return {"ok": False, "reason": str(h_res["reason"]), "enforced": True, "seq_no": raw_seq}
+
+    if raw_seq is None:
+        if require_seq:
+            return {"ok": False, "reason": "replay_sequence_required", "enforced": True, "seq_no": None}
+        return {"ok": True, "reason": "ok", "enforced": False, "seq_no": None}
+
+    r_res = guard.check_and_record(session_id, int(raw_seq)) if consume else guard.peek(session_id, int(raw_seq))
+    return {
+        "ok": bool(r_res.get("ok")),
+        "reason": str(r_res.get("reason") or "replay_rejected"),
+        "enforced": True,
+        "seq_no": int(raw_seq),
+    }
 
 
 # ---------------------------------------------------------------------------
@@ -483,6 +612,7 @@ class MerkleAuditVerifier:
 
 
 __all__ = [
+    "ACTION_INTENT_META_KEYS",
     "ActionIntentBinder",
     "ArgumentSmugglingDetector",
     "IFCDomainActuationGuard",
@@ -490,4 +620,5 @@ __all__ = [
     "ReplayStateCorruptedError",
     "ReplayWindowGuard",
     "UNTRUSTED_ACTUATION_TAINTS",
+    "verify_action_intent_and_replay",
 ]

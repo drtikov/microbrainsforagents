@@ -137,8 +137,8 @@ class AutonomousBrainNursery:
                 loaded = AnalyticalMicroTransformer.load(name, self.store_dir, strict_directory=(self._custom_store_dir is not None))
                 if loaded is not None:
                     self.active_brains[name] = loaded
-        except Exception:
-            pass
+        except (OSError, ValueError, RuntimeError) as exc:
+            logger.warning("Failed to discover brains in %s: %s", self.store_dir, exc)
         return [
             {
                 "name": b.name,

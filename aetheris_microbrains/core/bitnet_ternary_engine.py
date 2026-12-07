@@ -5,12 +5,15 @@ Replaces floating-point matrix multiplications with ternary additions and subtra
 """
 
 from __future__ import annotations
+import logging
 import os
 import json
 import math
 from pathlib import Path
 from typing import Any, Dict, List, Optional, Tuple, Union
 import numpy as np
+
+_LOG = logging.getLogger(__name__)
 
 class BitLinearLayer:
     """
@@ -300,8 +303,8 @@ class BitNetQuantizer:
             try:
                 with np.load(npz_companion) as npz_data:
                     weights_dict = {k: npz_data[k].tolist() for k in npz_data.files}
-            except Exception:
-                pass
+            except (OSError, ValueError, KeyError, AttributeError) as exc:
+                _LOG.warning("Failed to load companion NPZ %s: %s", npz_companion, exc)
 
         if not weights_dict and "W_in" not in data:
             return {"status": "skipped", "message": "No dense weights found in manifest"}

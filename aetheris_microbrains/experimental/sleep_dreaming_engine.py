@@ -70,8 +70,8 @@ class AutonomousSleepDreamingEngine:
                             if tool_name and outcome_ok:
                                 successful_tools.append(tool_name)
                             replayed_lessons += 1
-            except Exception:
-                pass
+            except (OSError, json.JSONDecodeError, ValueError, TypeError) as exc:
+                logger.debug("Strategy bank replay load skipped: %s", exc)
 
         if records_to_distill:
             try:

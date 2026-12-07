@@ -144,7 +144,8 @@ class EpigeneticLensManager:
                 data = np.load(p)
                 meta = json.loads(str(data["meta_json"]))
                 res.append(meta)
-            except Exception:
+            except (OSError, json.JSONDecodeError, KeyError, ValueError) as exc:
+                logger.debug("Skipping unreadable lens artifact %s: %s", p, exc)
                 continue
         return res
 

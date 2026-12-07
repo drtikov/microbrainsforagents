@@ -904,9 +904,14 @@ def evaluate_hook_payload(
             hv_updated_domain_args = dict(hv_pre["updated_domain_args"])
     elif (eff_domain or eff_domain_cfg is not None) and not shadow_mode:
         from .core.domain_gateway import DomainEnvelopeGateway
+        from .core.security_hardening import ReplayWindowGuard
 
         t_raw_dom, r_inp_dom = _extract_tool_and_input(payload if isinstance(payload, dict) else {})
-        gw = DomainEnvelopeGateway(domain_mode=eff_domain or "auto", domain_config=eff_domain_cfg)
+        gw = DomainEnvelopeGateway(
+            domain_mode=eff_domain or "auto",
+            domain_config=eff_domain_cfg,
+            replay_guard=ReplayWindowGuard(get_state_dir() / "hook_domain_replay_window.json"),
+        )
         dv = gw.evaluate_tool_call(
             t_raw_dom or str(norm.get("tool") or ""),
             r_inp_dom if isinstance(r_inp_dom, dict) else {},
@@ -957,6 +962,26 @@ def evaluate_hook_payload(
             verdict["decision"] = "deny"
             verdict["reason_code"] = f"capability_{cap_res['reason']}"
             verdict["label"] = f"Capability token rejected tool execution ({cap_res['reason']})."
+            verdict["layer"] = 0
+    if not use_hypervisor and not shadow_mode and not (isinstance(domain_verdict, dict) and domain_verdict.get("matched")):
+        from .core.security_hardening import ReplayWindowGuard, verify_action_intent_and_replay
+
+        t_raw_s2, r_inp_s2 = _extract_tool_and_input(payload if isinstance(payload, dict) else {})
+        sec2_hook = verify_action_intent_and_replay(
+            guard=ReplayWindowGuard(get_state_dir() / "hook_replay_window.json"),
+            session_id=_extract_session_id(payload) or "default",
+            domain="hook",
+            tool_name=t_raw_s2 or str(norm.get("tool") or ""),
+            args=r_inp_s2 if isinstance(r_inp_s2, dict) else {},
+            extra_meta=payload if isinstance(payload, dict) else None,
+            require_seq=False,
+            consume=(dec == "allow"),
+        )
+        if not sec2_hook["ok"]:
+            dec = "deny"
+            verdict["decision"] = "deny"
+            verdict["reason_code"] = f"replay_guard_{sec2_hook['reason']}"
+            verdict["label"] = f"Replay / action-intent guard rejected action ({sec2_hook['reason']})."
             verdict["layer"] = 0
 
     if raw_sid and not shadow_mode and os.getenv("AETHERIS_IFC_TAINT", "1") != "0":

@@ -200,7 +200,8 @@ class StructuralCausalModel:
                         count += 1
                         if count >= 10:
                             return count
-                except Exception:
+                except OSError as exc:
+                    log.debug("Skipping unreadable file %s during causal scan: %s", py_file, exc)
                     continue
         return count
 

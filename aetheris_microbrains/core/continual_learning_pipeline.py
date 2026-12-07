@@ -215,8 +215,8 @@ class ContinualLearningPipeline:
                             dst_v = self.rollback_dir / str(rel)
                             dst_v.parent.mkdir(parents=True, exist_ok=True)
                             shutil.copy2(src_v, dst_v)
-            except Exception:
-                pass
+            except (OSError, ValueError, TypeError) as exc:
+                log.warning("Versioned weights backup copy failed: %s", exc)
 
     def apply_plasticity_feedback(
         self,
@@ -502,8 +502,8 @@ class ContinualLearningPipeline:
                                 )
                                 is not None
                             )
-                except Exception:
-                    pass
+                except (OSError, ValueError, RuntimeError) as exc:
+                    log.warning("Plasticity rollback restore check failed: %s", exc)
 
             if w_bak.exists() and m_bak.exists():
                 tmp_w = self.store_dir / f".tmp_rb_{w_bak.name}"

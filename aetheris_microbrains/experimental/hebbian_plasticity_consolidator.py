@@ -13,6 +13,7 @@ Allows Aetheris to form persistent associative memory circuits without backpropa
 from __future__ import annotations
 
 import json
+import logging
 import os
 import time
 from pathlib import Path
@@ -20,6 +21,8 @@ from typing import Any, Dict, List, Optional
 import numpy as np
 
 from ..core.runtime_paths import get_writable_store_dir
+
+_LOG = logging.getLogger(__name__)
 
 STORE_DIR = get_writable_store_dir()
 HEBBIAN_WEIGHTS_FILE = STORE_DIR / "wsp_hebbian_traces.npz"
@@ -129,8 +132,8 @@ class HebbianPlasticityConsolidator:
             }
             with open(HEBBIAN_METADATA_FILE, "w", encoding="utf-8") as f:
                 json.dump(meta, f, indent=2)
-        except Exception:
-            pass
+        except (OSError, TypeError, ValueError) as exc:
+            _LOG.warning("Failed to save Hebbian metadata %s: %s", HEBBIAN_METADATA_FILE, exc)
 
     def _load(self):
         try:
@@ -144,6 +147,6 @@ class HebbianPlasticityConsolidator:
                     meta = json.load(f)
                     self.tool_index_map = meta.get("tool_index_map", {})
                     self.total_consolidations = meta.get("total_consolidations", 0)
-        except Exception:
-            pass
+        except (OSError, json.JSONDecodeError, ValueError, KeyError) as exc:
+            _LOG.warning("Failed to load Hebbian traces/metadata: %s", exc)
 

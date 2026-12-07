@@ -47,6 +47,7 @@ from .domain_envelopes_extended import (
     RfSpectrumSafetyEnvelope,
     WaterScadaEnvelope,
 )
+from .security_hardening import ReplayWindowGuard, verify_action_intent_and_replay
 from .state_freshness import sha256_text
 
 SUPPORTED_DOMAIN_MODES = frozenset({
@@ -163,11 +164,15 @@ class DomainEnvelopeGateway:
         strict_freshness: bool = False,
         state_provider: Optional[Callable[[str, str, Mapping[str, Any]], Mapping[str, Any]]] = None,
         domain_config: Optional[Mapping[str, Any]] = None,
+        replay_guard: Optional[ReplayWindowGuard] = None,
+        require_replay_guard: bool = False,
     ) -> None:
         mode = str(domain_mode or "auto").strip().lower()
         self.domain_mode = mode if mode in SUPPORTED_DOMAIN_MODES else "auto"
         self.strict_freshness = bool(strict_freshness)
         self.state_provider = state_provider
+        self.replay_guard: ReplayWindowGuard = replay_guard if replay_guard is not None else ReplayWindowGuard()
+        self.require_replay_guard: bool = bool(require_replay_guard)
         cfg = dict(domain_config or {})
 
         def _kw(k: str) -> Dict[str, Any]:
@@ -198,12 +203,23 @@ class DomainEnvelopeGateway:
         }
         self._custom_prefix_map: Dict[str, Tuple[str, ...]] = {}
         self.envelopes.update(build_builtin_domain_engines(cfg))
+        from .universal_runtime import UniversalDomainEngine
+
+        for eng in self.envelopes.values():
+            if isinstance(eng, UniversalDomainEngine):
+                eng._replay_guard = self.replay_guard
+                if self.require_replay_guard:
+                    eng._require_replay_guard = True
 
     def register_domain_spec(self, spec: Any) -> None:
         """Mount a declarative `DomainExtensionSpec` cartridge onto this gateway at runtime."""
         from .universal_runtime import UniversalDomainEngine
 
-        self.envelopes[spec.domain] = UniversalDomainEngine(spec)
+        self.envelopes[spec.domain] = UniversalDomainEngine(
+            spec,
+            replay_guard=self.replay_guard,
+            require_replay_guard=True if self.require_replay_guard else None,
+        )
         self._custom_prefix_map[spec.domain] = tuple(str(p).lower() for p in spec.tool_prefixes)
 
     def list_domains(self) -> Dict[str, str]:
@@ -313,13 +329,77 @@ class DomainEnvelopeGateway:
         updated = dict(arg_dict)
         verdict: EnvelopeVerdict
 
+        # SEC-2: Check action-intent binding & sliding replay window on caller-supplied args before synthetic injection
+        replay_sid = str(arg_dict.get("session_id") or domain).strip() or domain
+        bind_sid = str(arg_dict.get("session_id") or "")
         from .universal_runtime import UniversalDomainEngine
+
+        eff_req_seq = self.require_replay_guard or (
+            isinstance(env, UniversalDomainEngine) and bool(env._require_replay_guard)
+        )
+        sec2_res = verify_action_intent_and_replay(
+            guard=self.replay_guard,
+            session_id=replay_sid,
+            domain=domain,
+            tool_name=tool_name,
+            args=arg_dict,
+            require_seq=eff_req_seq,
+            consume=False,
+        )
+        if not sec2_res["ok"] and sec2_res["reason"] == "action_intent_hash_mismatch" and bind_sid != replay_sid:
+            sec2_alt = verify_action_intent_and_replay(
+                guard=self.replay_guard,
+                session_id=bind_sid,
+                domain=domain,
+                tool_name=tool_name,
+                args=arg_dict,
+                require_seq=False,
+                consume=False,
+            )
+            if sec2_alt["ok"]:
+                if sec2_alt.get("seq_no") is not None:
+                    pk = self.replay_guard.peek(replay_sid, int(sec2_alt["seq_no"]))
+                    sec2_res = {
+                        "ok": bool(pk.get("ok")),
+                        "reason": str(pk.get("reason") or "replay_rejected"),
+                        "enforced": True,
+                        "seq_no": int(sec2_alt["seq_no"]),
+                    }
+                else:
+                    sec2_res = sec2_alt
+        if not sec2_res["ok"]:
+            rej = EnvelopeVerdict(domain, False, "deny", str(sec2_res["reason"]))
+            return {
+                "matched": True,
+                "domain": domain,
+                "allowed": False,
+                "action": rej.action,
+                "reason": rej.reason,
+                "updated_args": None,
+                "verdict": rej.to_dict(),
+            }
 
         if isinstance(env, UniversalDomainEngine):
             eval_args = dict(arg_dict)
             if obs_f is not None and "observed_at_s" not in eval_args:
                 eval_args["observed_at_s"] = obs_f
-            verdict = env.evaluate(tool_name, eval_args, now_s=now_val)
+            prep = env.prepare(tool_name, eval_args, now_s=now_val, _check_replay_guard=False)
+            verdict = prep.verdict
+            if prep.allowed:
+                if sec2_res.get("seq_no") is not None:
+                    rec_r = self.replay_guard.check_and_record(replay_sid, int(sec2_res["seq_no"]))
+                    if not rec_r.get("ok"):
+                        verdict = EnvelopeVerdict(domain, False, "deny", str(rec_r.get("reason") or "replay_rejected"))
+                        return {
+                            "matched": True,
+                            "domain": domain,
+                            "allowed": False,
+                            "action": verdict.action,
+                            "reason": verdict.reason,
+                            "updated_args": None,
+                            "verdict": verdict.to_dict(),
+                        }
+                prep.commit()
             if verdict.action == "project" and isinstance(verdict.filtered, Mapping):
                 updated.update(verdict.filtered)
         elif domain == "energy":
@@ -629,6 +709,20 @@ class DomainEnvelopeGateway:
             )
             if verdict.action == "project" and isinstance(verdict.filtered, list) and verdict.filtered:
                 updated["tx_power_dbm"] = round(float(verdict.filtered[0]), 6)
+
+        if verdict.allowed and sec2_res.get("seq_no") is not None:
+            rec_r = self.replay_guard.check_and_record(replay_sid, int(sec2_res["seq_no"]))
+            if not rec_r.get("ok"):
+                rej = EnvelopeVerdict(domain, False, "deny", str(rec_r.get("reason") or "replay_rejected"))
+                return {
+                    "matched": True,
+                    "domain": domain,
+                    "allowed": False,
+                    "action": rej.action,
+                    "reason": rej.reason,
+                    "updated_args": None,
+                    "verdict": rej.to_dict(),
+                }
 
         return {
             "matched": True,

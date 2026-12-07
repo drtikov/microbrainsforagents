@@ -31,8 +31,8 @@ def recommended_microbrain_dispatch(batch_size: int = 1) -> str:
         acc = get_opencl_accelerator()
         if acc.gpu_available and int(batch_size) >= acc.GPU_BATCH_THRESHOLD:
             return "OpenCL_GPU"
-    except Exception:
-        pass
+    except (ImportError, OSError, RuntimeError, AttributeError, ValueError) as exc:
+        log.debug("OpenCL execution provider check unavailable: %s", exc)
     return "CPU"
 
 
@@ -71,8 +71,8 @@ def get_hardware_report() -> Dict[str, Any]:
                 if line:
                     report["gpu_name"] = line[0].split(",")[0].strip()
                 report["cuda_driver_present"] = True
-    except Exception:
-        pass
+    except (OSError, subprocess.SubprocessError, ValueError) as exc:
+        log.debug("nvidia-smi probe unavailable: %s", exc)
 
     # Check OpenCL GPU co-processor (supports legacy Kepler/Maxwell CUDA cards like GT 710)
     try:
@@ -86,8 +86,8 @@ def get_hardware_report() -> Dict[str, Any]:
             report["opencl_compute_units"] = acc.compute_units
             report["opencl_vram_mb"] = acc.global_mem_mb
             report["best_provider"] = "OpenCL_GPU"
-    except Exception:
-        pass
+    except (ImportError, OSError, RuntimeError, AttributeError, ValueError) as exc:
+        log.debug("OpenCL capability report fallback: %s", exc)
 
     best_provider = get_best_execution_provider(batch_size=1)
     if best_provider == "DmlExecutionProvider":

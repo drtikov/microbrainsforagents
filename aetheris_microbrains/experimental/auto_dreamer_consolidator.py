@@ -106,7 +106,8 @@ class AutoDreamerConsolidator:
                 elif entry.get("error_type") or "error" in entry:
                     reason = f"{entry.get('error_type', '')} {entry.get('stdout', '')} {entry.get('error', '')}"
                     failures.append(reason)
-            except Exception:
+            except (json.JSONDecodeError, ValueError, TypeError) as exc:
+                log.debug("Skipping malformed autodream failure line: %s", exc)
                 continue
 
         # 2. Cluster recurring failure modes
@@ -147,8 +148,8 @@ class AutoDreamerConsolidator:
             for line in self.notes_path.read_text(encoding="utf-8").splitlines():
                 try:
                     existing_notes_keys.add(json.loads(line).get("note_id"))
-                except Exception:
-                    pass
+                except (json.JSONDecodeError, ValueError, TypeError) as exc:
+                    log.debug("Skipping malformed existing dream note line: %s", exc)
 
         saved_notes_count = 0
         with open(self.notes_path, "a", encoding="utf-8") as f:

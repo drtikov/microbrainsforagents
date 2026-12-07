@@ -12,17 +12,20 @@ jobs:
   lint:
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-python@v5
+      - uses: actions/checkout@v6
+      - uses: actions/setup-python@v6
         with:
           python-version: "3.12"
       - name: Install ruff
         run: pip install ruff
-      - name: Check critical lint rules (syntax & undefined names)
-        run: ruff check --select E9,F63,F7,F82 aetheris_microbrains examples .claude/skills/microbrains/install_hook.py
-      - name: Verify stdlib-only core isolation (strict) and CLI help formatting
+      - name: Check critical lint rules (syntax, undefined names, silent exception handlers)
+        run: |
+          ruff check --select E9,F63,F7,F82 aetheris_microbrains examples .claude/skills/microbrains/install_hook.py
+          ruff check --select S110,S112 --exclude aetheris_microbrains/tests aetheris_microbrains examples .claude/skills/microbrains/install_hook.py
+      - name: Verify stdlib-only core isolation, domain specs (strict), and CLI help formatting
         run: |
           python aetheris_microbrains/cli.py verify-core --strict
+          python aetheris_microbrains/cli.py verify-domains --strict
           python -m aetheris_microbrains.cli --help > /dev/null
 
   test:
@@ -32,8 +35,8 @@ jobs:
       matrix:
         python-version: ["3.10", "3.11", "3.12", "3.13"]
     steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-python@v5
+      - uses: actions/checkout@v6
+      - uses: actions/setup-python@v6
         with:
           python-version: ${{ matrix.python-version }}
       - name: Install package with server + dev extras
@@ -46,8 +49,8 @@ jobs:
   test-windows:
     runs-on: windows-latest
     steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-python@v5
+      - uses: actions/checkout@v6
+      - uses: actions/setup-python@v6
         with:
           python-version: "3.12"
       - name: Install package with server + dev extras
@@ -65,8 +68,8 @@ jobs:
   test-minimal:
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-python@v5
+      - uses: actions/checkout@v6
+      - uses: actions/setup-python@v6
         with:
           python-version: "3.12"
       - name: Install minimal package (no [server])
@@ -86,8 +89,8 @@ jobs:
   dependency-audit:
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-python@v5
+      - uses: actions/checkout@v6
+      - uses: actions/setup-python@v6
         with:
           python-version: "3.12"
       - name: Install pip-audit
@@ -114,14 +117,14 @@ jobs:
   rust-wasm:
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-python@v5
+      - uses: actions/checkout@v6
+      - uses: actions/setup-python@v6
         with:
           python-version: "3.12"
       - name: Setup Node.js
-        uses: actions/setup-node@v4
+        uses: actions/setup-node@v6
         with:
-          node-version: "20"
+          node-version: "22"
       - name: Install Python test dependencies
         run: |
           python -m pip install --upgrade pip
@@ -143,4 +146,4 @@ jobs:
       - name: Run Node.js WASM SDK tests
         run: node --test wasm-sdk/test_wasm_sdk.mjs
       - name: Run Rust/WASM Python verification tests
-        run: python -m pytest aetheris_microbrains/tests/test_rust_wasm_core.py aetheris_microbrains/tests/test_native_rt_ffi_and_wasm_teleop.py aetheris_microbrains/tests/test_humanoid_64dof_rust_cbf.py aetheris_microbrains/tests/test_differentiable_clf_cbf.py aetheris_microbrains/tests/test_robotics_r1_r5_and_domains_d1_d3.py aetheris_microbrains/tests/test_robotics_r6_r10_and_domains_d4_d8.py aetheris_microbrains/tests/test_robotics_r11_r16_and_minios.py aetheris_microbrains/tests/test_minios_5_to_10.py aetheris_microbrains/tests/test_hypervisor_and_pillars.py aetheris_microbrains/tests/test_micro_os_tiers_1_to_3.py aetheris_microbrains/tests/test_minios_e2e_resilience.py aetheris_microbrains/tests/test_minios_11_to_15.py aetheris_microbrains/tests/test_proposals_1_to_4.py aetheris_microbrains/tests/test_redteam_hardening.py aetheris_microbrains/tests/test_robotics_intelligence_layer.py aetheris_microbrains/tests/test_robotics_next_and_cross_domain.py -q
+        run: python -m pytest aetheris_microbrains/tests/test_rust_wasm_core.py aetheris_microbrains/tests/test_native_rt_ffi_and_wasm_teleop.py aetheris_microbrains/tests/test_humanoid_64dof_rust_cbf.py aetheris_microbrains/tests/test_differentiable_clf_cbf.py aetheris_microbrains/tests/test_robotics_r1_r5_and_domains_d1_d3.py aetheris_microbrains/tests/test_robotics_r6_r10_and_domains_d4_d8.py aetheris_microbrains/tests/test_robotics_r11_r16_and_minios.py aetheris_microbrains/tests/test_minios_5_to_10.py aetheris_microbrains/tests/test_hypervisor_and_pillars.py aetheris_microbrains/tests/test_micro_os_tiers_1_to_3.py aetheris_microbrains/tests/test_minios_e2e_resilience.py aetheris_microbrains/tests/test_minios_11_to_15.py aetheris_microbrains/tests/test_proposals_1_to_4.py aetheris_microbrains/tests/test_redteam_hardening.py aetheris_microbrains/tests/test_robotics_intelligence_layer.py aetheris_microbrains/tests/test_robotics_next_and_cross_domain.py aetheris_microbrains/tests/test_robotics_r17_r18_minios_22_25_sec_and_domains_27_30.py aetheris_microbrains/tests/test_wasm_sdk_and_ci.py -q

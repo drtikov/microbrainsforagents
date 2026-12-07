@@ -26,6 +26,7 @@ All numbers in results are MEASURED receipts, never claimed constants.
 
 from __future__ import annotations
 
+import logging
 import threading
 import time
 from typing import Any, Callable, Dict, List, Optional, Sequence, Tuple, Union
@@ -422,8 +423,8 @@ class AsyncMultiRateSensorimotorLoop:
     def __del__(self) -> None:
         try:
             self.stop(timeout=0.05)
-        except Exception:
-            pass
+        except (OSError, RuntimeError) as exc:
+            logging.getLogger(__name__).debug("SensorimotorLoop __del__ stop failed: %s", exc)
 
     def reset(self) -> None:
         self.tick_count = 0

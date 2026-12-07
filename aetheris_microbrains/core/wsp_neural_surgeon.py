@@ -274,7 +274,8 @@ class WSPNeuralSurgeon:
                 if file_healed and heal_pathological:
                     np.savez_compressed(f, **arrays)
                     healed_files_count += 1
-            except Exception:
+            except (OSError, ValueError, KeyError, RuntimeError) as exc:
+                log.warning("Failed to heal NPZ archive %s: %s", f, exc)
                 continue
 
         return {

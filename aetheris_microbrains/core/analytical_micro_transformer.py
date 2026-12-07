@@ -924,8 +924,8 @@ class AnalyticalMicroTransformer:
                         alt_tmp_man.replace(alt_dir / manifest_file.name)
                         self._atomic_publish_compat(alt_vw, alt_dir / weights_file.name)
                         self._atomic_publish_compat(alt_vm, alt_dir / meta_file.name)
-                    except Exception:
-                        pass
+                    except (OSError, ValueError) as exc:
+                        log.warning("Compat weight alias publish failed for %s: %s", alt_dir, exc)
 
     @classmethod
     def load(
