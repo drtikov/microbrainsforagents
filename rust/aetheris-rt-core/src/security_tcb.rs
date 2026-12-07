@@ -1036,10 +1036,7 @@ pub(crate) fn ed25519_precheck_canonical(
     }
     let mut r_canon = *r_bytes;
     r_canon[31] &= 0x7f;
-    if cmp_le_bytes(&r_canon, &ED_P_LE) >= 0 {
-        return false;
-    }
-    true
+    cmp_le_bytes(&r_canon, &ED_P_LE) < 0
 }
 
 /// Zero-heap `#![no_std]` strict RFC 8032 Ed25519 signature verifier (`SEC-5`).
