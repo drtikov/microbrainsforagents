@@ -13,7 +13,13 @@ Components mirror the standard's architecture:
 
 The optional ``recompute_fn`` implements the Synergistic Simplex idea: on a
 soft monitor failure the monitor's constraint report is fed back to the
-advanced function for one constrained retry before falling back.
+advanced function for one constrained retry.  A recomputed action is accepted
+only when an independent ``recompute_validator`` confirms it - otherwise the
+switch keeps the advanced action (soft failure) or falls back to recovery.
+
+Recovery itself is wrapped: if the recovery function raises, the architecture
+still emits an explicit zero-hold action of the reference shape instead of
+losing the fail-closed response.
 """
 
 from __future__ import annotations
@@ -134,6 +140,7 @@ class RuntimeAssuranceArchitecture:
         input_manager: Optional[InputManager] = None,
         recompute_fn: Optional[Callable[[Any, List[MonitorResult]], Optional[Sequence[float]]]] = None,
         max_recompute: int = 1,
+        recompute_validator: Optional[Callable[[Any, np.ndarray], bool]] = None,
     ):
         if not monitors:
             raise ValueError("RTA requires at least one safety monitor")
@@ -142,28 +149,51 @@ class RuntimeAssuranceArchitecture:
         self.input_manager = input_manager or InputManager()
         self.recompute_fn = recompute_fn
         self.max_recompute = max(0, int(max_recompute))
+        self.recompute_validator = recompute_validator
         self.history: List[RTAOutput] = []
 
-    def _recover(self, state: Any, reason: str, monitor_results: List[MonitorResult]) -> RTAOutput:
-        recovery_action = self.recovery.compute(state)
+    @staticmethod
+    def _hold_action(reference_action: Optional[np.ndarray]) -> np.ndarray:
+        if reference_action is None:
+            return np.zeros(0, dtype=np.float64)
+        return np.zeros_like(np.asarray(reference_action, dtype=np.float64).flatten())
+
+    def _recover(
+        self,
+        state: Any,
+        reason: str,
+        monitor_results: List[MonitorResult],
+        reference_action: Optional[np.ndarray] = None,
+    ) -> RTAOutput:
+        ref = None if reference_action is None else np.asarray(reference_action, dtype=np.float64).flatten()
+        try:
+            recovery_action = self.recovery.compute(state)
+        except Exception as exc:  # noqa: BLE001 - recovery failure must not lose the response
+            hold = self._hold_action(ref)
+            out = RTAOutput(hold, "hold", True, f"{reason}:recovery_error:{type(exc).__name__}",
+                            monitor_results, recovery_action=None, recovery_authority_ok=False)
+            self.history.append(out)
+            return out
         authority_ok = self.recovery.authority_ok(state, recovery_action)
+        if ref is not None and recovery_action.shape != ref.shape:
+            authority_ok = False
         if authority_ok:
             out = RTAOutput(recovery_action, "recovery", True, reason, monitor_results,
                             recovery_action=recovery_action, recovery_authority_ok=True)
         else:
-            hold = np.zeros_like(recovery_action)
+            hold = self._hold_action(ref)
             out = RTAOutput(hold, "hold", True, f"{reason}:recovery_outside_authority", monitor_results,
                             recovery_action=recovery_action, recovery_authority_ok=False)
         self.history.append(out)
         return out
 
     def step(self, state: Any, advanced_action: Sequence[float]) -> RTAOutput:
+        advanced = np.asarray(advanced_action, dtype=np.float64).flatten()
         problems = self.input_manager.validate(state)
         if problems:
-            return self._recover(state, "invalid_input:" + ",".join(problems), [])
-        advanced = np.asarray(advanced_action, dtype=np.float64).flatten()
+            return self._recover(state, "invalid_input:" + ",".join(problems), [], reference_action=advanced)
         if not np.all(np.isfinite(advanced)):
-            return self._recover(state, "non_finite_advanced_action", [])
+            return self._recover(state, "non_finite_advanced_action", [], reference_action=advanced)
         results = [m.check(state) for m in self.monitors]
         hard_failures = [r for m, r in zip(self.monitors, results) if not r.ok and m.hard]
         soft_failures = [r for m, r in zip(self.monitors, results) if not r.ok and not m.hard]
@@ -184,14 +214,22 @@ class RuntimeAssuranceArchitecture:
                 if recomputed is not None:
                     candidate = np.asarray(recomputed, dtype=np.float64).flatten()
                     if candidate.shape == advanced.shape and np.all(np.isfinite(candidate)):
-                        out = RTAOutput(candidate, "recompute", False, "advanced_recomputed_under_constraints",
-                                        results, advanced_action=advanced)
-                        self.history.append(out)
-                        return out
+                        validated = False
+                        if self.recompute_validator is not None:
+                            try:
+                                validated = bool(self.recompute_validator(state, candidate))
+                            except Exception:  # noqa: BLE001 - validator crash is a rejection
+                                validated = False
+                        if validated:
+                            out = RTAOutput(candidate, "recompute", False, "advanced_recomputed_and_revalidated",
+                                            results, advanced_action=advanced)
+                            self.history.append(out)
+                            return out
+                        results.append(MonitorResult("recompute_validator", -1.0, False, "recompute_rejected"))
             out = RTAOutput(advanced, "advanced", False, "soft_monitor_failure_kept_advanced", results,
                             advanced_action=advanced)
             self.history.append(out)
             return out
 
         reason = "monitor_failed:" + ",".join(r.name for r in hard_failures if not r.ok)
-        return self._recover(state, reason, results)
+        return self._recover(state, reason, results, reference_action=advanced)

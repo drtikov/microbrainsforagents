@@ -13,9 +13,10 @@ from aetheris_microbrains.core.shielded_rl import (
 from aetheris_microbrains.hosts.fleet_coordinator import (
     DelayedNeighborBuffer,
     FleetCoordinator,
+    FleetPlan,
     FleetRobot,
 )
-from aetheris_microbrains.hosts.rmf_fleet_adapter import FleetTask
+from aetheris_microbrains.hosts.rmf_fleet_adapter import Delay, FleetTask
 
 
 class Corridor:
@@ -95,17 +96,50 @@ def test_fleet_plan_combines_assignment_routes_and_conflicts():
     assert isinstance(plan.to_dict()["conflicts"], list)
 
 
-def test_fleet_control_repels_close_neighbors():
+def test_fleet_cbf_control_repels_close_neighbors():
     coord = FleetCoordinator(
         [FleetRobot("a", (0.0, 0.0)), FleetRobot("b", (0.5, 0.0))],
         min_separation=1.0,
         delay_steps=0,
     )
-    u = coord.control("a", [0.0, 0.0], gain=2.0)
+    u = coord.control("a", [0.0, 0.0])
     assert u[0] < 0.0
     assert u[1] == 0.0
+    assert coord.last_cbf_result is not None
+    assert coord.last_cbf_result.verified_safe is True
     with pytest.raises(KeyError):
         coord.control("unknown", [0.0, 0.0])
+
+
+def test_fleet_heuristic_vs_cbf_are_separate():
+    coord = FleetCoordinator(
+        [FleetRobot("a", (0.0, 0.0)), FleetRobot("b", (0.5, 0.0))],
+        min_separation=1.0,
+    )
+    heuristic = coord.heuristic_control("a", [0.0, 0.0], gain=2.0)
+    assert heuristic[0] < 0.0
+    # The heuristic documents no guarantee; the CBF path returns a verified result.
+    coord.control("a", [0.0, 0.0])
+    assert coord.last_cbf_result is not None and coord.last_cbf_result.verified_safe
+
+
+def test_fleet_certify_reports_invariant_status():
+    coord = FleetCoordinator([FleetRobot("a", (0.0, 0.0)), FleetRobot("b", (5.0, 0.0))], min_separation=0.5)
+    report = coord.certify("a")
+    assert report["invariant_ok"] is True
+    assert report["min_barrier"] == pytest.approx(4.5)
+
+    close = FleetCoordinator([FleetRobot("a", (0.0, 0.0)), FleetRobot("b", (0.1, 0.0))], min_separation=0.5)
+    report = close.certify("a")
+    assert report["min_barrier"] == pytest.approx(-0.4)
+    assert report["invariant_ok"] is False
+
+
+def test_fleet_plan_delays_are_applied_to_control():
+    coord = FleetCoordinator([FleetRobot("a", (0.0, 0.0))])
+    coord.apply_plan(FleetPlan(delays=[Delay("a", 1, "yield")]))
+    assert coord.control("a", [1.0, 0.0]) == [0.0, 0.0]  # held for one cycle
+    assert coord.control("a", [1.0, 0.0]) == [1.0, 0.0]  # then nominal resumes
 
 
 def test_fleet_step_updates_positions_and_rejects_unknown():

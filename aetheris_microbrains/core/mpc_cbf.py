@@ -55,6 +55,7 @@ class MPPIResult:
     status: str
     effective_sample_size: float
     costs: np.ndarray = field(repr=False, default_factory=lambda: np.zeros(0))
+    fallback_basis: str = ""
 
     def to_dict(self) -> Dict[str, Any]:
         return {
@@ -64,6 +65,7 @@ class MPPIResult:
             "verified_safe": bool(self.verified_safe),
             "status": self.status,
             "effective_sample_size": round(float(self.effective_sample_size), 3),
+            "fallback_basis": self.fallback_basis,
         }
 
 
@@ -82,7 +84,16 @@ def _softmax_weights(costs: np.ndarray, temperature: float) -> np.ndarray:
 
 
 class MPPISafetyFilter:
-    """Sampling MPC with CBF-penalized rollouts and exact first-step projection."""
+    """Sampling MPC with CBF-penalized rollouts and exact first-step projection.
+
+    Fallback contract when the projection does not verify the first control:
+
+    1. reuse the last *verified* control (``fallback_basis="last_feasible"``),
+    2. otherwise hold zero clipped to the control box (``fallback_basis="zero_hold"``).
+
+    A non-verified result is always reported with ``verified_safe=False``;
+    clamping into the box alone is never presented as proof of safety.
+    """
 
     def __init__(
         self,
@@ -107,6 +118,7 @@ class MPPISafetyFilter:
             raise ValueError("u_min/u_max dimension mismatch")
         self.cfg = config or MPPIConfig()
         self._projector = StateCBFSafetyFilter(dynamics, self.barriers, self.u_min, self.u_max)
+        self._last_feasible_u: Optional[np.ndarray] = None
 
     # -- internals ---------------------------------------------------------
     def _barrier_values(self, x: np.ndarray) -> np.ndarray:
@@ -179,7 +191,7 @@ class MPPISafetyFilter:
         if not (np.all(np.isfinite(x)) and np.all(np.isfinite(u_nom))):
             return MPPIResult(u_nom, u_nom, np.tile(u_nom, (self.cfg.horizon, 1)),
                               np.tile(x, (self.cfg.horizon + 1, 1)), -1.0, False,
-                              "invalid_nonfinite_input", 0.0)
+                              "invalid_nonfinite_input", 0.0, fallback_basis="invalid_input")
 
         rng = np.random.default_rng(self.cfg.seed)
         u_mean = np.tile(u_nom, (self.cfg.horizon, 1))
@@ -199,9 +211,16 @@ class MPPISafetyFilter:
         proj = self._projector.filter(x, u_mean[0])
         u_safe = np.asarray(proj.get("u_filtered", u_mean[0]), dtype=np.float64).flatten()
         verified = bool(proj.get("verified_safe", False))
-        if not verified:
-            # Fail closed: hold the last feasible controls rather than the mean.
+        if verified:
             u_safe = np.clip(u_safe, self.u_min, self.u_max)
+            self._last_feasible_u = u_safe.copy()
+            fallback_basis = "projected"
+        elif self._last_feasible_u is not None and self._last_feasible_u.shape == u_safe.shape:
+            u_safe = self._last_feasible_u.copy()
+            fallback_basis = "last_feasible"
+        else:
+            u_safe = np.clip(np.zeros_like(u_safe), self.u_min, self.u_max)
+            fallback_basis = "zero_hold"
         states = self._rollout(x, np.vstack([u_safe[None, :], u_mean[1:]]))
         if np.all(np.isfinite(states)):
             min_h = float(min(np.min(self._barrier_values(s)) for s in states))
@@ -217,6 +236,7 @@ class MPPISafetyFilter:
             status=str(proj.get("status", "unknown")),
             effective_sample_size=ess,
             costs=costs,
+            fallback_basis=fallback_basis,
         )
 
 

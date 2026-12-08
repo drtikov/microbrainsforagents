@@ -68,6 +68,36 @@ def test_batched_rollout_backend_is_used_and_matches_reference():
     assert np.allclose(a.costs, b.costs)
 
 
+def test_mppi_fallback_contract_is_explicit():
+    left = HalfPlaneBarrier([-1.0], -1.0)  # x <= 1
+    right = HalfPlaneBarrier([1.0], -1.0)  # x >= -1
+    filt = MPPISafetyFilter(
+        _integrator(), [left, right], [-1.0], [1.0],
+        MPPIConfig(horizon=4, n_samples=16, seed=0),
+    )
+    # Feasible at x=0: projection verifies and is cached.
+    first = filt.filter([0.0], [0.0])
+    assert first.verified_safe is True
+    assert first.fallback_basis == "projected"
+    # At x=5 the barrier halfspaces and box are infeasible: never present the
+    # unverified projection as safe.
+    second = filt.filter([5.0], [0.0])
+    assert second.verified_safe is False
+    assert second.fallback_basis == "last_feasible"
+    assert np.allclose(second.u_safe, first.u_safe)
+
+    # No cached feasible control -> explicit zero hold inside the box.
+    fresh = MPPISafetyFilter(
+        _integrator(), [left, right], [-1.0], [1.0],
+        MPPIConfig(horizon=4, n_samples=16, seed=0),
+    )
+    none_cached = fresh.filter([5.0], [0.0])
+    assert none_cached.verified_safe is False
+    assert none_cached.fallback_basis == "zero_hold"
+    assert np.allclose(none_cached.u_safe, [0.0])
+    assert fresh.filter([float("nan")], [0.0]).fallback_basis == "invalid_input"
+
+
 def test_batched_rollout_shape_is_validated():
     wall = HalfPlaneBarrier([-1.0], -1.0)
     bad = MPPISafetyFilter(

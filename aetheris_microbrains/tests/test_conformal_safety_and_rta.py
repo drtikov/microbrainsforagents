@@ -37,6 +37,12 @@ def test_aci_threshold_widens_on_misses_and_shrinks_on_coverage():
     assert aci.empirical_coverage is not None
     with pytest.raises(ValueError):
         AdaptiveConformalThreshold(alpha=1.5)
+    with pytest.raises(ValueError):
+        AdaptiveConformalThreshold(gamma=float("nan"))
+    with pytest.raises(ValueError):
+        AdaptiveConformalThreshold(q=float("inf"))
+    with pytest.raises(ValueError):
+        AdaptiveConformalThreshold(window=0)
 
 
 def test_aci_non_finite_error_is_a_miss():
@@ -69,6 +75,10 @@ def test_trusted_inference_region_calibration_and_certification():
     assert 0.02 < cert["failure_rate_upper_bound"] < 0.04
     bad = region.certify([-1.0] * 50, [True] * 50)
     assert bad["failure_rate_upper_bound"] == 1.0
+    non_finite = region.certify([float("nan")] * 10, [True] * 10)
+    assert non_finite["failures"] == 10
+    assert non_finite["non_finite_samples"] == 10
+    assert non_finite["failure_rate_upper_bound"] == 1.0
     with pytest.raises(ValueError):
         region.certify([1.0], [True, False])
     with pytest.raises(RuntimeError):
@@ -121,25 +131,43 @@ def test_rta_monitor_crash_fails_closed():
         raise RuntimeError("monitor crashed")
 
     rta = RuntimeAssuranceArchitecture([SafetyMonitor("boom", boom)], _recovery())
-    out = rta.step([0.0], [0.5])
+    out = rta.step([0.0], [0.5, 0.0])
     assert out.mode == "recovery"
     assert out.monitor_results[0].ok is False
 
 
 def test_rta_non_finite_advanced_action_fails_closed():
     rta = RuntimeAssuranceArchitecture([SafetyMonitor("ok", lambda s: 1.0)], _recovery())
-    out = rta.step([0.0], [float("nan")])
+    out = rta.step([0.0], [float("nan"), 0.0])
     assert out.mode == "recovery"
 
 
-def test_rta_recompute_link_and_hold():
+def test_rta_recompute_requires_independent_validation():
     soft = SafetyMonitor("soft", lambda s: -1.0, hard=False)
     rta = RuntimeAssuranceArchitecture(
-        [soft], _recovery(), recompute_fn=lambda state, results: [0.25, 0.0],
+        [soft], _recovery(),
+        recompute_fn=lambda state, results: [0.25, 0.0],
+        recompute_validator=lambda state, candidate: candidate[0] == 0.25,
     )
     out = rta.step([0.0], [0.5, 0.0])
     assert out.mode == "recompute"
     assert list(out.action) == [0.25, 0.0]
+
+    unvalidated = RuntimeAssuranceArchitecture(
+        [soft], _recovery(), recompute_fn=lambda state, results: [0.25, 0.0],
+    )
+    kept = unvalidated.step([0.0], [0.5, 0.0])
+    assert kept.mode == "advanced"
+    assert kept.reason.endswith("kept_advanced")
+
+    rejected = RuntimeAssuranceArchitecture(
+        [soft], _recovery(),
+        recompute_fn=lambda state, results: [0.25, 0.0],
+        recompute_validator=lambda state, candidate: False,
+    )
+    out_rejected = rejected.step([0.0], [0.5, 0.0])
+    assert out_rejected.mode == "advanced"
+    assert any(m.name == "recompute_validator" for m in out_rejected.monitor_results)
 
     untrusted = RecoveryFunction(lambda s: [5.0], within_authority=lambda s, a: False)
     hold = RuntimeAssuranceArchitecture([SafetyMonitor("hard", lambda s: -1.0)], untrusted).step([0.0], [0.5])
@@ -148,10 +176,29 @@ def test_rta_recompute_link_and_hold():
     assert list(hold.action) == [0.0]
 
 
+def test_rta_recovery_crash_or_shape_mismatch_still_yields_hold():
+    def crash(_state):
+        raise RuntimeError("recovery failed")
+
+    crashed = RuntimeAssuranceArchitecture([SafetyMonitor("hard", lambda s: -1.0)], RecoveryFunction(crash))
+    out = crashed.step([0.0], [0.3, 0.4])
+    assert out.mode == "hold"
+    assert out.recovery_authority_ok is False
+    assert list(out.action) == [0.0, 0.0]
+    assert "recovery_error" in out.reason
+
+    wrong_shape = RuntimeAssuranceArchitecture(
+        [SafetyMonitor("hard", lambda s: -1.0)], RecoveryFunction(lambda s: [1.0]),
+    )
+    out2 = wrong_shape.step([0.0], [0.3, 0.4])
+    assert out2.mode == "hold"
+    assert list(out2.action) == [0.0, 0.0]
+
+
 def test_rta_input_manager_rejects_bad_observations():
     im = InputManager([lambda obs: None if obs is not None else "missing_observation"])
     rta = RuntimeAssuranceArchitecture([SafetyMonitor("ok", lambda s: 1.0)], _recovery(), input_manager=im)
-    out = rta.step(None, [0.1])
+    out = rta.step(None, [0.1, 0.0])
     assert out.mode == "recovery"
     assert out.reason.startswith("invalid_input")
     assert isinstance(out.monitor_results, list)

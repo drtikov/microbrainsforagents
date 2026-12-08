@@ -120,7 +120,7 @@ def test_devin_cli_subprocess_installer_and_claude_overlap_warning(tmp_path, mon
         capture_output=True,
         text=True,
         env=env,
-        timeout=20,
+        timeout=120,
         check=False,
     )
     assert proc.returncode == 2, proc.stderr

@@ -16,7 +16,7 @@ from __future__ import annotations
 import math
 from collections import deque
 from dataclasses import dataclass, field
-from typing import Any, Deque, Dict, Iterable, List, Mapping, Sequence, Tuple
+from typing import Any, Deque, Dict, Iterable, List, Mapping, Optional, Sequence, Tuple
 
 from .rmf_fleet_adapter import (
     AssignmentResult,
@@ -70,6 +70,121 @@ class FleetPlan:
         }
 
 
+def _project_2d(
+    u_nominal: Sequence[float],
+    rows: Sequence[Point],
+    bounds: Sequence[float],
+    lo: Point,
+    hi: Point,
+    *,
+    iters: int = 300,
+) -> Tuple[List[float], float, bool]:
+    """Dykstra projection of a 2-D control onto halfspaces ``a . u >= b`` and a box."""
+    u = [float(u_nominal[0]), float(u_nominal[1])]
+    corrections = [[0.0, 0.0] for _ in range(len(rows) + 1)]
+    for _ in range(max(1, iters)):
+        for idx, (a, b) in enumerate(zip(rows, bounds)):
+            z = [u[0] + corrections[idx][0], u[1] + corrections[idx][1]]
+            norm2 = a[0] * a[0] + a[1] * a[1]
+            if norm2 <= 0.0:
+                continue
+            excess = a[0] * z[0] + a[1] * z[1] - b
+            y = [z[0] - excess * a[0] / norm2, z[1] - excess * a[1] / norm2] if excess < 0.0 else z
+            corrections[idx] = [z[0] - y[0], z[1] - y[1]]
+            u = y
+        z = [u[0] + corrections[-1][0], u[1] + corrections[-1][1]]
+        y = [min(hi[0], max(lo[0], z[0])), min(hi[1], max(lo[1], z[1]))]
+        corrections[-1] = [z[0] - y[0], z[1] - y[1]]
+        u = y
+    residual = max([0.0] + [max(0.0, b - (a[0] * u[0] + a[1] * u[1])) for a, b in zip(rows, bounds)])
+    feasible = residual <= 1e-6 and all(lo[i] - 1e-9 <= u[i] <= hi[i] + 1e-9 for i in range(2))
+    return u, residual, feasible
+
+
+@dataclass
+class DistributedCBFResult:
+    """Result of a delay-aware pairwise distance-CBF projection."""
+
+    u_safe: List[float]
+    verified_safe: bool
+    min_barrier: float
+    residual: float
+    delayed_neighbors: Dict[str, Tuple[Point, Point]] = field(default_factory=dict)
+    active_constraints: List[str] = field(default_factory=list)
+
+    def to_dict(self) -> Dict[str, Any]:
+        return {
+            "u_safe": list(self.u_safe),
+            "verified_safe": self.verified_safe,
+            "min_barrier": round(self.min_barrier, 6) if math.isfinite(self.min_barrier) else None,
+            "residual": round(self.residual, 8),
+            "delayed_neighbors": {k: [list(v[0]), list(v[1])] for k, v in self.delayed_neighbors.items()},
+            "active_constraints": list(self.active_constraints),
+        }
+
+
+@dataclass
+class DistributedCBFFilter:
+    """Pairwise relative-degree-1 distance CBF over 2-D acceleration inputs.
+
+    ``h_ij = ||p_i - p_j|| - d_min`` with ``hdot_ij = g . (v_i - v_j) + g . u_i``
+    and the constraint ``hdot + alpha h >= 0``.  Neighbour states are the
+    *delayed* snapshots, so the guarantee is stated with respect to the
+    information actually available to the robot (standard for networked CBFs).
+    The filter verifies feasibility of the projected input; it does not
+    manufacture safety when the constraint set is infeasible.
+    """
+
+    min_separation: float = 0.5
+    alpha: float = 1.0
+    u_min: Point = (-2.0, -2.0)
+    u_max: Point = (2.0, 2.0)
+
+    def filter(
+        self,
+        name: str,
+        position: Point,
+        velocity: Point,
+        neighbors: Mapping[str, Tuple[Point, Point]],
+        u_nominal: Sequence[float],
+    ) -> DistributedCBFResult:
+        rows: List[Point] = []
+        bounds: List[float] = []
+        labels: List[str] = []
+        min_h = math.inf
+        delayed: Dict[str, Tuple[Point, Point]] = {}
+        for other in sorted(neighbors):
+            if other == name:
+                continue
+            pos_j, vel_j = neighbors[other]
+            delayed[other] = (pos_j, vel_j)
+            dx, dy = position[0] - pos_j[0], position[1] - pos_j[1]
+            dist = math.hypot(dx, dy)
+            h = dist - self.min_separation
+            min_h = min(min_h, h)
+            if dist < 1e-9:
+                gx, gy = ((1.0, 0.0) if name <= other else (-1.0, 0.0))
+            else:
+                gx, gy = dx / dist, dy / dist
+            drift = gx * (velocity[0] - vel_j[0]) + gy * (velocity[1] - vel_j[1])
+            rows.append((gx, gy))
+            bounds.append(-self.alpha * h - drift)
+            labels.append(other)
+        u, residual, feasible = _project_2d(u_nominal, rows, bounds, self.u_min, self.u_max)
+        active = [
+            labels[i] for i, (a, b) in enumerate(zip(rows, bounds))
+            if a[0] * u[0] + a[1] * u[1] - b <= 1e-6
+        ]
+        return DistributedCBFResult(
+            u_safe=u,
+            verified_safe=feasible,
+            min_barrier=min_h,
+            residual=residual,
+            delayed_neighbors=delayed,
+            active_constraints=active,
+        )
+
+
 @dataclass
 class FleetRobot:
     name: str
@@ -109,6 +224,10 @@ class FleetCoordinator:
         self.min_separation = float(min_separation)
         self.buffer = DelayedNeighborBuffer(delay_steps)
         self.buffer.push({name: r.position for name, r in self.robots.items()})
+        self.cbf = DistributedCBFFilter(min_separation=self.min_separation)
+        self._delay_counters: Dict[str, int] = {}
+        self.last_cbf_result: Optional[DistributedCBFResult] = None
+        self.last_plan: Optional[FleetPlan] = None
 
     def plan(self, tasks: Sequence[FleetTask], topics: Sequence[str] = ()) -> FleetPlan:
         assignment: AssignmentResult = award(tasks, [r.to_rmf() for r in self.robots.values()])
@@ -128,16 +247,98 @@ class FleetCoordinator:
         delays = resolve_conflicts(conflicts, priorities)
         cmd_topics = list(topics) if topics else [f"/{name}/cmd_vel" for name in sorted(self.robots)]
         routes = plan_bridge(cmd_topics, prefix=self.zenoh_prefix, command_topics=cmd_topics)
-        return FleetPlan(
+        plan = FleetPlan(
             assignments=dict(assignment.assignments),
             unassigned=list(assignment.unassigned),
             routes=routes,
             conflicts=conflicts,
             delays=delays,
         )
+        self.last_plan = plan
+        return plan
 
-    def control(self, name: str, u_nominal: Sequence[float], *, gain: float = 2.0) -> List[float]:
-        """Nominal control plus pairwise repulsion from delayed neighbour states."""
+    def apply_plan(self, plan: Optional[FleetPlan] = None) -> Dict[str, int]:
+        """Load conflict-resolution delays so subsequent controls honor them."""
+        target = plan if plan is not None else self.last_plan
+        if target is None:
+            raise ValueError("no plan to apply")
+        self._delay_counters = {d.robot: int(d.steps) for d in target.delays}
+        return dict(self._delay_counters)
+
+    def control(
+        self,
+        name: str,
+        u_nominal: Sequence[float],
+        *,
+        velocity: Sequence[float] = (0.0, 0.0),
+        neighbor_velocities: Optional[Mapping[str, Sequence[float]]] = None,
+    ) -> List[float]:
+        """Delay-aware distributed-CBF projection of the nominal acceleration.
+
+        While a conflict delay from :meth:`apply_plan` is pending, the robot
+        holds zero for that many control cycles. Neighbour states come from the
+        delayed buffer; their velocities default to zero (worst-case assumption
+        unless supplied).
+        """
+        if name not in self.robots:
+            raise KeyError(f"unknown robot {name!r}")
+        if self._delay_counters.get(name, 0) > 0:
+            self._delay_counters[name] -= 1
+            return [0.0, 0.0]
+        positions = self.buffer.latest()
+        neighbors: Dict[str, Tuple[Point, Point]] = {}
+        for other, pos in positions.items():
+            if other == name:
+                continue
+            vel = (neighbor_velocities or {}).get(other, (0.0, 0.0))
+            neighbors[other] = (pos, (float(vel[0]), float(vel[1])))
+        res = self.cbf.filter(
+            name,
+            self.robots[name].position,
+            (float(velocity[0]), float(velocity[1])),
+            neighbors,
+            u_nominal,
+        )
+        self.last_cbf_result = res
+        return list(res.u_safe)
+
+    def certify(
+        self,
+        name: str,
+        *,
+        velocity: Sequence[float] = (0.0, 0.0),
+        u_nominal: Sequence[float] = (0.0, 0.0),
+    ) -> Dict[str, Any]:
+        """Report the current pairwise-CBF margin and projection feasibility."""
+        if self._delay_counters.get(name, 0) > 0:
+            return {
+                "robot": name,
+                "min_barrier": None,
+                "invariant_ok": False,
+                "projection_feasible": False,
+                "residual": None,
+                "reason": "conflict_delay_hold",
+            }
+        self.control(name, u_nominal, velocity=velocity)
+        res = self.last_cbf_result
+        if res is None:
+            return {"robot": name, "min_barrier": None, "invariant_ok": False,
+                    "projection_feasible": False, "residual": None, "reason": "no_result"}
+        return {
+            "robot": name,
+            "min_barrier": None if not math.isfinite(res.min_barrier) else round(res.min_barrier, 6),
+            "invariant_ok": res.verified_safe and (not math.isfinite(res.min_barrier) or res.min_barrier >= 0.0),
+            "projection_feasible": res.verified_safe,
+            "residual": res.residual,
+        }
+
+    def heuristic_control(self, name: str, u_nominal: Sequence[float], *, gain: float = 2.0) -> List[float]:
+        """Nominal control plus pairwise repulsion from delayed neighbour states.
+
+        This is a heuristic only: it does not prove invariant separation under
+        dynamics, acceleration limits or communication delay. Use
+        :meth:`control` when a CBF guarantee is required.
+        """
         if name not in self.robots:
             raise KeyError(f"unknown robot {name!r}")
         positions = self.buffer.latest()

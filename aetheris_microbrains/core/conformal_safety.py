@@ -43,10 +43,12 @@ class AdaptiveConformalThreshold:
     def __post_init__(self) -> None:
         if not 0.0 < self.alpha < 1.0:
             raise ValueError("alpha must be in (0, 1)")
-        if self.gamma <= 0.0:
-            raise ValueError("gamma must be positive")
-        if self.q < 0.0:
-            raise ValueError("initial q must be non-negative")
+        if not math.isfinite(self.gamma) or self.gamma <= 0.0:
+            raise ValueError("gamma must be a finite positive number")
+        if not math.isfinite(self.q) or self.q < 0.0:
+            raise ValueError("initial q must be a finite non-negative number")
+        if int(self.window) < 1:
+            raise ValueError("window must be >= 1")
 
     def update(self, error: float) -> float:
         """Observe one nonconformity value and return the next threshold."""
@@ -137,7 +139,8 @@ def binomial_upper_failure_bound(k: int, n: int, confidence: float = 0.95) -> fl
     """Exact (Clopper-Pearson) upper bound on a failure probability.
 
     Returns the largest ``p`` such that ``P(K <= k | n, p) >= 1 - confidence``.
-    With zero failures this is the familiar ``1 - confidence**(1/n)`` bound.
+    With zero failures this is the familiar ``1 - (1 - confidence)**(1/n)``
+    bound.
     """
     if n <= 0:
         return 1.0
@@ -191,11 +194,15 @@ class TrustedInferenceRegion:
             raise ValueError("sampled_safety and trusted must have equal length")
         values = [(float(v), bool(t)) for v, t in zip(sampled_safety, trusted) if t]
         n = len(values)
-        failures = sum(1 for v, _ in values if v < 0.0)
+        # Non-finite safety values are invalid observations, never successes:
+        # they count as failures (fail closed).
+        non_finite = sum(1 for v, _ in values if not math.isfinite(v))
+        failures = sum(1 for v, _ in values if not math.isfinite(v) or v < 0.0)
         bound = binomial_upper_failure_bound(failures, n, confidence)
         return {
             "n_trusted_samples": n,
             "failures": failures,
+            "non_finite_samples": non_finite,
             "failure_rate_upper_bound": round(bound, 6),
             "safety_coverage_lower_bound": round(1.0 - bound, 6),
             "confidence": float(confidence),
