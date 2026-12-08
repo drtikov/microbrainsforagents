@@ -14,7 +14,7 @@ stack.  Sampling is seeded and deterministic.
 from __future__ import annotations
 
 from dataclasses import dataclass, field
-from typing import Callable, Dict, List, Optional, Sequence, Tuple
+from typing import Any, Callable, Dict, List, Optional, Sequence, Tuple
 
 import numpy as np
 
@@ -103,6 +103,39 @@ class PlanConstraint:
     hard: bool = True
 
 
+def calibrate_residual_margin(
+    model: LinearLatentModel,
+    states: Sequence[Sequence[float]],
+    actions: Sequence[Sequence[float]],
+    next_states: Sequence[Sequence[float]],
+    *,
+    alpha: float = 0.1,
+    train_fraction: float = 0.7,
+) -> Tuple[float, Any]:
+    """Fit a conformal model to world-model residuals and return its margin.
+
+    The data is split chronologically into fit/calibration parts so the
+    returned quantile is a genuine split-conformal bound.
+    """
+    from .gp_residual_dynamics import ConformalResidualModel, SparseGP
+
+    X = np.asarray(states, dtype=np.float64)
+    U = np.asarray(actions, dtype=np.float64)
+    Y = np.asarray(next_states, dtype=np.float64)
+    if X.ndim != 2 or U.ndim != 2 or Y.shape != X.shape or X.shape[0] < 4:
+        raise ValueError("need at least 4 matching transition rows")
+    residuals = np.stack([Y[i] - model.step(X[i], U[i]) for i in range(X.shape[0])], axis=0)
+    features = np.hstack([X, U])
+    n_train = max(2, int(X.shape[0] * float(train_fraction)))
+    conformal = ConformalResidualModel(
+        gp=SparseGP(lengthscale=1.0, signal_var=1.0, noise_var=1e-4),
+        alpha=alpha,
+    )
+    conformal.fit(features[:n_train], residuals[:n_train])
+    q = conformal.calibrate(features[n_train:], residuals[n_train:])
+    return q, conformal
+
+
 @dataclass
 class PredictiveVerdict:
     admit: bool
@@ -154,6 +187,21 @@ class PredictivePlanReviewer:
         self.seed = int(seed)
         self.violation_threshold = float(violation_threshold)
         self.conformal_margin = max(0.0, float(conformal_margin))
+
+    @classmethod
+    def with_conformal_margin(
+        cls,
+        model: LinearLatentModel,
+        constraints: Sequence[PlanConstraint],
+        residual_model: Any,
+        **kwargs: Any,
+    ) -> "PredictivePlanReviewer":
+        """Build a reviewer whose margins absorb the calibrated model error."""
+        q = getattr(residual_model, "quantile", None)
+        if q is None:
+            raise ValueError("residual_model must be calibrated (quantile is None)")
+        kwargs.setdefault("conformal_margin", float(q))
+        return cls(model, constraints, **kwargs)
 
     def review(self, x0: Sequence[float], action_chunk: Sequence[Sequence[float]]) -> PredictiveVerdict:
         mean, std = self.model.rollout(x0, action_chunk)

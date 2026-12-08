@@ -19,11 +19,11 @@ reported as such rather than silently returned as safe.
 from __future__ import annotations
 
 from dataclasses import dataclass, field
-from typing import Any, Dict, Optional, Sequence, Tuple
+from typing import Any, Callable, Dict, Optional, Sequence, Tuple
 
 import numpy as np
 
-from .state_cbf_filter import BarrierConstraint, ControlAffineDynamics, StateCBFSafetyFilter
+from .state_cbf_filter import BarrierConstraint, ControlAffineDynamics, LinearDynamics, StateCBFSafetyFilter
 
 
 # ---------------------------------------------------------------------------
@@ -91,11 +91,15 @@ class MPPISafetyFilter:
         u_min: Optional[Sequence[float]] = None,
         u_max: Optional[Sequence[float]] = None,
         config: Optional[MPPIConfig] = None,
+        batch_rollout_fn: Optional[Callable[[np.ndarray, np.ndarray], np.ndarray]] = None,
     ):
         if not barriers:
             raise ValueError("MPPISafetyFilter requires at least one barrier")
         self.dynamics = dynamics
         self.barriers = list(barriers)
+        # Optional batched rollout backend (e.g. a JAX/Warp/Torch GPU kernel).
+        # Signature: (x0 [n], u_samples [N,H,du]) -> states [N,H+1,n].
+        self.batch_rollout_fn = batch_rollout_fn
         n_u = dynamics.control_dim
         self.u_min = np.full(n_u, -np.inf) if u_min is None else np.asarray(u_min, dtype=np.float64).flatten()
         self.u_max = np.full(n_u, np.inf) if u_max is None else np.asarray(u_max, dtype=np.float64).flatten()
@@ -120,6 +124,26 @@ class MPPISafetyFilter:
                 break
             states[k + 1] = x
         return states
+
+    def _rollout_batch(self, x0: np.ndarray, u_samples: np.ndarray) -> np.ndarray:
+        """Roll out all samples at once; uses a pluggable GPU backend when supplied."""
+        if self.batch_rollout_fn is not None:
+            states = np.asarray(self.batch_rollout_fn(x0, u_samples), dtype=np.float64)
+            if states.shape != (u_samples.shape[0], u_samples.shape[1] + 1, x0.shape[0]):
+                raise ValueError("batch_rollout_fn returned an unexpected shape")
+            return states
+        if isinstance(self.dynamics, LinearDynamics):
+            # Same Euler step as `_rollout`: x + dt * (A x + B u).
+            A, B = self.dynamics.A, self.dynamics.B
+            n, h = u_samples.shape[0], u_samples.shape[1]
+            states = np.empty((n, h + 1, x0.shape[0]), dtype=np.float64)
+            states[:, 0, :] = x0
+            for k in range(h):
+                states[:, k + 1, :] = states[:, k, :] + self.cfg.dt * (
+                    states[:, k, :] @ A.T + u_samples[:, k, :] @ B.T
+                )
+            return states
+        return np.stack([self._rollout(x0, u_samples[i]) for i in range(u_samples.shape[0])])
 
     def _sequence_cost(self, states: np.ndarray, u_seq: np.ndarray, x_ref: np.ndarray, u_ref: np.ndarray) -> float:
         if not np.all(np.isfinite(states)):
@@ -163,10 +187,10 @@ class MPPISafetyFilter:
         noise = rng.normal(0.0, self.cfg.noise_sigma, size=(n, h, du))
         u_samples = np.clip(u_mean[None, :, :] + noise, self.u_min, self.u_max)
 
+        states_batch = self._rollout_batch(x, u_samples)
         costs = np.empty(n, dtype=np.float64)
         for i in range(n):
-            states = self._rollout(x, u_samples[i])
-            costs[i] = self._sequence_cost(states, u_samples[i], x_target, u_target)
+            costs[i] = self._sequence_cost(states_batch[i], u_samples[i], x_target, u_target)
 
         weights = _softmax_weights(costs, self.cfg.temperature)
         u_mean = np.einsum("n,nhd->hd", weights, u_samples)
@@ -194,6 +218,50 @@ class MPPISafetyFilter:
             effective_sample_size=ess,
             costs=costs,
         )
+
+
+class DualGuardMPPIFilter(MPPISafetyFilter):
+    """MPPI with a second, reachability-style safety guard inside the rollout cost.
+
+    ``safety_critic`` may expose ``margin_for(state)`` or ``margin(x, v)``
+    (as :class:`~aetheris_microbrains.core.reachability_critic.HJReachability1D`
+    does).  Any sampled trajectory entering the critic's unsafe set receives a
+    prohibitive cost, so sampling focuses on states that are both CBF-feasible
+    and reachability-safe.
+    """
+
+    def __init__(
+        self,
+        *args: Any,
+        safety_critic: Optional[Any] = None,
+        safety_margin: float = 0.0,
+        unsafe_penalty: float = 1e6,
+        **kwargs: Any,
+    ):
+        super().__init__(*args, **kwargs)
+        self.safety_critic = safety_critic
+        self.safety_margin = float(safety_margin)
+        self.unsafe_penalty = float(unsafe_penalty)
+
+    def _reachability_margin(self, x: np.ndarray) -> float:
+        critic = self.safety_critic
+        if critic is None:
+            return float("inf")
+        if hasattr(critic, "margin_for"):
+            return float(critic.margin_for(x))
+        if hasattr(critic, "margin") and x.shape[0] >= 2:
+            return float(critic.margin(float(x[0]), float(x[1])))
+        return float("inf")
+
+    def _sequence_cost(self, states: np.ndarray, u_seq: np.ndarray, x_ref: np.ndarray, u_ref: np.ndarray) -> float:
+        cost = super()._sequence_cost(states, u_seq, x_ref, u_ref)
+        if self.safety_critic is None or not np.all(np.isfinite(states)):
+            return cost
+        for state in states:
+            margin = self._reachability_margin(state)
+            if margin < self.safety_margin:
+                cost += self.unsafe_penalty * (1.0 + self.safety_margin - margin)
+        return float(cost)
 
 
 # ---------------------------------------------------------------------------

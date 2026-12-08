@@ -950,8 +950,14 @@ def run_hil_benchmark(
     seed: int = 0,
     *,
     backend: Optional[str] = None,
+    stop_samples: Optional[Sequence[Any]] = None,
+    stop_threshold_ms: float = 100.0,
 ) -> Dict[str, Any]:
-    """Run closed-loop HIL safety benchmark across Unitree G1, Go2, and Franka Panda."""
+    """Run closed-loop HIL safety benchmark across Unitree G1, Go2, and Franka Panda.
+
+    When ``stop_samples`` (T0/T1/T2 measurements) are supplied, a sealed
+    statistical stop-latency certificate is attached to the report.
+    """
     n_steps = max(1, int(steps))
     selected = _resolve_robots(robot)
     has_mujoco = importlib.util.find_spec("mujoco") is not None
@@ -1019,7 +1025,7 @@ def run_hil_benchmark(
     base_coll = round(sum(r["baseline"]["collision_rate"] for r in per_robot.values()) / count, 6)
     base_clr = round(min(r["baseline"]["min_clearance_m"] for r in per_robot.values()), 4)
 
-    return {
+    result = {
         "backend": resolved_backend,
         "mujoco_version": mujoco_version,
         "native_rt_gate": native_lib is not None,
@@ -1042,6 +1048,13 @@ def run_hil_benchmark(
         },
         "robots": per_robot,
     }
+    if stop_samples:
+        from .stop_latency_certificate import build_certificate
+
+        result["stop_latency_certificate"] = build_certificate(
+            stop_samples, threshold_ms=stop_threshold_ms
+        ).to_dict()
+    return result
 
 
 def format_hil_report(results: Mapping[str, Any]) -> str:

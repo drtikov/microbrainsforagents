@@ -68,6 +68,19 @@ jobs:
           python .claude/skills/microbrains/install_hook.py --self-test
           python -m aetheris_microbrains.doctor --project .
           python -m aetheris_microbrains.doctor --project . --check-budget
+      - name: Emit cross-domain assurance artifacts (compliance, SBOM, conformance)
+        run: |
+          python -m aetheris_microbrains.doctor --project . --compliance --json > compliance.json
+          python -m aetheris_microbrains.cli sbom --output sbom.json
+          python -m aetheris_microbrains.cli verify-domains --conformance
+      - name: Upload assurance artifacts
+        uses: actions/upload-artifact@v4
+        with:
+          name: assurance-artifacts
+          path: |
+            compliance.json
+            sbom.json
+          retention-days: 30
 
   test-minimal:
     runs-on: ubuntu-latest

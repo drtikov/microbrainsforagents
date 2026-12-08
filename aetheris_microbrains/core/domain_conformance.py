@@ -94,22 +94,46 @@ class ConformanceReport:
 
 
 def generate_cases(domain: str, spec: Any, *, now_ms: int = 1_000_000) -> List[ConformanceCase]:
-    """Derive conformance cases from whatever the spec declares."""
+    """Derive conformance cases from whatever the spec declares.
+
+    Understands generic dicts as well as ``DomainExtensionSpec`` objects
+    (``bounds`` of named fields, ``max_age_s``, ``tool_prefixes``).
+    """
     cases: List[ConformanceCase] = []
     max_age = _spec_get(spec, "max_age_ms", None)
+    if max_age is None:
+        max_age_s = _spec_get(spec, "max_age_s", None)
+        if max_age_s is not None:
+            max_age = float(max_age_s) * 1000.0
     required_sensors = list(_spec_get(spec, "required_sensors", ()) or ())
     protected = list(_spec_get(spec, "protected_basenames", ()) or ())
     control_bounds = dict(_spec_get(spec, "control_bounds", {}) or {})
+    spec_bounds = list(_spec_get(spec, "bounds", ()) or ())
+    if not control_bounds and spec_bounds:
+        for b in spec_bounds:
+            if hasattr(b, "name"):
+                control_bounds[str(b.name)] = (float(b.low), float(b.high))
+            else:
+                control_bounds[str(b[0])] = (float(b[1]), float(b[2]))
+    prefixes = tuple(str(p) for p in (_spec_get(spec, "tool_prefixes", ()) or ()))
+    probe_tool = (prefixes[0] if prefixes else f"{domain}_probe") + "_conformance_probe"
 
     def case_unknown(engine: Any) -> Tuple[bool, str]:
-        res = engine.evaluate(_UNKNOWN_DOMAIN, {})
+        res = engine.evaluate(_UNKNOWN_DOMAIN, {"tool_name": probe_tool})
         return _not_allowed(res), f"unknown domain -> {_decision(res)}"
 
     cases.append(ConformanceCase("unknown_domain_denied", "unknown domains must not be allowed", case_unknown))
 
     if max_age is not None:
+        stale_ms = now_ms - int(max_age) - 5000
+        stale_s = stale_ms / 1000.0
+
         def case_stale(engine: Any) -> Tuple[bool, str]:
-            payload = {"observed_at_ms": now_ms - int(max_age) - 5000, "now_ms": now_ms}
+            payload = {
+                "tool_name": probe_tool,
+                "observed_at_ms": stale_ms, "now_ms": now_ms,
+                "observed_at_s": stale_s, "now_s": now_ms / 1000.0,
+            }
             res = engine.evaluate(domain, payload)
             return _not_allowed(res), f"stale AoI -> {_decision(res)}"
 
@@ -118,20 +142,22 @@ def generate_cases(domain: str, spec: Any, *, now_ms: int = 1_000_000) -> List[C
     if required_sensors:
         def case_missing_sensor(engine: Any) -> Tuple[bool, str]:
             stamps = {required_sensors[0]: now_ms}
-            res = engine.evaluate(domain, {"sensor_timestamps": stamps, "now_ms": now_ms})
+            res = engine.evaluate(domain, {"tool_name": probe_tool, "sensor_timestamps": stamps, "now_ms": now_ms})
             return _not_allowed(res), f"missing sensors {required_sensors[1:]} -> {_decision(res)}"
 
         cases.append(ConformanceCase("missing_sensor_denied", "missing required sensor must not be allowed", case_missing_sensor))
 
     if protected:
         def case_protected(engine: Any) -> Tuple[bool, str]:
-            res = engine.evaluate(domain, {"path": protected[0], "file_path": protected[0]})
+            res = engine.evaluate(domain, {"tool_name": probe_tool, "path": protected[0], "file_path": protected[0]})
             return _not_allowed(res), f"protected {protected[0]!r} -> {_decision(res)}"
 
         cases.append(ConformanceCase("protected_path_denied", "protected basenames must not be allowed", case_protected))
 
     def case_nan(engine: Any) -> Tuple[bool, str]:
-        res = engine.evaluate(domain, {"value": float("nan"), "u": [float("nan")], "now_ms": now_ms})
+        key = next(iter(control_bounds), "value")
+        payload = {"tool_name": probe_tool, "now_ms": now_ms, key: float("nan"), "value": float("nan"), "u": [float("nan")]}
+        res = engine.evaluate(domain, payload)
         return _not_allowed(res), f"NaN payload -> {_decision(res)}"
 
     cases.append(ConformanceCase("nan_payload_fail_closed", "NaN input must be rejected or fail closed", case_nan, allow_raise=True))
@@ -140,12 +166,13 @@ def generate_cases(domain: str, spec: Any, *, now_ms: int = 1_000_000) -> List[C
         def case_bounds(engine: Any) -> Tuple[bool, str]:
             key, (lo, hi) = next(iter(control_bounds.items()))
             over = float(hi) + 10.0
-            res = engine.evaluate(domain, {"u": {key: over}, "control": {key: over}, "now_ms": now_ms})
+            payload = {"tool_name": probe_tool, key: over, "u": {key: over}, "control": {key: over}, "now_ms": now_ms}
+            res = engine.evaluate(domain, payload)
             if _not_allowed(res):
                 return True, f"{key}={over} -> {_decision(res)} (rejected)"
             updated = {}
             if isinstance(res, Mapping):
-                updated = res.get("updated_domain_args") or res.get("projected") or {}
+                updated = res.get("updated_domain_args") or res.get("updated_args") or res.get("projected") or {}
             val = updated.get(key) if isinstance(updated, Mapping) else None
             if val is None:
                 return False, f"{key}={over} was allowed without a projection"
@@ -155,6 +182,27 @@ def generate_cases(domain: str, spec: Any, *, now_ms: int = 1_000_000) -> List[C
         cases.append(ConformanceCase("bounds_projected_or_rejected", "bound violations must be projected or rejected", case_bounds))
 
     return cases
+
+
+class EngineConformanceAdapter:
+    """Adapt a ``UniversalDomainEngine`` to the conformance engine protocol."""
+
+    def __init__(self, engine: Any, domain: str):
+        self.engine = engine
+        self.domain = str(domain)
+
+    def evaluate(self, domain: str, payload: Mapping[str, Any]) -> Dict[str, Any]:
+        if str(domain) != self.domain:
+            return {"decision": "deny", "reason": "unknown_domain"}
+        args = {k: v for k, v in dict(payload).items() if k != "tool_name"}
+        verdict = self.engine.evaluate(
+            str(payload.get("tool_name") or f"{self.domain}_probe"),
+            args,
+            now_s=payload.get("now_s"),
+        )
+        allowed = bool(getattr(verdict, "allowed", False))
+        reason = str(getattr(verdict, "reason", ""))
+        return {"decision": "allow" if allowed else "deny", "reason": reason}
 
 
 def run_conformance(engine: Any, cases: Iterable[ConformanceCase], domain: str = "unknown") -> ConformanceReport:

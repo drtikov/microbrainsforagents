@@ -17,7 +17,7 @@ admission into one unified `step(...)` interface.
 from __future__ import annotations
 
 import math
-from typing import Any, Callable, Dict, Mapping, Optional, Sequence, Tuple, Union
+from typing import Any, Callable, Dict, List, Mapping, Optional, Sequence, Tuple, Union
 
 import numpy as np
 
@@ -377,9 +377,13 @@ class WholeBodySafetyPipeline:
         payload_z_m: Optional[float] = None,
         foot_half_size: Tuple[float, float] = (0.04, 0.04),
         initial_feet_xy: Optional[Sequence[Sequence[float]]] = None,
+        arbiter: Optional[Any] = None,
+        dcm_planner: Optional[Any] = None,
     ) -> None:
         self.morphology = str(morphology)
         self.ril = ril
+        self.arbiter = arbiter
+        self.dcm_planner = dcm_planner
         self.payload_sysid = payload_sysid or PhysicalPayloadIdentifier()
         self.balance_cbf = balance_cbf
         self.bimanual_cbf = bimanual_cbf
@@ -564,6 +568,7 @@ class WholeBodySafetyPipeline:
         qdd: Optional[Sequence[float]] = None,
         f_contact: Optional[Sequence[float]] = None,
         payload_z_m: Optional[float] = None,
+        guard_verdicts: Optional[Sequence[Any]] = None,
     ) -> Dict[str, Any]:
         """Run unified RIL + closed-loop payload/contact/balance CBF + dynamics + bimanual + dexterous + passivity."""
         verdict = self.ril.review(
@@ -635,6 +640,31 @@ class WholeBodySafetyPipeline:
             A_arm, b_arm = self.loco_manip_cbf.arm_balance_halfspaces(arm_q, arm_v)
             out["arm_balance_halfspaces"] = {"A": A_arm.tolist(), "b": b_arm.tolist()}
 
+        if (
+            self.dcm_planner is not None
+            and eff_balance_cbf is not None
+            and dcm_state_xy_vxy is not None
+            and len(dcm_state_xy_vxy) == 4
+            and eff_feet
+        ):
+            xs = [fp[0] for fp in eff_feet]
+            ys = [fp[1] for fp in eff_feet]
+            lo = [min(xs) - self.foot_half_size[0], min(ys) - self.foot_half_size[1]]
+            hi = [max(xs) + self.foot_half_size[0], max(ys) + self.foot_half_size[1]]
+            try:
+                dcm_plan = self.dcm_planner.plan(
+                    com0=[dcm_state_xy_vxy[0], dcm_state_xy_vxy[1]],
+                    com_vel0=[dcm_state_xy_vxy[2], dcm_state_xy_vxy[3]],
+                    dcm_ref=nominal_zmp_xy if nominal_zmp_xy is not None else [dcm_state_xy_vxy[0], dcm_state_xy_vxy[1]],
+                    zmp_min=lo,
+                    zmp_max=hi,
+                )
+                out["dcm_plan"] = dcm_plan.to_dict()
+                if dcm_plan.stable:
+                    nominal_zmp_xy = dcm_plan.zmp[0]
+            except Exception:
+                out["dcm_plan"] = {"error": "dcm_planning_failed"}
+
         if eff_balance_cbf is not None and dcm_state_xy_vxy is not None and nominal_zmp_xy is not None:
             bal_res = eff_balance_cbf.filter(
                 np.asarray(dcm_state_xy_vxy, dtype=np.float64),
@@ -684,6 +714,34 @@ class WholeBodySafetyPipeline:
             out["safe_kp"] = np.asarray(kp_s).tolist()
             out["safe_kd"] = np.asarray(kd_s).tolist()
             out["safe_wrench"] = np.asarray(wrench_s).tolist()
+
+        if self.arbiter is not None:
+            from .safety_arbiter import GuardVerdict
+
+            guards: List[Any] = [
+                GuardVerdict(
+                    "ril",
+                    "deny" if verdict.action == "reject" else ("escalate" if verdict.action == "escalate" else "allow"),
+                    verdict.reason,
+                    hard=True,
+                )
+            ]
+            if out.get("balance_verified") is not None:
+                guards.append(GuardVerdict("balance_cbf", "allow" if out["balance_verified"] else "deny", "support polygon", hard=True))
+            if out.get("grasp_verified") is not None:
+                guards.append(GuardVerdict("wrench_cbf", "allow" if out["grasp_verified"] else "deny", "wrench cone", hard=True))
+            if out.get("dynamics_feasible") is not None:
+                guards.append(GuardVerdict("dynamics", "allow" if out["dynamics_feasible"] else "escalate", "torque feasibility"))
+            if out.get("passivity_certified") is not None:
+                guards.append(GuardVerdict("passivity", "allow" if out["passivity_certified"] else "escalate", "energy tank"))
+            if out.get("tactile_thermal_derated"):
+                guards.append(GuardVerdict("tactile", "escalate", "thermal derating active"))
+            guards.extend(guard_verdicts or ())
+            arbitration = self.arbiter.arbitrate(guards)
+            out["arbitration"] = arbitration.to_dict()
+            if arbitration.decision == "deny":
+                out["arbitration_blocked"] = True
+                out["admitted"] = False
 
         return out
 

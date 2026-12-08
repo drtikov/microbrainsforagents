@@ -251,7 +251,7 @@ def test_verify_tcb_formal_assurance_levels(monkeypatch):
     assert res["kani_executed"] is False
     assert res["harnesses_verified_present"] is True
     evidence = res["proof_evidence"]
-    assert len(evidence) == 12
+    assert len(evidence) == 13
     assert all(item["catalogued"] is True for item in evidence)
     assert all(item["execution_status"] == "not_run_kani_absent" for item in evidence)
     assert set(mod.HARNESS_PROOF_CATALOG) == {

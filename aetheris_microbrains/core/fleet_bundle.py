@@ -67,9 +67,14 @@ def _build_canonical_body(
     expires_at: Optional[float],
     policy: Mapping[str, Any],
     mcp_pins: Mapping[str, Any],
+    extensions: Optional[Mapping[str, Any]] = None,
 ) -> Dict[str, Any]:
-    """Construct the canonical JSON-normalized unsigned bundle body."""
-    return {
+    """Construct the canonical JSON-normalized unsigned bundle body.
+
+    ``extensions`` is optional and omitted entirely when absent, so existing
+    bundles keep their canonical representation (and signatures) unchanged.
+    """
+    body: Dict[str, Any] = {
         "schema_version": int(schema_version),
         "org_id": str(org_id),
         "version": int(version),
@@ -78,6 +83,9 @@ def _build_canonical_body(
         "policy": json.loads(_canonical_json(dict(policy))),
         "mcp_pins": json.loads(_canonical_json(dict(mcp_pins))),
     }
+    if extensions is not None:
+        body["extensions"] = json.loads(_canonical_json(dict(extensions)))
+    return body
 
 
 def create_signed_fleet_bundle(
@@ -94,8 +102,13 @@ def create_signed_fleet_bundle(
     key_id: Optional[str] = None,
     ttl_sec: Optional[float] = 86400.0,
     issued_at: Optional[float] = None,
+    extensions: Optional[Mapping[str, Any]] = None,
 ) -> Dict[str, Any]:
-    """Create a canonicalized, HMAC-SHA256 or Ed25519 signed fleet policy and MCP pin bundle."""
+    """Create a canonicalized, HMAC-SHA256 or Ed25519 signed fleet policy and MCP pin bundle.
+
+    ``extensions`` can carry deployment metadata such as the Zenoh bridge plan
+    or RMF task assignments; it is signed as part of the canonical body.
+    """
     clean_org = str(org_id or "").strip()
     if not clean_org:
         raise ValueError("org_id must be a non-empty string")
@@ -150,6 +163,7 @@ def create_signed_fleet_bundle(
         expires_at=expires_at,
         policy=policy,
         mcp_pins=mcp_pins if mcp_pins is not None else {},
+        extensions=extensions,
     )
     canonical_body = _canonical_json(body)
     bundle_sha256 = hashlib.sha256(canonical_body.encode("utf-8")).hexdigest()
@@ -251,6 +265,9 @@ def verify_signed_fleet_bundle(
     raw_pins = bundle.get("mcp_pins")
     if not isinstance(raw_policy, Mapping) or not isinstance(raw_pins, Mapping):
         return _fail("invalid_payload_mapping", org_val, ver_val, sha_val)
+    raw_extensions = bundle.get("extensions")
+    if raw_extensions is not None and not isinstance(raw_extensions, Mapping):
+        return _fail("invalid_extensions", org_val, ver_val, sha_val)
 
     if not _is_hex64(raw_sha):
         return _fail("invalid_bundle_sha256", org_val, ver_val, sha_val)
@@ -270,6 +287,7 @@ def verify_signed_fleet_bundle(
             expires_at=float(raw_exp) if raw_exp is not None else None,
             policy=raw_policy,
             mcp_pins=raw_pins,
+            extensions=raw_extensions,
         )
         canonical_body = _canonical_json(body)
     except (TypeError, ValueError):

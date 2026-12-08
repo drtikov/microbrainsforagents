@@ -1,0 +1,240 @@
+"""Adaptive conformal primitives for runtime safety decisions.
+
+Three composable pieces:
+
+* :class:`AdaptiveConformalThreshold` - adaptive conformal inference (ACI):
+  ``q_{t+1} = q_t + gamma * (1[error_t > q_t] - alpha)`` keeps long-run
+  miscoverage at ``alpha`` even under distribution shift (Gibbs & Candes):
+  a miss widens the threshold, coverage shrinks it.
+* :class:`AdaptiveConformalSafetyFilter` - an ACoFi-style switch between a
+  nominal action and a safe action based on the *lower/upper* predicted safety
+  score, updating its threshold from observed errors.
+* :class:`TrustedInferenceRegion` - calibrates the region where a learned
+  inference module is reliable and certifies safety only inside it using an
+  exact binomial upper bound (JIST-style verification).
+* :class:`ConformalPerceptionCalibrator` - turns perception errors (detector or
+  scene-completion distance error) into a distribution-free bound used to
+  inflate ESDF clearance conservatively.
+
+All methods are NumPy/stdlib only and deterministic.
+"""
+
+from __future__ import annotations
+
+import math
+from dataclasses import dataclass, field
+from typing import Dict, List, Optional, Sequence
+
+
+# ---------------------------------------------------------------------------
+# Adaptive conformal inference
+# ---------------------------------------------------------------------------
+
+@dataclass
+class AdaptiveConformalThreshold:
+    """ACI threshold with long-run miscoverage tracking."""
+
+    alpha: float = 0.1
+    gamma: float = 0.01
+    q: float = 0.5
+    window: int = 500
+    _misses: List[int] = field(default_factory=list)
+
+    def __post_init__(self) -> None:
+        if not 0.0 < self.alpha < 1.0:
+            raise ValueError("alpha must be in (0, 1)")
+        if self.gamma <= 0.0:
+            raise ValueError("gamma must be positive")
+        if self.q < 0.0:
+            raise ValueError("initial q must be non-negative")
+
+    def update(self, error: float) -> float:
+        """Observe one nonconformity value and return the next threshold."""
+        if not math.isfinite(float(error)):
+            # Non-finite errors are treated as misses (fail-closed).
+            miss = 1
+        else:
+            miss = 1 if float(error) > self.q else 0
+        self.q = max(0.0, self.q + self.gamma * (miss - self.alpha))
+        self._misses.append(miss)
+        if len(self._misses) > self.window:
+            del self._misses[0]
+        return self.q
+
+    def covers(self, error: float) -> bool:
+        return math.isfinite(float(error)) and float(error) <= self.q
+
+    @property
+    def empirical_coverage(self) -> Optional[float]:
+        if not self._misses:
+            return None
+        return 1.0 - sum(self._misses) / len(self._misses)
+
+
+@dataclass(frozen=True)
+class SwitchDecision:
+    action: str  # "nominal" | "safe" | "human"
+    reason: str
+    score_lower: float
+    score_upper: float
+    threshold: float
+
+    def to_dict(self) -> Dict[str, object]:
+        return {
+            "action": self.action,
+            "reason": self.reason,
+            "score_lower": round(self.score_lower, 6),
+            "score_upper": round(self.score_upper, 6),
+            "threshold": round(self.threshold, 6),
+        }
+
+
+class AdaptiveConformalSafetyFilter:
+    """Switch to the safe action whenever the nominal score might be below threshold."""
+
+    def __init__(self, aci: Optional[AdaptiveConformalThreshold] = None):
+        self.aci = aci or AdaptiveConformalThreshold()
+
+    def decide(
+        self,
+        score_lower: float,
+        score_upper: float,
+        *,
+        safe_action_available: bool = True,
+    ) -> SwitchDecision:
+        if not (math.isfinite(score_lower) and math.isfinite(score_upper)):
+            return SwitchDecision("human" if not safe_action_available else "safe", "non_finite_score",
+                                   float(score_lower), float(score_upper), self.aci.q)
+        if score_lower > score_upper:
+            score_lower, score_upper = score_upper, score_lower
+        q = self.aci.q
+        if score_lower >= q:
+            return SwitchDecision("nominal", "score_lower_above_threshold", score_lower, score_upper, q)
+        if not safe_action_available:
+            return SwitchDecision("human", "no_safe_action_available", score_lower, score_upper, q)
+        reason = "score_upper_below_threshold" if score_upper < q else "ambiguous_switch_to_safe"
+        return SwitchDecision("safe", reason, score_lower, score_upper, q)
+
+    def observe(self, actual_score: float) -> float:
+        """Update the threshold from the realized safety score of the nominal action."""
+        error = max(0.0, self.aci.q - float(actual_score))
+        return self.aci.update(error)
+
+
+# ---------------------------------------------------------------------------
+# Trusted inference region + exact certification
+# ---------------------------------------------------------------------------
+
+def _binomial_cdf(k: int, n: int, p: float) -> float:
+    if p <= 0.0:
+        return 1.0
+    if p >= 1.0:
+        return 1.0 if k >= n else 0.0
+    return sum(math.comb(n, i) * (p**i) * ((1.0 - p) ** (n - i)) for i in range(0, k + 1))
+
+
+def binomial_upper_failure_bound(k: int, n: int, confidence: float = 0.95) -> float:
+    """Exact (Clopper-Pearson) upper bound on a failure probability.
+
+    Returns the largest ``p`` such that ``P(K <= k | n, p) >= 1 - confidence``.
+    With zero failures this is the familiar ``1 - confidence**(1/n)`` bound.
+    """
+    if n <= 0:
+        return 1.0
+    if k >= n:
+        return 1.0
+    beta = 1.0 - float(confidence)
+    lo, hi = 0.0, 1.0
+    for _ in range(80):
+        mid = 0.5 * (lo + hi)
+        if _binomial_cdf(k, n, mid) >= beta:
+            lo = mid
+        else:
+            hi = mid
+    return lo
+
+
+class TrustedInferenceRegion:
+    """Calibrate where a learned inference module is reliable, then certify inside it."""
+
+    def __init__(self, alpha: float = 0.1):
+        if not 0.0 < alpha < 1.0:
+            raise ValueError("alpha must be in (0, 1)")
+        self.alpha = float(alpha)
+        self.threshold: Optional[float] = None
+        self._scores: List[float] = []
+
+    def calibrate(self, quality_scores: Sequence[float]) -> float:
+        """Lower ``alpha`` empirical quantile of quality scores on correct inferences."""
+        scores = sorted(float(s) for s in quality_scores if math.isfinite(float(s)))
+        if not scores:
+            raise ValueError("calibration scores must be non-empty and finite")
+        self._scores = scores
+        idx = max(0, int(math.floor(self.alpha * len(scores))))
+        self.threshold = scores[idx]
+        return self.threshold
+
+    def is_trusted(self, quality: float) -> bool:
+        if self.threshold is None:
+            raise RuntimeError("calibrate() first")
+        return math.isfinite(float(quality)) and float(quality) >= self.threshold
+
+    def certify(
+        self,
+        sampled_safety: Sequence[float],
+        trusted: Sequence[bool],
+        *,
+        confidence: float = 0.95,
+    ) -> Dict[str, object]:
+        """JIST-style safety certificate over samples drawn from the trusted region."""
+        if len(sampled_safety) != len(trusted):
+            raise ValueError("sampled_safety and trusted must have equal length")
+        values = [(float(v), bool(t)) for v, t in zip(sampled_safety, trusted) if t]
+        n = len(values)
+        failures = sum(1 for v, _ in values if v < 0.0)
+        bound = binomial_upper_failure_bound(failures, n, confidence)
+        return {
+            "n_trusted_samples": n,
+            "failures": failures,
+            "failure_rate_upper_bound": round(bound, 6),
+            "safety_coverage_lower_bound": round(1.0 - bound, 6),
+            "confidence": float(confidence),
+            "trusted_threshold": self.threshold,
+        }
+
+
+# ---------------------------------------------------------------------------
+# Perception calibration
+# ---------------------------------------------------------------------------
+
+class ConformalPerceptionCalibrator:
+    """Distribution-free bound on perception error (distance / IoU shortfall)."""
+
+    def __init__(self, alpha: float = 0.1):
+        if not 0.0 < alpha < 1.0:
+            raise ValueError("alpha must be in (0, 1)")
+        self.alpha = float(alpha)
+        self.q: Optional[float] = None
+        self._scores: List[float] = []
+
+    def calibrate(self, errors: Sequence[float]) -> float:
+        scores = sorted(float(e) for e in errors)
+        if not scores:
+            raise ValueError("calibration errors must be non-empty")
+        n = len(scores)
+        rank = min(n, int(math.ceil((n + 1) * (1.0 - self.alpha))))
+        self._scores = scores
+        self.q = max(0.0, scores[rank - 1])
+        return self.q
+
+    def error_bound(self) -> float:
+        if self.q is None:
+            raise RuntimeError("calibrate() first")
+        return float(self.q)
+
+    def inflate_distance(self, measured_distance: float) -> float:
+        """Conservative clearance: subtract the calibrated perception error."""
+        return float(measured_distance) - self.error_bound()
+
+    def is_clear(self, measured_distance: float, min_clearance: float = 0.0) -> bool:
+        return self.inflate_distance(measured_distance) > float(min_clearance)

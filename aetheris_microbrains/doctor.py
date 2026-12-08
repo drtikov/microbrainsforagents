@@ -532,6 +532,7 @@ def main(argv: Optional[List[str]] = None) -> int:
     parser.add_argument("--check-budget", action="store_true", help="Verify markdown file character budget and unreplaced placeholders")
     parser.add_argument("--max-chars", type=int, default=10_000, help="Character ceiling for --check-budget (default: 10000)")
     parser.add_argument("--compliance", action="store_true", help="Print the ISO 10218 / IEC 62443 evidence gap analysis (not a certification)")
+    parser.add_argument("--stop-cert", default=None, metavar="FILE", help="Verify a sealed T0/T1/T2 stop-latency certificate JSON")
     args = parser.parse_args(argv)
 
     if hasattr(sys.stdout, "reconfigure"):
@@ -559,6 +560,20 @@ def main(argv: Optional[List[str]] = None) -> int:
             status = "ok" if budget["ok"] else "FAIL"
             print(f"[{status}] {md_path}: {budget['chars']}/{budget['max_chars']} chars, placeholders={budget['placeholders']}")
         return 0 if budget["ok"] else 1
+
+    if args.stop_cert:
+        from .core.stop_latency_certificate import verify_certificate_file
+
+        ok, payload = verify_certificate_file(args.stop_cert)
+        if args.json:
+            print(json.dumps({"ok": ok, "certificate": payload}, indent=2))
+        elif payload is None:
+            print(f"[FAIL] could not read or parse stop certificate: {args.stop_cert}", file=sys.stderr)
+        else:
+            seal = "valid" if ok else "INVALID"
+            print(f"[{'ok' if ok else 'FAIL'}] stop certificate status={payload.get('status')} seal={seal} "
+                  f"samples={payload.get('sample_count')} threshold_ms={payload.get('threshold_ms')}")
+        return 0 if ok else 1
 
     if args.compliance:
         from .core.compliance_evidence import ComplianceAssessor, collect_default_evidence

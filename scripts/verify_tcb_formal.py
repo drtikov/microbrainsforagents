@@ -131,6 +131,14 @@ HARNESS_PROOF_CATALOG: Dict[str, Dict[str, str]] = {
         "proof_boundaries": "Symbolic [u8; 32] pubkey, [u8; 64] signature, and bounded [u8; 4] message inputs.",
         "not_proven": "Cryptographic discrete-logarithm hardness or SHA-512 collision resistance.",
     },
+    "proof_best_sample_index_is_minimal": {
+        "property_proven": (
+            "The MPPI sample selector returns the index of a finite minimum cost over three symbolic f32 costs, "
+            "or None exactly when every cost is non-finite."
+        ),
+        "proof_boundaries": "Three symbolic f32 cost values with comparison-only arithmetic (no transcendental ops).",
+        "not_proven": "Numerical softmax stability or the full weighted-average MPPI update.",
+    },
 }
 
 

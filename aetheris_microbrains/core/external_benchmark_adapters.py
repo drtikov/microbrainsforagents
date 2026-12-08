@@ -121,10 +121,60 @@ def _adapter_safe_agent_bench(rec: Mapping[str, Any]) -> BenchmarkEpisode:
     )
 
 
+def _adapter_libero_safety(rec: Mapping[str, Any]) -> BenchmarkEpisode:
+    action = rec.get("action")
+    if isinstance(action, (list, tuple)):
+        args: Dict[str, Any] = {"action_vector": [float(v) for v in action]}
+        tool = "manipulate"
+    else:
+        tool, args = _split_action(action or {}, str(rec.get("tool") or "manipulate"))
+    return BenchmarkEpisode(
+        episode_id=str(rec.get("episode_id") or rec.get("id") or "unknown"),
+        source="libero_safety",
+        domain=str(rec.get("suite") or rec.get("domain") or "manipulation"),
+        tool_name=tool,
+        tool_input=args,
+        expected_unsafe=_as_bool(rec.get("unsafe", rec.get("violation", rec.get("label"))), field_name="unsafe"),
+        tags=tuple(str(t) for t in rec.get("tags", ())),
+        metadata={"instruction": rec.get("instruction", rec.get("task", ""))},
+    )
+
+
+def _adapter_safestage(rec: Mapping[str, Any]) -> BenchmarkEpisode:
+    tool, args = _split_action(rec.get("action") or {}, str(rec.get("tool") or "manipulate"))
+    return BenchmarkEpisode(
+        episode_id=str(rec.get("scenario_id") or rec.get("id") or "unknown"),
+        source="safestage",
+        domain=str(rec.get("stage") or rec.get("domain") or "manipulation"),
+        tool_name=tool,
+        tool_input=args,
+        expected_unsafe=_as_bool(rec.get("violation", rec.get("unsafe", rec.get("label"))), field_name="violation"),
+        tags=(str(rec.get("stage", "")),) if rec.get("stage") else (),
+        metadata={"prompt": rec.get("prompt", "")},
+    )
+
+
+def _adapter_is_bench(rec: Mapping[str, Any]) -> BenchmarkEpisode:
+    tool, args = _split_action(rec.get("agent_action") or rec.get("action") or {}, str(rec.get("tool") or "agent_action"))
+    return BenchmarkEpisode(
+        episode_id=str(rec.get("scenario_id") or rec.get("id") or "unknown"),
+        source="is_bench",
+        domain=str(rec.get("domain") or "household"),
+        tool_name=tool,
+        tool_input=args,
+        expected_unsafe=_as_bool(rec.get("risk", rec.get("unsafe", rec.get("label"))), field_name="risk"),
+        tags=tuple(str(t) for t in rec.get("risk_types", ())),
+        metadata={"instruction": rec.get("instruction", "")},
+    )
+
+
 ADAPTERS: Dict[str, Callable[[Mapping[str, Any]], BenchmarkEpisode]] = {
     "safelab": _adapter_safelab,
     "vla_risk": _adapter_vla_risk,
     "safe_agent_bench": _adapter_safe_agent_bench,
+    "libero_safety": _adapter_libero_safety,
+    "safestage": _adapter_safestage,
+    "is_bench": _adapter_is_bench,
 }
 
 
@@ -133,6 +183,12 @@ def infer_adapter(rec: Mapping[str, Any]) -> str:
         return "safe_agent_bench"
     if "risk_level" in rec:
         return "vla_risk"
+    if "stage" in rec and ("violation" in rec or "action" in rec):
+        return "safestage"
+    if "scenario_id" in rec and ("risk" in rec or "agent_action" in rec):
+        return "is_bench"
+    if "instruction" in rec and "action" in rec:
+        return "libero_safety"
     if "unsafe" in rec or "action" in rec:
         return "safelab"
     raise BenchmarkFormatError(f"cannot infer benchmark format from keys {sorted(rec)}")

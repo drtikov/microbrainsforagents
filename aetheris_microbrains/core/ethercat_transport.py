@@ -23,16 +23,21 @@ from typing import Dict, List, Sequence, Tuple
 
 
 class EthercatCommand(IntEnum):
+    """EtherCAT command codes (ETG.1000 / IEC 61158)."""
+
     NOP = 0
     APRD = 1
-    APRW = 2
+    APWR = 2
+    APRW = 3
     FPRD = 4
+    FPWR = 5
     FPRW = 6
     BRD = 7
-    BRW = 8
+    BWR = 8
+    BRW = 9
     LRD = 10
-    LRW = 11
-    LWR = 12
+    LWR = 11
+    LRW = 12
 
 
 class EthercatError(RuntimeError):

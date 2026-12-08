@@ -178,6 +178,7 @@ class VLActionGate:
         homotopy_guide: Optional[Any] = None,
         occlusion_barrier: Optional[Any] = None,
         cvar_cbf: Optional[Any] = None,
+        reachability_critic: Optional[Any] = None,
     ):
         self.skills = skill_library or SkillLibrary()
         self.safety = safety_filter
@@ -191,6 +192,7 @@ class VLActionGate:
         self.homotopy_guide = homotopy_guide
         self.occlusion_barrier = occlusion_barrier
         self.cvar_cbf = cvar_cbf
+        self.reachability_critic = reachability_critic
         self.decision_counts = {
             "local_reflex": 0,
             "call_vla": 0,
@@ -377,6 +379,21 @@ class VLActionGate:
             receipt["safety"] = {"status": "no_filter_installed"}
             u_out = list(nominal_action)
 
+        # 1a. Reachability critic veto (R20): a state from which failure is still
+        # reachable is never allowed through, even when the local CBF is satisfied.
+        if self.reachability_critic is not None and receipt.get("reason") is None:
+            try:
+                if hasattr(self.reachability_critic, "margin_for"):
+                    reach_margin = float(self.reachability_critic.margin_for(state))
+                else:
+                    reach_margin = float(self.reachability_critic.margin(float(state[0]), float(state[1])))
+            except Exception:
+                reach_margin = -1.0
+            receipt["reachability"] = {"margin": round(reach_margin, 6)}
+            if reach_margin <= 0.0:
+                receipt["reason"] = "reachability_veto"
+                decision = "escalate_human"
+
         # 1b. Multimodal CVaR crowd CBF projection (R8)
         if self.cvar_cbf is not None and pedestrian_hypotheses:
             cvar_res = self.cvar_cbf.filter(state, u_out, pedestrian_hypotheses)
@@ -403,7 +420,7 @@ class VLActionGate:
                 except Exception:
                     receipt["homotopy_waypoints"] = []
 
-        if receipt.get("reason") not in ("cbf_infeasible", "cvar_cbf_infeasible"):
+        if receipt.get("reason") not in ("cbf_infeasible", "cvar_cbf_infeasible", "reachability_veto"):
             if occlusion_triggered:
                 if self.enable_epistemic_probe and self.deliberator is not None:
                     probe = self._select_epistemic_probe(state, u_out)

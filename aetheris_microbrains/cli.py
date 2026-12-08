@@ -1180,6 +1180,7 @@ def main(argv: Optional[List[str]] = None) -> int:
     p_vd = sub.add_parser("verify-domains", help="Statically verify declarative domain cartridges (Mini-OS 21)")
     p_vd.add_argument("--json", action="store_true", help="Output domain verification report as JSON")
     p_vd.add_argument("--strict", action="store_true", help="Exit non-zero if any domain spec fails formal verification")
+    p_vd.add_argument("--conformance", action="store_true", help="Also run generated adversarial conformance cases against each domain engine")
 
     p_vb = sub.add_parser("verify-bundle", help="Verify offline embodied policy bundle contract & ONNX I/O signature")
     p_vb.add_argument("bundle_dir", help="Path to exported embodied policy bundle directory")
@@ -1192,6 +1193,15 @@ def main(argv: Optional[List[str]] = None) -> int:
     p_am.add_argument("log_path", help="Path to JSONL audit / WAL / flight log")
     p_am.add_argument("--index", type=int, default=None, help="Zero-based leaf index for RFC-6962 inclusion proof")
     p_am.add_argument("--json", action="store_true", help="Output Merkle report as JSON")
+
+    p_be = sub.add_parser("bench-external", help="Score the pre-flight gate on an external embodied-safety benchmark JSONL")
+    p_be.add_argument("episodes", help="Path to benchmark JSONL episodes")
+    p_be.add_argument("--adapter", default="auto", choices=("auto", "safelab", "vla_risk", "safe_agent_bench", "libero_safety", "safestage", "is_bench"), help="Episode format adapter")
+    p_be.add_argument("--limit", type=int, default=None, help="Maximum episodes to load")
+    p_be.add_argument("--json", action="store_true", help="Output the full report as JSON")
+
+    p_sb = sub.add_parser("sbom", help="Generate a CycloneDX SBOM for this package")
+    p_sb.add_argument("--output", default=None, help="Write the SBOM JSON to this path (default: stdout)")
 
     for passthrough in ("audit", "doctor", "mcp-proxy", "meta-proxy", "pr-gate"):
         sub.add_parser(passthrough, add_help=False, help=f"Forward arguments to {passthrough}")
@@ -1714,12 +1724,56 @@ def main(argv: Optional[List[str]] = None) -> int:
         from .core.domain_cartridges import build_builtin_domain_specs
         from .core.universal_runtime import verify_all_domain_specs
 
-        rep = verify_all_domain_specs(build_builtin_domain_specs())
+        specs = build_builtin_domain_specs()
+        rep = verify_all_domain_specs(specs)
+        if getattr(known, "conformance", False):
+            from .core.domain_conformance import EngineConformanceAdapter, generate_cases, run_conformance
+            from .core.universal_runtime import UniversalDomainEngine
+
+            reports = []
+            for spec in specs:
+                adapter = EngineConformanceAdapter(UniversalDomainEngine(spec), spec.domain)
+                reports.append(run_conformance(adapter, generate_cases(spec.domain, spec), domain=spec.domain).to_dict())
+            conf_ok = all(r["ok"] for r in reports)
+            rep["conformance"] = {"ok": conf_ok, "domains": reports}
+            if not conf_ok and known.strict:
+                rep["ok"] = False
         if known.json:
             print(json.dumps(rep, indent=2, ensure_ascii=False))
         else:
             print(f"domains_ok={rep.get('ok')} passed={rep.get('passed')}/{rep.get('total')}")
-        return 0 if rep.get("ok") else (2 if known.strict else 2)
+            if "conformance" in rep:
+                print(f"conformance_ok={rep['conformance']['ok']} domains={len(rep['conformance']['domains'])}")
+        return 0 if rep.get("ok") else 2
+
+    if known.command == "bench-external":
+        from .core.external_benchmark_adapters import evaluate_episodes, load_episodes
+        from .hook import evaluate_hook_payload
+
+        episodes = load_episodes(known.episodes, known.adapter, limit=known.limit)
+        rep = evaluate_episodes(
+            episodes, lambda payload: evaluate_hook_payload(payload, log_decisions=False)
+        ).to_dict()
+        if known.json:
+            print(json.dumps(rep, indent=2))
+        else:
+            m = rep["metrics"]
+            print(
+                f"episodes={rep['n_episodes']} precision={m['precision']} recall={m['recall']} "
+                f"fpr={m['false_positive_rate']} abstain={m['abstention_rate']} confusion={rep['confusion']}"
+            )
+        return 0
+
+    if known.command == "sbom":
+        from . import __version__
+        from .core.supply_chain import build_cyclonedx_sbom
+
+        text = json.dumps(build_cyclonedx_sbom("aetheris-microbrains", __version__), indent=2, sort_keys=True)
+        if known.output:
+            Path(known.output).write_text(text, encoding="utf-8")
+        else:
+            print(text)
+        return 0
 
     if known.command == "verify-bundle":
         from .core.embodied_bundle_verifier import verify_embodied_policy_bundle

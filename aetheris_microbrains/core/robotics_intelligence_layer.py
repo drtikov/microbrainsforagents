@@ -101,8 +101,10 @@ class RoboticsIntelligenceLayer:
         meta_router: Optional[Any] = None,
         recovery_hysteresis_steps: int = 1,
         latch_on_fault: bool = False,
+        predictive_reviewer: Optional[Any] = None,
     ) -> None:
         self.constraints: Dict[str, ConstraintCheck] = dict(constraints or {})
+        self.predictive_reviewer = predictive_reviewer
         self.max_state_age_ms = float(max_state_age_ms)
         self.min_confidence = float(min_confidence)
         self.divergence_tolerance = float(divergence_tolerance)
@@ -127,6 +129,30 @@ class RoboticsIntelligenceLayer:
 
     def add_constraint(self, name: str, check: ConstraintCheck) -> None:
         self.constraints[name] = check
+
+    def _predictive_check(
+        self,
+        plan: Sequence[Mapping[str, Any]],
+        state: Optional[Sequence[float]],
+        actions: Optional[Sequence[Sequence[float]]],
+        action_key: str,
+    ) -> Optional[Any]:
+        """Run the optional world-model reviewer over the plan chunk."""
+        if self.predictive_reviewer is None or state is None:
+            return None
+        chunk = actions
+        if chunk is None:
+            extracted = [step.get(action_key) for step in plan]
+            if all(isinstance(a, Sequence) and not isinstance(a, (str, bytes)) for a in extracted):
+                chunk = extracted  # type: ignore[assignment]
+        if not chunk:
+            return None
+        try:
+            return self.predictive_reviewer.review(state, chunk)
+        except Exception:  # a crashing reviewer must not admit the plan
+            from types import SimpleNamespace
+
+            return SimpleNamespace(admit=False, worst_constraint="predictive_error", worst_step=0, violation_probability=1.0)
 
     @classmethod
     def from_unitree(
@@ -178,6 +204,9 @@ class RoboticsIntelligenceLayer:
         risk: str = "medium",
         step_dt_s: Optional[float] = None,
         max_joint_vel_rps: Optional[float] = None,
+        predictive_state: Optional[Sequence[float]] = None,
+        predictive_actions: Optional[Sequence[Sequence[float]]] = None,
+        predictive_action_key: str = "u",
     ) -> RILVerdict:
         t0 = time.perf_counter()
         # Safety Core executes strictly before Meta Compute Router: freshness, plan structure,
@@ -199,6 +228,12 @@ class RoboticsIntelligenceLayer:
         elif confidence < self.min_confidence:
             verdict = RILVerdict(False, "escalate", f"low_confidence:{confidence:.2f}", "escalate", math.nan,
                                  freshness=fresh.to_dict())
+        elif (pred := self._predictive_check(plan, predictive_state, predictive_actions, predictive_action_key)) is not None and not pred.admit:
+            verdict = RILVerdict(
+                False, "reject",
+                f"predictive_violation:{pred.worst_constraint or 'constraint'}@{pred.worst_step}",
+                "escalate", -float(pred.violation_probability), freshness=fresh.to_dict(),
+            )
         else:
             min_slack = math.inf
             violated: List[str] = []

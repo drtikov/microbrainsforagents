@@ -221,6 +221,26 @@ def load_enclave(directory: Union[str, Path], name: Optional[str] = None) -> Tup
     return policy, check
 
 
+def require_secure_enclave(
+    directory: Union[str, Path],
+    *,
+    command_topics: Sequence[str] = (),
+    sensor_topics: Sequence[str] = (),
+) -> EnclavePolicy:
+    """Fail-closed helper for ROS 2 startup paths: raise unless the enclave is safe.
+
+    A robot bridge that cannot prove its DDS identity/permissions must not
+    silently continue with unsecured communication.
+    """
+    policy, check = load_enclave(directory)
+    if policy is None:
+        raise EnclaveError("; ".join(check.failures) or "SROS2 enclave unavailable")
+    verdict = verify_enclave(policy, command_topics=command_topics, sensor_topics=sensor_topics)
+    if not verdict.ok:
+        raise EnclaveError("; ".join(verdict.failures) or "SROS2 enclave failed verification")
+    return policy
+
+
 def verify_enclave(
     policy: EnclavePolicy,
     *,

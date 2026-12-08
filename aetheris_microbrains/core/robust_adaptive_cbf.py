@@ -17,7 +17,7 @@ gravity wrench drops, and external wind/contact disturbances:
 
 from __future__ import annotations
 
-from typing import Any, Dict, List, Optional, Sequence, Tuple, Union
+from typing import Any, Callable, Dict, List, Optional, Sequence, Tuple, Union
 
 import numpy as np
 
@@ -228,6 +228,7 @@ class RobustAdaptiveCBFFilter(StateCBFSafetyFilter):
         max_iters: int = 200,
         tol: float = 1e-9,
         backup_controller: Optional[Any] = None,
+        disturbance_bound_provider: Optional[Callable[[np.ndarray], float]] = None,
     ):
         super().__init__(
             dynamics=dynamics,
@@ -243,9 +244,23 @@ class RobustAdaptiveCBFFilter(StateCBFSafetyFilter):
             raise ValueError("dt must be positive")
         self.dt = float(dt)
         self.observer = observer if observer is not None else L1DisturbanceObserver(dynamics, dt=self.dt)
+        # Optional calibrated bound (e.g. a conformal residual model): returns the
+        # disturbance quantile for state x, replacing the observer's heuristic bound.
+        self.disturbance_bound_provider = disturbance_bound_provider
         self._prev_x: Optional[np.ndarray] = None
         self._prev_u: Optional[np.ndarray] = None
         self._last_obs_step: int = self.observer.step_count
+
+    def set_conformal_disturbance_model(self, model: Any) -> None:
+        """Tighten the disturbance bound with a calibrated conformal residual model.
+
+        ``model.tighten_barrier(1.0)`` returns the residual quantile ``q``; the
+        filter multiplies it by ``||grad h||`` exactly where the uncalibrated
+        bound used to be applied.
+        """
+        if not hasattr(model, "tighten_barrier"):
+            raise TypeError("model must expose tighten_barrier(grad_norm)")
+        self.disturbance_bound_provider = lambda _x: float(model.tighten_barrier(1.0))
 
     def reset(self, x0: Optional[Sequence[float]] = None) -> None:
         self.observer.reset(x0=x0)
@@ -269,6 +284,11 @@ class RobustAdaptiveCBFFilter(StateCBFSafetyFilter):
         G_x = self.dynamics.g(x)
         d_hat = self.observer.d_hat
         eps_d = float(self.observer.disturbance_bound)
+        if self.disturbance_bound_provider is not None:
+            try:
+                eps_d = max(0.0, float(self.disturbance_bound_provider(x)))
+            except Exception:  # a crashing provider falls back to the observer bound
+                eps_d = float(self.observer.disturbance_bound)
         eps_vec = getattr(self.observer, "disturbance_bound_vec", None)
 
         J_f: Optional[np.ndarray] = None

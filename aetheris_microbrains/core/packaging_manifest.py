@@ -132,6 +132,9 @@ CORE_SECURITY_MODULES: Tuple[str, ...] = (
     "hosts/ros2_security",
     "hosts/zenoh_bridge",
     "hosts/rmf_fleet_adapter",
+    "hosts/fleet_coordinator",
+    "core/conformal_safety",
+    "core/fieldbus_transport",
 )
 
 LAB_RESEARCH_MODULES: Tuple[str, ...] = (
@@ -214,6 +217,8 @@ LAB_RESEARCH_MODULES: Tuple[str, ...] = (
     "core/neural_cbf_verification",
     "core/gp_residual_dynamics",
     "core/predictive_ril",
+    "core/runtime_assurance",
+    "core/shielded_rl",
 )
 
 # Optional server/MCP/experimental/tools modules tracked explicitly so every
