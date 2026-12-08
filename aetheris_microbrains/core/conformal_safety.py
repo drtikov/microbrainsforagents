@@ -189,7 +189,13 @@ class TrustedInferenceRegion:
         *,
         confidence: float = 0.95,
     ) -> Dict[str, object]:
-        """JIST-style safety certificate over samples drawn from the trusted region."""
+        """JIST-style safety certificate over samples drawn from the trusted region.
+
+        This is a statistical upper bound on the failure rate, valid under the
+        exchangeability / i.i.d. sampling assumptions behind conformal
+        prediction.  It is not a guarantee for future observations under
+        arbitrary distribution shift; combine it with a runtime monitor.
+        """
         if len(sampled_safety) != len(trusted):
             raise ValueError("sampled_safety and trusted must have equal length")
         values = [(float(v), bool(t)) for v, t in zip(sampled_safety, trusted) if t]

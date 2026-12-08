@@ -186,6 +186,7 @@ def test_rta_recovery_crash_or_shape_mismatch_still_yields_hold():
     assert out.recovery_authority_ok is False
     assert list(out.action) == [0.0, 0.0]
     assert "recovery_error" in out.reason
+    assert out.stop_mode == "zero_hold_unvalidated"
 
     wrong_shape = RuntimeAssuranceArchitecture(
         [SafetyMonitor("hard", lambda s: -1.0)], RecoveryFunction(lambda s: [1.0]),
@@ -202,6 +203,21 @@ def test_rta_input_manager_rejects_bad_observations():
     assert out.mode == "recovery"
     assert out.reason.startswith("invalid_input")
     assert isinstance(out.monitor_results, list)
+
+
+def test_rta_platform_validated_hold():
+    def crash(_state):
+        raise RuntimeError("recovery failed")
+
+    rta = RuntimeAssuranceArchitecture(
+        [SafetyMonitor("hard", lambda s: -1.0)],
+        RecoveryFunction(crash),
+        hold_action=lambda state: [0.25, -0.25],
+    )
+    out = rta.step([0.0], [1.0, 1.0])
+    assert out.mode == "hold"
+    assert out.stop_mode == "validated_hold"
+    assert list(out.action) == [0.25, -0.25]
 
 
 def test_monitor_result_serialization():

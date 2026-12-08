@@ -18,8 +18,11 @@ only when an independent ``recompute_validator`` confirms it - otherwise the
 switch keeps the advanced action (soft failure) or falls back to recovery.
 
 Recovery itself is wrapped: if the recovery function raises, the architecture
-still emits an explicit zero-hold action of the reference shape instead of
-losing the fail-closed response.
+still emits an explicit hold action of the reference shape instead of losing
+the fail-closed response.  A zero hold is *not* assumed to be a physically safe
+stop for every robot: callers should pass a platform-validated ``hold_action``
+(e.g. a verified damping-stop command); otherwise the output is labeled
+``zero_hold_unvalidated``.
 """
 
 from __future__ import annotations
@@ -117,6 +120,7 @@ class RTAOutput:
     advanced_action: Optional[np.ndarray] = None
     recovery_action: Optional[np.ndarray] = None
     recovery_authority_ok: bool = True
+    stop_mode: str = "none"
 
     def to_dict(self) -> Dict[str, Any]:
         return {
@@ -126,6 +130,7 @@ class RTAOutput:
             "action": [float(v) for v in self.action],
             "monitors": [m.to_dict() for m in self.monitor_results],
             "recovery_authority_ok": self.recovery_authority_ok,
+            "stop_mode": self.stop_mode,
         }
 
 
@@ -141,6 +146,7 @@ class RuntimeAssuranceArchitecture:
         recompute_fn: Optional[Callable[[Any, List[MonitorResult]], Optional[Sequence[float]]]] = None,
         max_recompute: int = 1,
         recompute_validator: Optional[Callable[[Any, np.ndarray], bool]] = None,
+        hold_action: Optional[Callable[[Any], Sequence[float]]] = None,
     ):
         if not monitors:
             raise ValueError("RTA requires at least one safety monitor")
@@ -150,13 +156,21 @@ class RuntimeAssuranceArchitecture:
         self.recompute_fn = recompute_fn
         self.max_recompute = max(0, int(max_recompute))
         self.recompute_validator = recompute_validator
+        self.hold_action = hold_action
         self.history: List[RTAOutput] = []
 
-    @staticmethod
-    def _hold_action(reference_action: Optional[np.ndarray]) -> np.ndarray:
-        if reference_action is None:
-            return np.zeros(0, dtype=np.float64)
-        return np.zeros_like(np.asarray(reference_action, dtype=np.float64).flatten())
+    def _hold(self, state: Any, reference_action: Optional[np.ndarray]) -> tuple:
+        """Last-resort hold: platform-validated if available, else explicit zero hold."""
+        ref = None if reference_action is None else np.asarray(reference_action, dtype=np.float64).flatten()
+        if self.hold_action is not None:
+            try:
+                candidate = np.asarray(self.hold_action(state), dtype=np.float64).flatten()
+                if np.all(np.isfinite(candidate)) and (ref is None or candidate.shape == ref.shape):
+                    return candidate, "validated_hold"
+            except Exception:  # noqa: BLE001 - fall back to the explicit zero hold
+                pass
+        zeros = np.zeros(0 if ref is None else ref.shape[0], dtype=np.float64)
+        return zeros, "zero_hold_unvalidated"
 
     def _recover(
         self,
@@ -169,9 +183,10 @@ class RuntimeAssuranceArchitecture:
         try:
             recovery_action = self.recovery.compute(state)
         except Exception as exc:  # noqa: BLE001 - recovery failure must not lose the response
-            hold = self._hold_action(ref)
+            hold, stop_mode = self._hold(state, ref)
             out = RTAOutput(hold, "hold", True, f"{reason}:recovery_error:{type(exc).__name__}",
-                            monitor_results, recovery_action=None, recovery_authority_ok=False)
+                            monitor_results, recovery_action=None, recovery_authority_ok=False,
+                            stop_mode=stop_mode)
             self.history.append(out)
             return out
         authority_ok = self.recovery.authority_ok(state, recovery_action)
@@ -179,11 +194,13 @@ class RuntimeAssuranceArchitecture:
             authority_ok = False
         if authority_ok:
             out = RTAOutput(recovery_action, "recovery", True, reason, monitor_results,
-                            recovery_action=recovery_action, recovery_authority_ok=True)
+                            recovery_action=recovery_action, recovery_authority_ok=True,
+                            stop_mode="recovery_action")
         else:
-            hold = self._hold_action(ref)
+            hold, stop_mode = self._hold(state, ref)
             out = RTAOutput(hold, "hold", True, f"{reason}:recovery_outside_authority", monitor_results,
-                            recovery_action=recovery_action, recovery_authority_ok=False)
+                            recovery_action=recovery_action, recovery_authority_ok=False,
+                            stop_mode=stop_mode)
         self.history.append(out)
         return out
 
