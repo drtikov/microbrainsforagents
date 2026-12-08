@@ -339,10 +339,12 @@ class CapturePointDCMBarrier(BarrierConstraint):
         """Compute 2D Capture Point (DCM) ``xi = p_com_xy + v_com_xy / omega_0``."""
         x_arr = np.asarray(x, dtype=np.float64).flatten()
         mode, p_idx, v_idx, _, _, w0 = self._resolve_layout(x_arr)
-        assert p_idx is not None
+        if p_idx is None:
+            raise ValueError("Resolved layout is missing position indices")
         if mode == "dcm":
             return np.array([x_arr[p_idx[0]], x_arr[p_idx[1]]], dtype=np.float64)
-        assert v_idx is not None
+        if v_idx is None:
+            raise ValueError("Resolved layout is missing velocity indices")
         p_xy = np.array([x_arr[p_idx[0]], x_arr[p_idx[1]]], dtype=np.float64)
         v_xy = np.array([x_arr[v_idx[0]], x_arr[v_idx[1]]], dtype=np.float64)
         return p_xy + v_xy / w0
@@ -357,7 +359,8 @@ class CapturePointDCMBarrier(BarrierConstraint):
         x_arr = np.asarray(x, dtype=np.float64).flatten()
         n = x_arr.shape[0]
         mode, p_idx, v_idx, z_idx, z_val, w0 = self._resolve_layout(x_arr)
-        assert p_idx is not None
+        if p_idx is None:
+            raise ValueError("Resolved layout is missing position indices")
 
         if self._multi_edge:
             xi = self.capture_point(x_arr)
@@ -372,7 +375,8 @@ class CapturePointDCMBarrier(BarrierConstraint):
             grad[p_idx[1]] = a_eff[1]
             return grad
 
-        assert v_idx is not None
+        if v_idx is None:
+            raise ValueError("Resolved layout is missing velocity indices")
         grad[p_idx[0]] = a_eff[0]
         grad[p_idx[1]] = a_eff[1]
         grad[v_idx[0]] = a_eff[0] / w0
@@ -392,7 +396,8 @@ class CapturePointDCMBarrier(BarrierConstraint):
         if mode == "dcm" or z_idx is None or float(x_arr[z_idx]) <= self.z_min:
             return H
 
-        assert v_idx is not None
+        if v_idx is None:
+            raise ValueError("Resolved layout is missing velocity indices")
         if self._multi_edge:
             xi = self.capture_point(x_arr)
             a_eff = self.A[int(np.argmin(self.A @ xi - self.b_vec))]
@@ -986,7 +991,8 @@ class SwingFootClearanceBarrier(BarrierConstraint):
         if self.foot_fk_fn is not None:
             p = np.asarray(self.foot_fk_fn(q), dtype=np.float64).flatten()
         else:
-            assert self.robot is not None and self.foot_link is not None
+            if self.robot is None or self.foot_link is None:
+                raise ValueError("robot and foot_link are required when foot_fk_fn is None")
             p, _ = self.robot.link_point_jacobian(q, self.foot_link, self.local_point)
         if p.shape[0] != 3:
             raise ValueError(f"Foot FK must return 3D position, got shape {p.shape}")
@@ -995,7 +1001,8 @@ class SwingFootClearanceBarrier(BarrierConstraint):
     def _eval_foot_pos_and_jac(self, q: np.ndarray) -> Tuple[np.ndarray, np.ndarray]:
         q_len = q.shape[0]
         if self.robot is not None and self.foot_fk_fn is None:
-            assert self.foot_link is not None
+            if self.foot_link is None:
+                raise ValueError("foot_link is required when using robot kinematics")
             return self.robot.link_point_jacobian(q, self.foot_link, self.local_point)
         p = self._eval_foot_pos(q)
         if self.foot_jacobian_fn is not None:

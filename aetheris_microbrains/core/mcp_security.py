@@ -923,7 +923,8 @@ def safe_urlopen(
                         sock.close()
                     except OSError:
                         pass
-        assert last_exc is not None
+        if last_exc is None:
+            raise urllib.error.URLError(f"Failed to connect to pinned addresses for {clean_host!r}")
         raise last_exc
 
     class _PinnedHTTPConnection(http.client.HTTPConnection):

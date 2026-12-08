@@ -125,7 +125,8 @@ class MetaComputeRouter:
             u = p * self.value - self.tiers[tier]
             if u > best_u:
                 best, best_u, best_p = tier, u, p
-        assert best is not None
+        if best is None:
+            raise RuntimeError("No candidate compute tier available for selection")
         cost = self.tiers[best]
         self.counts[best] += 1
         self.spent += cost

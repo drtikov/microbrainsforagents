@@ -374,7 +374,9 @@ pub(crate) mod win_job {
         handle: Handle,
     }
 
+    // SAFETY: Win32 Job Object kernel handles are thread-safe kernel objects valid to transfer/share until closed.
     unsafe impl Send for JobGuard {}
+    // SAFETY: `JobGuard` only performs kernel API queries/assignments on its immutable owned Job handle (`&self`).
     unsafe impl Sync for JobGuard {}
 
     impl core::fmt::Debug for JobGuard {
@@ -385,6 +387,7 @@ pub(crate) mod win_job {
 
     impl JobGuard {
         pub fn create(max_mem_mb: Option<u64>, max_cpu_pct: Option<u32>) -> Result<Self, String> {
+            // SAFETY: Passing null security attributes and null name creates an unnamed Win32 Job object.
             let h = unsafe { CreateJobObjectW(ptr::null(), ptr::null()) };
             if h.is_null() {
                 return Err("CreateJobObjectW returned null handle".to_string());
@@ -401,6 +404,7 @@ pub(crate) mod win_job {
             }
             info.basic_limit_information.limit_flags = flags;
             info.basic_limit_information.active_process_limit = 32;
+            // SAFETY: `h` is a non-null Job handle and `info` is a stack-allocated `#[repr(C)]` struct matching the passed size.
             let ok = unsafe {
                 SetInformationJobObject(
                     h,
@@ -410,6 +414,7 @@ pub(crate) mod win_job {
                 )
             };
             if ok == 0 {
+                // SAFETY: `h` is an open Win32 Job handle being cleaned up on setup failure.
                 unsafe { CloseHandle(h) };
                 return Err("SetInformationJobObject(ExtendedLimit) failed".to_string());
             }
@@ -419,6 +424,7 @@ pub(crate) mod win_job {
                     control_flags: JOB_OBJECT_CPU_RATE_CONTROL_ENABLE | JOB_OBJECT_CPU_RATE_CONTROL_HARD_CAP,
                     cpu_rate: clamped * 100,
                 };
+                // SAFETY: `h` is a valid Job handle and `cpu_info` is a stack-allocated `#[repr(C)]` struct matching the passed size.
                 let cpu_ok = unsafe {
                     SetInformationJobObject(
                         h,
@@ -428,6 +434,7 @@ pub(crate) mod win_job {
                     )
                 };
                 if cpu_ok == 0 {
+                    // SAFETY: `h` is an open Win32 Job handle being cleaned up on setup failure.
                     unsafe { CloseHandle(h) };
                     return Err("SetInformationJobObject(CpuRateControl) failed".to_string());
                 }
@@ -437,12 +444,14 @@ pub(crate) mod win_job {
 
         pub fn assign(&self, child: &Child) -> bool {
             let proc_handle = child.as_raw_handle() as Handle;
+            // SAFETY: `self.handle` is a valid owned Job handle and `proc_handle` is a live `Child` process handle.
             unsafe { AssignProcessToJobObject(self.handle, proc_handle) != 0 }
         }
 
         pub fn query_peak_memory_bytes(&self) -> Option<u64> {
             let mut info = JobObjectExtendedLimitInformation::default();
             let mut ret_len: u32 = 0;
+            // SAFETY: `self.handle` is valid, and `info` / `ret_len` are valid stack locals writable for their passed sizes.
             let ok = unsafe {
                 QueryInformationJobObject(
                     self.handle,
@@ -463,6 +472,7 @@ pub(crate) mod win_job {
     impl Drop for JobGuard {
         fn drop(&mut self) {
             if !self.handle.is_null() {
+                // SAFETY: `self.handle` is non-null, uniquely owned by `JobGuard`, and closed once on drop.
                 unsafe { CloseHandle(self.handle) };
             }
         }
@@ -532,6 +542,8 @@ pub(crate) mod linux_landlock {
     const O_CLOEXEC: i32 = 0o2000000;
 
     pub fn apply(rw_paths: &[PathBuf], seccomp_profile: Option<&str>, max_mem_mb: Option<u64>, max_cpu_pct: Option<u32>, do_unshare: bool, deny_net: bool, allow_degraded_sandbox: bool) -> Result<(), i32> {
+        // SAFETY: Runs inside `Command::pre_exec` after `fork`; all stack structs (`RLimit`, `RulesetAttr`,
+        // `SockFprog`), owned ruleset fds, and kernel syscall arguments are valid for their respective calls.
         unsafe {
             if do_unshare {
                 let ns_flags = CLONE_NEWUSER | if deny_net { CLONE_NEWNET } else { 0 };
@@ -733,6 +745,7 @@ pub fn run_sandbox_command(args: &[String]) -> i32 {
         let do_unshare = opts.unshare;
         let deny_net = opts.deny_net;
         let allow_degraded = opts.allow_degraded_sandbox;
+        // SAFETY: The `pre_exec` closure runs in the forked child prior to `exec` using owned cloned paths/options.
         unsafe {
             cmd.pre_exec(move || {
                 linux_landlock::apply(&rw, eff_seccomp.as_deref(), max_mem_mb, max_cpu_pct, do_unshare, deny_net, allow_degraded)

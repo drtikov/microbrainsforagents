@@ -96,14 +96,14 @@ def _http_hook_entry(
     timeout: int = 5,
     is_async: bool = False,
     on_failure: str | None = None,
-    token_env: str = "AETHERIS_DAEMON_TOKEN",
+    env_var_name: str = "AETHERIS_DAEMON_TOKEN",
 ) -> dict:
     entry: dict = {
         "type": "http",
         "url": url,
         "timeout": timeout,
-        "headers": {"Authorization": f"Bearer ${token_env}"},
-        "allowedEnvVars": [token_env],
+        "headers": {"Authorization": f"Bearer ${env_var_name}"},
+        "allowedEnvVars": [env_var_name],
     }
     if on_failure is not None:
         entry["onFailure"] = on_failure

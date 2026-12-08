@@ -47,7 +47,8 @@ def atomic_replace(
             last_exc = exc  # type: ignore[assignment]
             if i < attempts:
                 sleep(round(delay_s * i, 6))
-    assert last_exc is not None
+    if last_exc is None:
+        raise RuntimeError(f"Failed to replace {dst!r} with {src!r}")
     raise last_exc
 
 

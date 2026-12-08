@@ -138,9 +138,9 @@ jobs:
         run: |
           cargo test --manifest-path rust/aetheris-rt-core/Cargo.toml
           cargo test --manifest-path rust/aetheris-gate/Cargo.toml
-          cargo clippy --manifest-path rust/aetheris-rt-core/Cargo.toml --all-targets -- -D clippy::missing_safety_doc -D warnings
-          cargo clippy --manifest-path rust/aetheris-gate/Cargo.toml --all-targets -- -D clippy::missing_safety_doc -D warnings
-          cargo clippy --manifest-path rust/aetheris-gate/Cargo.toml --target wasm32-unknown-unknown --lib -- -D clippy::missing_safety_doc -D warnings
+          cargo clippy --manifest-path rust/aetheris-rt-core/Cargo.toml --all-targets -- -D clippy::missing_safety_doc -D clippy::undocumented_unsafe_blocks -D warnings
+          cargo clippy --manifest-path rust/aetheris-gate/Cargo.toml --all-targets -- -D clippy::missing_safety_doc -D clippy::undocumented_unsafe_blocks -D warnings
+          cargo clippy --manifest-path rust/aetheris-gate/Cargo.toml --target wasm32-unknown-unknown --lib -- -D clippy::missing_safety_doc -D clippy::undocumented_unsafe_blocks -D warnings
           python scripts/verify_tcb_formal.py --require-cargo
       - name: Build Rust release binary and cdylib
         run: cargo build --release --manifest-path rust/aetheris-gate/Cargo.toml

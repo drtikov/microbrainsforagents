@@ -71,6 +71,8 @@ fn clear_std_handle_inheritance() {
     }
     const HANDLE_FLAG_INHERIT: u32 = 0x0000_0001;
     for std_id in [(-10i32) as u32, (-11i32) as u32, (-12i32) as u32] {
+        // SAFETY: `GetStdHandle` and `SetHandleInformation` are standard Win32 calls taking
+        // valid stdio pseudo-ids and checked non-null/non-INVALID_HANDLE_VALUE handles.
         unsafe {
             let h = GetStdHandle(std_id);
             if h != 0 && h != -1 {

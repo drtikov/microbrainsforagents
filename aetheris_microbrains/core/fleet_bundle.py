@@ -162,10 +162,12 @@ def create_signed_fleet_bundle(
                 raise ValueError("precomputed_signature failed verification against supplied verify_key")
             signature = pre_sig_bytes.hex()
         else:
-            assert seed_src is not None
+            if seed_src is None:
+                raise ValueError("Ed25519 signing seed is required when precomputed_signature is None")
             signature = ed25519_sign(seed_src, payload_bytes).hex()
     else:
-        assert key_bytes is not None
+        if key_bytes is None:
+            raise ValueError("HMAC signing key_bytes is required")
         signature = hmac.new(key_bytes, canonical_body.encode("utf-8"), hashlib.sha256).hexdigest()
 
     out: Dict[str, Any] = {

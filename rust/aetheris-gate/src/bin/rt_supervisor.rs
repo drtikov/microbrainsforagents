@@ -394,6 +394,7 @@ fn apply_realtime_os_tuning(rt_priority: Option<u32>, cpu_pin: Option<usize>) {
 
     if rt_priority.is_some() {
         // Lock current and future memory pages; gracefully ignored on non-root / RLIMIT_MEMLOCK.
+        // SAFETY: `mlockall` takes plain integer flags with no pointer dereferences.
         unsafe {
             let _ = mlockall(MCL_CURRENT | MCL_FUTURE);
         }
@@ -416,6 +417,7 @@ fn apply_realtime_os_tuning(rt_priority: Option<u32>, cpu_pin: Option<usize>) {
                 let param = SchedParam {
                     sched_priority: prio.clamp(1, 99) as i32,
                 };
+                // SAFETY: `param` is a valid aligned `SchedParam` struct for the duration of the syscall.
                 unsafe {
                     let _ = sched_setscheduler(0, SCHED_FIFO, &param as *const SchedParam);
                 }
@@ -425,6 +427,7 @@ fn apply_realtime_os_tuning(rt_priority: Option<u32>, cpu_pin: Option<usize>) {
             if cpu < 1024 {
                 let mut mask = [0u8; 128];
                 mask[cpu / 8] |= 1u8 << (cpu % 8);
+                // SAFETY: `mask` is a valid 128-byte buffer whose byte length is passed to `sched_setaffinity`.
                 unsafe {
                     let _ = sched_setaffinity(0, mask.len(), mask.as_ptr());
                 }

@@ -203,6 +203,7 @@ pub unsafe extern "C" fn aetheris_wasm_dealloc(ptr: *mut u8, len: usize) {
         return;
     }
     let cap = len.max(1);
+    // SAFETY: Caller guarantees `ptr` was returned by `aetheris_wasm_alloc(len)` and is not double-freed.
     unsafe {
         let _ = Box::from_raw(core::ptr::slice_from_raw_parts_mut(ptr, cap));
     }
@@ -216,7 +217,8 @@ unsafe fn read_utf8_cow<'a>(ptr: *const u8, len: usize) -> std::borrow::Cow<'a, 
     if ptr.is_null() || len == 0 {
         return std::borrow::Cow::Borrowed("");
     }
-    let slice = core::slice::from_raw_parts(ptr, len);
+    // SAFETY: Non-null check and `len > 0` ensured above; caller upholds read validity for `'a`.
+    let slice = unsafe { core::slice::from_raw_parts(ptr, len) };
     String::from_utf8_lossy(slice)
 }
 
@@ -224,11 +226,13 @@ fn write_output_buf(s: &str, out_len: *mut usize) -> *mut u8 {
     let bytes = s.as_bytes();
     let ptr = aetheris_wasm_alloc(bytes.len());
     if !ptr.is_null() && !bytes.is_empty() {
+        // SAFETY: `aetheris_wasm_alloc` allocated `bytes.len()` writable bytes at `ptr`, disjoint from `bytes`.
         unsafe {
             core::ptr::copy_nonoverlapping(bytes.as_ptr(), ptr, bytes.len());
         }
     }
     if !out_len.is_null() {
+        // SAFETY: Caller guarantees non-null `out_len` is aligned and writable for one `usize`.
         unsafe {
             *out_len = bytes.len();
         }
@@ -250,8 +254,11 @@ pub unsafe extern "C" fn aetheris_wasm_eval_pretool(
     profile_len: usize,
     out_len: *mut usize,
 ) -> *mut u8 {
+    // SAFETY: Caller guarantees each non-null input buffer is readable for its stated byte length.
     let input = unsafe { read_utf8_cow(input_ptr, input_len) };
+    // SAFETY: Caller guarantees `host_ptr` is null or readable for `host_len` bytes.
     let host = unsafe { read_utf8_cow(host_ptr, host_len) };
+    // SAFETY: Caller guarantees `profile_ptr` is null or readable for `profile_len` bytes.
     let profile = unsafe { read_utf8_cow(profile_ptr, profile_len) };
     let res = evaluate_pretool_json(&input, &host, &profile);
     write_output_buf(&res, out_len)
@@ -267,6 +274,7 @@ pub unsafe extern "C" fn aetheris_wasm_scrub(
     text_len: usize,
     out_len: *mut usize,
 ) -> *mut u8 {
+    // SAFETY: Caller guarantees `text_ptr` is null or readable for `text_len` bytes.
     let text = unsafe { read_utf8_cow(text_ptr, text_len) };
     let res = scrub_text_json(&text);
     write_output_buf(&res, out_len)
@@ -282,6 +290,7 @@ pub unsafe extern "C" fn aetheris_wasm_verify_capability(
     req_len: usize,
     out_len: *mut usize,
 ) -> *mut u8 {
+    // SAFETY: Caller guarantees `req_ptr` is null or readable for `req_len` bytes.
     let req = unsafe { read_utf8_cow(req_ptr, req_len) };
     let res = capability::verify_macaroon_json(&req);
     write_output_buf(&res, out_len)
@@ -297,6 +306,7 @@ pub unsafe extern "C" fn aetheris_wasm_check_trajectory(
     req_len: usize,
     out_len: *mut usize,
 ) -> *mut u8 {
+    // SAFETY: Caller guarantees `req_ptr` is null or readable for `req_len` bytes.
     let req = unsafe { read_utf8_cow(req_ptr, req_len) };
     let res = trajectory::check_trajectory_json(&req);
     write_output_buf(&res, out_len)
@@ -344,22 +354,27 @@ pub unsafe extern "C" fn aetheris_rt_cbf_project(
     let a_flat: &[f64] = if m_barriers == 0 {
         &[]
     } else {
+        // SAFETY: `a_flat_ptr` is checked non-null for `m_barriers > 0`; `m_barriers * dim` fits bounded `MAX_BARRIERS * MAX_DIM`.
         unsafe { core::slice::from_raw_parts(a_flat_ptr, m_barriers * dim) }
     };
     let b_vec: &[f64] = if m_barriers == 0 {
         &[]
     } else {
+        // SAFETY: `b_ptr` is checked non-null and caller guarantees `m_barriers` readable `f64`s.
         unsafe { core::slice::from_raw_parts(b_ptr, m_barriers) }
     };
+    // SAFETY: `u_nom_ptr` is checked non-null and caller guarantees `dim` readable `f64`s.
     let u_nom = unsafe { core::slice::from_raw_parts(u_nom_ptr, dim) };
     let u_min = if u_min_ptr.is_null() {
         None
     } else {
+        // SAFETY: `u_min_ptr` is non-null and caller guarantees `dim` readable `f64`s.
         Some(unsafe { core::slice::from_raw_parts(u_min_ptr, dim) })
     };
     let u_max = if u_max_ptr.is_null() {
         None
     } else {
+        // SAFETY: `u_max_ptr` is non-null and caller guarantees `dim` readable `f64`s.
         Some(unsafe { core::slice::from_raw_parts(u_max_ptr, dim) })
     };
 
@@ -376,14 +391,17 @@ pub unsafe extern "C" fn aetheris_rt_cbf_project(
         },
     );
 
+    // SAFETY: `u_out_ptr` is checked non-null and caller guarantees `dim` uniquely writable `f64`s.
     let u_out = unsafe { core::slice::from_raw_parts_mut(u_out_ptr, dim) };
     u_out.copy_from_slice(&res.u_filtered[..dim]);
     if !out_min_slack.is_null() {
+        // SAFETY: Caller guarantees non-null `out_min_slack` is aligned and writable.
         unsafe {
             *out_min_slack = res.min_barrier_slack;
         }
     }
     if !out_iters.is_null() {
+        // SAFETY: Caller guarantees non-null `out_iters` is aligned and writable.
         unsafe {
             *out_iters = res.iterations;
         }
@@ -435,24 +453,30 @@ pub unsafe extern "C" fn aetheris_rt_cbf_filter_or_brake(
     let a_flat: &[f64] = if m_barriers == 0 {
         &[]
     } else {
+        // SAFETY: `a_flat_ptr` is checked non-null for `m_barriers > 0` and covers `m_barriers * dim` bounded elements.
         unsafe { core::slice::from_raw_parts(a_flat_ptr, m_barriers * dim) }
     };
     let b_vec: &[f64] = if m_barriers == 0 {
         &[]
     } else {
+        // SAFETY: `b_ptr` is checked non-null and caller guarantees `m_barriers` readable `f64`s.
         unsafe { core::slice::from_raw_parts(b_ptr, m_barriers) }
     };
+    // SAFETY: `u_nom_ptr` is checked non-null and caller guarantees `dim` readable `f64`s.
     let u_nom = unsafe { core::slice::from_raw_parts(u_nom_ptr, dim) };
     let u_min = if u_min_ptr.is_null() {
         None
     } else {
+        // SAFETY: `u_min_ptr` is non-null and caller guarantees `dim` readable `f64`s.
         Some(unsafe { core::slice::from_raw_parts(u_min_ptr, dim) })
     };
     let u_max = if u_max_ptr.is_null() {
         None
     } else {
+        // SAFETY: `u_max_ptr` is non-null and caller guarantees `dim` readable `f64`s.
         Some(unsafe { core::slice::from_raw_parts(u_max_ptr, dim) })
     };
+    // SAFETY: `q_dot_ptr` is checked non-null and caller guarantees `dim` readable `f64`s.
     let q_dot = unsafe { core::slice::from_raw_parts(q_dot_ptr, dim) };
 
     let res = rt_cbf::rt_cbf_filter_or_brake_flat(
@@ -470,14 +494,17 @@ pub unsafe extern "C" fn aetheris_rt_cbf_filter_or_brake(
         },
     );
 
+    // SAFETY: `u_out_ptr` is checked non-null and caller guarantees `dim` uniquely writable `f64`s.
     let u_out = unsafe { core::slice::from_raw_parts_mut(u_out_ptr, dim) };
     u_out.copy_from_slice(&res.u_filtered[..dim]);
     if !out_min_slack.is_null() {
+        // SAFETY: Caller guarantees non-null `out_min_slack` is aligned and writable.
         unsafe {
             *out_min_slack = res.min_barrier_slack;
         }
     }
     if !out_iters.is_null() {
+        // SAFETY: Caller guarantees non-null `out_iters` is aligned and writable.
         unsafe {
             *out_iters = res.iterations;
         }
@@ -774,6 +801,7 @@ pub unsafe extern "C" fn aetheris_wasm_rt_cbf_filter(
     input_len: usize,
     out_len: *mut usize,
 ) -> *mut u8 {
+    // SAFETY: Caller guarantees `input_ptr` is null or readable for `input_len` bytes.
     let input = unsafe { read_utf8_cow(input_ptr, input_len) };
     let res = filter_rt_cbf_json(&input);
     write_output_buf(&res, out_len)
@@ -841,31 +869,45 @@ pub unsafe extern "C" fn aetheris_rt_pd_cbf_clamp(
     let a_flat: &[f64] = if m_barriers == 0 {
         &[]
     } else {
+        // SAFETY: Caller guarantees non-null `a_tau_flat_ptr` is readable for `m_barriers * dim` `f64`s.
         unsafe { core::slice::from_raw_parts(a_tau_flat_ptr, m_barriers * dim) }
     };
     let b_vec: &[f64] = if m_barriers == 0 {
         &[]
     } else {
+        // SAFETY: Caller guarantees non-null `b_tau_ptr` is readable for `m_barriers` `f64`s.
         unsafe { core::slice::from_raw_parts(b_tau_ptr, m_barriers) }
     };
+    // SAFETY: Caller guarantees non-null `q_ptr` is readable for `dim` `f64`s.
     let q = unsafe { core::slice::from_raw_parts(q_ptr, dim) };
+    // SAFETY: Caller guarantees non-null `q_dot_ptr` is readable for `dim` `f64`s.
     let q_dot = unsafe { core::slice::from_raw_parts(q_dot_ptr, dim) };
+    // SAFETY: Caller guarantees non-null `q_des_nom_ptr` is readable for `dim` `f64`s.
     let q_des_nom = unsafe { core::slice::from_raw_parts(q_des_nom_ptr, dim) };
+    // SAFETY: Caller guarantees non-null `q_dot_des_ptr` is readable for `dim` `f64`s.
     let q_dot_des = unsafe { core::slice::from_raw_parts(q_dot_des_ptr, dim) };
+    // SAFETY: Caller guarantees non-null `tau_ff_ptr` is readable for `dim` `f64`s.
     let tau_ff = unsafe { core::slice::from_raw_parts(tau_ff_ptr, dim) };
+    // SAFETY: Caller guarantees non-null `kp_ptr` is readable for `dim` `f64`s.
     let kp = unsafe { core::slice::from_raw_parts(kp_ptr, dim) };
+    // SAFETY: Caller guarantees non-null `kd_ptr` is readable for `dim` `f64`s.
     let kd = unsafe { core::slice::from_raw_parts(kd_ptr, dim) };
+    // SAFETY: Caller guarantees non-null `q_min_ptr` is readable for `dim` `f64`s.
     let q_min = unsafe { core::slice::from_raw_parts(q_min_ptr, dim) };
+    // SAFETY: Caller guarantees non-null `q_max_ptr` is readable for `dim` `f64`s.
     let q_max = unsafe { core::slice::from_raw_parts(q_max_ptr, dim) };
+    // SAFETY: Caller guarantees non-null `tau_max_ptr` is readable for `dim` `f64`s.
     let tau_max = unsafe { core::slice::from_raw_parts(tau_max_ptr, dim) };
     let q_des_prev = if q_des_prev_ptr.is_null() {
         None
     } else {
+        // SAFETY: Caller guarantees non-null `q_des_prev_ptr` is readable for `dim` `f64`s.
         Some(unsafe { core::slice::from_raw_parts(q_des_prev_ptr, dim) })
     };
     let dq_max = if dq_max_ptr.is_null() {
         None
     } else {
+        // SAFETY: Caller guarantees non-null `dq_max_ptr` is readable for `dim` `f64`s.
         Some(unsafe { core::slice::from_raw_parts(dq_max_ptr, dim) })
     };
     let res = rt_cbf::pd_cbf_clamp(
@@ -890,6 +932,7 @@ pub unsafe extern "C" fn aetheris_rt_pd_cbf_clamp(
             tol,
         },
     );
+    // SAFETY: `q_des_out_ptr` is checked non-null and caller guarantees `dim` uniquely writable `f64`s.
     let out_slice = unsafe { core::slice::from_raw_parts_mut(q_des_out_ptr, dim) };
     let mut i = 0usize;
     while i < dim {
@@ -897,9 +940,11 @@ pub unsafe extern "C" fn aetheris_rt_pd_cbf_clamp(
         i += 1;
     }
     if !out_min_slack.is_null() {
+        // SAFETY: Caller guarantees non-null `out_min_slack` is aligned and writable.
         unsafe { *out_min_slack = res.min_barrier_slack; }
     }
     if !out_iters.is_null() {
+        // SAFETY: Caller guarantees non-null `out_iters` is aligned and writable.
         unsafe { *out_iters = res.iterations; }
     }
     res.status.to_c_code()
@@ -921,8 +966,11 @@ pub unsafe extern "C" fn aetheris_rt_ternary_matvec_i8(
     if packed_ptr.is_null() || x_ptr.is_null() || out_ptr.is_null() {
         return -1;
     }
+    // SAFETY: Caller guarantees `packed_ptr` is readable for `packed_len` bytes.
     let packed = unsafe { core::slice::from_raw_parts(packed_ptr, packed_len) };
+    // SAFETY: Caller guarantees `x_ptr` is readable for `in_features` `i8` elements.
     let x_q = unsafe { core::slice::from_raw_parts(x_ptr, in_features) };
+    // SAFETY: Caller guarantees `out_ptr` is writable for `out_features` `i32` elements.
     let out = unsafe { core::slice::from_raw_parts_mut(out_ptr, out_features) };
     if ternary_simd::ternary_packed_matvec_i8(packed, x_q, out_features, in_features, out) {
         0
@@ -958,11 +1006,17 @@ pub unsafe extern "C" fn aetheris_rt_fk_min_clearance(
     {
         return f64::NAN;
     }
+    // SAFETY: Caller guarantees `offsets_ptr` and `axes_ptr` hold `n_joints * 3` readable `f64`s, `q_ptr`/`radii_ptr` hold `n_joints`, and obstacle points hold 3.
     let off_flat = unsafe { core::slice::from_raw_parts(offsets_ptr, n_joints * 3) };
+    // SAFETY: Caller guarantees `axes_ptr` holds `n_joints * 3` readable `f64`s.
     let ax_flat = unsafe { core::slice::from_raw_parts(axes_ptr, n_joints * 3) };
+    // SAFETY: Caller guarantees `q_ptr` holds `n_joints` readable `f64`s.
     let q_slice = unsafe { core::slice::from_raw_parts(q_ptr, n_joints) };
+    // SAFETY: Caller guarantees `radii_ptr` holds `n_joints` readable `f64`s.
     let r_slice = unsafe { core::slice::from_raw_parts(radii_ptr, n_joints) };
+    // SAFETY: Caller guarantees `obs_p0_ptr` holds 3 readable `f64`s.
     let op0 = unsafe { core::slice::from_raw_parts(obs_p0_ptr, 3) };
+    // SAFETY: Caller guarantees `obs_p1_ptr` holds 3 readable `f64`s.
     let op1 = unsafe { core::slice::from_raw_parts(obs_p1_ptr, 3) };
 
     let mut offsets = [[0.0_f64; 3]; rt_fk::MAX_JOINTS];
@@ -1017,9 +1071,13 @@ pub unsafe extern "C" fn aetheris_rt_fk_self_collision_clearance(
     {
         return f64::NAN;
     }
+    // SAFETY: Caller guarantees `offsets_ptr` is readable for `n_joints * 3` `f64`s.
     let off_flat = unsafe { core::slice::from_raw_parts(offsets_ptr, n_joints * 3) };
+    // SAFETY: Caller guarantees `axes_ptr` is readable for `n_joints * 3` `f64`s.
     let ax_flat = unsafe { core::slice::from_raw_parts(axes_ptr, n_joints * 3) };
+    // SAFETY: Caller guarantees `q_ptr` is readable for `n_joints` `f64`s.
     let q_slice = unsafe { core::slice::from_raw_parts(q_ptr, n_joints) };
+    // SAFETY: Caller guarantees `radii_ptr` is readable for `n_joints` `f64`s.
     let r_slice = unsafe { core::slice::from_raw_parts(radii_ptr, n_joints) };
     let mut offsets = [[0.0_f64; 3]; rt_fk::MAX_JOINTS];
     let mut axes = [[0.0_f64; 3]; rt_fk::MAX_JOINTS];
@@ -1062,9 +1120,13 @@ pub unsafe extern "C" fn aetheris_rt_fk_floor_clearance(
     {
         return f64::NAN;
     }
+    // SAFETY: Caller guarantees `offsets_ptr` is readable for `n_joints * 3` `f64`s.
     let off_flat = unsafe { core::slice::from_raw_parts(offsets_ptr, n_joints * 3) };
+    // SAFETY: Caller guarantees `axes_ptr` is readable for `n_joints * 3` `f64`s.
     let ax_flat = unsafe { core::slice::from_raw_parts(axes_ptr, n_joints * 3) };
+    // SAFETY: Caller guarantees `q_ptr` is readable for `n_joints` `f64`s.
     let q_slice = unsafe { core::slice::from_raw_parts(q_ptr, n_joints) };
+    // SAFETY: Caller guarantees `radii_ptr` is readable for `n_joints` `f64`s.
     let r_slice = unsafe { core::slice::from_raw_parts(radii_ptr, n_joints) };
     let mut offsets = [[0.0_f64; 3]; rt_fk::MAX_JOINTS];
     let mut axes = [[0.0_f64; 3]; rt_fk::MAX_JOINTS];
@@ -1203,6 +1265,7 @@ pub unsafe extern "C" fn aetheris_wasm_domain_eval(
     input_len: usize,
     out_len: *mut usize,
 ) -> *mut u8 {
+    // SAFETY: Caller guarantees `input_ptr` is null or readable for `input_len` bytes.
     let input = unsafe { read_utf8_cow(input_ptr, input_len) };
     let res = eval_domain_envelope_json(&input);
     write_output_buf(&res, out_len)
@@ -1231,10 +1294,15 @@ pub unsafe extern "C" fn aetheris_rt_fk_tree_self_collision(
     {
         return f64::NAN;
     }
+    // SAFETY: Caller guarantees `offsets_ptr` is readable for `n_joints * 3` `f64`s.
     let off_flat = unsafe { core::slice::from_raw_parts(offsets_ptr, n_joints * 3) };
+    // SAFETY: Caller guarantees `axes_ptr` is readable for `n_joints * 3` `f64`s.
     let ax_flat = unsafe { core::slice::from_raw_parts(axes_ptr, n_joints * 3) };
+    // SAFETY: Caller guarantees `parents_ptr` is readable for `n_joints` `i32`s.
     let parents = unsafe { core::slice::from_raw_parts(parents_ptr, n_joints) };
+    // SAFETY: Caller guarantees `q_ptr` is readable for `n_joints` `f64`s.
     let q_slice = unsafe { core::slice::from_raw_parts(q_ptr, n_joints) };
+    // SAFETY: Caller guarantees `radii_ptr` is readable for `n_joints` `f64`s.
     let r_slice = unsafe { core::slice::from_raw_parts(radii_ptr, n_joints) };
     let mut offsets = [[0.0_f64; 3]; rt_fk::MAX_JOINTS];
     let mut axes = [[0.0_f64; 3]; rt_fk::MAX_JOINTS];
@@ -1281,11 +1349,17 @@ pub unsafe extern "C" fn aetheris_rt_fk_tree_self_collision_with_origins(
     {
         return f64::NAN;
     }
+    // SAFETY: Caller guarantees `origins_ptr` is readable for `n_joints * 3` `f64`s.
     let org_flat = unsafe { core::slice::from_raw_parts(origins_ptr, n_joints * 3) };
+    // SAFETY: Caller guarantees `link_vecs_ptr` is readable for `n_joints * 3` `f64`s.
     let vec_flat = unsafe { core::slice::from_raw_parts(link_vecs_ptr, n_joints * 3) };
+    // SAFETY: Caller guarantees `axes_ptr` is readable for `n_joints * 3` `f64`s.
     let ax_flat = unsafe { core::slice::from_raw_parts(axes_ptr, n_joints * 3) };
+    // SAFETY: Caller guarantees `parents_ptr` is readable for `n_joints` `i32`s.
     let parents = unsafe { core::slice::from_raw_parts(parents_ptr, n_joints) };
+    // SAFETY: Caller guarantees `q_ptr` is readable for `n_joints` `f64`s.
     let q_slice = unsafe { core::slice::from_raw_parts(q_ptr, n_joints) };
+    // SAFETY: Caller guarantees `radii_ptr` is readable for `n_joints` `f64`s.
     let r_slice = unsafe { core::slice::from_raw_parts(radii_ptr, n_joints) };
     let mut origins = [[0.0_f64; 3]; rt_fk::MAX_JOINTS];
     let mut link_vecs = [[0.0_f64; 3]; rt_fk::MAX_JOINTS];
@@ -1346,12 +1420,19 @@ pub unsafe extern "C" fn aetheris_rt_fk_tree_obstacle_clearance(
     {
         return f64::NAN;
     }
+    // SAFETY: Caller guarantees `offsets_ptr` is readable for `n_joints * 3` `f64`s.
     let off_flat = unsafe { core::slice::from_raw_parts(offsets_ptr, n_joints * 3) };
+    // SAFETY: Caller guarantees `axes_ptr` is readable for `n_joints * 3` `f64`s.
     let ax_flat = unsafe { core::slice::from_raw_parts(axes_ptr, n_joints * 3) };
+    // SAFETY: Caller guarantees `parents_ptr` is readable for `n_joints` `i32`s.
     let parents = unsafe { core::slice::from_raw_parts(parents_ptr, n_joints) };
+    // SAFETY: Caller guarantees `q_ptr` is readable for `n_joints` `f64`s.
     let q_slice = unsafe { core::slice::from_raw_parts(q_ptr, n_joints) };
+    // SAFETY: Caller guarantees `radii_ptr` is readable for `n_joints` `f64`s.
     let r_slice = unsafe { core::slice::from_raw_parts(radii_ptr, n_joints) };
+    // SAFETY: Caller guarantees `obs_p0_ptr` is readable for 3 `f64`s.
     let op0 = unsafe { core::slice::from_raw_parts(obs_p0_ptr, 3) };
+    // SAFETY: Caller guarantees `obs_p1_ptr` is readable for 3 `f64`s.
     let op1 = unsafe { core::slice::from_raw_parts(obs_p1_ptr, 3) };
     let mut offsets = [[0.0_f64; 3]; rt_fk::MAX_JOINTS];
     let mut axes = [[0.0_f64; 3]; rt_fk::MAX_JOINTS];
@@ -1421,16 +1502,20 @@ pub unsafe extern "C" fn aetheris_rt_cbf_weighted_qp(
     if m_barriers > 0 && (a_flat_ptr.is_null() || b_ptr.is_null() || hard_flags_ptr.is_null()) {
         return aetheris_rt_core::rt_cbf::CBF_STATUS_INVALID_INPUT;
     }
+    // SAFETY: Caller guarantees `h_diag_ptr` is readable for `dim` `f64`s.
     let h_diag = unsafe { core::slice::from_raw_parts(h_diag_ptr, dim) };
+    // SAFETY: Caller guarantees `c_ptr` is readable for `dim` `f64`s.
     let c_vec = unsafe { core::slice::from_raw_parts(c_ptr, dim) };
     let u_min = if u_min_ptr.is_null() {
         None
     } else {
+        // SAFETY: Caller guarantees non-null `u_min_ptr` is readable for `dim` `f64`s.
         Some(unsafe { core::slice::from_raw_parts(u_min_ptr, dim) })
     };
     let u_max = if u_max_ptr.is_null() {
         None
     } else {
+        // SAFETY: Caller guarantees non-null `u_max_ptr` is readable for `dim` `f64`s.
         Some(unsafe { core::slice::from_raw_parts(u_max_ptr, dim) })
     };
     let mut halfspaces = [aetheris_rt_core::rt_cbf::CbfHalfspace {
@@ -1438,12 +1523,15 @@ pub unsafe extern "C" fn aetheris_rt_cbf_weighted_qp(
         b: 0.0,
     }; aetheris_rt_core::rt_cbf::MAX_BARRIERS];
     let hard_flags: &[u8] = if m_barriers > 0 {
+        // SAFETY: Caller guarantees `a_flat_ptr` is readable for `m_barriers * dim` `f64`s.
         let a_flat = unsafe { core::slice::from_raw_parts(a_flat_ptr, m_barriers * dim) };
+        // SAFETY: Caller guarantees `b_ptr` is readable for `m_barriers` `f64`s.
         let b_slice = unsafe { core::slice::from_raw_parts(b_ptr, m_barriers) };
         for j in 0..m_barriers {
             let row = &a_flat[j * dim..(j + 1) * dim];
             halfspaces[j] = aetheris_rt_core::rt_cbf::CbfHalfspace::new(row, b_slice[j]);
         }
+        // SAFETY: Caller guarantees `hard_flags_ptr` is readable for `m_barriers` bytes.
         unsafe { core::slice::from_raw_parts(hard_flags_ptr, m_barriers) }
     } else {
         &[]
@@ -1461,19 +1549,23 @@ pub unsafe extern "C" fn aetheris_rt_cbf_weighted_qp(
             tol,
         },
     );
+    // SAFETY: Caller guarantees `u_out_ptr` is uniquely writable for `dim` `f64`s.
     let out_slice = unsafe { core::slice::from_raw_parts_mut(u_out_ptr, dim) };
     out_slice.copy_from_slice(&res.u_filtered[..dim]);
     if !out_min_hard_slack.is_null() {
+        // SAFETY: Caller guarantees non-null `out_min_hard_slack` is aligned and writable.
         unsafe {
             *out_min_hard_slack = res.min_hard_slack;
         }
     }
     if !out_min_soft_slack.is_null() {
+        // SAFETY: Caller guarantees non-null `out_min_soft_slack` is aligned and writable.
         unsafe {
             *out_min_soft_slack = res.min_soft_slack;
         }
     }
     if !out_iters.is_null() {
+        // SAFETY: Caller guarantees non-null `out_iters` is aligned and writable.
         unsafe {
             *out_iters = res.iterations;
         }
@@ -1505,7 +1597,9 @@ pub unsafe extern "C" fn aetheris_rt_gjk_distance(
     {
         return -2;
     }
+    // SAFETY: Caller guarantees `verts_a_xyz_ptr` is readable for `n_a * 3` `f64`s.
     let flat_a = unsafe { core::slice::from_raw_parts(verts_a_xyz_ptr, n_a * 3) };
+    // SAFETY: Caller guarantees `verts_b_xyz_ptr` is readable for `n_b * 3` `f64`s.
     let flat_b = unsafe { core::slice::from_raw_parts(verts_b_xyz_ptr, n_b * 3) };
     let mut va = [[0.0_f64; 3]; aetheris_rt_core::perception_3d::MAX_CONVEX_VERTS];
     let mut vb = [[0.0_f64; 3]; aetheris_rt_core::perception_3d::MAX_CONVEX_VERTS];
@@ -1523,16 +1617,19 @@ pub unsafe extern "C" fn aetheris_rt_gjk_distance(
     }
     let res = aetheris_rt_core::perception_3d::gjk_distance_convex(&va[..n_a], &vb[..n_b]);
     if !out_distance.is_null() {
+        // SAFETY: Caller guarantees non-null `out_distance` is aligned and writable.
         unsafe {
             *out_distance = res.distance;
         }
     }
     if !out_intersecting.is_null() {
+        // SAFETY: Caller guarantees non-null `out_intersecting` is aligned and writable.
         unsafe {
             *out_intersecting = if res.intersecting { 1 } else { 0 };
         }
     }
     if !out_normal_xyz3.is_null() {
+        // SAFETY: Caller guarantees non-null `out_normal_xyz3` is uniquely writable for 3 `f64`s.
         let n_out = unsafe { core::slice::from_raw_parts_mut(out_normal_xyz3, 3) };
         n_out.copy_from_slice(&res.normal);
     }
@@ -1571,8 +1668,11 @@ pub unsafe extern "C" fn aetheris_rt_esdf_query(
         Some(t) => t,
         None => return -2,
     };
+    // SAFETY: Caller guarantees `grid_ptr` is readable for `total` `f64`s.
     let grid = unsafe { core::slice::from_raw_parts(grid_ptr, total) };
+    // SAFETY: Caller guarantees `origin_xyz3_ptr` is readable for 3 `f64`s.
     let origin = unsafe { core::slice::from_raw_parts(origin_xyz3_ptr, 3) };
+    // SAFETY: Caller guarantees `point_xyz3_ptr` is readable for 3 `f64`s.
     let point = unsafe { core::slice::from_raw_parts(point_xyz3_ptr, 3) };
     if !origin.iter().chain(point.iter()).all(|v| v.is_finite()) {
         return -1;
@@ -1587,15 +1687,18 @@ pub unsafe extern "C" fn aetheris_rt_esdf_query(
         [point[0], point[1], point[2]],
     );
     if !out_distance.is_null() {
+        // SAFETY: Caller guarantees non-null `out_distance` is aligned and writable.
         unsafe {
             *out_distance = sample.distance;
         }
     }
     if !out_grad_xyz3.is_null() {
+        // SAFETY: Caller guarantees non-null `out_grad_xyz3` is uniquely writable for 3 `f64`s.
         let g_out = unsafe { core::slice::from_raw_parts_mut(out_grad_xyz3, 3) };
         g_out.copy_from_slice(&sample.gradient);
     }
     if !out_in_bounds.is_null() {
+        // SAFETY: Caller guarantees non-null `out_in_bounds` is aligned and writable.
         unsafe {
             *out_in_bounds = if sample.in_bounds { 1 } else { 0 };
         }
@@ -1634,10 +1737,14 @@ pub unsafe extern "C" fn aetheris_rt_swarm_cbf_filter(
     if (dim != 2 && dim != 3) || (n_neighbors > 0 && neighbors_flat_ptr.is_null()) {
         return -2;
     }
+    // SAFETY: Caller guarantees `ego_pos_ptr` is readable for `dim` `f64`s.
     let ego_pos = unsafe { core::slice::from_raw_parts(ego_pos_ptr, dim) };
+    // SAFETY: Caller guarantees `ego_vel_ptr` is readable for `dim` `f64`s.
     let ego_vel = unsafe { core::slice::from_raw_parts(ego_vel_ptr, dim) };
+    // SAFETY: Caller guarantees `u_nom_ptr` is readable for `dim` `f64`s.
     let u_nom = unsafe { core::slice::from_raw_parts(u_nom_ptr, dim) };
     let neighbors = if n_neighbors > 0 {
+        // SAFETY: Caller guarantees `neighbors_flat_ptr` is readable for `n_neighbors * 8` `f64`s.
         unsafe { core::slice::from_raw_parts(neighbors_flat_ptr, n_neighbors * 8) }
     } else {
         &[]
@@ -1645,11 +1752,13 @@ pub unsafe extern "C" fn aetheris_rt_swarm_cbf_filter(
     let u_min = if u_min_ptr.is_null() {
         None
     } else {
+        // SAFETY: Caller guarantees non-null `u_min_ptr` is readable for `dim` `f64`s.
         Some(unsafe { core::slice::from_raw_parts(u_min_ptr, dim) })
     };
     let u_max = if u_max_ptr.is_null() {
         None
     } else {
+        // SAFETY: Caller guarantees non-null `u_max_ptr` is readable for `dim` `f64`s.
         Some(unsafe { core::slice::from_raw_parts(u_max_ptr, dim) })
     };
 
@@ -1668,14 +1777,17 @@ pub unsafe extern "C" fn aetheris_rt_swarm_cbf_filter(
         max_iters,
         tol,
     );
+    // SAFETY: Caller guarantees `u_out_ptr` is uniquely writable for `dim` `f64`s.
     let u_out = unsafe { core::slice::from_raw_parts_mut(u_out_ptr, dim) };
     u_out.copy_from_slice(&res.u_filtered[..dim]);
     if !out_min_slack.is_null() {
+        // SAFETY: Caller guarantees non-null `out_min_slack` is aligned and writable.
         unsafe {
             *out_min_slack = res.min_barrier_slack;
         }
     }
     if !out_iters.is_null() {
+        // SAFETY: Caller guarantees non-null `out_iters` is aligned and writable.
         unsafe {
             *out_iters = res.iterations;
         }
@@ -1718,9 +1830,13 @@ pub unsafe extern "C" fn aetheris_rt_asmb_atomic_write(
     {
         return -2;
     }
+    // SAFETY: `shm_ptr` is non-null, 8-byte aligned, and caller guarantees `shm_len` writable bytes.
     let shm_buf = unsafe { core::slice::from_raw_parts_mut(shm_ptr, shm_len) };
+    // SAFETY: Caller guarantees `state_ptr` is readable for `state_dim` `f64`s.
     let state = unsafe { core::slice::from_raw_parts(state_ptr, state_dim) };
+    // SAFETY: Caller guarantees `u_nom_ptr` is readable for `control_dim` `f64`s.
     let u_nom = unsafe { core::slice::from_raw_parts(u_nom_ptr, control_dim) };
+    // SAFETY: Caller guarantees `u_filt_ptr` is readable for `control_dim` `f64`s.
     let u_filt = unsafe { core::slice::from_raw_parts(u_filt_ptr, control_dim) };
     match aetheris_rt_core::seqlock::atomic_asmb_write_frame(
         shm_buf,
@@ -1736,6 +1852,7 @@ pub unsafe extern "C" fn aetheris_rt_asmb_atomic_write(
     ) {
         Some(seq) => {
             if !out_seq.is_null() {
+                // SAFETY: Caller guarantees non-null `out_seq` is aligned and writable.
                 unsafe {
                     *out_seq = seq;
                 }
@@ -1778,6 +1895,7 @@ pub unsafe extern "C" fn aetheris_rt_asmb_atomic_read(
     {
         return -2;
     }
+    // SAFETY: `shm_ptr` is non-null, 8-byte aligned, and caller guarantees `shm_len` readable bytes.
     let shm_buf = unsafe { core::slice::from_raw_parts(shm_ptr, shm_len) };
     let frame = match aetheris_rt_core::seqlock::atomic_asmb_read_frame(shm_buf, max_retries) {
         Some(f) => f,
@@ -1787,32 +1905,41 @@ pub unsafe extern "C" fn aetheris_rt_asmb_atomic_read(
         return -2;
     }
     if !out_seq.is_null() {
+        // SAFETY: Caller guarantees non-null `out_seq` is aligned and writable.
         unsafe { *out_seq = frame.seq; }
     }
     if !out_frame_index.is_null() {
+        // SAFETY: Caller guarantees non-null `out_frame_index` is aligned and writable.
         unsafe { *out_frame_index = frame.frame_index; }
     }
     if !out_timestamp_ns.is_null() {
+        // SAFETY: Caller guarantees non-null `out_timestamp_ns` is aligned and writable.
         unsafe { *out_timestamp_ns = frame.timestamp_ns; }
     }
     if !out_min_slack.is_null() {
+        // SAFETY: Caller guarantees non-null `out_min_slack` is aligned and writable.
         unsafe { *out_min_slack = frame.min_barrier_slack; }
     }
     if !out_tank_energy.is_null() {
+        // SAFETY: Caller guarantees non-null `out_tank_energy` is aligned and writable.
         unsafe { *out_tank_energy = frame.tank_energy; }
     }
     if !out_watchdog_scale.is_null() {
+        // SAFETY: Caller guarantees non-null `out_watchdog_scale` is aligned and writable.
         unsafe { *out_watchdog_scale = frame.watchdog_scale; }
     }
     if !out_state_ptr.is_null() {
+        // SAFETY: Caller guarantees non-null `out_state_ptr` is uniquely writable for `state_dim` `f64`s.
         let dst = unsafe { core::slice::from_raw_parts_mut(out_state_ptr, state_dim) };
         dst.copy_from_slice(&frame.state[..state_dim]);
     }
     if !out_u_nom_ptr.is_null() {
+        // SAFETY: Caller guarantees non-null `out_u_nom_ptr` is uniquely writable for `control_dim` `f64`s.
         let dst = unsafe { core::slice::from_raw_parts_mut(out_u_nom_ptr, control_dim) };
         dst.copy_from_slice(&frame.u_nominal[..control_dim]);
     }
     if !out_u_filt_ptr.is_null() {
+        // SAFETY: Caller guarantees non-null `out_u_filt_ptr` is uniquely writable for `control_dim` `f64`s.
         let dst = unsafe { core::slice::from_raw_parts_mut(out_u_filt_ptr, control_dim) };
         dst.copy_from_slice(&frame.u_filtered[..control_dim]);
     }
@@ -1845,7 +1972,9 @@ pub unsafe extern "C" fn aetheris_rt_iso15066_clamp(
     if v_nom_xyz3_ptr.is_null() || approach_xyz3_ptr.is_null() || v_out_xyz3_ptr.is_null() {
         return -1;
     }
+    // SAFETY: Caller guarantees `v_nom_xyz3_ptr` is readable for 3 `f64`s.
     let v_in = unsafe { core::slice::from_raw_parts(v_nom_xyz3_ptr, 3) };
+    // SAFETY: Caller guarantees `approach_xyz3_ptr` is readable for 3 `f64`s.
     let app_in = unsafe { core::slice::from_raw_parts(approach_xyz3_ptr, 3) };
     let (v_safe, v_cap, intervened) = aetheris_rt_core::iso15066::iso15066_clamp_velocity(
         [v_in[0], v_in[1], v_in[2]],
@@ -1861,14 +1990,17 @@ pub unsafe extern "C" fn aetheris_rt_iso15066_clamp(
         robot_eff_mass_kg,
         aetheris_rt_core::iso15066::BodyRegion::from_u8(body_region_code),
     );
+    // SAFETY: Caller guarantees `v_out_xyz3_ptr` is uniquely writable for 3 `f64`s.
     let v_out = unsafe { core::slice::from_raw_parts_mut(v_out_xyz3_ptr, 3) };
     v_out.copy_from_slice(&v_safe);
     if !out_max_speed.is_null() {
+        // SAFETY: Caller guarantees non-null `out_max_speed` is aligned and writable.
         unsafe {
             *out_max_speed = v_cap;
         }
     }
     if !out_intervened.is_null() {
+        // SAFETY: Caller guarantees non-null `out_intervened` is aligned and writable.
         unsafe {
             *out_intervened = if intervened { 1 } else { 0 };
         }
@@ -1927,13 +2059,21 @@ pub unsafe extern "C" fn aetheris_rt_scale_bus_torques(
     {
         return -1;
     }
+    // SAFETY: Caller guarantees `tau_nom_ptr` is readable for `n_joints` `f64`s.
     let tau_nom = unsafe { core::slice::from_raw_parts(tau_nom_ptr, n_joints) };
+    // SAFETY: Caller guarantees `omega_ptr` is readable for `n_joints` `f64`s.
     let omega = unsafe { core::slice::from_raw_parts(omega_ptr, n_joints) };
+    // SAFETY: Caller guarantees `a_ptr` is readable for `n_joints` `f64`s.
     let a = unsafe { core::slice::from_raw_parts(a_ptr, n_joints) };
+    // SAFETY: Caller guarantees `n_ptr` is readable for `n_joints` `f64`s.
     let n = unsafe { core::slice::from_raw_parts(n_ptr, n_joints) };
+    // SAFETY: Caller guarantees `eta_ptr` is readable for `n_joints` `f64`s.
     let eta = unsafe { core::slice::from_raw_parts(eta_ptr, n_joints) };
+    // SAFETY: Caller guarantees `bus_id_ptr` is readable for `n_joints` bytes.
     let bus_id = unsafe { core::slice::from_raw_parts(bus_id_ptr, n_joints) };
+    // SAFETY: Caller guarantees `bus_limits_ptr` is readable for `n_branches` `f64`s.
     let bus_limits = unsafe { core::slice::from_raw_parts(bus_limits_ptr, n_branches) };
+    // SAFETY: Caller guarantees `tau_out_ptr` is uniquely writable for `n_joints` `f64`s.
     let tau_out = unsafe { core::slice::from_raw_parts_mut(tau_out_ptr, n_joints) };
 
     let (scale, intervened) = aetheris_rt_core::power_cbf::scale_torques_for_bus_limits(
@@ -1952,11 +2092,13 @@ pub unsafe extern "C" fn aetheris_rt_scale_bus_torques(
         tau_out,
     );
     if !out_scale.is_null() {
+        // SAFETY: Caller guarantees non-null `out_scale` is aligned and writable.
         unsafe {
             *out_scale = scale;
         }
     }
     if !out_intervened.is_null() {
+        // SAFETY: Caller guarantees non-null `out_intervened` is aligned and writable.
         unsafe {
             *out_intervened = if intervened { 1 } else { 0 };
         }
@@ -1978,11 +2120,14 @@ pub unsafe extern "C" fn aetheris_rt_ed25519_verify(
     if pubkey32_ptr.is_null() || sig64_ptr.is_null() || (msg_len > 0 && msg_ptr.is_null()) {
         return -1;
     }
+    // SAFETY: Caller guarantees `pubkey32_ptr` is readable for 32 bytes.
     let pk_slice = unsafe { core::slice::from_raw_parts(pubkey32_ptr, 32) };
+    // SAFETY: Caller guarantees `sig64_ptr` is readable for 64 bytes.
     let sig_slice = unsafe { core::slice::from_raw_parts(sig64_ptr, 64) };
     let msg_slice = if msg_len == 0 {
         &[][..]
     } else {
+        // SAFETY: Caller guarantees non-null `msg_ptr` is readable for `msg_len` bytes.
         unsafe { core::slice::from_raw_parts(msg_ptr, msg_len) }
     };
     let mut pk = [0u8; 32];
@@ -2007,6 +2152,7 @@ pub unsafe extern "C" fn aetheris_rt_ed25519_validate_pubkey(pubkey32_ptr: *cons
     if pubkey32_ptr.is_null() {
         return -1;
     }
+    // SAFETY: Caller guarantees `pubkey32_ptr` is readable for 32 bytes.
     let pk_slice = unsafe { core::slice::from_raw_parts(pubkey32_ptr, 32) };
     let mut pk = [0u8; 32];
     pk.copy_from_slice(pk_slice);
@@ -2030,10 +2176,12 @@ pub unsafe extern "C" fn aetheris_rt_ed25519_pubkey(
     if seed32_ptr.is_null() || out_pubkey32_ptr.is_null() {
         return -1;
     }
+    // SAFETY: Caller guarantees `seed32_ptr` is readable for 32 bytes.
     let seed_slice = unsafe { core::slice::from_raw_parts(seed32_ptr, 32) };
     let mut seed = [0u8; 32];
     seed.copy_from_slice(seed_slice);
     let pk = aetheris_rt_core::security_tcb::ed25519_public_key_rfc8032(&seed);
+    // SAFETY: Caller guarantees `out_pubkey32_ptr` is uniquely writable for 32 bytes.
     let out_slice = unsafe { core::slice::from_raw_parts_mut(out_pubkey32_ptr, 32) };
     out_slice.copy_from_slice(&pk);
     0
@@ -2055,15 +2203,18 @@ pub unsafe extern "C" fn aetheris_rt_ed25519_sign(
     if seed32_ptr.is_null() || out_sig64_ptr.is_null() || (msg_len > 0 && msg_ptr.is_null()) {
         return -1;
     }
+    // SAFETY: Caller guarantees `seed32_ptr` is readable for 32 bytes.
     let seed_slice = unsafe { core::slice::from_raw_parts(seed32_ptr, 32) };
     let msg_slice = if msg_len == 0 {
         &[][..]
     } else {
+        // SAFETY: Caller guarantees non-null `msg_ptr` is readable for `msg_len` bytes.
         unsafe { core::slice::from_raw_parts(msg_ptr, msg_len) }
     };
     let mut seed = [0u8; 32];
     seed.copy_from_slice(seed_slice);
     let sig = aetheris_rt_core::security_tcb::ed25519_sign_rfc8032(&seed, msg_slice);
+    // SAFETY: Caller guarantees `out_sig64_ptr` is uniquely writable for 64 bytes.
     let out_slice = unsafe { core::slice::from_raw_parts_mut(out_sig64_ptr, 64) };
     out_slice.copy_from_slice(&sig);
     0
@@ -2099,15 +2250,19 @@ mod tests {
         let sample = format!("token={} <IMPORTANT>", ["sk", "live", "test9988776655"].join("_"));
         let in_bytes = sample.as_bytes();
         let in_ptr = aetheris_wasm_alloc(in_bytes.len());
+        // SAFETY: Test just allocated `in_bytes.len()` writable bytes at `in_ptr`.
         unsafe {
             core::ptr::copy_nonoverlapping(in_bytes.as_ptr(), in_ptr, in_bytes.len());
         }
         let mut out_len: usize = 0;
+        // SAFETY: `in_ptr` is readable for `in_bytes.len()` bytes and `out_len` is stack-allocated writable.
         let out_ptr = unsafe { aetheris_wasm_scrub(in_ptr, in_bytes.len(), &mut out_len as *mut usize) };
+        // SAFETY: `aetheris_wasm_scrub` returned a valid UTF-8 allocation of `out_len` bytes.
         let out_str = unsafe {
             let s = core::slice::from_raw_parts(out_ptr, out_len);
             std::str::from_utf8(s).unwrap().to_string()
         };
+        // SAFETY: `in_ptr` and `out_ptr` were allocated by `aetheris_wasm_alloc` / `aetheris_wasm_scrub` and are freed once here.
         unsafe {
             aetheris_wasm_dealloc(in_ptr, in_bytes.len());
             aetheris_wasm_dealloc(out_ptr, out_len);
@@ -2130,6 +2285,7 @@ mod tests {
         let mut slack = -99.0_f64;
         let mut iters = 0usize;
 
+        // SAFETY: All stack slices and scalar output pointers match the passed dimensions in this test.
         let rc = unsafe {
             aetheris_rt_cbf_project(
                 a_flat.as_ptr(),
@@ -2154,6 +2310,7 @@ mod tests {
 
         // 2. Zero barriers (m_barriers == 0) with null A/b and unbounded u_min/u_max
         let mut u_free = [0.0_f64; 2];
+        // SAFETY: Null optional bounds/A/b with `m_barriers == 0`; `u_nom` and `u_free` hold 2 elements.
         let rc_zero = unsafe {
             aetheris_rt_cbf_project(
                 core::ptr::null(),
@@ -2183,6 +2340,7 @@ mod tests {
         let mut out_1 = [0.0_f64; 1];
         let mut slack_1 = 0.0_f64;
 
+        // SAFETY: All stack slices and scalar output pointers match `m_barriers=2, dim=1`.
         let rc_infeas = unsafe {
             aetheris_rt_cbf_project(
                 a_bad.as_ptr(),
@@ -2201,6 +2359,7 @@ mod tests {
         };
         assert_eq!(rc_infeas, 1);
 
+        // SAFETY: All stack slices and scalar output pointers match `m_barriers=2, dim=1`.
         let rc_brake = unsafe {
             aetheris_rt_cbf_filter_or_brake(
                 a_bad.as_ptr(),
@@ -2225,6 +2384,7 @@ mod tests {
 
         // 4. Null pointer and dimension mismatch error codes (-1 and -2)
         assert_eq!(
+            // SAFETY: Intentionally passing null `a_flat_ptr` to exercise guarded `-1` error return.
             unsafe {
                 aetheris_rt_cbf_project(
                     core::ptr::null(),
@@ -2244,6 +2404,7 @@ mod tests {
             -1
         );
         assert_eq!(
+            // SAFETY: Intentionally passing `dim=0` to exercise guarded `-2` error return.
             unsafe {
                 aetheris_rt_cbf_project(
                     core::ptr::null(),
@@ -2263,6 +2424,7 @@ mod tests {
             -2
         );
         assert_eq!(
+            // SAFETY: Intentionally passing null `q_dot_ptr` to exercise guarded `-1` error return.
             unsafe {
                 aetheris_rt_cbf_filter_or_brake(
                     core::ptr::null(),
@@ -2293,6 +2455,7 @@ mod tests {
         let neigh = [0.6_f64, 0.0, 0.0, -1.0, 0.0, 0.0, 0.3, 4.0];
         let mut sw_out = [0.0_f64; 2];
         let mut sw_slack = 0.0_f64;
+        // SAFETY: All stack slices and output buffers match `dim=2` and `n_neighbors=1`.
         let rc_sw = unsafe {
             aetheris_rt_swarm_cbf_filter(
                 ego_pos.as_ptr(),
@@ -2324,11 +2487,14 @@ mod tests {
         let req_safe = r#"{"u_nominal":[-1.0,0.5],"A":[[2.0,0.0]],"b":[1.0],"u_min":[-2.0,-2.0],"u_max":[2.0,2.0],"q_dot":[0.4,-0.2],"kd":2.0,"max_iters":200,"tol":1e-9}"#;
         let in_b = req_safe.as_bytes();
         let mut out_len: usize = 0;
+        // SAFETY: `in_b` is a valid stack byte slice and `out_len` is stack-allocated writable.
         let out_ptr = unsafe { aetheris_wasm_rt_cbf_filter(in_b.as_ptr(), in_b.len(), &mut out_len as *mut usize) };
+        // SAFETY: `aetheris_wasm_rt_cbf_filter` returned a valid UTF-8 allocation of `out_len` bytes.
         let raw_safe = unsafe {
             let s = core::slice::from_raw_parts(out_ptr, out_len);
             std::str::from_utf8(s).unwrap().to_string()
         };
+        // SAFETY: `out_ptr` was allocated by `aetheris_wasm_rt_cbf_filter` and is freed once here.
         unsafe { aetheris_wasm_dealloc(out_ptr, out_len) };
 
         let parsed = parse_json(&raw_safe).unwrap();

@@ -825,9 +825,12 @@ def run_conformal_calibration_pipeline(
         cal_signatures = {tuple(sorted(x[0])) for x in cal_data}
         val_signatures = {tuple(sorted(x[0])) for x in val_data}
 
-        assert not (train_signatures & cal_signatures), f"Data leakage in {domain}: train & cal overlap!"
-        assert not (train_signatures & val_signatures), f"Data leakage in {domain}: train & val overlap!"
-        assert not (cal_signatures & val_signatures), f"Data leakage in {domain}: cal & val overlap!"
+        if train_signatures & cal_signatures:
+            raise RuntimeError(f"Data leakage in {domain}: train & cal overlap!")
+        if train_signatures & val_signatures:
+            raise RuntimeError(f"Data leakage in {domain}: train & val overlap!")
+        if cal_signatures & val_signatures:
+            raise RuntimeError(f"Data leakage in {domain}: cal & val overlap!")
 
         # Compile rules exclusively from train_data
         rule_dict: Dict[str, str] = {}

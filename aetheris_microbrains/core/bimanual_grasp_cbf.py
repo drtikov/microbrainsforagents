@@ -295,14 +295,16 @@ class ClosedChainKinematicBarrier(BarrierConstraint):
     def _pose_L(self, q_L: np.ndarray) -> np.ndarray:
         if self.left_fk_fn is not None:
             return _normalize_pose_input(self.left_fk_fn(q_L))
-        assert self.left_model is not None
+        if self.left_model is None:
+            raise ValueError("left_model is required when left_fk_fn is None")
         link = self.left_model.end_effector_link_name if self.left_link is None else self.left_link
         return self.T_base_L @ self.left_model.forward_kinematics(q_L)[link]
 
     def _pose_R(self, q_R: np.ndarray) -> np.ndarray:
         if self.right_fk_fn is not None:
             return _normalize_pose_input(self.right_fk_fn(q_R))
-        assert self.right_model is not None
+        if self.right_model is None:
+            raise ValueError("right_model is required when right_fk_fn is None")
         link = self.right_model.end_effector_link_name if self.right_link is None else self.right_link
         return self.T_base_R @ self.right_model.forward_kinematics(q_R)[link]
 

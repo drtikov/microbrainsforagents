@@ -360,6 +360,7 @@ fn os_random_nonce_16(fallback_seq: u64) -> [u8; 16] {
                 dw_flags: u32,
             ) -> i32;
         }
+        // SAFETY: `buf` is a live stack-allocated 16-byte buffer valid for `buf.len()` writable bytes.
         let status = unsafe {
             BCryptGenRandom(
                 core::ptr::null_mut(),
@@ -1695,6 +1696,8 @@ impl MicrokernelState {
             } else {
                 None
             };
+            // SAFETY: The `pre_exec` closure runs in the forked child after `fork` and only invokes
+            // `linux_landlock::apply` with pre-cloned owned state before `exec`.
             unsafe {
                 cmd.pre_exec(move || {
                     crate::sandbox::linux_landlock::apply(

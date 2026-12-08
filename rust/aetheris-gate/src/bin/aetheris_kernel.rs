@@ -69,6 +69,7 @@ fn os_random_bytes(out: &mut [u8]) -> bool {
             ) -> i32;
         }
         const BCRYPT_USE_SYSTEM_PREFERRED_RNG: u32 = 0x0000_0002;
+        // SAFETY: `out` is a valid mutable slice of `out.len()` bytes (`out.len() <= u32::MAX` for 16-byte token).
         let status = unsafe {
             BCryptGenRandom(
                 core::ptr::null_mut(),

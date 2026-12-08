@@ -801,9 +801,10 @@ def _forward_upstream_http(
         incoming_headers,
         relay_client_auth_headers=bool(config.relay_client_auth_headers),
     )
-    if err is not None or req is None:
-        assert err is not None
+    if err is not None:
         return err
+    if req is None:
+        return HTTPStatus.BAD_GATEWAY, {"error": {"type": "upstream_error", "message": "failed to build upstream request"}}
     try:
         with safe_urlopen(req, timeout=config.timeout_sec) as resp:
             raw = resp.read().decode("utf-8", errors="replace")
@@ -841,8 +842,11 @@ def _forward_upstream_stream(
         relay_client_auth_headers=bool(config.relay_client_auth_headers),
     )
     if err is not None or req is None:
-        assert err is not None
-        code, err_payload = err
+        code, err_payload = (
+            err
+            if err is not None
+            else (HTTPStatus.BAD_GATEWAY, {"error": {"type": "upstream_error", "message": "failed to build upstream request"}})
+        )
         return int(code), iter([json.dumps(err_payload, ensure_ascii=False).encode("utf-8")])
     try:
         resp = safe_urlopen(req, timeout=config.timeout_sec)

@@ -111,11 +111,13 @@ pub mod socketcan {
             if name_bytes.is_empty() || name_bytes.len() >= 16 {
                 return Err(-1);
             }
+            // SAFETY: Standard POSIX `socket(AF_CAN, SOCK_RAW, CAN_RAW)` takes integer constants with no pointers.
             let fd = unsafe { socket(AF_CAN, SOCK_RAW, CAN_RAW) };
             if fd < 0 {
                 return Err(fd);
             }
             let enable_fd: i32 = 1;
+            // SAFETY: `fd` is a valid open socket fd and `enable_fd` points to an aligned `i32` for `size_of::<i32>()` bytes.
             let rc_opt = unsafe {
                 setsockopt(
                     fd,
@@ -126,6 +128,7 @@ pub mod socketcan {
                 )
             };
             if rc_opt < 0 {
+                // SAFETY: `fd` is a valid open socket fd not yet closed or transferred.
                 unsafe { close(fd) };
                 return Err(rc_opt);
             }
@@ -136,8 +139,10 @@ pub mod socketcan {
                 _pad: [0u8; 20],
             };
             ifr.ifr_name[..name_bytes.len()].copy_from_slice(name_bytes);
+            // SAFETY: `fd` is an open CAN socket and `ifr` is a NUL-terminated `IfReq` valid for `SIOCGIFINDEX`.
             let rc_ioctl = unsafe { ioctl(fd, SIOCGIFINDEX, &mut ifr as *mut IfReq) };
             if rc_ioctl < 0 {
+                // SAFETY: `fd` is a valid open socket fd not yet closed or transferred.
                 unsafe { close(fd) };
                 return Err(rc_ioctl);
             }
@@ -148,6 +153,7 @@ pub mod socketcan {
                 rx_id: 0,
                 tx_id: 0,
             };
+            // SAFETY: `fd` is an open CAN socket and `addr` is a valid `SockAddrCan` matching the passed size.
             let rc_bind = unsafe {
                 bind(
                     fd,
@@ -156,6 +162,7 @@ pub mod socketcan {
                 )
             };
             if rc_bind < 0 {
+                // SAFETY: `fd` is a valid open socket fd not yet closed or transferred.
                 unsafe { close(fd) };
                 return Err(rc_bind);
             }
@@ -164,6 +171,7 @@ pub mod socketcan {
 
         /// Write a 72-byte `canfd_frame` to the SocketCAN interface.
         pub fn write_frame(&self, frame: &[u8; CANFD_FRAME_LEN]) -> bool {
+            // SAFETY: `self.fd` is an open SocketCAN fd and `frame` points to `CANFD_FRAME_LEN` readable bytes.
             let n = unsafe { write(self.fd, frame.as_ptr().cast::<core::ffi::c_void>(), CANFD_FRAME_LEN) };
             n == CANFD_FRAME_LEN as isize
         }
@@ -172,6 +180,7 @@ pub mod socketcan {
     impl Drop for SocketCanFd {
         fn drop(&mut self) {
             if self.fd >= 0 {
+                // SAFETY: `self.fd` is owned uniquely by this `SocketCanFd` and closed once on drop.
                 unsafe { close(self.fd) };
             }
         }

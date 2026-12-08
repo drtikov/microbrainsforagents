@@ -15,6 +15,7 @@ from __future__ import annotations
 
 import argparse
 import hmac
+import ipaddress
 import json
 import logging
 import math
@@ -403,7 +404,8 @@ class StdioMCPDownstreamClient:
                 _LOG.debug("Optional cgroup attach skipped for pid %s: %s", getattr(self._proc, "pid", None), exc)
 
     def _readline_with_timeout(self) -> str:
-        assert self._proc is not None and self._proc.stdout is not None
+        if self._proc is None or self._proc.stdout is None:
+            raise RuntimeError("Downstream MCP server process stdout is unavailable")
         stdout = self._proc.stdout
         q_out: "queue.Queue[Tuple[Optional[str], Optional[BaseException]]]" = queue.Queue(maxsize=1)
 
@@ -427,7 +429,8 @@ class StdioMCPDownstreamClient:
     def send_rpc(self, req: Dict[str, Any]) -> Dict[str, Any]:
         with self._lock:
             self.start()
-            assert self._proc is not None and self._proc.stdin is not None and self._proc.stdout is not None
+            if self._proc is None or self._proc.stdin is None or self._proc.stdout is None:
+                raise RuntimeError("Downstream MCP server process streams are unavailable")
             self._proc.stdin.write(json.dumps(req, ensure_ascii=False) + "\n")
             self._proc.stdin.flush()
             line = self._readline_with_timeout()
@@ -1340,7 +1343,11 @@ class MCPStreamableHTTPServer:
             return False
         allowed: Set[str] = set(self._LOOPBACK_HOSTS) | self.allowed_hosts
         norm_bind = self.host.strip("[]").lower()
-        if norm_bind not in {"0.0.0.0", "::"}:  # nosec B104 - Host allowlist exclusion comparison, not socket bind
+        try:
+            is_unspecified_bind = ipaddress.ip_address(norm_bind).is_unspecified
+        except ValueError:
+            is_unspecified_bind = False
+        if norm_bind and not is_unspecified_bind:
             allowed.add(norm_bind)
         return hostname in {h.strip("[]") for h in allowed}
 
