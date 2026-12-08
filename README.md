@@ -135,7 +135,7 @@ cd microbrainsforagents
 pip install -e .
 ```
 
-Importing `aetheris_microbrains` is side-effect clean: it does **not** mutate `sys.path` or shadow top-level project modules (`core`, `tools`, `memory`, `evolution`). Base installation (`pip install aetheris-microbrains`) has **zero third-party runtime dependencies**: all **109 security modules** use pure Python stdlib (`aetheris verify-core --strict`).
+Importing `aetheris_microbrains` is side-effect clean: it does **not** mutate `sys.path` or shadow top-level project modules (`core`, `tools`, `memory`, `evolution`). Base installation (`pip install aetheris-microbrains`) has **zero third-party runtime dependencies**: all **120 security modules** use pure Python stdlib (`aetheris verify-core --strict`).
 
 * **Naming clarity:** Repository name is `microbrainsforagents`, `pip` package name is `aetheris-microbrains`, and the Python import package is `aetheris_microbrains`.
 
@@ -143,7 +143,7 @@ Importing `aetheris_microbrains` is side-effect clean: it does **not** mutate `s
 
 ```bash
 aetheris install <claude|grok|devin|cline|mcode|ouroboros|prime|kimi|zcode|openhands|codex|antigravity|hermes|qoder|qwen|openclaw|opencode|kilocode|pi|omp|dsh|auto>
-aetheris verify-core --strict                                        # Verify pure-stdlib core isolation (109 core / 74 lab)
+aetheris verify-core --strict                                        # Verify pure-stdlib core isolation (120 core / 79 lab)
 aetheris verify-domains --strict --json                              # Statically check declarative domain cartridges (10/10)
 aetheris verify-bundle ./embodied_bundle --strict --json             # Hardware-offline ONNX/manifest policy bundle gate (M1)
 aetheris policy-ir-check                                             # Verify single-source policy_ir.json parity (Python & Rust)
@@ -981,7 +981,7 @@ Catching broken syntax, missing variables, or leaked keys locally in 1.3 ms stop
 Shields sensitive files (`.env`, `.ssh/`, `credentials.json`), prevents destructive commands (`rm -rf`, `DROP DATABASE`), and catches hidden code execution tricks (`eval`, `base64` decode into `exec`).
 
 ### 3. ⏱️ Sub-2 ms Overhead Ceiling (Latency Is Only Useful With Clean Abstention)
-Runs strictly on the Python standard library across its **109 core security modules** (plus optional zero-dependency Rust shim `aetheris-gate`), with pure NumPy reserved for optional Layer-2 routing and lab research modules. Sub-2 ms evaluation ensures the gate adds negligible overhead, **but speed alone is worthless if a router guesses wrong and starves the model of a needed tool**. That is why Layer 2 pairs fast routing with explicit conformal abstention (`abstain_reason`, `fallback_triggered`), full-catalog fallback, and empirical per-model capability twins (`economics_ledger.py`).
+Runs strictly on the Python standard library across its **120 core security modules** (plus optional zero-dependency Rust shim `aetheris-gate`), with pure NumPy reserved for optional Layer-2 routing and lab research modules. Sub-2 ms evaluation ensures the gate adds negligible overhead, **but speed alone is worthless if a router guesses wrong and starves the model of a needed tool**. That is why Layer 2 pairs fast routing with explicit conformal abstention (`abstain_reason`, `fallback_triggered`), full-catalog fallback, and empirical per-model capability twins (`economics_ledger.py`).
 
 ### 4. 🧭 Reliable Escalations, Safe Fallbacks & Audit Trail
 - **Safe Timeout Contracts & Fail-Closed Boundaries:** When an action needs human review (`ask`), an explicit timeout is set (default: 300s). If nobody answers, it **fails closed** (`default_on_timeout: "deny"`)—silence never grants permission. Missing context (e.g. unsupplied `file_content` for ambiguous diffs) likewise degrades safely to `"ask"` rather than auto-allowing.
@@ -1071,9 +1071,9 @@ Export forensic decision events as OpenTelemetry GenAI semantic convention spans
 ## Packaging, Minimal TCB & Pure-Stdlib Core Isolation (`verify-core`)
 
 Aetheris Microbrains strictly decouples the stdlib runtime security core from experimental lab research (`core/packaging_manifest.py`):
-- **109 Core Security Modules:** Run strictly on the Python standard library with zero third-party dependencies (zero NumPy or experimental imports on the decision path).
+- **120 Core Security Modules:** Run strictly on the Python standard library with zero third-party dependencies (zero NumPy or experimental imports on the decision path).
 - **12 Minimal TCB Modules (`MINIMAL_TCB_MODULES`):** The non-bypassable pre-flight Trusted Computing Base (`hook`, `l0_policy`, `layered_decision_engine`, `shell_inspector`, `ast_inspector`, `deferred_exec_guard`, `secrets`, `state_freshness`, `embodied_ast`, `flight_recorder`, `rust_shim`, `unitree_safety_bridge`) representing <10% of total repo surface.
-- **74 Lab/Research Modules:** Including robotics NumPy controllers, kinematic/dynamics solvers, inverse-motion proprioception, carry contracts, and VLA gating, completely isolated from pre-flight enforcement.
+- **79 Lab/Research Modules:** Including robotics NumPy controllers, kinematic/dynamics solvers, inverse-motion proprioception, carry contracts, and VLA gating, completely isolated from pre-flight enforcement.
 - **Consolidation Roadmap:** Explicitly maps redundant experimental modules to primary engines (`CONSOLIDATION_OVERLAP_MAP`) to drive architectural pruning over uncurated sprawl.
 
 Run `aetheris verify-core` to verify isolation and TCB boundary metrics programmatically.
@@ -1318,6 +1318,21 @@ Eight real-time kernel, perception, dynamics, ISO/TS 15066 collaborative clampin
 | **R17 — `#![no_std]` ISO/TS 15066 SSM & PFL Collaborative Clamp** | Zero-heap Rust (`rust/aetheris-rt-core/src/iso15066.rs`, C-ABI `aetheris_rt_iso15066_clamp`) and pure-stdlib (`core/robotics_iso15066_and_horizon.py`) Speed & Separation Monitoring (`ssm_protective_distance`, `ssm_max_safe_speed`) and two-body reduced-mass Power & Force Limiting (`pfl_max_impact_speed`, `iso15066_clamp_velocity`), parity-tested across Rust FFI & Python, with an unexecuted `#[cfg(kani)]` proof spec *(not ISO 10218/15066 certification or hardware braking validation)*. |
 | **R18 — VLA Action-Chunk Lipschitz Tube & Passivity Tank** | Pure-stdlib `ActionChunkTubeVerifier` (compounding Lipschitz disturbance tube growth + inter-chunk seam/jerk continuity) and discrete-time `PassivityEnergyTank` contact energy governor (`core/robotics_iso15066_and_horizon.py`). |
 
+### 🤖 R19–R26 SOTA Extensions: Horizon MPC, Reachability, Verified NCBFs & Fleet Security
+
+Research-backed additions (all software-layer, unit-tested; no certification claim):
+
+| Layer | Capabilities & Key Entrypoints |
+| :--- | :--- |
+| **R19 — Horizon MPC-CBF** | `MPPISafetyFilter` (sampling MPC with CBF-penalized rollouts + exact first-step projection) and `CentroidalDCMPlanner` (capture-point/ZMP MPC with box-constrained projected-gradient solve) in `core/mpc_cbf.py`. |
+| **R20 — Reachability Critic** | Grid viability-kernel computation for 1-D position/velocity systems, signed safety margins and CBF-conservatism comparison in `core/reachability_critic.py`. |
+| **R21 — Verified Neural-CBF Synthesis** | Interval arithmetic, ReLU interval forward/Jacobian bounds, sound per-box CBF condition checks and branch-and-bound in `core/neural_cbf_verification.py`. |
+| **R22 — Learned Residual Dynamics** | Sparse-GP residual model plus split-conformal error bands that tighten CBF margins in `core/gp_residual_dynamics.py`. |
+| **R23 — Predictive RIL** | Latent linear dynamics fitted from logged transitions, covariance rollout and sampled constraint-violation review before admitting an action chunk in `core/predictive_ril.py`. |
+| **R24 — Safety Arbitration & Stop Certificates** | Fail-closed guard arbitration with anytime degradation (`core/safety_arbiter.py`) and statistical T0/T1/T2 stop-latency certificates (`core/stop_latency_certificate.py`). |
+| **R25 — Fleet & Middleware Security** | SROS2 enclave validation (`hosts/ros2_security.py`), Zenoh bridge planning/QoS (`hosts/zenoh_bridge.py`), Open-RMF bidding/deconfliction (`hosts/rmf_fleet_adapter.py`), CiA 402 CANopen (`core/canopen_transport.py`) and EtherCAT reference codecs (`core/ethercat_transport.py`). |
+| **R26 — Cross-Domain Assurance Tooling** | ISO 10218 / IEC 62443 evidence gap analysis (`core/compliance_evidence.py`, `aetheris doctor --compliance`), generated cartridge conformance cases (`core/domain_conformance.py`), external embodied-safety benchmark adapters (`core/external_benchmark_adapters.py`) and CycloneDX SBOM + signed provenance (`core/supply_chain.py`). |
+
 > [!NOTE]
 > **Transport & Kernel Boundary Notes:** `kernel_enforcer.py` exports an `ebpf_lsm_manifest` JSON spec (`"enforcement_mode": "export_spec"`) for external eBPF loaders (while `aetheris-gate sandbox` directly enforces Linux Landlock/cBPF seccomp + child-spawn denial, or Windows Job Objects), and raw RTPS `DATA` frames emitted by `rt_supervisor --transport rtps` do not implement full SPDP/SEDP participant discovery (receivers must allow static writer matching or run the standard UDP/CycloneDDS bridge).
 
@@ -1405,7 +1420,7 @@ The repository also includes standalone research modules (including the 18 neuro
 
 ## 🎯 Scope, Where It Fits & Alternatives
 
-* **Where Microbrains Fits:** A **pure-stdlib security core (109 modules with zero third-party runtime dependencies via `aetheris verify-core --strict`; optional `.[router]` adds `numpy` for Layer-2 routing)** for custom/local agents or harnesses that want polyglot AST diff checks, deferred-execution guards, secret brokering, allowlist-first `shlex` shell gating, Top-K tool narrowing, transactional `WorkspaceVFS`, hardware-offline embodied bundle verification, and robotics/cross-domain runtime envelopes without wiring separate cloud services.
+* **Where Microbrains Fits:** A **pure-stdlib security core (120 modules with zero third-party runtime dependencies via `aetheris verify-core --strict`; optional `.[router]` adds `numpy` for Layer-2 routing)** for custom/local agents or harnesses that want polyglot AST diff checks, deferred-execution guards, secret brokering, allowlist-first `shlex` shell gating, Top-K tool narrowing, transactional `WorkspaceVFS`, hardware-offline embodied bundle verification, and robotics/cross-domain runtime envelopes without wiring separate cloud services.
 * **Established Alternatives by Component:**
 
 | Capability | Microbrains Approach | Established Specialized Alternatives |
@@ -1447,7 +1462,7 @@ pytest aetheris_microbrains/tests -q
 
 | Area | Current Evidence Base | Explicitly Open / Not Claimed |
 | :--- | :--- | :--- |
-| **Stdlib Core, Mini-OS 1–25, SEC-1–8, M1–M3, 30 Domains** | Verified in `pytest` (unit/crash-recovery/differential-fuzz/API tests), `verify-core --strict` (`109` core / `74` lab), and `verify-domains --strict` (`10/10` static spec checks). | Domain envelopes/cartridges are software policy guardrails, not certified SCADA/SIL-4/medical/fusion interlocks; SEC-2/SEC-7 enforce mandatory replay sequence binding when `prod`/`embodied` profiles or `require_replay_guard=True` are active, and `sealed_taints` prevent subagent Macaroon taint laundering; SEC-5/SEC-6 add strict prime-order subgroup (`[8]P != O`, `[L]P == O`) & canonicality Ed25519 verification + DNS-pinned content-addressed asset resolution. Pure-Python `PyLong` signing is non-constant-time (`AETHERIS_ED25519_FORBID_PYTHON_SIGN=1` / `AETHERIS_ED25519_EXTERNAL_SIGN_ONLY=1` / HSM `precomputed_signature` recommended for high-value keys). |
+| **Stdlib Core, Mini-OS 1–25, SEC-1–8, M1–M3, 30 Domains** | Verified in `pytest` (unit/crash-recovery/differential-fuzz/API tests), `verify-core --strict` (`120` core / `79` lab), and `verify-domains --strict` (`10/10` static spec checks). | Domain envelopes/cartridges are software policy guardrails, not certified SCADA/SIL-4/medical/fusion interlocks; SEC-2/SEC-7 enforce mandatory replay sequence binding when `prod`/`embodied` profiles or `require_replay_guard=True` are active, and `sealed_taints` prevent subagent Macaroon taint laundering; SEC-5/SEC-6 add strict prime-order subgroup (`[8]P != O`, `[L]P == O`) & canonicality Ed25519 verification + DNS-pinned content-addressed asset resolution. Pure-Python `PyLong` signing is non-constant-time (`AETHERIS_ED25519_FORBID_PYTHON_SIGN=1` / `AETHERIS_ED25519_EXTERNAL_SIGN_ONLY=1` / HSM `precomputed_signature` recommended for high-value keys). |
 | **Rust Kernel, WASM & `#![no_std]` TCB** | `cargo test` (`aetheris-rt-core` & `aetheris-gate`), `cargo clippy`, Node WASM SDK tests, 200-trial Rust↔Python differential fuzzing (`SEC-8`), and Rust↔Python FFI parity (`R17`–`R21`). | `12` `#[cfg(kani)]` harnesses in `formal_proofs.rs` (`9` discrete bitmask/mode/IFC/Ed25519-coordinate harnesses execute in CI `kani-proofs`; `3` continuous `f64` harnesses report `not_run_kani_absent` unless run locally with `--require-kani`); ChaCha20-Poly1305 WAL and custom `#![no_std]` / Python Ed25519 implementations have not yet had independent third-party cryptographic review; `ebpf_lsm_manifest` is an `export_spec` JSON manifest. |
 | **Robotics (`R1–R18`) & Isaac/ROS 2** | Unit/FFI math tests (`pytest`), `aetheris robo-bench` (`6/6` synthetic scenarios), and `aetheris robo-hil-bench` (analytical fallback / optional MuJoCo). | Live physical robot braking trials ($T_0 \to T_1 \to T_2$), live Isaac Sim GPU validation, live CycloneDDS hardware validation, and ISO 10218/15066 certification remain open. |
 | **Coding Agent Efficiency** | Deterministic 7-host trace suite (`benchmark_harness.py`, `420` calls), offline `SWE-bench Lite` patch checks, and single exploratory $N=1$ Codex run (`-58.3%` input tokens). | Multi-task live-LLM SWE-bench A/B trials ($N \ge 10$ per task across hosts) remain planned (Phase IX). |

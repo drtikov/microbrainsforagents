@@ -121,6 +121,17 @@ CORE_SECURITY_MODULES: Tuple[str, ...] = (
     "core/embodied_bundle_verifier",
     "core/actuator_bus_power_cbf",
     "core/mode_crossfade_supervisor",
+    "core/safety_arbiter",
+    "core/stop_latency_certificate",
+    "core/supply_chain",
+    "core/canopen_transport",
+    "core/ethercat_transport",
+    "core/compliance_evidence",
+    "core/domain_conformance",
+    "core/external_benchmark_adapters",
+    "hosts/ros2_security",
+    "hosts/zenoh_bridge",
+    "hosts/rmf_fleet_adapter",
 )
 
 LAB_RESEARCH_MODULES: Tuple[str, ...] = (
@@ -198,6 +209,11 @@ LAB_RESEARCH_MODULES: Tuple[str, ...] = (
     "core/zero_shot_tool_chainer",
     "core/recurrent_carry_and_delay",
     "core/compliant_yield_and_momentum",
+    "core/mpc_cbf",
+    "core/reachability_critic",
+    "core/neural_cbf_verification",
+    "core/gp_residual_dynamics",
+    "core/predictive_ril",
 )
 
 # Optional server/MCP/experimental/tools modules tracked explicitly so every

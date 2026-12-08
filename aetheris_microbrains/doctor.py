@@ -531,6 +531,7 @@ def main(argv: Optional[List[str]] = None) -> int:
     parser.add_argument("--slice-file", default=None, help="Markdown file for --slice/--check-budget (defaults to .claude/skills/microbrains/SKILL.md)")
     parser.add_argument("--check-budget", action="store_true", help="Verify markdown file character budget and unreplaced placeholders")
     parser.add_argument("--max-chars", type=int, default=10_000, help="Character ceiling for --check-budget (default: 10000)")
+    parser.add_argument("--compliance", action="store_true", help="Print the ISO 10218 / IEC 62443 evidence gap analysis (not a certification)")
     args = parser.parse_args(argv)
 
     if hasattr(sys.stdout, "reconfigure"):
@@ -558,6 +559,18 @@ def main(argv: Optional[List[str]] = None) -> int:
             status = "ok" if budget["ok"] else "FAIL"
             print(f"[{status}] {md_path}: {budget['chars']}/{budget['max_chars']} chars, placeholders={budget['placeholders']}")
         return 0 if budget["ok"] else 1
+
+    if args.compliance:
+        from .core.compliance_evidence import ComplianceAssessor, collect_default_evidence
+
+        assessor = ComplianceAssessor()
+        assessor.extend(collect_default_evidence(root))
+        report = assessor.assess()
+        if args.json:
+            print(json.dumps(report.to_dict(), indent=2))
+        else:
+            print(report.to_markdown(), end="")
+        return 0
 
     if args.scan_mcp:
         return scan_mcp_command(
