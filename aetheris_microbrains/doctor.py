@@ -26,8 +26,8 @@ from typing import Any, Dict, List, Optional
 
 _LOG = logging.getLogger(__name__)
 
-from .core.mcp_security import scan_mcp_tools
-from .core.mcp_tiers import (
+from .core.mcp_security import scan_mcp_tools  # noqa: E402
+from .core.mcp_tiers import (  # noqa: E402
     get_pin_store_path,
     load_mcp_config,
     load_mcp_pins,
@@ -36,8 +36,8 @@ from .core.mcp_tiers import (
     server_pin_fingerprint,
     verify_mcp_manifest,
 )
-from .core.runtime_paths import get_default_journal_path, get_state_dir
-from .core.secrets import redact_secrets
+from .core.runtime_paths import get_default_journal_path, get_state_dir  # noqa: E402
+from .core.secrets import redact_secrets  # noqa: E402
 
 _SETTINGS_LOCAL = Path(".claude") / "settings.local.json"
 _SETTINGS_SHARED = Path(".claude") / "settings.json"

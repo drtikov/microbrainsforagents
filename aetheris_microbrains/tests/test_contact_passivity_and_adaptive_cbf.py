@@ -16,24 +16,24 @@ for p in [str(_PKG_DIR), str(_AETHER_DIR)]:
     if p not in sys.path:
         sys.path.insert(0, p)
 
-import numpy as np
-import pytest
+import numpy as np  # noqa: E402
+import pytest  # noqa: E402
 
-from aetheris_microbrains.core.hybrid_contact_passivity import (
+from aetheris_microbrains.core.hybrid_contact_passivity import (  # noqa: E402
     ContactManifoldLearner,
     EnergyTankPassivityFilter,
 )
-from aetheris_microbrains.core.liquid_state_reservoir import LiquidStateReservoir
-from aetheris_microbrains.core.online_hebbian_adaptor import OnlineHebbianAdaptor
-from aetheris_microbrains.core.robust_adaptive_cbf import (
+from aetheris_microbrains.core.liquid_state_reservoir import LiquidStateReservoir  # noqa: E402
+from aetheris_microbrains.core.online_hebbian_adaptor import OnlineHebbianAdaptor  # noqa: E402
+from aetheris_microbrains.core.robust_adaptive_cbf import (  # noqa: E402
     L1DisturbanceObserver,
     RobustAdaptiveCBFFilter,
 )
-from aetheris_microbrains.core.sensorimotor_loop import (
+from aetheris_microbrains.core.sensorimotor_loop import (  # noqa: E402
     ReservoirReflexLayer,
     SensorimotorLoop,
 )
-from aetheris_microbrains.core.state_cbf_filter import (
+from aetheris_microbrains.core.state_cbf_filter import (  # noqa: E402
     ControlAffineDynamics,
     HalfPlaneBarrier,
     HighOrderBarrier,

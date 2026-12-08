@@ -809,11 +809,7 @@ pub unsafe extern "C" fn aetheris_wasm_rt_cbf_filter(
 
 /// WASM/C-ABI dead-man watchdog authority scaler (returns 0.0..=1.0).
 #[no_mangle]
-pub extern "C" fn aetheris_rt_cbf_watchdog_scale(
-    age_ms: f64,
-    ttl_ms: f64,
-    ramp_ms: f64,
-) -> f64 {
+pub extern "C" fn aetheris_rt_cbf_watchdog_scale(age_ms: f64, ttl_ms: f64, ramp_ms: f64) -> f64 {
     rt_cbf::watchdog_authority_scale(age_ms, ttl_ms, ramp_ms)
 }
 
@@ -941,11 +937,15 @@ pub unsafe extern "C" fn aetheris_rt_pd_cbf_clamp(
     }
     if !out_min_slack.is_null() {
         // SAFETY: Caller guarantees non-null `out_min_slack` is aligned and writable.
-        unsafe { *out_min_slack = res.min_barrier_slack; }
+        unsafe {
+            *out_min_slack = res.min_barrier_slack;
+        }
     }
     if !out_iters.is_null() {
         // SAFETY: Caller guarantees non-null `out_iters` is aligned and writable.
-        unsafe { *out_iters = res.iterations; }
+        unsafe {
+            *out_iters = res.iterations;
+        }
     }
     res.status.to_c_code()
 }
@@ -1144,7 +1144,13 @@ pub unsafe extern "C" fn aetheris_rt_fk_floor_clearance(
         offsets[i] = [off_flat[base], off_flat[base + 1], off_flat[base + 2]];
         axes[i] = [ax_flat[base], ax_flat[base + 1], ax_flat[base + 2]];
     }
-    rt_fk::chain_min_floor_clearance(&offsets[..n_joints], &axes[..n_joints], q_slice, r_slice, floor_z)
+    rt_fk::chain_min_floor_clearance(
+        &offsets[..n_joints],
+        &axes[..n_joints],
+        q_slice,
+        r_slice,
+        floor_z,
+    )
 }
 
 /// WASM/C-ABI one-call cross-domain AoI + OCC + Dykstra polytope evaluator (`D8`).
@@ -1169,7 +1175,10 @@ pub fn eval_domain_envelope_json(input_json: &str) -> String {
                 ("domain", JsonValue::Str(domain)),
                 ("allowed", JsonValue::Bool(false)),
                 ("action", JsonValue::Str("escalate".to_string())),
-                ("reason", JsonValue::Str("toctou_state_mismatch".to_string())),
+                (
+                    "reason",
+                    JsonValue::Str("toctou_state_mismatch".to_string()),
+                ),
                 ("min_slack", JsonValue::Number(-1.0)),
                 ("projected", JsonValue::Bool(false)),
             ]));
@@ -1209,8 +1218,14 @@ pub fn eval_domain_envelope_json(input_json: &str) -> String {
         Ok(v) => v,
         Err(_) => return cbf_raw,
     };
-    let status = parsed.get("status").and_then(|v| v.as_str()).unwrap_or("invalid_input");
-    let verified_safe = parsed.get("verified_safe").and_then(|v| v.as_bool()).unwrap_or(false);
+    let status = parsed
+        .get("status")
+        .and_then(|v| v.as_str())
+        .unwrap_or("invalid_input");
+    let verified_safe = parsed
+        .get("verified_safe")
+        .and_then(|v| v.as_bool())
+        .unwrap_or(false);
     let min_slack = match parsed.get("min_barrier_slack") {
         Some(JsonValue::Number(n)) => *n,
         _ => -1.0,
@@ -1320,7 +1335,13 @@ pub unsafe extern "C" fn aetheris_rt_fk_tree_self_collision(
         offsets[i] = [off_flat[base], off_flat[base + 1], off_flat[base + 2]];
         axes[i] = [ax_flat[base], ax_flat[base + 1], ax_flat[base + 2]];
     }
-    rt_fk::tree_self_collision_clearance(&offsets[..n_joints], &axes[..n_joints], parents, q_slice, r_slice)
+    rt_fk::tree_self_collision_clearance(
+        &offsets[..n_joints],
+        &axes[..n_joints],
+        parents,
+        q_slice,
+        r_slice,
+    )
 }
 
 /// Zero-heap C-ABI branched kinematic-tree self-collision clearance with explicit rigid `joint_origins`
@@ -1731,7 +1752,8 @@ pub unsafe extern "C" fn aetheris_rt_swarm_cbf_filter(
     out_min_slack: *mut f64,
     out_iters: *mut usize,
 ) -> i32 {
-    if ego_pos_ptr.is_null() || ego_vel_ptr.is_null() || u_nom_ptr.is_null() || u_out_ptr.is_null() {
+    if ego_pos_ptr.is_null() || ego_vel_ptr.is_null() || u_nom_ptr.is_null() || u_out_ptr.is_null()
+    {
         return -1;
     }
     if (dim != 2 && dim != 3) || (n_neighbors > 0 && neighbors_flat_ptr.is_null()) {
@@ -1826,7 +1848,8 @@ pub unsafe extern "C" fn aetheris_rt_asmb_atomic_write(
         || state_dim > aetheris_rt_core::seqlock::ASMB_MAX_STATE_DIM
         || control_dim == 0
         || control_dim > aetheris_rt_core::seqlock::ASMB_MAX_CONTROL_DIM
-        || !(shm_ptr as usize).is_multiple_of(core::mem::align_of::<core::sync::atomic::AtomicU64>())
+        || !(shm_ptr as usize)
+            .is_multiple_of(core::mem::align_of::<core::sync::atomic::AtomicU64>())
     {
         return -2;
     }
@@ -1891,7 +1914,8 @@ pub unsafe extern "C" fn aetheris_rt_asmb_atomic_read(
         || state_dim > aetheris_rt_core::seqlock::ASMB_MAX_STATE_DIM
         || control_dim == 0
         || control_dim > aetheris_rt_core::seqlock::ASMB_MAX_CONTROL_DIM
-        || !(shm_ptr as usize).is_multiple_of(core::mem::align_of::<core::sync::atomic::AtomicU64>())
+        || !(shm_ptr as usize)
+            .is_multiple_of(core::mem::align_of::<core::sync::atomic::AtomicU64>())
     {
         return -2;
     }
@@ -1906,27 +1930,39 @@ pub unsafe extern "C" fn aetheris_rt_asmb_atomic_read(
     }
     if !out_seq.is_null() {
         // SAFETY: Caller guarantees non-null `out_seq` is aligned and writable.
-        unsafe { *out_seq = frame.seq; }
+        unsafe {
+            *out_seq = frame.seq;
+        }
     }
     if !out_frame_index.is_null() {
         // SAFETY: Caller guarantees non-null `out_frame_index` is aligned and writable.
-        unsafe { *out_frame_index = frame.frame_index; }
+        unsafe {
+            *out_frame_index = frame.frame_index;
+        }
     }
     if !out_timestamp_ns.is_null() {
         // SAFETY: Caller guarantees non-null `out_timestamp_ns` is aligned and writable.
-        unsafe { *out_timestamp_ns = frame.timestamp_ns; }
+        unsafe {
+            *out_timestamp_ns = frame.timestamp_ns;
+        }
     }
     if !out_min_slack.is_null() {
         // SAFETY: Caller guarantees non-null `out_min_slack` is aligned and writable.
-        unsafe { *out_min_slack = frame.min_barrier_slack; }
+        unsafe {
+            *out_min_slack = frame.min_barrier_slack;
+        }
     }
     if !out_tank_energy.is_null() {
         // SAFETY: Caller guarantees non-null `out_tank_energy` is aligned and writable.
-        unsafe { *out_tank_energy = frame.tank_energy; }
+        unsafe {
+            *out_tank_energy = frame.tank_energy;
+        }
     }
     if !out_watchdog_scale.is_null() {
         // SAFETY: Caller guarantees non-null `out_watchdog_scale` is aligned and writable.
-        unsafe { *out_watchdog_scale = frame.watchdog_scale; }
+        unsafe {
+            *out_watchdog_scale = frame.watchdog_scale;
+        }
     }
     if !out_state_ptr.is_null() {
         // SAFETY: Caller guarantees non-null `out_state_ptr` is uniquely writable for `state_dim` `f64`s.
@@ -2232,7 +2268,10 @@ mod tests {
             "dev",
         );
         let parsed_deny = parse_json(&deny_json).unwrap();
-        assert_eq!(parsed_deny.get("decision").and_then(|v| v.as_str()), Some("deny"));
+        assert_eq!(
+            parsed_deny.get("decision").and_then(|v| v.as_str()),
+            Some("deny")
+        );
         assert_eq!(
             parsed_deny.get("reason_code").and_then(|v| v.as_str()),
             Some("layer1_shell_parser_veto")
@@ -2244,10 +2283,16 @@ mod tests {
             "dev",
         );
         let parsed_allow = parse_json(&allow_json).unwrap();
-        assert_eq!(parsed_allow.get("decision").and_then(|v| v.as_str()), Some("allow"));
+        assert_eq!(
+            parsed_allow.get("decision").and_then(|v| v.as_str()),
+            Some("allow")
+        );
 
         // Exercise alloc / dealloc + C-ABI entrypoints
-        let sample = format!("token={} <IMPORTANT>", ["sk", "live", "test9988776655"].join("_"));
+        let sample = format!(
+            "token={} <IMPORTANT>",
+            ["sk", "live", "test9988776655"].join("_")
+        );
         let in_bytes = sample.as_bytes();
         let in_ptr = aetheris_wasm_alloc(in_bytes.len());
         // SAFETY: Test just allocated `in_bytes.len()` writable bytes at `in_ptr`.
@@ -2256,7 +2301,8 @@ mod tests {
         }
         let mut out_len: usize = 0;
         // SAFETY: `in_ptr` is readable for `in_bytes.len()` bytes and `out_len` is stack-allocated writable.
-        let out_ptr = unsafe { aetheris_wasm_scrub(in_ptr, in_bytes.len(), &mut out_len as *mut usize) };
+        let out_ptr =
+            unsafe { aetheris_wasm_scrub(in_ptr, in_bytes.len(), &mut out_len as *mut usize) };
         // SAFETY: `aetheris_wasm_scrub` returned a valid UTF-8 allocation of `out_len` bytes.
         let out_str = unsafe {
             let s = core::slice::from_raw_parts(out_ptr, out_len);
@@ -2269,8 +2315,16 @@ mod tests {
         }
 
         let parsed_scrub = parse_json(&out_str).unwrap();
-        assert_eq!(parsed_scrub.get("secrets_found").and_then(|v| v.as_bool()), Some(true));
-        assert_eq!(parsed_scrub.get("injection_detected").and_then(|v| v.as_bool()), Some(true));
+        assert_eq!(
+            parsed_scrub.get("secrets_found").and_then(|v| v.as_bool()),
+            Some(true)
+        );
+        assert_eq!(
+            parsed_scrub
+                .get("injection_detected")
+                .and_then(|v| v.as_bool()),
+            Some(true)
+        );
     }
 
     #[test]
@@ -2488,7 +2542,9 @@ mod tests {
         let in_b = req_safe.as_bytes();
         let mut out_len: usize = 0;
         // SAFETY: `in_b` is a valid stack byte slice and `out_len` is stack-allocated writable.
-        let out_ptr = unsafe { aetheris_wasm_rt_cbf_filter(in_b.as_ptr(), in_b.len(), &mut out_len as *mut usize) };
+        let out_ptr = unsafe {
+            aetheris_wasm_rt_cbf_filter(in_b.as_ptr(), in_b.len(), &mut out_len as *mut usize)
+        };
         // SAFETY: `aetheris_wasm_rt_cbf_filter` returned a valid UTF-8 allocation of `out_len` bytes.
         let raw_safe = unsafe {
             let s = core::slice::from_raw_parts(out_ptr, out_len);
@@ -2499,7 +2555,10 @@ mod tests {
 
         let parsed = parse_json(&raw_safe).unwrap();
         assert_eq!(parsed.get("status").and_then(|v| v.as_str()), Some("safe"));
-        assert_eq!(parsed.get("verified_safe").and_then(|v| v.as_bool()), Some(true));
+        assert_eq!(
+            parsed.get("verified_safe").and_then(|v| v.as_bool()),
+            Some(true)
+        );
         if let Some(JsonValue::Array(u_arr)) = parsed.get("u_filtered") {
             assert_eq!(u_arr.len(), 2);
             if let JsonValue::Number(u0) = u_arr[0] {
@@ -2518,16 +2577,23 @@ mod tests {
             parsed_sim.get("status").and_then(|v| v.as_str()),
             Some("simplex_braking_engaged")
         );
-        assert_eq!(parsed_sim.get("verified_safe").and_then(|v| v.as_bool()), Some(false));
+        assert_eq!(
+            parsed_sim.get("verified_safe").and_then(|v| v.as_bool()),
+            Some(false)
+        );
 
         // Infeasible without q_dot -> unsafe_no_solution
-        let req_unsafe = r#"{"u_nominal":[0.5],"A":[[1.0],[-1.0]],"b":[1.2,1.2],"u_min":[-1.0],"u_max":[1.0]}"#;
+        let req_unsafe =
+            r#"{"u_nominal":[0.5],"A":[[1.0],[-1.0]],"b":[1.2,1.2],"u_min":[-1.0],"u_max":[1.0]}"#;
         let parsed_un = parse_json(&filter_rt_cbf_json(req_unsafe)).unwrap();
         assert_eq!(
             parsed_un.get("status").and_then(|v| v.as_str()),
             Some("unsafe_no_solution")
         );
-        assert_eq!(parsed_un.get("verified_safe").and_then(|v| v.as_bool()), Some(false));
+        assert_eq!(
+            parsed_un.get("verified_safe").and_then(|v| v.as_bool()),
+            Some(false)
+        );
 
         // Watchdog scale C-ABI check
         assert!((aetheris_rt_cbf_watchdog_scale(25.0, 50.0, 100.0) - 1.0).abs() < 1e-12);

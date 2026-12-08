@@ -155,7 +155,12 @@ pub fn ternary_packed_matvec_i8(
 mod tests {
     use super::*;
 
-    fn naive_matvec_i32(w: &[i8], x_q: &[i8], out_features: usize, in_features: usize) -> [i32; 32] {
+    fn naive_matvec_i32(
+        w: &[i8],
+        x_q: &[i8],
+        out_features: usize,
+        in_features: usize,
+    ) -> [i32; 32] {
         let mut res = [0i32; 32];
         for r in 0..out_features {
             let mut sum = 0i32;
@@ -171,32 +176,34 @@ mod tests {
     fn packed_matvec_matches_naive_int32_aligned_and_unaligned() {
         // Case 1: aligned in_features = 8, out_features = 4
         let w_aligned: [i8; 32] = [
-            -1, 0, 1, -1, 1, 1, 0, -1,
-             0, 1, 0,  1, -1, 0, 1, 0,
-             1, 1, -1, 0, 0, -1, 1, 1,
-            -1, -1, 0, 1, 1, 0, 0, -1,
+            -1, 0, 1, -1, 1, 1, 0, -1, 0, 1, 0, 1, -1, 0, 1, 0, 1, 1, -1, 0, 0, -1, 1, 1, -1, -1,
+            0, 1, 1, 0, 0, -1,
         ];
         let x_aligned: [i8; 8] = [12, -5, 127, -127, 0, 44, -19, 3];
         let mut packed_a = [0u8; 8];
         assert_eq!(pack_ternary_2bit_slice(&w_aligned, &mut packed_a), 8);
 
         let mut out_a = [0i32; 4];
-        assert!(ternary_packed_matvec_i8(&packed_a, &x_aligned, 4, 8, &mut out_a));
+        assert!(ternary_packed_matvec_i8(
+            &packed_a, &x_aligned, 4, 8, &mut out_a
+        ));
         let ref_a = naive_matvec_i32(&w_aligned, &x_aligned, 4, 8);
         assert_eq!(&out_a[..4], &ref_a[..4]);
 
         // Case 2: unaligned in_features = 5, out_features = 3 (15 trits -> 4 bytes)
-        let w_unaligned: [i8; 15] = [
-            -1, 1, 0, -1, 1,
-             0, -1, 1, 1, 0,
-             1, 0, -1, 1, -1,
-        ];
+        let w_unaligned: [i8; 15] = [-1, 1, 0, -1, 1, 0, -1, 1, 1, 0, 1, 0, -1, 1, -1];
         let x_unaligned: [i8; 5] = [7, -11, 25, -4, 9];
         let mut packed_u = [0u8; 4];
         assert_eq!(pack_ternary_2bit_slice(&w_unaligned, &mut packed_u), 4);
 
         let mut out_u = [0i32; 3];
-        assert!(ternary_packed_matvec_i8(&packed_u, &x_unaligned, 3, 5, &mut out_u));
+        assert!(ternary_packed_matvec_i8(
+            &packed_u,
+            &x_unaligned,
+            3,
+            5,
+            &mut out_u
+        ));
         let ref_u = naive_matvec_i32(&w_unaligned, &x_unaligned, 3, 5);
         assert_eq!(&out_u[..3], &ref_u[..3]);
     }

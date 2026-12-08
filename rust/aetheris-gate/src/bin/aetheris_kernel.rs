@@ -90,7 +90,9 @@ fn os_random_bytes(out: &mut [u8]) -> bool {
 fn generate_auth_token() -> String {
     let mut entropy = [0u8; 16];
     if !os_random_bytes(&mut entropy) {
-        eprintln!("aetheris-kernel: fatal: OS CSPRNG unavailable; refusing weak fallback auth token");
+        eprintln!(
+            "aetheris-kernel: fatal: OS CSPRNG unavailable; refusing weak fallback auth token"
+        );
         std::process::exit(2);
     }
     let mut hex = String::with_capacity(32);
@@ -246,7 +248,10 @@ fn main() {
                 max_requests = match raw_args[i + 1].parse::<usize>() {
                     Ok(n) => n,
                     Err(_) => {
-                        eprintln!("aetheris-kernel: invalid --max-requests '{}'", raw_args[i + 1]);
+                        eprintln!(
+                            "aetheris-kernel: invalid --max-requests '{}'",
+                            raw_args[i + 1]
+                        );
                         std::process::exit(2);
                     }
                 };
@@ -295,7 +300,10 @@ fn main() {
                 Some(ul)
             }
             Err(e) => {
-                eprintln!("aetheris-kernel: failed to bind UDS {}: {e}", upath.display());
+                eprintln!(
+                    "aetheris-kernel: failed to bind UDS {}: {e}",
+                    upath.display()
+                );
                 std::process::exit(1);
             }
         }
@@ -333,7 +341,10 @@ fn main() {
     } else {
         Some(wal_opt.unwrap_or_else(|| resolved_state_dir.join("aetheris_kernel_wal.jsonl")))
     };
-    let kernel_state = Arc::new(Mutex::new(MicrokernelState::with_wal(root_secret, effective_wal)));
+    let kernel_state = Arc::new(Mutex::new(MicrokernelState::with_wal(
+        root_secret,
+        effective_wal,
+    )));
     let served = Arc::new(AtomicUsize::new(0));
     let shutdown = Arc::new(AtomicBool::new(false));
     let active_conns = Arc::new(AtomicUsize::new(0));
@@ -360,7 +371,8 @@ fn main() {
                         }
                         let _ = stream.set_nonblocking(false);
                         let _ = stream.set_read_timeout(Some(Duration::from_secs(IO_TIMEOUT_SECS)));
-                        let _ = stream.set_write_timeout(Some(Duration::from_secs(IO_TIMEOUT_SECS)));
+                        let _ =
+                            stream.set_write_timeout(Some(Duration::from_secs(IO_TIMEOUT_SECS)));
                         let st_w = Arc::clone(&st);
                         let auth_w = auth_c.clone();
                         let served_w = Arc::clone(&served_c);

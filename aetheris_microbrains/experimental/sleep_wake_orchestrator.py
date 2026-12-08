@@ -9,8 +9,7 @@ Coordinates autonomous transitions between:
 
 from __future__ import annotations
 import time
-from typing import Any, Dict, List, Optional
-import numpy as np
+from typing import Any, Dict, Optional
 
 from .sleep_dreaming_engine import AutonomousSleepDreamingEngine
 from .counterfactual_dream_engine import CounterfactualDreamEngine

@@ -11,7 +11,7 @@ import os
 from pathlib import Path
 import socket
 import ssl
-from typing import Any, Callable, Dict, Iterable, List, Mapping, Optional, Sequence, Tuple
+from typing import Any, Callable, Dict, List, Optional, Sequence, Tuple
 from urllib.parse import urlparse
 
 from .security_hardening import ArgumentSmugglingDetector

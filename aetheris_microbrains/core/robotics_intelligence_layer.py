@@ -36,8 +36,8 @@ from typing import Any, Callable, Dict, List, Mapping, Optional, Sequence, Tuple
 
 _LOG = logging.getLogger(__name__)
 
-from .flight_recorder import FlightDataRecorder
-from .state_freshness import verify_sensor_freshness
+from .flight_recorder import FlightDataRecorder  # noqa: E402
+from .state_freshness import verify_sensor_freshness  # noqa: E402
 
 # A constraint check takes one plan step and returns a slack: >= 0 OK, < 0 violated.
 ConstraintCheck = Callable[[Mapping[str, Any]], float]

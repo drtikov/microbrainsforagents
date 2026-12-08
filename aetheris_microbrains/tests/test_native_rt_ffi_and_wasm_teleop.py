@@ -4,7 +4,6 @@ from __future__ import annotations
 
 import ast
 import json
-import os
 import shutil
 import subprocess
 import sys
@@ -17,15 +16,15 @@ REPO_ROOT = Path(__file__).resolve().parents[2]
 if str(REPO_ROOT) not in sys.path:
     sys.path.insert(0, str(REPO_ROOT))
 
-from aetheris_microbrains.core.packaging_manifest import verify_core_isolation
-from aetheris_microbrains.core.rust_shim import (
+from aetheris_microbrains.core.packaging_manifest import verify_core_isolation  # noqa: E402
+from aetheris_microbrains.core.rust_shim import (  # noqa: E402
     NativeRTGateLib,
     build_hook_command,
     find_aetheris_gate,
     find_aetheris_gate_cdylib,
     get_native_rt_gate_lib,
 )
-from aetheris_microbrains.core.state_cbf_filter import (
+from aetheris_microbrains.core.state_cbf_filter import (  # noqa: E402
     EulerLagrangeDynamics,
     HalfPlaneBarrier,
     HighOrderBarrier,
@@ -33,8 +32,8 @@ from aetheris_microbrains.core.state_cbf_filter import (
     SphereBarrier,
     StateCBFSafetyFilter,
 )
-from aetheris_microbrains.core.ternary_edge_runtime import PackedTernaryLinear
-from aetheris_microbrains.core.whole_body_barriers import SimplexBackupController
+from aetheris_microbrains.core.ternary_edge_runtime import PackedTernaryLinear  # noqa: E402
+from aetheris_microbrains.core.whole_body_barriers import SimplexBackupController  # noqa: E402
 
 RT_HEADER_PATH = REPO_ROOT / "rust" / "aetheris-gate" / "include" / "aetheris_rt_gate.h"
 RUST_SHIM_PATH = REPO_ROOT / "aetheris_microbrains" / "core" / "rust_shim.py"

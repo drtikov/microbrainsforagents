@@ -6,7 +6,6 @@ Enables direct symbolic formula decompilation: extracting human-readable algebra
 """
 
 from __future__ import annotations
-import math
 import numpy as np
 from typing import Any, Dict, List, Optional, Tuple, Union
 

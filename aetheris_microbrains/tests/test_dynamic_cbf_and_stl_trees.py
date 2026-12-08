@@ -16,11 +16,11 @@ for _p in (str(_PKG_DIR), str(_AETHER_DIR)):
     if _p not in sys.path:
         sys.path.insert(0, _p)
 
-import numpy as np
-import pytest
+import numpy as np  # noqa: E402
+import pytest  # noqa: E402
 
-from aetheris_microbrains.core.action_chunk_smoother import rk4_step
-from aetheris_microbrains.core.semantic_cbf_compiler import (
+from aetheris_microbrains.core.action_chunk_smoother import rk4_step  # noqa: E402
+from aetheris_microbrains.core.semantic_cbf_compiler import (  # noqa: E402
     KalmanObstacleTracker,
     MovingObstacleBarrier,
     STLAndBarrier,
@@ -30,7 +30,7 @@ from aetheris_microbrains.core.semantic_cbf_compiler import (
     SubspaceSphereBarrier,
     TimeVaryingBarrier,
 )
-from aetheris_microbrains.core.state_cbf_filter import (
+from aetheris_microbrains.core.state_cbf_filter import (  # noqa: E402
     ControlAffineDynamics,
     EulerLagrangeDynamics,
     HighOrderBarrier,

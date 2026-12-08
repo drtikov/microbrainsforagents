@@ -18,7 +18,6 @@ Validates:
 
 from __future__ import annotations
 
-import os
 import sys
 from pathlib import Path
 from unittest.mock import MagicMock
@@ -27,10 +26,8 @@ _REPO_ROOT = Path(__file__).resolve().parents[2]
 if str(_REPO_ROOT) not in sys.path:
     sys.path.insert(0, str(_REPO_ROOT))
 
-import pytest
-from aetheris_microbrains.core.analytical_micro_transformer import AnalyticalMicroTransformer
-from aetheris_microbrains.core.critical_ensemble_abstention import get_critical_ensemble, CriticalEnsemble
-from aetheris_microbrains.core.cascade_ensemble import get_cascade_ensemble_router
+from aetheris_microbrains.core.analytical_micro_transformer import AnalyticalMicroTransformer  # noqa: E402
+from aetheris_microbrains.core.critical_ensemble_abstention import get_critical_ensemble, CriticalEnsemble  # noqa: E402
 
 
 def generate_adversarial_dataset() -> list[dict]:

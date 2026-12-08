@@ -17,7 +17,6 @@ import json
 import logging
 import os
 import shlex
-import shutil
 import sys
 import tempfile
 import time
@@ -26,19 +25,18 @@ from typing import Any, Dict, Optional
 
 _LOG = logging.getLogger(__name__)
 
-from .core.runtime_paths import (
+from .core.runtime_paths import (  # noqa: E402
     append_jsonl_bounded,
     get_default_journal_path,
     get_default_session_state_path,
     get_state_dir,
 )
-from .core.secrets import redact_secrets as _redact_error_text
-from .hosts import (
+from .core.secrets import redact_secrets as _redact_error_text  # noqa: E402
+from .hosts import (  # noqa: E402
     HTTP_DIRECT_HSO_HOSTS,
     PLUGIN_BLOCK_HOSTS,
     POST_CLAUDE_COMPAT_HOSTS,
     REPLACE_OUTPUT_HOSTS,
-    SUPPORTED_HOOK_HOSTS,
     get_host_adapter,
     list_hosts,
     resolve_host,

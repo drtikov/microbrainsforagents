@@ -231,15 +231,9 @@ fn closest_point_triangle(
 }
 
 /// Closest point on tetrahedron `s[0..4]` to the origin; returns `(closest, new_simplex, new_len, inside)`.
-fn closest_point_tetrahedron(
-    s: &[[f64; 3]; 4],
-) -> ([f64; 3], [[f64; 3]; 4], usize, bool) {
-    let faces: [(usize, usize, usize, usize); 4] = [
-        (0, 1, 2, 3),
-        (0, 2, 3, 1),
-        (0, 3, 1, 2),
-        (1, 3, 2, 0),
-    ];
+fn closest_point_tetrahedron(s: &[[f64; 3]; 4]) -> ([f64; 3], [[f64; 3]; 4], usize, bool) {
+    let faces: [(usize, usize, usize, usize); 4] =
+        [(0, 1, 2, 3), (0, 2, 3, 1), (0, 3, 1, 2), (1, 3, 2, 0)];
 
     let mut best_dist2 = f64::INFINITY;
     let mut best_pt = [0.0_f64; 3];
@@ -426,9 +420,21 @@ fn trilinear_sample_clamped(
     origin: [f64; 3],
     point: [f64; 3],
 ) -> Option<f64> {
-    let ux = clamp_f64((point[0] - origin[0]) / voxel_size - 0.5, 0.0, (nx - 1) as f64);
-    let uy = clamp_f64((point[1] - origin[1]) / voxel_size - 0.5, 0.0, (ny - 1) as f64);
-    let uz = clamp_f64((point[2] - origin[2]) / voxel_size - 0.5, 0.0, (nz - 1) as f64);
+    let ux = clamp_f64(
+        (point[0] - origin[0]) / voxel_size - 0.5,
+        0.0,
+        (nx - 1) as f64,
+    );
+    let uy = clamp_f64(
+        (point[1] - origin[1]) / voxel_size - 0.5,
+        0.0,
+        (ny - 1) as f64,
+    );
+    let uz = clamp_f64(
+        (point[2] - origin[2]) / voxel_size - 0.5,
+        0.0,
+        (nz - 1) as f64,
+    );
 
     let (i0, i1, tx) = axis_interp_indices(ux, nx);
     let (j0, j1, ty) = axis_interp_indices(uy, ny);
@@ -574,11 +580,7 @@ pub fn esdf_query_distance_grad(
 ///
 /// Fails closed (`0 . u >= 1.0`, infeasible -> triggers Simplex braking) if `!sample.in_bounds`,
 /// `gain < 0`, or any input is non-finite.
-pub fn esdf_to_cbf_halfspace(
-    sample: &EsdfSample,
-    safe_margin: f64,
-    gain: f64,
-) -> CbfHalfspace {
+pub fn esdf_to_cbf_halfspace(sample: &EsdfSample, safe_margin: f64, gain: f64) -> CbfHalfspace {
     let fail_closed = CbfHalfspace {
         a: [0.0_f64; MAX_DIM],
         b: 1.0,

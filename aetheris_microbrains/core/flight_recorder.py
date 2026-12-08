@@ -24,7 +24,7 @@ import time
 import zlib
 from collections import deque
 from pathlib import Path
-from typing import Any, Deque, Dict, Iterable, List, Mapping, Optional, Sequence, Tuple, Union
+from typing import Any, Deque, Dict, List, Mapping, Optional, Sequence, Tuple, Union
 
 from aetheris_microbrains.core.atomic import atomic_replace
 

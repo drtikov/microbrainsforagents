@@ -2,12 +2,10 @@
 
 from __future__ import annotations
 
-import importlib
 import json
 import os
 from pathlib import Path
 import socket
-import struct
 import subprocess
 import sys
 import time
@@ -330,7 +328,6 @@ def test_r16_hil_benchmark_and_cli(capsys):
 
 def test_minios_hardening_and_hypervisor_wiring(tmp_path):
     import concurrent.futures
-    import socket
     from aetheris_microbrains.cli import main as cli_main
     from aetheris_microbrains.core.capability_tokens import CapabilityCaveat, mint_root_capability
     from aetheris_microbrains.core.hypervisor import AgentHypervisor

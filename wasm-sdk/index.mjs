@@ -1,6 +1,9 @@
 import { readFile } from "node:fs/promises";
 import { fileURLToPath } from "node:url";
 
+// Re-exported here so the package root matches index.d.ts.
+export { createWebXRTeleopShield } from "./teleop_shield.mjs";
+
 const _ENCODER = new TextEncoder();
 const _DECODER = new TextDecoder("utf-8");
 

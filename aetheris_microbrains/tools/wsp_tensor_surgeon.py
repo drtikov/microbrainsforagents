@@ -8,7 +8,6 @@ bounded by formal spectral norm invariants (||W||_2 <= 2.0).
 
 from __future__ import annotations
 
-import os
 from typing import Any, Dict, List, Optional
 import numpy as np
 

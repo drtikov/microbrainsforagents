@@ -16,7 +16,6 @@ Live findings being pinned (full audit of the 5 microbrain modules):
    "task-specialized" weights (measured 0.484 correlation between unrelated
    task descriptions) without an untrained-status disclosure.
 """
-import math
 import os
 import sys
 from pathlib import Path

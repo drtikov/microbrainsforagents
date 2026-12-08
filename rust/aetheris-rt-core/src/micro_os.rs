@@ -185,7 +185,13 @@ impl<const N: usize> DevLeaseArbiter<N> {
     }
 
     /// Renew an active lease held by `owner_hash`.
-    pub fn heartbeat(&mut self, device_hash: u64, owner_hash: u64, now_ms: u64, ttl_ms: u64) -> bool {
+    pub fn heartbeat(
+        &mut self,
+        device_hash: u64,
+        owner_hash: u64,
+        now_ms: u64,
+        ttl_ms: u64,
+    ) -> bool {
         if ttl_ms == 0 {
             return false;
         }
@@ -528,7 +534,9 @@ pub struct SyscallRing<const SLOTS: usize> {
 
 impl<const SLOTS: usize> core::fmt::Debug for SyscallRing<SLOTS> {
     fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
-        f.debug_struct("SyscallRing").field("slots", &SLOTS).finish()
+        f.debug_struct("SyscallRing")
+            .field("slots", &SLOTS)
+            .finish()
     }
 }
 
@@ -847,8 +855,8 @@ impl Poly1305 {
         buf[len] = 1;
 
         let lo = u128::from_le_bytes([
-            buf[0], buf[1], buf[2], buf[3], buf[4], buf[5], buf[6], buf[7],
-            buf[8], buf[9], buf[10], buf[11], buf[12], buf[13], buf[14], buf[15],
+            buf[0], buf[1], buf[2], buf[3], buf[4], buf[5], buf[6], buf[7], buf[8], buf[9],
+            buf[10], buf[11], buf[12], buf[13], buf[14], buf[15],
         ]);
         let hi = buf[16] as u64;
 

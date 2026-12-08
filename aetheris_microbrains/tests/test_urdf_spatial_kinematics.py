@@ -16,11 +16,11 @@ for p in [str(_PKG_DIR), str(_AETHER_DIR)]:
     if p not in sys.path:
         sys.path.insert(0, p)
 
-import numpy as np
-import pytest
+import numpy as np  # noqa: E402
+import pytest  # noqa: E402
 
-from aetheris_microbrains.core.state_cbf_filter import HighOrderBarrier, StateCBFSafetyFilter
-from aetheris_microbrains.core.urdf_spatial_kinematics import (
+from aetheris_microbrains.core.state_cbf_filter import HighOrderBarrier, StateCBFSafetyFilter  # noqa: E402
+from aetheris_microbrains.core.urdf_spatial_kinematics import (  # noqa: E402
     URDFRobotModel,
     adjoint_se3,
     exp_se3,
@@ -30,7 +30,7 @@ from aetheris_microbrains.core.urdf_spatial_kinematics import (
     spatial_cross_motion,
     vee_so3,
 )
-from aetheris_microbrains.core.whole_body_barriers import (
+from aetheris_microbrains.core.whole_body_barriers import (  # noqa: E402
     CapsulePairBarrier,
     _fd_grad_subspace,
     _segment_segment_distance_and_witnesses,

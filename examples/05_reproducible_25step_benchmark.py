@@ -26,7 +26,7 @@ _REPO_ROOT = Path(__file__).resolve().parents[1]
 if str(_REPO_ROOT) not in sys.path:
     sys.path.insert(0, str(_REPO_ROOT))
 
-import aetheris_microbrains as mb
+import aetheris_microbrains as mb  # noqa: E402
 
 # Measured from real serialized 32-tool OpenAI JSON schemas (~81 tokens/tool average)
 TOKENS_PER_TOOL_SCHEMA = 81

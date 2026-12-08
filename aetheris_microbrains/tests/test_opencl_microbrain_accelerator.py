@@ -200,7 +200,7 @@ def test_proposal_4_ttt_linear_fast_weight_adaptation():
     outcome = "verified minimal patch passing regression tests"
 
     step1 = hypernet.adapt_test_time_ttt(context, outcome, lr=0.15, force_gpu=True)
-    step2 = hypernet.adapt_test_time_ttt(context, outcome, lr=0.15, force_gpu=True)
+    hypernet.adapt_test_time_ttt(context, outcome, lr=0.15, force_gpu=True)
     step3 = hypernet.adapt_test_time_ttt(context, outcome, lr=0.15, force_gpu=True)
 
     assert step1["status"] == "ttt_adapted"
@@ -423,7 +423,7 @@ def test_wave3_proposal_2_resident_vram_codebooks_and_weights():
 
     # 2. Resident BitNet ternary weights
     w_ternary = rng.choice([-1, 0, 1], size=(48, 64)).astype(np.int8)
-    reg_w = accel.register_resident_bitnet_weights("test_w_key", w_ternary)
+    accel.register_resident_bitnet_weights("test_w_key", w_ternary)
     x_q = rng.choice([-1, 0, 1], size=(32, 64)).astype(np.int8)
     out, backend = accel.bitnet_forward(
         x_q, w_ternary, combined_scale=0.05, force_gpu=True, resident_weight_key="test_w_key"

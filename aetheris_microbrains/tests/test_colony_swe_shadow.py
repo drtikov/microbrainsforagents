@@ -21,7 +21,6 @@ Enforces STRICT EXACT MATCHING (no soft fallback sets):
 """
 
 import hashlib
-import os
 import sys
 import time
 import re

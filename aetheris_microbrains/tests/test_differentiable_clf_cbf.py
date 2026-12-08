@@ -16,16 +16,16 @@ for p in [str(_PKG_DIR), str(_AETHER_DIR)]:
     if p not in sys.path:
         sys.path.insert(0, p)
 
-import numpy as np
-import pytest
+import numpy as np  # noqa: E402
+import pytest  # noqa: E402
 
-from aetheris_microbrains.core.differentiable_clf_cbf import (
+from aetheris_microbrains.core.differentiable_clf_cbf import (  # noqa: E402
     CLFCBFSafetyFilter,
     DifferentiableCBFProjection,
     QuadraticCLF,
 )
-from aetheris_microbrains.core.rust_shim import NativeRTGateLib
-from aetheris_microbrains.core.state_cbf_filter import (
+from aetheris_microbrains.core.rust_shim import NativeRTGateLib  # noqa: E402
+from aetheris_microbrains.core.state_cbf_filter import (  # noqa: E402
     HalfPlaneBarrier,
     LinearDynamics,
     SphereBarrier,

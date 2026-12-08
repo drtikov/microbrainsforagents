@@ -29,14 +29,14 @@ _REPO_ROOT = Path(__file__).resolve().parents[1]
 if str(_REPO_ROOT) not in sys.path:
     sys.path.insert(0, str(_REPO_ROOT))
 
-from aetheris_microbrains.core.layered_decision_engine import PolicyConfig, decide
-from aetheris_microbrains.core.mcp_security import (
+from aetheris_microbrains.core.layered_decision_engine import PolicyConfig, decide  # noqa: E402
+from aetheris_microbrains.core.mcp_security import (  # noqa: E402
     SessionSecurityState,
     detect_prompt_injection,
     scan_mcp_tools,
 )
-from aetheris_microbrains.core.secrets import scrub_tool_output
-from aetheris_microbrains.core.semantic_guard import ConformalSemanticGuard
+from aetheris_microbrains.core.secrets import scrub_tool_output  # noqa: E402
+from aetheris_microbrains.core.semantic_guard import ConformalSemanticGuard  # noqa: E402
 
 
 def _percentile(values: List[float], p: float) -> float:

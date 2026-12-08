@@ -23,18 +23,18 @@ import re
 import tempfile
 import time
 from pathlib import Path
-from typing import Any, Dict, List, Optional, Sequence, Tuple
+from typing import Any, Dict, List, Optional, Tuple
 
 _LOG = logging.getLogger(__name__)
 
-from .directive_vault import DirectiveVault
-from .envelope_parser import parse_handback_envelope, validate_handback_envelope
-from .ifc_journal import IFCTaintLattice, TAINT_SECRET_READ, TAINT_UNTRUSTED_MCP
-from .mcp_security import detect_prompt_injection
-from .policy_governance import RuleVitalityLedger
-from .runtime_paths import append_jsonl_bounded, file_lock, get_default_journal_path, get_state_dir
-from .secrets import redact_secrets, scrub_tool_output
-from .session_rollup import ChronicleCompactor, assemble_bootstrap_context
+from .directive_vault import DirectiveVault  # noqa: E402
+from .envelope_parser import parse_handback_envelope, validate_handback_envelope  # noqa: E402
+from .ifc_journal import IFCTaintLattice, TAINT_SECRET_READ, TAINT_UNTRUSTED_MCP  # noqa: E402
+from .mcp_security import detect_prompt_injection  # noqa: E402
+from .policy_governance import RuleVitalityLedger  # noqa: E402
+from .runtime_paths import append_jsonl_bounded, file_lock, get_default_journal_path, get_state_dir  # noqa: E402
+from .secrets import redact_secrets, scrub_tool_output  # noqa: E402
+from .session_rollup import ChronicleCompactor, assemble_bootstrap_context  # noqa: E402
 
 _SHELL_TOOLS = frozenset({"bash", "shell", "execute_shell", "run_command", "terminal"})
 _EDIT_TOOLS = frozenset({

@@ -9,7 +9,6 @@ import os
 import shutil
 import struct
 import subprocess
-import sys
 from pathlib import Path
 
 import numpy as np
@@ -19,7 +18,6 @@ from aetheris_microbrains.cli import main as cli_main
 from aetheris_microbrains.core.cvar_multimodal_cbf import MultimodalCVaRCBF, PedestrianHypothesis
 from aetheris_microbrains.core.dexterous_hand_cbf import DexterousTactileCBF
 from aetheris_microbrains.core.domain_envelopes import (
-    AerialUtmEnvelope,
     AutonomousFinOpsEnvelope,
     AutonomousMobilityEnvelope,
     CloudSreEnvelope,
@@ -28,15 +26,15 @@ from aetheris_microbrains.core.domain_envelopes import (
     NetworkControlPlaneEnvelope,
 )
 from aetheris_microbrains.core.domain_gateway import DomainEnvelopeGateway, replay_domain_log
-from aetheris_microbrains.core.esdf_corridor_cbf import TopologicalHomotopyGuide, VoxelESDFGrid
+from aetheris_microbrains.core.esdf_corridor_cbf import VoxelESDFGrid
 from aetheris_microbrains.core.flight_recorder import FlightDataRecorder
 from aetheris_microbrains.core.hypervisor import AgentHypervisor
 from aetheris_microbrains.core.loco_manipulation_foothold_cbf import SafeFootholdProjector, TerrainHeightmap25D
 from aetheris_microbrains.core.packaging_manifest import verify_core_isolation
-from aetheris_microbrains.core.robotics_intelligence_layer import LeRobotPolicyWrapper, RoboticsIntelligenceLayer
+from aetheris_microbrains.core.robotics_intelligence_layer import LeRobotPolicyWrapper
 from aetheris_microbrains.core.rust_shim import NativeRTGateLib
 from aetheris_microbrains.core.se3_belief_occlusion_cbf import OcclusionShadowBarrier
-from aetheris_microbrains.core.shm_sensorimotor_bus import SharedMemorySensorimotorBus, SupervisorHeartbeatWriter
+from aetheris_microbrains.core.shm_sensorimotor_bus import SupervisorHeartbeatWriter
 from aetheris_microbrains.core.state_cbf_filter import LinearDynamics, StateCBFSafetyFilter
 from aetheris_microbrains.core.state_freshness import sha256_text
 from aetheris_microbrains.core.unitree_safety_bridge import (
@@ -155,7 +153,6 @@ def test_r6_branched_kinematic_tree_rust_c_abi():
 
 
 def test_r7_closed_loop_payload_contact_foothold_and_tactile():
-    hm = TerrainHeightmap25D(np.zeros((20, 20), dtype=np.float64), origin_xy=(-0.5, -0.5), resolution=0.05)
     # Mark middle strip untraversable by making high cliff slope around x=0.3
     elev = np.zeros((20, 20), dtype=np.float64)
     elev[15:18, :] = 1.0

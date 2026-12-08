@@ -143,7 +143,11 @@ pub fn ssm_max_safe_speed(
 /// ISO/TS 15066 Power & Force Limiting (PFL) maximum permissible relative impact speed
 /// from inelastic two-body reduced mass `mu = (m_R * m_H) / (m_R + m_H)` and `0.5 * mu * v^2 <= E_max`.
 #[inline]
-pub fn pfl_max_impact_speed(robot_eff_mass_kg: f64, human_eff_mass_kg: f64, max_energy_j: f64) -> f64 {
+pub fn pfl_max_impact_speed(
+    robot_eff_mass_kg: f64,
+    human_eff_mass_kg: f64,
+    max_energy_j: f64,
+) -> f64 {
     if !is_finite_f64(robot_eff_mass_kg)
         || !is_finite_f64(human_eff_mass_kg)
         || !is_finite_f64(max_energy_j)
@@ -258,7 +262,11 @@ pub fn iso15066_clamp_velocity(
     if v_eff <= v_cap + 1e-12 {
         return (v_nom_xyz, v_cap, false);
     }
-    let scale = if v_eff > 0.0 { min_f64(1.0, v_cap / v_eff) } else { 0.0 };
+    let scale = if v_eff > 0.0 {
+        min_f64(1.0, v_cap / v_eff)
+    } else {
+        0.0
+    };
     let v_retract = min_f64(0.0, v_along);
     let out = [
         v_retract * nx + scale * (v_pos * nx + v_tan_x),
@@ -274,7 +282,10 @@ mod tests {
 
     #[test]
     fn test_ssm_and_pfl_monotonic_and_fail_closed() {
-        assert_eq!(ssm_max_safe_speed(f64::NAN, 0.5, 0.1, 0.1, 5.0, 0.1, 0.05), 0.0);
+        assert_eq!(
+            ssm_max_safe_speed(f64::NAN, 0.5, 0.1, 0.1, 5.0, 0.1, 0.05),
+            0.0
+        );
         let v_near = ssm_max_safe_speed(0.4, 1.0, 0.1, 0.1, 5.0, 0.1, 0.05);
         let v_far = ssm_max_safe_speed(2.0, 1.0, 0.1, 0.1, 5.0, 0.1, 0.05);
         assert!(v_far > v_near);

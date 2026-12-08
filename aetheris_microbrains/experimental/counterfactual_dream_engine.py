@@ -7,13 +7,9 @@ Strengthens synaptic resilience without modifying production files on disk.
 """
 
 from __future__ import annotations
-import glob
-import json
 import logging
-import math
-import os
 from pathlib import Path
-from typing import Any, Dict, List, Optional, Tuple, Union
+from typing import Any, Dict, List, Optional
 import numpy as np
 
 from .synaptic_metaplasticity_engine import SynapticMetaplasticityEngine

@@ -13,7 +13,7 @@ Treats micro-brain weight matrices W in {-1, 0, +1} as 2D living cellular grids:
 from __future__ import annotations
 import logging
 from dataclasses import dataclass
-from typing import Any, Dict, List, Optional, Tuple
+from typing import Any, Dict, Optional, Tuple
 import numpy as np
 
 log = logging.getLogger("aetheris.nca_weight_repair")

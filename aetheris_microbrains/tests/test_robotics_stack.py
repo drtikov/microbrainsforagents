@@ -25,10 +25,10 @@ for p in [str(_PKG_DIR), str(_AETHER_DIR)]:
     if p not in sys.path:
         sys.path.insert(0, p)
 
-import numpy as np
-import pytest
+import numpy as np  # noqa: E402
+import pytest  # noqa: E402
 
-import aetheris_microbrains as mb
+import aetheris_microbrains as mb  # noqa: E402
 
 
 # ---------------------------------------------------------------------------
@@ -74,9 +74,9 @@ class TestMetricsHonesty:
         assert "microbrain_telemetry_events_total 2" in text
         # per-domain verified coverage is 0.5 (1/2 passed conformal AND verified accurate);
         # per-domain conformal gate pass rate is 1.0 (both events passed conformal), never hardcoded 0.985
-        cov_line = [l for l in text.splitlines() if 'domain="probe_domain_a"' in l and "microbrain_conformal_coverage" in l][0]
+        cov_line = [line for line in text.splitlines() if 'domain="probe_domain_a"' in line and "microbrain_conformal_coverage" in line][0]
         assert cov_line.strip().endswith("0.5")
-        pass_line = [l for l in text.splitlines() if 'domain="probe_domain_a"' in l and "microbrain_conformal_pass_rate" in l][0]
+        pass_line = [line for line in text.splitlines() if 'domain="probe_domain_a"' in line and "microbrain_conformal_pass_rate" in line][0]
         assert pass_line.strip().endswith("1.0")
 
     def test_dashboard_page_carries_demo_banner(self, monkeypatch, tmp_path):

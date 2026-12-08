@@ -500,9 +500,7 @@ pub fn atomic_asmb_write_frame(shm_buf: &mut [u8], payload: &AsmbPayload<'_>) ->
     let hdr = parse_asmb_header(shm_buf)?;
     let state_dim = hdr.state_dim as usize;
     let control_dim = hdr.control_dim as usize;
-    if state.len() != state_dim
-        || u_nominal.len() != control_dim
-        || u_filtered.len() != control_dim
+    if state.len() != state_dim || u_nominal.len() != control_dim || u_filtered.len() != control_dim
     {
         return None;
     }
@@ -532,7 +530,11 @@ pub fn atomic_asmb_write_frame(shm_buf: &mut [u8], payload: &AsmbPayload<'_>) ->
     let _ = odd_seq;
     fence(Ordering::Release);
 
-    encode_asmb_payload_at(&mut shm_buf[slot_off..slot_off + slot_size], next_head, payload)?;
+    encode_asmb_payload_at(
+        &mut shm_buf[slot_off..slot_off + slot_size],
+        next_head,
+        payload,
+    )?;
 
     fence(Ordering::Release);
     atomic_u64_at(shm_buf, slot_off)?.store(even_seq, Ordering::Release);
@@ -574,12 +576,8 @@ pub fn atomic_asmb_read_frame(shm_buf: &[u8], max_retries: usize) -> Option<Asmb
             continue;
         }
 
-        let decoded = decode_asmb_payload_at(
-            &shm_buf[slot_off..slot_end],
-            seq1,
-            state_dim,
-            control_dim,
-        );
+        let decoded =
+            decode_asmb_payload_at(&shm_buf[slot_off..slot_end], seq1, state_dim, control_dim);
         fence(Ordering::Acquire);
         let seq2 = seq_atom.load(Ordering::Acquire);
         let head_after = head_atom.load(Ordering::Acquire);

@@ -13,12 +13,12 @@ from __future__ import annotations
 import datetime as _dt
 import json
 import logging
-from dataclasses import asdict, dataclass, field
+from dataclasses import asdict, dataclass
 from pathlib import Path
-from typing import Any, Dict, List, Optional
+from typing import List, Optional
 
 from .continual_learning_pipeline import ContinualLearningPipeline
-from .analytical_micro_transformer import AnalyticalMicroTransformer, STORE_DIR
+from .analytical_micro_transformer import STORE_DIR
 
 log = logging.getLogger(__name__)
 

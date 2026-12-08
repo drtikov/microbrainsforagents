@@ -5,16 +5,31 @@ use crate::json::{obj, parse_json, to_json_string, JsonValue};
 fn is_read_or_search(tool: &str) -> bool {
     matches!(
         tool,
-        "read" | "read_file" | "repo_read" | "view_file" | "grep" | "grep_search"
-            | "search_code" | "glob" | "list_dir"
+        "read"
+            | "read_file"
+            | "repo_read"
+            | "view_file"
+            | "grep"
+            | "grep_search"
+            | "search_code"
+            | "glob"
+            | "list_dir"
     )
 }
 
 fn is_edit(tool: &str) -> bool {
     matches!(
         tool,
-        "edit" | "edit_file" | "write" | "write_file" | "multiedit" | "notebookedit"
-            | "str_replace_editor" | "apply_patch" | "repo_write" | "patch"
+        "edit"
+            | "edit_file"
+            | "write"
+            | "write_file"
+            | "multiedit"
+            | "notebookedit"
+            | "str_replace_editor"
+            | "apply_patch"
+            | "repo_write"
+            | "patch"
     )
 }
 
@@ -35,7 +50,10 @@ pub fn check_trajectory_json(req_json: &str) -> String {
                 ("state", JsonValue::Str("invalid".to_string())),
                 ("findings", JsonValue::Array(Vec::new())),
                 ("decision", JsonValue::Str("escalate".to_string())),
-                ("reason_code", JsonValue::Str("trajectory_invalid_json".to_string())),
+                (
+                    "reason_code",
+                    JsonValue::Str("trajectory_invalid_json".to_string()),
+                ),
             ]));
         }
     };
@@ -128,7 +146,8 @@ pub fn check_trajectory_json(req_json: &str) -> String {
         }
     }
 
-    let (state, decision, reason_code) = if findings.iter().any(|f| f == "action_budget_exhausted") {
+    let (state, decision, reason_code) = if findings.iter().any(|f| f == "action_budget_exhausted")
+    {
         ("exhausted", "escalate", "trajectory_budget_exhausted")
     } else if !findings.is_empty() {
         (
@@ -164,11 +183,20 @@ mod tests {
     fn detects_reread_churn_and_oscillation() {
         let req = r#"{"events":[{"tool":"Read","path":"a.py"},{"tool":"Read","path":"a.py"},{"tool":"Read","path":"a.py"}]}"#;
         let out = parse_json(&check_trajectory_json(req)).unwrap();
-        assert_eq!(out.get("decision").and_then(|v| v.as_str()), Some("escalate"));
-        assert_eq!(out.get("reason_code").and_then(|v| v.as_str()), Some("trajectory_reread_churn"));
+        assert_eq!(
+            out.get("decision").and_then(|v| v.as_str()),
+            Some("escalate")
+        );
+        assert_eq!(
+            out.get("reason_code").and_then(|v| v.as_str()),
+            Some("trajectory_reread_churn")
+        );
 
         let osc = r#"{"events":[{"tool":"Bash","cmd":"ls"},{"tool":"Glob","path":"*.py"},{"tool":"Bash","cmd":"ls"},{"tool":"Glob","path":"*.py"}]}"#;
         let osc_out = parse_json(&check_trajectory_json(osc)).unwrap();
-        assert_eq!(osc_out.get("reason_code").and_then(|v| v.as_str()), Some("trajectory_tool_oscillation"));
+        assert_eq!(
+            osc_out.get("reason_code").and_then(|v| v.as_str()),
+            Some("trajectory_tool_oscillation")
+        );
     }
 }

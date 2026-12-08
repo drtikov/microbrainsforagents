@@ -129,11 +129,26 @@ pub struct PreemptVerdict {
 impl PreemptVerdict {
     pub fn to_json(&self) -> JsonValue {
         let remaining = obj(vec![
-            ("cpu_ms", JsonValue::Number((self.budget.max_cpu_ms - self.usage.cpu_ms).max(0.0))),
-            ("memory_mb", JsonValue::Number((self.budget.max_memory_mb - self.usage.memory_mb).max(0.0))),
-            ("tokens", JsonValue::Number(self.budget.max_tokens.saturating_sub(self.usage.tokens) as f64)),
-            ("spend_usd", JsonValue::Number((self.budget.max_spend_usd - self.usage.spend_usd).max(0.0))),
-            ("deadline_ms", JsonValue::Number((self.budget.deadline_ms - self.usage.elapsed_ms).max(0.0))),
+            (
+                "cpu_ms",
+                JsonValue::Number((self.budget.max_cpu_ms - self.usage.cpu_ms).max(0.0)),
+            ),
+            (
+                "memory_mb",
+                JsonValue::Number((self.budget.max_memory_mb - self.usage.memory_mb).max(0.0)),
+            ),
+            (
+                "tokens",
+                JsonValue::Number(self.budget.max_tokens.saturating_sub(self.usage.tokens) as f64),
+            ),
+            (
+                "spend_usd",
+                JsonValue::Number((self.budget.max_spend_usd - self.usage.spend_usd).max(0.0)),
+            ),
+            (
+                "deadline_ms",
+                JsonValue::Number((self.budget.deadline_ms - self.usage.elapsed_ms).max(0.0)),
+            ),
         ]);
         let exceeded = JsonValue::Array(
             self.exceeded_dimensions
@@ -326,15 +341,22 @@ mod tests {
                 ..QuotaBudget::default()
             },
         );
-        let ok_v = tracker.charge("agent-1", 40.0, 10.0, 200, 0.1, 10.0).unwrap();
+        let ok_v = tracker
+            .charge("agent-1", 40.0, 10.0, 200, 0.1, 10.0)
+            .unwrap();
         assert!(ok_v.allowed);
         assert!(!ok_v.preempted);
         assert_eq!(ok_v.preempt_action, None);
 
-        let exc_v = tracker.charge("agent-1", 80.0, 10.0, 100, 0.1, 20.0).unwrap();
+        let exc_v = tracker
+            .charge("agent-1", 80.0, 10.0, 100, 0.1, 20.0)
+            .unwrap();
         assert!(!exc_v.allowed);
         assert!(exc_v.preempted);
-        assert_eq!(exc_v.preempt_action.as_deref(), Some(PREEMPT_QUOTA_EXCEEDED));
+        assert_eq!(
+            exc_v.preempt_action.as_deref(),
+            Some(PREEMPT_QUOTA_EXCEEDED)
+        );
         assert_eq!(exc_v.exceeded_dimensions, vec!["cpu_ms".to_string()]);
 
         tracker.set_budget(

@@ -18,7 +18,7 @@ import logging
 import re
 from dataclasses import dataclass, field
 from pathlib import Path
-from typing import Any, Dict, List, Optional, Tuple
+from typing import Any, Dict, List, Optional
 
 from .analytical_micro_transformer import AnalyticalMicroTransformer, STORE_DIR
 from .critical_ensemble_abstention import (

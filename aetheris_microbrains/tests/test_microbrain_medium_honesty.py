@@ -24,10 +24,8 @@ Contracts encoded here (all red against the pre-fix bodies):
 
 import json
 from pathlib import Path
-from unittest import mock
 
 import numpy as np
-import pytest
 
 ROOT = Path(__file__).resolve().parents[1]
 
@@ -68,7 +66,6 @@ class TestSurrogatePrefilterHonesty:
         assert recs_by_goal["refactor the dispatcher import cycle"]["failed"] is True
 
     def test_anchors_and_tool_catalogue_carry_no_fabricated_labels(self, tmp_path):
-        from aetheris_microbrains.core.evolution_surrogate_prefilter import ResidentHDCExperienceMemory
 
         mem = self._memory(tmp_path, [])
         for r in mem.metadata:
@@ -80,7 +77,6 @@ class TestSurrogatePrefilterHonesty:
     def test_training_uses_only_labeled_records(self, tmp_path):
         from aetheris_microbrains.core.evolution_surrogate_prefilter import (
             EvolutionSurrogatePrefilter,
-            ResidentHDCExperienceMemory,
         )
 
         events = [

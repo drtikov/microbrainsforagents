@@ -1,7 +1,6 @@
 """DSH Microbrain Client - HTTP client for DSH worker to call microbrain HTTP server."""
 from __future__ import annotations
 
-import asyncio
 import json
 import logging
 import os
@@ -153,7 +152,6 @@ class DSHMicrobrainClient:
         """Validate Python code (syntax + optional type checking)."""
         if not self.config.enabled:
             # Basic fallback validation
-            issues = []
             try:
                 import ast
                 ast.parse(code)
@@ -189,7 +187,6 @@ class DSHMicrobrainClient:
             return self._fallback_validate(code)
     
     def _fallback_validate(self, code: str) -> ValidationResult:
-        issues = []
         try:
             import ast
             ast.parse(code)
@@ -389,12 +386,9 @@ def patch_dsh_worker_for_microbrains():
     to add microbrain preflight validation and prefiltering.
     """
     def patch_process_one(original_process_one):
-        integration = create_microbrain_integration()
-        
         def patched_process_one(task_path):
             # Read task envelope
             import json
-            from pathlib import Path
             from evolution.dsh_paths import FAILED_DIR
             
             try:

@@ -41,7 +41,7 @@ _REPO_ROOT = Path(__file__).resolve().parents[1]
 if str(_REPO_ROOT) not in sys.path:
     sys.path.insert(0, str(_REPO_ROOT))
 
-import aetheris_microbrains as mb
+import aetheris_microbrains as mb  # noqa: E402
 
 # --- Cost model constants (same documented estimates as test_skill_gain_ab.py) --
 TOKENS_PER_CHAR = 0.25           # ~4 chars per token for English/code

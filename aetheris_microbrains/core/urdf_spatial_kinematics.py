@@ -949,8 +949,8 @@ class URDFRobotModel:
 
         if rev_dofs:
             Z = np.asarray(rev_axes, dtype=np.float64)
-            O = np.asarray(rev_origins, dtype=np.float64)
-            J_lin[:, rev_dofs] = np.cross(Z, p_world[None, :] - O).T
+            origin_mat = np.asarray(rev_origins, dtype=np.float64)
+            J_lin[:, rev_dofs] = np.cross(Z, p_world[None, :] - origin_mat).T
         if pris_dofs:
             J_lin[:, pris_dofs] = np.asarray(pris_axes, dtype=np.float64).T
 
@@ -978,9 +978,9 @@ class URDFRobotModel:
             J[3:6, 3:6] = -hat_so3(p_ee - q_arr[:3])
         if rev_dofs:
             Z = np.asarray(rev_axes, dtype=np.float64)
-            O = np.asarray(rev_origins, dtype=np.float64)
+            origin_mat = np.asarray(rev_origins, dtype=np.float64)
             J[:3, rev_dofs] = Z.T
-            J[3:6, rev_dofs] = np.cross(Z, p_ee[None, :] - O).T
+            J[3:6, rev_dofs] = np.cross(Z, p_ee[None, :] - origin_mat).T
         if pris_dofs:
             J[3:6, pris_dofs] = np.asarray(pris_axes, dtype=np.float64).T
         return J
@@ -1017,9 +1017,9 @@ class URDFRobotModel:
             J1[:, 3:6] = -hat_so3(w1 - p_b)
         if rev_dofs:
             Z = np.asarray(rev_axes, dtype=np.float64)
-            O = np.asarray(rev_origins, dtype=np.float64)
-            J0[:, rev_dofs] = np.cross(Z, w0[None, :] - O).T
-            J1[:, rev_dofs] = np.cross(Z, w1[None, :] - O).T
+            origin_mat = np.asarray(rev_origins, dtype=np.float64)
+            J0[:, rev_dofs] = np.cross(Z, w0[None, :] - origin_mat).T
+            J1[:, rev_dofs] = np.cross(Z, w1[None, :] - origin_mat).T
         if pris_dofs:
             P_axes = np.asarray(pris_axes, dtype=np.float64).T
             J0[:, pris_dofs] = P_axes

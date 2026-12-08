@@ -26,7 +26,7 @@ from typing import Any, Dict, List, Optional, Sequence, Set, Tuple
 
 _LOG = logging.getLogger(__name__)
 
-from .runtime_paths import file_lock, get_state_dir
+from .runtime_paths import file_lock, get_state_dir  # noqa: E402
 
 _DEFAULT_CHARS_PER_TOKEN = 2.9
 _SKIP_DIRS = frozenset({

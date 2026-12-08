@@ -8,10 +8,9 @@ Enables zero-shot tool composition and memory binding via algebraic vector opera
 """
 
 from __future__ import annotations
-import math
 import hashlib
 import time
-from typing import Any, Dict, List, Optional, Tuple, Union
+from typing import Any, Dict, List, Optional, Union
 import numpy as np
 
 class HyperdimensionalVSAEngine:

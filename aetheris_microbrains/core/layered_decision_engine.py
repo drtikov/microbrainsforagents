@@ -1592,7 +1592,7 @@ def _detect_interface_hazards(raw_lines: List[str], tree_new: ast.AST) -> List[s
         elif not sym.startswith("_"):
             hazards.append(f"public_symbol_removed:{sym}")
 
-    if old_tries > new_tries and any("try:" in l for l in removed_lines) and not any("try:" in l for l in added_lines):
+    if old_tries > new_tries and any("try:" in line for line in removed_lines) and not any("try:" in line for line in added_lines):
         hazards.append("exception_guard_removed")
 
     return list(dict.fromkeys(hazards))
@@ -1828,8 +1828,8 @@ def _apply_unified_diff_to_source(original_source: str, diff_text: str) -> Optio
 
     if not hunks:
         has_markers = any(
-            (l.startswith("-") and not l.startswith("---")) or (l.startswith("+") and not l.startswith("+++"))
-            for l in raw_lines
+            (line.startswith("-") and not line.startswith("---")) or (line.startswith("+") and not line.startswith("+++"))
+            for line in raw_lines
         )
         if not has_markers:
             return None
@@ -2170,7 +2170,7 @@ def _analyze_code_diff_impl(
 
     # Extract proposed lines carefully
     raw_lines = diff_text.splitlines()
-    has_unified = any(l.startswith(("--- ", "+++ ", "@@ ", "diff --git ")) for l in raw_lines)
+    has_unified = any(line.startswith(("--- ", "+++ ", "@@ ", "diff --git ")) for line in raw_lines)
     _GIT_META_PREFIXES = (
         "diff --git ", "index ", "new file mode ", "deleted file mode ",
         "old mode ", "new mode ", "similarity index ", "rename from ", "rename to ",
@@ -2178,28 +2178,28 @@ def _analyze_code_diff_impl(
     )
     if has_unified:
         hunks: List[List[str]] = [[]]
-        for l in raw_lines:
-            if l.startswith("@@"):
+        for line in raw_lines:
+            if line.startswith("@@"):
                 if hunks[-1]:
                     hunks.append([])
                 continue
-            if l.startswith(_GIT_META_PREFIXES) or l.startswith("-"):
+            if line.startswith(_GIT_META_PREFIXES) or line.startswith("-"):
                 continue
-            if l.startswith(("+", " ")):
-                hunks[-1].append(l[1:])
+            if line.startswith(("+", " ")):
+                hunks[-1].append(line[1:])
             else:
-                hunks[-1].append(l)
+                hunks[-1].append(line)
         extracted = "\n".join(line for h in hunks for line in h)
     else:
         hunks = []
-        if all(l.startswith("+") or not l.strip() for l in raw_lines if l):
-            extracted = "\n".join(l[1:] if l.startswith("+") else l for l in raw_lines)
+        if all(line.startswith("+") or not line.strip() for line in raw_lines if line):
+            extracted = "\n".join(line[1:] if line.startswith("+") else line for line in raw_lines)
         else:
             extracted = diff_text
 
     dedented = textwrap.dedent(extracted).strip("\n")
     if has_unified:
-        secret_scan_lines = [l[1:] for l in raw_lines if l.startswith("+") and not l.startswith("+++")]
+        secret_scan_lines = [line[1:] for line in raw_lines if line.startswith("+") and not line.startswith("+++")]
     else:
         secret_scan_lines = dedented.splitlines()
     suppressed_findings: List[Dict[str, Any]] = []
@@ -2465,15 +2465,15 @@ def _analyze_code_diff_impl(
     if tree is None and has_unified:
         # Fallback 1: synthetic unified diffs where context lines omit the 1-space diff prefix
         unshifted = "\n".join(
-            l[1:] if l.startswith("+") else l
-            for l in raw_lines
-            if not (l.startswith(_GIT_META_PREFIXES) or l.startswith("-"))
+            line[1:] if line.startswith("+") else line
+            for line in raw_lines
+            if not (line.startswith(_GIT_META_PREFIXES) or line.startswith("-"))
         )
         if unshifted.strip():
             tree, tree_source_text = _parse_python_with_context_and_source(textwrap.dedent(unshifted).strip("\n"))
     if tree is None and has_unified:
         # Fallback 2: parse added '+' lines only when they are self-contained statements (not dangling block headers)
-        added_only = "\n".join(l[1:] for l in raw_lines if l.startswith("+") and not l.startswith("+++"))
+        added_only = "\n".join(line[1:] for line in raw_lines if line.startswith("+") and not line.startswith("+++"))
         added_dedented = textwrap.dedent(added_only).strip("\n")
         if added_dedented.strip() and not added_dedented.rstrip().endswith(":"):
             tree, tree_source_text = _parse_python_with_context_and_source(added_dedented)
@@ -2492,7 +2492,7 @@ def _analyze_code_diff_impl(
     analysis_tree = patched_tree if patched_tree is not None else tree
     if analysis_tree is None:
         # Check for explicit syntax errors on added lines vs. partial-context unified hunks without original_source
-        added_lines_text = [l[1:] for l in raw_lines if l.startswith("+") and not l.startswith("+++")] if has_unified else dedented.splitlines()
+        added_lines_text = [line[1:] for line in raw_lines if line.startswith("+") and not line.startswith("+++")] if has_unified else dedented.splitlines()
         line_findings: List[str] = list(secret_findings)
         for ln in added_lines_text:
             s_ln = ln.strip()
@@ -2608,7 +2608,7 @@ def _analyze_code_diff_impl(
                 haz = f"public_symbol_removed:{sym}"
                 if haz not in interface_hazards:
                     interface_hazards.append(haz)
-        if orig_tries > new_tries and any("try:" in l for l in raw_lines if l.startswith("-")) and "exception_guard_removed" not in interface_hazards:
+        if orig_tries > new_tries and any("try:" in line for line in raw_lines if line.startswith("-")) and "exception_guard_removed" not in interface_hazards:
             interface_hazards.append("exception_guard_removed")
 
     complexity_tree = tree if tree is not None else analysis_tree

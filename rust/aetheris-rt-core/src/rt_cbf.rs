@@ -393,7 +393,8 @@ pub fn dykstra_cbf_project(
         d += 1;
     }
 
-    let verified = finite_ok && box_ok && (m == 0 || (is_finite_f64(min_slack) && min_slack >= -check_tol));
+    let verified =
+        finite_ok && box_ok && (m == 0 || (is_finite_f64(min_slack) && min_slack >= -check_tol));
     CbfFilterResult {
         status: if verified {
             CbfStatus::Safe
@@ -439,11 +440,7 @@ pub fn weighted_cbf_qp_solve(
     } = cfg;
     let dim = h_diag.len();
     let m = halfspaces.len();
-    if dim == 0
-        || dim > MAX_DIM
-        || m > MAX_BARRIERS
-        || c_vec.len() != dim
-        || hard_flags.len() != m
+    if dim == 0 || dim > MAX_DIM || m > MAX_BARRIERS || c_vec.len() != dim || hard_flags.len() != m
     {
         return WeightedQpResult::error(CbfStatus::DimMismatch, dim);
     }
@@ -750,8 +747,7 @@ pub fn rt_cbf_filter_or_brake(
         let mut min_slack = if m == 0 { 0.0_f64 } else { f64::INFINITY };
         let mut h_idx = 0usize;
         while h_idx < m {
-            let slack =
-                dot_n(&halfspaces[h_idx].a, &res.u_filtered, res.dim) - halfspaces[h_idx].b;
+            let slack = dot_n(&halfspaces[h_idx].a, &res.u_filtered, res.dim) - halfspaces[h_idx].b;
             if slack < min_slack {
                 min_slack = slack;
             }
@@ -1022,7 +1018,11 @@ pub fn rt_swarm_cbf_filter(
     tol: f64,
 ) -> CbfFilterResult {
     let dim = ego_pos.len();
-    if (dim != 2 && dim != 3) || ego_vel.len() != dim || u_nom.len() != dim || n_neighbors > MAX_BARRIERS {
+    if (dim != 2 && dim != 3)
+        || ego_vel.len() != dim
+        || u_nom.len() != dim
+        || n_neighbors > MAX_BARRIERS
+    {
         return CbfFilterResult::error(CbfStatus::DimMismatch, dim, u_nom);
     }
     if !is_finite_f64(ego_radius)

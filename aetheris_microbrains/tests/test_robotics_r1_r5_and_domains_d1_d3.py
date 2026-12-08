@@ -21,7 +21,6 @@ from aetheris_microbrains.core.domain_envelopes import (
     QuantExecutionEnvelope,
     WetLabProtocolEnvelope,
 )
-from aetheris_microbrains.core.domain_gateway import DomainEnvelopeGateway
 from aetheris_microbrains.core.flight_recorder import FlightDataRecorder
 from aetheris_microbrains.core.hypervisor import AgentHypervisor
 from aetheris_microbrains.core.packaging_manifest import CORE_SECURITY_MODULES, verify_core_isolation

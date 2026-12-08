@@ -27,13 +27,13 @@ import re
 import sys
 import time
 from pathlib import Path
-from typing import Any, Dict, List, Sequence, Tuple
+from typing import Any, Dict, List, Tuple
 
 _REPO_ROOT = Path(__file__).resolve().parents[1]
 if str(_REPO_ROOT) not in sys.path:
     sys.path.insert(0, str(_REPO_ROOT))
 
-import aetheris_microbrains as mb
+import aetheris_microbrains as mb  # noqa: E402
 
 
 def _load_ex06():

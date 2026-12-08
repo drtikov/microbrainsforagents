@@ -62,11 +62,12 @@ jobs:
           pip install -e ".[server,dev,mcp]"
       - name: Run full test suite on Windows
         run: python -m pytest aetheris_microbrains/tests/ -q -W "error::DeprecationWarning:aetheris_microbrains.*" -W "error:.*__package__.*:DeprecationWarning"
-      - name: Run installer self-test and doctor check
+      - name: Install hooks, then run installer self-test and doctor check
         run: |
-          python .claude/skills/microbrains/install_hook.py --self-test
           python .claude/skills/microbrains/install_hook.py --project .
+          python .claude/skills/microbrains/install_hook.py --self-test
           python -m aetheris_microbrains.doctor --project .
+          python -m aetheris_microbrains.doctor --project . --check-budget
 
   test-minimal:
     runs-on: ubuntu-latest

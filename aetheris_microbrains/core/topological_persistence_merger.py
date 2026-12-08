@@ -7,7 +7,7 @@ fundamental 1-dimensional topological reasoning cycles and avoids circular hallu
 
 from __future__ import annotations
 import math
-from typing import Any, Dict, List, Optional, Tuple, Union
+from typing import Any, Dict, List, Optional, Union
 import numpy as np
 
 class TopologicalPersistenceMerger:

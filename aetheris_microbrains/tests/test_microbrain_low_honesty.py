@@ -18,11 +18,7 @@ REPO = Path(__file__).resolve().parents[1]
 def _source(rel: str) -> str:
     target = REPO / rel
     if not target.exists():
-        exp_target = REPO / "experimental" / Path(rel).name
-        if exp_target.exists():
-            target = exp_target
-        else:
-            pytest.skip(f"File not found in standalone SDK: {rel}")
+        pytest.fail(f"Source file not found: {rel}")
     return target.read_text(encoding="utf-8")
 
 
@@ -65,13 +61,13 @@ class TestDocstringFolkloreRemoved:
 
 class TestSpiralTelemetryDisclosed:
     def test_constant_actions_carry_basis_fields(self):
-        src = _source("core/concentric_spiral_dag.py")
+        src = _source("experimental/concentric_spiral_dag.py")
         assert '"fast_path_basis"' in src
         assert '"cbf_basis"' in src
         assert '"dream_simulation_basis"' in src
 
     def test_hydro_self_injection_disclosed(self):
-        src = _source("core/concentric_spiral_dag.py")
+        src = _source("experimental/concentric_spiral_dag.py")
         assert '"fluid_self_injected"' in src
         assert '"fluid_injection_site"' in src
         assert "fluid_basis" in src
@@ -79,7 +75,7 @@ class TestSpiralTelemetryDisclosed:
 
 class TestDreamerBookkeepingDisclosed:
     def test_salience_marked_as_placeholder(self):
-        src = _source("core/auto_dreamer_consolidator.py")
+        src = _source("experimental/auto_dreamer_consolidator.py")
         assert "decorative placeholder" in src or "Editorial placeholder" in src
         assert "no consumer ranks by it" in src
 

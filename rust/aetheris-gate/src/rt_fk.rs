@@ -69,11 +69,7 @@ fn mat3_mul(a: [[f64; 3]; 3], b: [[f64; 3]; 3]) -> [[f64; 3]; 3] {
 
 #[inline]
 fn mat3_vec(m: [[f64; 3]; 3], v: [f64; 3]) -> [f64; 3] {
-    [
-        dot3(m[0], v),
-        dot3(m[1], v),
-        dot3(m[2], v),
-    ]
+    [dot3(m[0], v), dot3(m[1], v), dot3(m[2], v)]
 }
 
 #[inline]
@@ -90,12 +86,7 @@ fn rot_axis_angle(axis: [f64; 3], angle: f64) -> [[f64; 3]; 3] {
 
 /// Exact closest distance between 3D line segments `[p0, p1]` and `[q0, q1]`
 /// plus a unit separation direction from segment `q` to segment `p`.
-pub fn segment_distance(
-    p0: [f64; 3],
-    p1: [f64; 3],
-    q0: [f64; 3],
-    q1: [f64; 3],
-) -> (f64, [f64; 3]) {
+pub fn segment_distance(p0: [f64; 3], p1: [f64; 3], q0: [f64; 3], q1: [f64; 3]) -> (f64, [f64; 3]) {
     let d1 = sub3(p1, p0);
     let d2 = sub3(q1, q0);
     let r = sub3(p0, q0);
@@ -353,7 +344,10 @@ pub fn tree_fk_points_with_origins(
         }
         let p = parents[i];
         let (p_pos, p_rot) = if p < 0 {
-            ([0.0_f64; 3], [[1.0, 0.0, 0.0], [0.0, 1.0, 0.0], [0.0, 0.0, 1.0]])
+            (
+                [0.0_f64; 3],
+                [[1.0, 0.0, 0.0], [0.0, 1.0, 0.0], [0.0, 0.0, 1.0]],
+            )
         } else {
             let pidx = p as usize;
             if pidx >= i {
@@ -614,11 +608,17 @@ mod tests {
         let radii = [0.05, 0.05, 0.05, 0.05];
 
         // Parallel forward -> shoulder link 0 [0,0,0]->[0,0.5,0] is 0.5m from opposite forearm [0,-0.5,0]->[1,-0.5,0], minus 2*0.05 = 0.4m
-        let clr_open = tree_self_collision_clearance(&offsets, &axes, &parents, &[0.0, 0.0, 0.0, 0.0], &radii);
+        let clr_open =
+            tree_self_collision_clearance(&offsets, &axes, &parents, &[0.0, 0.0, 0.0, 0.0], &radii);
         assert!(clr_open > 0.35 && clr_open < 0.45);
 
         // Arms turned inward toward each other -> links 1 and 3 cross/collide
-        let q_collide = [-core::f64::consts::FRAC_PI_2, 0.0, core::f64::consts::FRAC_PI_2, 0.0];
+        let q_collide = [
+            -core::f64::consts::FRAC_PI_2,
+            0.0,
+            core::f64::consts::FRAC_PI_2,
+            0.0,
+        ];
         let clr_hit = tree_self_collision_clearance(&offsets, &axes, &parents, &q_collide, &radii);
         assert!(clr_hit < 0.0);
 
@@ -641,16 +641,8 @@ mod tests {
     fn tree_fk_with_origins_checks_separated_siblings_and_clavicles() {
         // 1) Palm (joint 0) with two separated sibling fingers (1 and 2, both parent = 0):
         //    joint 1 mounts at [0, +0.04, 0], joint 2 mounts at [0, -0.04, 0] relative to palm end.
-        let origins = [
-            [0.0, 0.0, 0.0],
-            [0.0, 0.04, 0.0],
-            [0.0, -0.04, 0.0],
-        ];
-        let link_vecs = [
-            [0.10, 0.0, 0.0],
-            [0.08, 0.0, 0.0],
-            [0.08, 0.0, 0.0],
-        ];
+        let origins = [[0.0, 0.0, 0.0], [0.0, 0.04, 0.0], [0.0, -0.04, 0.0]];
+        let link_vecs = [[0.10, 0.0, 0.0], [0.08, 0.0, 0.0], [0.08, 0.0, 0.0]];
         let axes = [[0.0, 0.0, 1.0]; 3];
         let parents = [-1, 0, 0];
         let radii = [0.015, 0.012, 0.012];
@@ -672,7 +664,11 @@ mod tests {
             &link_vecs,
             &axes,
             &parents,
-            &[0.0, -core::f64::consts::FRAC_PI_2, core::f64::consts::FRAC_PI_2],
+            &[
+                0.0,
+                -core::f64::consts::FRAC_PI_2,
+                core::f64::consts::FRAC_PI_2,
+            ],
             &radii,
         );
         assert!(clr_pinch < 0.0);

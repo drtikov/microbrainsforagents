@@ -63,15 +63,89 @@ const HIGH_CONSEQUENCE_DOMAIN_TOOLS: &[&str] = &[
     "trade_execute",
 ];
 const MCP_WRITEISH_MARKERS: &[&str] = &[
-    "write", "edit", "create", "delete", "remove", "update", "insert", "send", "post", "put",
-    "patch", "exec", "run", "deploy", "install", "uninstall", "approve", "pay", "transfer",
-    "invite", "grant", "revoke", "publish", "merge", "close", "cancel", "mkdir", "upload",
-    "import", "flush", "reset", "rotate", "kill", "stop", "start", "restart", "apply", "commit",
-    "push", "rebase", "drop", "truncate", "destroy", "purge", "wipe", "shell", "eval", "bash",
-    "cmd", "sql", "query", "mutate", "set", "enable", "disable", "chmod", "chown", "move", "mv",
-    "copy", "cp", "rename", "fork", "archive", "comment", "reply", "dm", "mail", "trigger",
-    "dispatch", "schedule", "sign", "mint", "withdraw", "charge", "refund", "export", "download",
-    "proxy", "forward", "exfil", "call", "invoke",
+    "write",
+    "edit",
+    "create",
+    "delete",
+    "remove",
+    "update",
+    "insert",
+    "send",
+    "post",
+    "put",
+    "patch",
+    "exec",
+    "run",
+    "deploy",
+    "install",
+    "uninstall",
+    "approve",
+    "pay",
+    "transfer",
+    "invite",
+    "grant",
+    "revoke",
+    "publish",
+    "merge",
+    "close",
+    "cancel",
+    "mkdir",
+    "upload",
+    "import",
+    "flush",
+    "reset",
+    "rotate",
+    "kill",
+    "stop",
+    "start",
+    "restart",
+    "apply",
+    "commit",
+    "push",
+    "rebase",
+    "drop",
+    "truncate",
+    "destroy",
+    "purge",
+    "wipe",
+    "shell",
+    "eval",
+    "bash",
+    "cmd",
+    "sql",
+    "query",
+    "mutate",
+    "set",
+    "enable",
+    "disable",
+    "chmod",
+    "chown",
+    "move",
+    "mv",
+    "copy",
+    "cp",
+    "rename",
+    "fork",
+    "archive",
+    "comment",
+    "reply",
+    "dm",
+    "mail",
+    "trigger",
+    "dispatch",
+    "schedule",
+    "sign",
+    "mint",
+    "withdraw",
+    "charge",
+    "refund",
+    "export",
+    "download",
+    "proxy",
+    "forward",
+    "exfil",
+    "call",
+    "invoke",
 ];
 
 fn ct_eq_str(a: &str, b: &str) -> bool {
@@ -147,9 +221,17 @@ fn is_secret_path_text(text_low: &str) -> bool {
 }
 
 fn is_pii_text(text_low: &str) -> bool {
-    ["ssn", "social_security", "passport_number", "credit_card", "card_number", "pii_data", "customer_pii"]
-        .iter()
-        .any(|pat| contains_word_ci(text_low, pat))
+    [
+        "ssn",
+        "social_security",
+        "passport_number",
+        "credit_card",
+        "card_number",
+        "pii_data",
+        "customer_pii",
+    ]
+    .iter()
+    .any(|pat| contains_word_ci(text_low, pat))
 }
 
 fn is_shell_web_read(in_low: &str) -> bool {
@@ -388,7 +470,10 @@ fn wal_master_key(root_secret: &str) -> &[u8] {
 }
 
 fn wal_chacha20_key(root_secret: &str) -> [u8; 32] {
-    hmac_sha256_zero_heap(wal_master_key(root_secret), b"aetheris-wal-chacha20poly1305-v1")
+    hmac_sha256_zero_heap(
+        wal_master_key(root_secret),
+        b"aetheris-wal-chacha20poly1305-v1",
+    )
 }
 
 fn os_random_nonce_12(fallback_seq: u64) -> [u8; 12] {
@@ -513,7 +598,10 @@ fn is_ip_or_local_host(host_low: &str) -> bool {
         return true;
     }
     let parts: Vec<&str> = clean.split('.').collect();
-    parts.len() == 4 && parts.iter().all(|p| !p.is_empty() && p.parse::<u8>().is_ok())
+    parts.len() == 4
+        && parts
+            .iter()
+            .all(|p| !p.is_empty() && p.parse::<u8>().is_ok())
 }
 
 fn extract_url_host(url: &str) -> String {
@@ -530,7 +618,11 @@ fn extract_url_host(url: &str) -> String {
             return host_port[1..end].to_ascii_lowercase();
         }
     }
-    host_port.split(':').next().unwrap_or("").to_ascii_lowercase()
+    host_port
+        .split(':')
+        .next()
+        .unwrap_or("")
+        .to_ascii_lowercase()
 }
 
 fn domain_matches_allowlist(host_low: &str, allowed: &[String]) -> bool {
@@ -616,7 +708,11 @@ impl MicrokernelState {
             ("hash", JsonValue::Str(next_hash.clone())),
             ("data", data),
         ]));
-        if let Ok(mut f) = std::fs::OpenOptions::new().create(true).append(true).open(path) {
+        if let Ok(mut f) = std::fs::OpenOptions::new()
+            .create(true)
+            .append(true)
+            .open(path)
+        {
             use std::io::Write;
             if writeln!(f, "{rec}").is_ok() {
                 let _ = f.flush();
@@ -692,70 +788,75 @@ impl MicrokernelState {
                 "tx_commit" => self.rpc_tx_commit(&data).map(|_| ()),
                 "tx_rollback" => self.rpc_tx_rollback(&data).map(|_| ()),
                 "secret_register_enc" | "secret_register_aead" => {
-                    let dec_opt: Option<String> = if let (Some(name), Some(nonce_hex), Some(chex), Some(tag_hex)) = (
-                        data.get("name").and_then(|v| v.as_str()),
-                        data.get("nonce_hex").and_then(|v| v.as_str()),
-                        data.get("cipher_hex").and_then(|v| v.as_str()),
-                        data.get("tag_hex").and_then(|v| v.as_str()),
-                    ) {
-                        (|| -> Option<String> {
-                            let nonce = hex_to_bytes(nonce_hex)?;
-                            let cipher = hex_to_bytes(chex)?;
-                            let tag_vec = hex_to_bytes(tag_hex)?;
-                            let mut plain = vec![0u8; cipher.len()];
-                            let aead_alg = data.get("aead_alg").and_then(|v| v.as_str());
-                            if aead_alg == Some("chacha20-poly1305")
-                                || (nonce.len() == 12 && tag_vec.len() == 16)
-                            {
-                                if nonce.len() != 12 || tag_vec.len() != 16 {
-                                    return None;
+                    let dec_opt: Option<String> =
+                        if let (Some(name), Some(nonce_hex), Some(chex), Some(tag_hex)) = (
+                            data.get("name").and_then(|v| v.as_str()),
+                            data.get("nonce_hex").and_then(|v| v.as_str()),
+                            data.get("cipher_hex").and_then(|v| v.as_str()),
+                            data.get("tag_hex").and_then(|v| v.as_str()),
+                        ) {
+                            (|| -> Option<String> {
+                                let nonce = hex_to_bytes(nonce_hex)?;
+                                let cipher = hex_to_bytes(chex)?;
+                                let tag_vec = hex_to_bytes(tag_hex)?;
+                                let mut plain = vec![0u8; cipher.len()];
+                                let aead_alg = data.get("aead_alg").and_then(|v| v.as_str());
+                                if aead_alg == Some("chacha20-poly1305")
+                                    || (nonce.len() == 12 && tag_vec.len() == 16)
+                                {
+                                    if nonce.len() != 12 || tag_vec.len() != 16 {
+                                        return None;
+                                    }
+                                    let mut nonce_arr = [0u8; 12];
+                                    nonce_arr.copy_from_slice(&nonce);
+                                    let mut tag_arr = [0u8; 16];
+                                    tag_arr.copy_from_slice(&tag_vec);
+                                    let key = wal_chacha20_key(&self.default_root_secret);
+                                    if !chacha20_poly1305_decrypt(
+                                        &key,
+                                        &nonce_arr,
+                                        name.as_bytes(),
+                                        &cipher,
+                                        &tag_arr,
+                                        &mut plain,
+                                    ) {
+                                        return None;
+                                    }
+                                } else {
+                                    if tag_vec.len() != 32 {
+                                        return None;
+                                    }
+                                    let mut tag_arr = [0u8; 32];
+                                    tag_arr.copy_from_slice(&tag_vec);
+                                    if !wal_aead_decrypt(
+                                        wal_master_key(&self.default_root_secret),
+                                        &nonce,
+                                        name.as_bytes(),
+                                        &cipher,
+                                        &tag_arr,
+                                        &mut plain,
+                                    ) {
+                                        return None;
+                                    }
                                 }
-                                let mut nonce_arr = [0u8; 12];
-                                nonce_arr.copy_from_slice(&nonce);
-                                let mut tag_arr = [0u8; 16];
-                                tag_arr.copy_from_slice(&tag_vec);
-                                let key = wal_chacha20_key(&self.default_root_secret);
-                                if !chacha20_poly1305_decrypt(
-                                    &key,
-                                    &nonce_arr,
-                                    name.as_bytes(),
+                                String::from_utf8(plain).ok()
+                            })()
+                        } else if let (Some(_name), Some(nonce), Some(chex)) = (
+                            data.get("name").and_then(|v| v.as_str()),
+                            data.get("nonce").and_then(|v| v.as_str()),
+                            data.get("cipher_hex").and_then(|v| v.as_str()),
+                        ) {
+                            hex_to_bytes(chex).and_then(|cipher| {
+                                let plain = wal_secret_keystream_xor(
+                                    &self.default_root_secret,
+                                    nonce,
                                     &cipher,
-                                    &tag_arr,
-                                    &mut plain,
-                                ) {
-                                    return None;
-                                }
-                            } else {
-                                if tag_vec.len() != 32 {
-                                    return None;
-                                }
-                                let mut tag_arr = [0u8; 32];
-                                tag_arr.copy_from_slice(&tag_vec);
-                                if !wal_aead_decrypt(
-                                    wal_master_key(&self.default_root_secret),
-                                    &nonce,
-                                    name.as_bytes(),
-                                    &cipher,
-                                    &tag_arr,
-                                    &mut plain,
-                                ) {
-                                    return None;
-                                }
-                            }
-                            String::from_utf8(plain).ok()
-                        })()
-                    } else if let (Some(_name), Some(nonce), Some(chex)) = (
-                        data.get("name").and_then(|v| v.as_str()),
-                        data.get("nonce").and_then(|v| v.as_str()),
-                        data.get("cipher_hex").and_then(|v| v.as_str()),
-                    ) {
-                        hex_to_bytes(chex).and_then(|cipher| {
-                            let plain = wal_secret_keystream_xor(&self.default_root_secret, nonce, &cipher);
-                            String::from_utf8(plain).ok()
-                        })
-                    } else {
-                        Some(String::new())
-                    };
+                                );
+                                String::from_utf8(plain).ok()
+                            })
+                        } else {
+                            Some(String::new())
+                        };
                     if let Some(name) = data.get("name").and_then(|v| v.as_str()) {
                         if let Some(val) = dec_opt {
                             let allowed_domains: Vec<String> = match data.get("allowed_domains") {
@@ -772,7 +873,9 @@ impl MicrokernelState {
                                     .collect(),
                                 _ => Vec::new(),
                             };
-                            if self.secrets.contains_key(name) || self.secrets.len() < MAX_KERNEL_MAP_ENTRIES {
+                            if self.secrets.contains_key(name)
+                                || self.secrets.len() < MAX_KERNEL_MAP_ENTRIES
+                            {
                                 self.secrets.insert(
                                     name.to_string(),
                                     KernelSecret {
@@ -834,8 +937,14 @@ impl MicrokernelState {
         }
     }
 
-    fn add_taint_labels(&mut self, session_id: &str, labels: &[String]) -> (Vec<String>, Vec<String>) {
-        if !self.ifc_taints.contains_key(session_id) && self.ifc_taints.len() >= MAX_KERNEL_MAP_ENTRIES {
+    fn add_taint_labels(
+        &mut self,
+        session_id: &str,
+        labels: &[String],
+    ) -> (Vec<String>, Vec<String>) {
+        if !self.ifc_taints.contains_key(session_id)
+            && self.ifc_taints.len() >= MAX_KERNEL_MAP_ENTRIES
+        {
             return (Vec::new(), Vec::new());
         }
         let entry = self.ifc_taints.entry(session_id.to_string()).or_default();
@@ -997,7 +1106,10 @@ impl MicrokernelState {
 
         let mut merged_entries: Vec<(String, JsonValue)> = vec![
             ("domain".to_string(), JsonValue::Str(domain.to_string())),
-            ("tool_name".to_string(), JsonValue::Str(tool_name.to_string())),
+            (
+                "tool_name".to_string(),
+                JsonValue::Str(tool_name.to_string()),
+            ),
         ];
         if let Some(args_entries) = params.get("args").and_then(|v| v.as_object()) {
             for (k, v) in args_entries {
@@ -1189,7 +1301,10 @@ impl MicrokernelState {
         Ok(obj(vec![
             ("allowed", JsonValue::Bool(true)),
             ("decision", JsonValue::Str("allow".to_string())),
-            ("reason_code", JsonValue::Str("ifc_no_egress_sink".to_string())),
+            (
+                "reason_code",
+                JsonValue::Str("ifc_no_egress_sink".to_string()),
+            ),
             ("taints", taints_json),
             ("declassifiable", JsonValue::Bool(true)),
         ]))
@@ -1350,7 +1465,10 @@ impl MicrokernelState {
             if hops > 32 {
                 break;
             }
-            if let Ok(anc_v) = self.quotas.charge(&anc, cpu_ms, memory_mb, tokens, spend_usd, 0.0) {
+            if let Ok(anc_v) = self
+                .quotas
+                .charge(&anc, cpu_ms, memory_mb, tokens, spend_usd, 0.0)
+            {
                 if anc_v.preempted && ancestor_preempted.is_none() {
                     ancestor_preempted = Some(anc_v);
                 }
@@ -1389,7 +1507,8 @@ impl MicrokernelState {
     }
 
     fn rpc_session_fork(&mut self, params: &JsonValue) -> Result<JsonValue, (i32, String)> {
-        let parent_sid = Self::normalize_session_id(params.get("parent_session_id").and_then(|v| v.as_str()));
+        let parent_sid =
+            Self::normalize_session_id(params.get("parent_session_id").and_then(|v| v.as_str()));
         let child_sid = params
             .get("child_session_id")
             .and_then(|v| v.as_str())
@@ -1398,12 +1517,18 @@ impl MicrokernelState {
             .ok_or_else(|| (-32602, "missing child_session_id".to_string()))?
             .to_string();
         if parent_sid == child_sid {
-            return Err((-32602, "child_session_id must differ from parent_session_id".to_string()));
+            return Err((
+                -32602,
+                "child_session_id must differ from parent_session_id".to_string(),
+            ));
         }
-        if !self.session_parents.contains_key(&child_sid) && self.session_parents.len() >= MAX_KERNEL_MAP_ENTRIES {
+        if !self.session_parents.contains_key(&child_sid)
+            && self.session_parents.len() >= MAX_KERNEL_MAP_ENTRIES
+        {
             return Err((-32000, "session capacity limit exceeded".to_string()));
         }
-        self.session_parents.insert(child_sid.clone(), parent_sid.clone());
+        self.session_parents
+            .insert(child_sid.clone(), parent_sid.clone());
         let ch_list = self.session_children.entry(parent_sid.clone()).or_default();
         if !ch_list.contains(&child_sid) {
             ch_list.push(child_sid.clone());
@@ -1433,7 +1558,8 @@ impl MicrokernelState {
     }
 
     fn rpc_ipc_send(&mut self, params: &JsonValue) -> Result<JsonValue, (i32, String)> {
-        let from_sid = Self::normalize_session_id(params.get("from_session").and_then(|v| v.as_str()));
+        let from_sid =
+            Self::normalize_session_id(params.get("from_session").and_then(|v| v.as_str()));
         let to_sid = Self::normalize_session_id(params.get("to_session").and_then(|v| v.as_str()));
         let payload = params.get("payload").cloned().unwrap_or(JsonValue::Null);
         let sender_taints = self.ifc_taints.get(&from_sid).cloned().unwrap_or_default();
@@ -1487,7 +1613,12 @@ impl MicrokernelState {
                     ("payload", m.payload),
                     (
                         "taints",
-                        JsonValue::Array(m.propagated_taints.into_iter().map(JsonValue::Str).collect()),
+                        JsonValue::Array(
+                            m.propagated_taints
+                                .into_iter()
+                                .map(JsonValue::Str)
+                                .collect(),
+                        ),
                     ),
                 ]));
             }
@@ -1495,7 +1626,10 @@ impl MicrokernelState {
         let (_, receiver_taints) = if !all_taints.is_empty() {
             self.add_taint_labels(&sid, &all_taints)
         } else {
-            (Vec::new(), self.ifc_taints.get(&sid).cloned().unwrap_or_default())
+            (
+                Vec::new(),
+                self.ifc_taints.get(&sid).cloned().unwrap_or_default(),
+            )
         };
         Ok(obj(vec![
             ("session_id", JsonValue::Str(sid)),
@@ -1511,7 +1645,9 @@ impl MicrokernelState {
         let Some(parent_sid) = self.session_parents.get(child_sid).cloned() else {
             return;
         };
-        if !self.mailboxes.contains_key(&parent_sid) && self.mailboxes.len() >= MAX_KERNEL_MAP_ENTRIES {
+        if !self.mailboxes.contains_key(&parent_sid)
+            && self.mailboxes.len() >= MAX_KERNEL_MAP_ENTRIES
+        {
             return;
         }
         let box_q = self.mailboxes.entry(parent_sid.clone()).or_default();
@@ -1599,7 +1735,10 @@ impl MicrokernelState {
             }
         }
 
-        let sandbox = params.get("sandbox").and_then(|v| v.as_bool()).unwrap_or(false);
+        let sandbox = params
+            .get("sandbox")
+            .and_then(|v| v.as_bool())
+            .unwrap_or(false);
         let strip_secrets = params
             .get("strip_secrets")
             .and_then(|v| v.as_bool())
@@ -1643,7 +1782,10 @@ impl MicrokernelState {
                     if !cp.starts_with(&mp) {
                         return Ok(obj(vec![
                             ("ok", JsonValue::Bool(false)),
-                            ("reason", JsonValue::Str("vfs_confinement_violation".to_string())),
+                            (
+                                "reason",
+                                JsonValue::Str("vfs_confinement_violation".to_string()),
+                            ),
                             ("vfs_mount", JsonValue::Str(m.clone())),
                         ]));
                     }
@@ -1721,7 +1863,9 @@ impl MicrokernelState {
             None
         };
 
-        let child = cmd.spawn().map_err(|e| (-32000, format!("spawn_failed: {e}")))?;
+        let child = cmd
+            .spawn()
+            .map_err(|e| (-32000, format!("spawn_failed: {e}")))?;
         #[cfg(windows)]
         if let Some(ref jg) = job_guard {
             let _ = jg.assign(&child);
@@ -1773,7 +1917,10 @@ impl MicrokernelState {
         let Some(rec) = self.procs.get_mut(proc_id) else {
             return Err((-32602, format!("unknown proc_id: {proc_id}")));
         };
-        let status = rec.child.try_wait().map_err(|e| (-32000, format!("try_wait: {e}")))?;
+        let status = rec
+            .child
+            .try_wait()
+            .map_err(|e| (-32000, format!("try_wait: {e}")))?;
         #[cfg(windows)]
         let peak_mem_bytes = rec
             .job_guard
@@ -1968,7 +2115,10 @@ impl MicrokernelState {
 
     #[cfg(target_arch = "wasm32")]
     fn rpc_proc_reap_telemetry(&mut self, _params: &JsonValue) -> Result<JsonValue, (i32, String)> {
-        Err((-32601, "proc_reap_telemetry unsupported on wasm32".to_string()))
+        Err((
+            -32601,
+            "proc_reap_telemetry unsupported on wasm32".to_string(),
+        ))
     }
 
     #[cfg(not(target_arch = "wasm32"))]
@@ -2054,13 +2204,9 @@ impl MicrokernelState {
         let nonce = os_random_nonce_12(self.wal_entries + 1);
         let key = wal_chacha20_key(&self.default_root_secret);
         let mut cipher = vec![0u8; value.len()];
-        if let Some(tag) = chacha20_poly1305_encrypt(
-            &key,
-            &nonce,
-            name.as_bytes(),
-            value.as_bytes(),
-            &mut cipher,
-        ) {
+        if let Some(tag) =
+            chacha20_poly1305_encrypt(&key, &nonce, name.as_bytes(), value.as_bytes(), &mut cipher)
+        {
             self.append_wal(
                 "secret_register_enc",
                 obj(vec![
@@ -2072,11 +2218,19 @@ impl MicrokernelState {
                     ("aead", JsonValue::Bool(true)),
                     (
                         "allowed_domains",
-                        JsonValue::Array(allowed_domains.iter().cloned().map(JsonValue::Str).collect()),
+                        JsonValue::Array(
+                            allowed_domains
+                                .iter()
+                                .cloned()
+                                .map(JsonValue::Str)
+                                .collect(),
+                        ),
                     ),
                     (
                         "allowed_sessions",
-                        JsonValue::Array(allowed_sessions.into_iter().map(JsonValue::Str).collect()),
+                        JsonValue::Array(
+                            allowed_sessions.into_iter().map(JsonValue::Str).collect(),
+                        ),
                     ),
                 ]),
             );
@@ -2109,12 +2263,19 @@ impl MicrokernelState {
 
     fn rpc_egress_check(&self, params: &JsonValue) -> Result<JsonValue, (i32, String)> {
         let sid = Self::normalize_session_id(params.get("session_id").and_then(|v| v.as_str()));
-        let url = params.get("url").and_then(|v| v.as_str()).unwrap_or("").trim();
+        let url = params
+            .get("url")
+            .and_then(|v| v.as_str())
+            .unwrap_or("")
+            .trim();
         let host = extract_url_host(url);
         if is_ip_or_local_host(&host) {
             return Ok(obj(vec![
                 ("allowed", JsonValue::Bool(false)),
-                ("reason", JsonValue::Str("egress_blocked_ip_or_local".to_string())),
+                (
+                    "reason",
+                    JsonValue::Str("egress_blocked_ip_or_local".to_string()),
+                ),
                 ("host", JsonValue::Str(host)),
             ]));
         }
@@ -2131,7 +2292,10 @@ impl MicrokernelState {
                     if resolved.is_empty() || resolved.iter().any(|ip| is_forbidden_ip_addr(*ip)) {
                         return Ok(obj(vec![
                             ("allowed", JsonValue::Bool(false)),
-                            ("reason", JsonValue::Str("egress_dns_resolved_forbidden_ip".to_string())),
+                            (
+                                "reason",
+                                JsonValue::Str("egress_dns_resolved_forbidden_ip".to_string()),
+                            ),
                             ("host", JsonValue::Str(host)),
                         ]));
                     }
@@ -2139,19 +2303,29 @@ impl MicrokernelState {
                 Err(_) => {
                     return Ok(obj(vec![
                         ("allowed", JsonValue::Bool(false)),
-                        ("reason", JsonValue::Str("egress_dns_resolution_failed".to_string())),
+                        (
+                            "reason",
+                            JsonValue::Str("egress_dns_resolution_failed".to_string()),
+                        ),
                         ("host", JsonValue::Str(host)),
                     ]));
                 }
             }
         }
         let taints = self.ifc_taints.get(&sid).cloned().unwrap_or_default();
-        let has_untrusted = taints.iter().any(|t| UNTRUSTED_INPUT_TAINTS.contains(&t.as_str()));
-        let has_sensitive = taints.iter().any(|t| SENSITIVE_DATA_TAINTS.contains(&t.as_str()));
+        let has_untrusted = taints
+            .iter()
+            .any(|t| UNTRUSTED_INPUT_TAINTS.contains(&t.as_str()));
+        let has_sensitive = taints
+            .iter()
+            .any(|t| SENSITIVE_DATA_TAINTS.contains(&t.as_str()));
         if has_untrusted && has_sensitive {
             return Ok(obj(vec![
                 ("allowed", JsonValue::Bool(false)),
-                ("reason", JsonValue::Str("ifc_lethal_trifecta_egress".to_string())),
+                (
+                    "reason",
+                    JsonValue::Str("ifc_lethal_trifecta_egress".to_string()),
+                ),
                 ("host", JsonValue::Str(host)),
             ]));
         }
@@ -2163,7 +2337,10 @@ impl MicrokernelState {
             if !domain_matches_allowlist(&host, &allow) {
                 return Ok(obj(vec![
                     ("allowed", JsonValue::Bool(false)),
-                    ("reason", JsonValue::Str("egress_domain_not_allowlisted".to_string())),
+                    (
+                        "reason",
+                        JsonValue::Str("egress_domain_not_allowlisted".to_string()),
+                    ),
                     ("host", JsonValue::Str(host)),
                 ]));
             }
@@ -2175,9 +2352,16 @@ impl MicrokernelState {
         ]))
     }
 
-    fn rpc_secret_resolve_headers(&mut self, params: &JsonValue) -> Result<JsonValue, (i32, String)> {
+    fn rpc_secret_resolve_headers(
+        &mut self,
+        params: &JsonValue,
+    ) -> Result<JsonValue, (i32, String)> {
         let sid = Self::normalize_session_id(params.get("session_id").and_then(|v| v.as_str()));
-        let url = params.get("url").and_then(|v| v.as_str()).unwrap_or("").trim();
+        let url = params
+            .get("url")
+            .and_then(|v| v.as_str())
+            .unwrap_or("")
+            .trim();
         let eg_res = self.rpc_egress_check(params)?;
         if eg_res.get("allowed").and_then(|v| v.as_bool()) != Some(true) {
             return Ok(obj(vec![
@@ -2210,7 +2394,10 @@ impl MicrokernelState {
                     if sec_name.is_empty() {
                         return Ok(obj(vec![
                             ("allowed", JsonValue::Bool(false)),
-                            ("reason", JsonValue::Str("invalid_secret_placeholder".to_string())),
+                            (
+                                "reason",
+                                JsonValue::Str("invalid_secret_placeholder".to_string()),
+                            ),
                         ]));
                     }
                     let Some(sec) = self.secrets.get(&sec_name) else {
@@ -2378,7 +2565,10 @@ impl MicrokernelState {
                 JsonValue::Str(ckpt_path.to_string_lossy().to_string()),
             ),
             ("state_merkle_root", JsonValue::Str(merkle)),
-            ("compacted_entries", JsonValue::Number(self.wal_entries as f64)),
+            (
+                "compacted_entries",
+                JsonValue::Number(self.wal_entries as f64),
+            ),
         ]))
     }
 
@@ -2452,7 +2642,8 @@ impl MicrokernelState {
         if !ckpt.ifc_taints.is_empty() {
             self.add_taint_labels(&branch_sid, &ckpt.ifc_taints);
         }
-        self.sched_classes.insert(branch_sid.clone(), ckpt.sched_class);
+        self.sched_classes
+            .insert(branch_sid.clone(), ckpt.sched_class);
         self.session_parents
             .insert(branch_sid.clone(), ckpt.session_id.clone());
         self.session_children
@@ -2486,8 +2677,10 @@ impl MicrokernelState {
             .and_then(|v| v.as_str())
             .map(|s| Self::normalize_session_id(Some(s)))
             .unwrap_or_else(|| ckpt.session_id.clone());
-        self.ifc_taints.insert(target_sid.clone(), ckpt.ifc_taints.clone());
-        self.sched_classes.insert(target_sid.clone(), ckpt.sched_class);
+        self.ifc_taints
+            .insert(target_sid.clone(), ckpt.ifc_taints.clone());
+        self.sched_classes
+            .insert(target_sid.clone(), ckpt.sched_class);
         if let Some(p) = ckpt.parent_session {
             self.session_parents.insert(target_sid.clone(), p);
         }
@@ -2565,16 +2758,23 @@ impl MicrokernelState {
         let Some(chan) = self.channels.get_mut(name) else {
             return Err((-32602, format!("unknown channel: {name}")));
         };
-        if !chan.allowed_senders.is_empty() && !chan.allowed_senders.iter().any(|s| s == &from_sid) {
+        if !chan.allowed_senders.is_empty() && !chan.allowed_senders.iter().any(|s| s == &from_sid)
+        {
             return Ok(obj(vec![
                 ("ok", JsonValue::Bool(false)),
-                ("reason", JsonValue::Str("channel_sender_denied".to_string())),
+                (
+                    "reason",
+                    JsonValue::Str("channel_sender_denied".to_string()),
+                ),
             ]));
         }
         if serialized.len() > chan.max_msg_bytes {
             return Ok(obj(vec![
                 ("ok", JsonValue::Bool(false)),
-                ("reason", JsonValue::Str("channel_message_too_large".to_string())),
+                (
+                    "reason",
+                    JsonValue::Str("channel_message_too_large".to_string()),
+                ),
             ]));
         }
         if chan.queue.len() >= MAX_IPC_MAILBOX {
@@ -2624,7 +2824,10 @@ impl MicrokernelState {
             {
                 return Ok(obj(vec![
                     ("ok", JsonValue::Bool(false)),
-                    ("reason", JsonValue::Str("channel_receiver_denied".to_string())),
+                    (
+                        "reason",
+                        JsonValue::Str("channel_receiver_denied".to_string()),
+                    ),
                 ]));
             }
             for _ in 0..limit {
@@ -2776,7 +2979,11 @@ impl MicrokernelState {
             .to_string();
         let sid = Self::normalize_session_id(params.get("session_id").and_then(|v| v.as_str()));
         let prio = parse_device_priority(params);
-        let now_ms = params.get("now_ms").and_then(|v| v.as_i64()).unwrap_or(0).max(0) as u64;
+        let now_ms = params
+            .get("now_ms")
+            .and_then(|v| v.as_i64())
+            .unwrap_or(0)
+            .max(0) as u64;
         let ttl_ms = params
             .get("ttl_ms")
             .and_then(|v| v.as_i64())
@@ -2817,7 +3024,11 @@ impl MicrokernelState {
             .and_then(|v| v.as_str())
             .ok_or_else(|| (-32602, "missing device".to_string()))?;
         let sid = Self::normalize_session_id(params.get("session_id").and_then(|v| v.as_str()));
-        let now_ms = params.get("now_ms").and_then(|v| v.as_i64()).unwrap_or(0).max(0) as u64;
+        let now_ms = params
+            .get("now_ms")
+            .and_then(|v| v.as_i64())
+            .unwrap_or(0)
+            .max(0) as u64;
         let ttl_ms = params
             .get("ttl_ms")
             .and_then(|v| v.as_i64())
@@ -2839,7 +3050,11 @@ impl MicrokernelState {
             .and_then(|v| v.as_str())
             .ok_or_else(|| (-32602, "missing device".to_string()))?;
         let sid = Self::normalize_session_id(params.get("session_id").and_then(|v| v.as_str()));
-        let now_ms = params.get("now_ms").and_then(|v| v.as_i64()).unwrap_or(0).max(0) as u64;
+        let now_ms = params
+            .get("now_ms")
+            .and_then(|v| v.as_i64())
+            .unwrap_or(0)
+            .max(0) as u64;
         let dev_h = DevLeaseArbiter::<64>::hash_id(dev.as_bytes());
         let owner_h = DevLeaseArbiter::<64>::hash_id(sid.as_bytes());
         let auth = self.dev_arbiter.authorize_write(dev_h, owner_h, now_ms);
@@ -2868,7 +3083,10 @@ impl MicrokernelState {
             .get("device")
             .and_then(|v| v.as_str())
             .ok_or_else(|| (-32602, "missing device".to_string()))?;
-        let clear = params.get("clear").and_then(|v| v.as_bool()).unwrap_or(false);
+        let clear = params
+            .get("clear")
+            .and_then(|v| v.as_bool())
+            .unwrap_or(false);
         let dev_h = DevLeaseArbiter::<64>::hash_id(dev.as_bytes());
         let ok = if clear {
             self.dev_arbiter.clear_estop(dev_h)
@@ -2928,7 +3146,8 @@ impl MicrokernelState {
             .filter(|s| !s.is_empty())
             .ok_or_else(|| (-32602, "missing mount_path".to_string()))?
             .to_string();
-        self.session_vfs_mounts.insert(sid.clone(), mount_path.clone());
+        self.session_vfs_mounts
+            .insert(sid.clone(), mount_path.clone());
         Ok(obj(vec![
             ("ok", JsonValue::Bool(true)),
             ("session_id", JsonValue::Str(sid)),
@@ -2996,8 +3215,13 @@ impl MicrokernelState {
             .map(|s| s.to_string())
             .unwrap_or_else(|| format!("cap-{}", self.cap_seq));
 
-        if !self.cap_handles.contains_key(&handle_id) && self.cap_handles.len() >= MAX_KERNEL_MAP_ENTRIES {
-            return Err((-32000, "capability handle capacity limit exceeded".to_string()));
+        if !self.cap_handles.contains_key(&handle_id)
+            && self.cap_handles.len() >= MAX_KERNEL_MAP_ENTRIES
+        {
+            return Err((
+                -32000,
+                "capability handle capacity limit exceeded".to_string(),
+            ));
         }
         self.cap_handles.insert(
             handle_id.clone(),
@@ -3071,7 +3295,10 @@ impl MicrokernelState {
             return Ok(obj(vec![
                 ("ok", JsonValue::Bool(true)),
                 ("authorized", JsonValue::Bool(false)),
-                ("reason", JsonValue::Str("insufficient_rights_mask".to_string())),
+                (
+                    "reason",
+                    JsonValue::Str("insufficient_rights_mask".to_string()),
+                ),
             ]));
         }
         Ok(obj(vec![
@@ -3118,7 +3345,9 @@ impl MicrokernelState {
             .filter(|s| !s.is_empty())
             .map(|s| s.to_string())
             .unwrap_or_else(|| format!("tx-{}", self.tx_seq));
-        if !self.transactions.contains_key(&tx_id) && self.transactions.len() >= MAX_KERNEL_MAP_ENTRIES {
+        if !self.transactions.contains_key(&tx_id)
+            && self.transactions.len() >= MAX_KERNEL_MAP_ENTRIES
+        {
             return Err((-32000, "transaction table limit exceeded".to_string()));
         }
         self.transactions.insert(
@@ -3170,7 +3399,10 @@ impl MicrokernelState {
             return Err((-32000, format!("unknown tx_id: {tx_id}")));
         };
         if rec.state != "open" {
-            return Err((-32000, format!("tx {tx_id} cannot prepare from state {}", rec.state)));
+            return Err((
+                -32000,
+                format!("tx {tx_id} cannot prepare from state {}", rec.state),
+            ));
         }
         rec.state = "prepared".to_string();
         rec.vfs_merkle_root = merkle.clone();
@@ -3206,10 +3438,19 @@ impl MicrokernelState {
             return Err((-32000, format!("unknown tx_id: {tx_id}")));
         };
         if rec.state != "prepared" {
-            return Err((-32000, format!("tx {tx_id} must be prepared before commit (state={})", rec.state)));
+            return Err((
+                -32000,
+                format!(
+                    "tx {tx_id} must be prepared before commit (state={})",
+                    rec.state
+                ),
+            ));
         }
         rec.state = "committed".to_string();
-        self.append_wal("tx_commit", obj(vec![("tx_id", JsonValue::Str(tx_id.clone()))]));
+        self.append_wal(
+            "tx_commit",
+            obj(vec![("tx_id", JsonValue::Str(tx_id.clone()))]),
+        );
         Ok(obj(vec![
             ("ok", JsonValue::Bool(true)),
             ("tx_id", JsonValue::Str(tx_id)),
@@ -3232,7 +3473,10 @@ impl MicrokernelState {
             return Err((-32000, format!("tx {tx_id} already committed")));
         }
         rec.state = "aborted".to_string();
-        self.append_wal("tx_rollback", obj(vec![("tx_id", JsonValue::Str(tx_id.clone()))]));
+        self.append_wal(
+            "tx_rollback",
+            obj(vec![("tx_id", JsonValue::Str(tx_id.clone()))]),
+        );
         Ok(obj(vec![
             ("ok", JsonValue::Bool(true)),
             ("tx_id", JsonValue::Str(tx_id)),
@@ -3251,14 +3495,35 @@ impl MicrokernelState {
             ("wal_entries", JsonValue::Number(self.wal_entries as f64)),
             ("wal_head_hash", JsonValue::Str(self.wal_head_hash.clone())),
             ("wal_integrity_ok", JsonValue::Bool(self.wal_integrity_ok)),
-            ("sessions_count", JsonValue::Number(self.ifc_taints.len() as f64)),
+            (
+                "sessions_count",
+                JsonValue::Number(self.ifc_taints.len() as f64),
+            ),
             ("active_procs", JsonValue::Number(procs_count as f64)),
-            ("cap_handles_count", JsonValue::Number(self.cap_handles.len() as f64)),
-            ("transactions_count", JsonValue::Number(self.transactions.len() as f64)),
-            ("channels_count", JsonValue::Number(self.channels.len() as f64)),
-            ("secrets_count", JsonValue::Number(self.secrets.len() as f64)),
-            ("revoked_count", JsonValue::Number(self.revoked_tokens.len() as f64)),
-            ("state_merkle_root", JsonValue::Str(self.compute_state_merkle_root())),
+            (
+                "cap_handles_count",
+                JsonValue::Number(self.cap_handles.len() as f64),
+            ),
+            (
+                "transactions_count",
+                JsonValue::Number(self.transactions.len() as f64),
+            ),
+            (
+                "channels_count",
+                JsonValue::Number(self.channels.len() as f64),
+            ),
+            (
+                "secrets_count",
+                JsonValue::Number(self.secrets.len() as f64),
+            ),
+            (
+                "revoked_count",
+                JsonValue::Number(self.revoked_tokens.len() as f64),
+            ),
+            (
+                "state_merkle_root",
+                JsonValue::Str(self.compute_state_merkle_root()),
+            ),
         ]))
     }
 
@@ -3271,7 +3536,10 @@ impl MicrokernelState {
                     return Ok(obj(vec![
                         ("authorized", JsonValue::Bool(false)),
                         ("decision", JsonValue::Str("deny".to_string())),
-                        ("reason", JsonValue::Str("malformed_capability_token".to_string())),
+                        (
+                            "reason",
+                            JsonValue::Str("malformed_capability_token".to_string()),
+                        ),
                     ]))
                 }
             },
@@ -3312,10 +3580,11 @@ impl MicrokernelState {
             }
         }
         if let Some(JsonValue::Array(cids)) = token_val.get("chain_ids") {
-            if cids
-                .iter()
-                .any(|v| v.as_str().map(|s| self.revoked_tokens.contains(s)).unwrap_or(false))
-            {
+            if cids.iter().any(|v| {
+                v.as_str()
+                    .map(|s| self.revoked_tokens.contains(s))
+                    .unwrap_or(false)
+            }) {
                 chain_revoked = true;
             }
         }
@@ -3332,7 +3601,10 @@ impl MicrokernelState {
             return Ok(obj(vec![
                 ("authorized", JsonValue::Bool(false)),
                 ("decision", JsonValue::Str("deny".to_string())),
-                ("reason", JsonValue::Str("token_ancestor_revoked".to_string())),
+                (
+                    "reason",
+                    JsonValue::Str("token_ancestor_revoked".to_string()),
+                ),
                 ("token_id", JsonValue::Str(token_id.to_string())),
                 ("chain_depth", JsonValue::Number(chain_depth as f64)),
             ]));
@@ -3360,11 +3632,7 @@ impl MicrokernelState {
             .and_then(|v| v.as_str())
             .filter(|s| !s.is_empty())
             .map(String::from)
-            .or_else(|| {
-                action_secret
-                    .filter(|s| !s.is_empty())
-                    .map(String::from)
-            })
+            .or_else(|| action_secret.filter(|s| !s.is_empty()).map(String::from))
             .or_else(|| {
                 if !self.default_root_secret.is_empty() {
                     Some(self.default_root_secret.clone())
@@ -3410,7 +3678,10 @@ mod tests {
         );
         let ping_json = parse_json(&ping_raw).unwrap();
         assert_eq!(
-            ping_json.get("result").and_then(|r| r.get("alive")).and_then(|v| v.as_bool()),
+            ping_json
+                .get("result")
+                .and_then(|r| r.get("alive"))
+                .and_then(|v| v.as_bool()),
             Some(true)
         );
 
@@ -3421,7 +3692,10 @@ mod tests {
         );
         let unauth_json = parse_json(&unauth_raw).unwrap();
         assert_eq!(
-            unauth_json.get("error").and_then(|e| e.get("code")).and_then(|v| v.as_i64()),
+            unauth_json
+                .get("error")
+                .and_then(|e| e.get("code"))
+                .and_then(|v| v.as_i64()),
             Some(-32001)
         );
 
@@ -3436,11 +3710,15 @@ mod tests {
         ))
         .unwrap();
         assert_eq!(
-            chk.get("result").and_then(|r| r.get("allowed")).and_then(|v| v.as_bool()),
+            chk.get("result")
+                .and_then(|r| r.get("allowed"))
+                .and_then(|v| v.as_bool()),
             Some(false)
         );
         assert_eq!(
-            chk.get("result").and_then(|r| r.get("reason_code")).and_then(|v| v.as_str()),
+            chk.get("result")
+                .and_then(|r| r.get("reason_code"))
+                .and_then(|v| v.as_str()),
             Some("ifc_lethal_trifecta_egress")
         );
 
@@ -3454,7 +3732,9 @@ mod tests {
         ))
         .unwrap();
         assert_eq!(
-            chk2.get("result").and_then(|r| r.get("allowed")).and_then(|v| v.as_bool()),
+            chk2.get("result")
+                .and_then(|r| r.get("allowed"))
+                .and_then(|v| v.as_bool()),
             Some(true)
         );
 
@@ -3469,7 +3749,9 @@ mod tests {
         ))
         .unwrap();
         assert_eq!(
-            qv.get("result").and_then(|r| r.get("preempt_action")).and_then(|v| v.as_str()),
+            qv.get("result")
+                .and_then(|r| r.get("preempt_action"))
+                .and_then(|v| v.as_str()),
             Some("SIMPLEX_DAMPING_STOP")
         );
 
@@ -3483,7 +3765,10 @@ mod tests {
         );
         let cap_res = parse_json(&mk.handle_json_rpc_line(&cap_req, "tok1")).unwrap();
         assert_eq!(
-            cap_res.get("result").and_then(|r| r.get("authorized")).and_then(|v| v.as_bool()),
+            cap_res
+                .get("result")
+                .and_then(|r| r.get("authorized"))
+                .and_then(|v| v.as_bool()),
             Some(true)
         );
 
@@ -3493,11 +3778,17 @@ mod tests {
         );
         let cap_rev = parse_json(&mk.handle_json_rpc_line(&cap_req, "tok1")).unwrap();
         assert_eq!(
-            cap_rev.get("result").and_then(|r| r.get("authorized")).and_then(|v| v.as_bool()),
+            cap_rev
+                .get("result")
+                .and_then(|r| r.get("authorized"))
+                .and_then(|v| v.as_bool()),
             Some(false)
         );
         assert_eq!(
-            cap_rev.get("result").and_then(|r| r.get("reason")).and_then(|v| v.as_str()),
+            cap_rev
+                .get("result")
+                .and_then(|r| r.get("reason"))
+                .and_then(|v| v.as_str()),
             Some("token_revoked")
         );
     }
@@ -3505,11 +3796,15 @@ mod tests {
     #[test]
     fn wal_replay_detects_tampering_and_stops_fail_closed() {
         let mut wal_path = std::env::temp_dir();
-        wal_path.push(format!("aetheris_wal_tamper_test_{}.jsonl", std::process::id()));
+        wal_path.push(format!(
+            "aetheris_wal_tamper_test_{}.jsonl",
+            std::process::id()
+        ));
         let _ = std::fs::remove_file(&wal_path);
 
         {
-            let mut mk = MicrokernelState::with_wal("secret-key".to_string(), Some(wal_path.clone()));
+            let mut mk =
+                MicrokernelState::with_wal("secret-key".to_string(), Some(wal_path.clone()));
             let _ = mk.handle_json_rpc_line(
                 r#"{"jsonrpc":"2.0","id":"w1","method":"revoke_capability","params":{"token_id":"tok-good"},"auth":"tok1"}"#,
                 "tok1",
@@ -3532,8 +3827,14 @@ mod tests {
         ))
         .unwrap();
         let res = st.get("result").unwrap();
-        assert_eq!(res.get("integrity_ok").and_then(|v| v.as_bool()), Some(false));
-        assert_eq!(res.get("corrupted_entries").and_then(|v| v.as_i64()), Some(1));
+        assert_eq!(
+            res.get("integrity_ok").and_then(|v| v.as_bool()),
+            Some(false)
+        );
+        assert_eq!(
+            res.get("corrupted_entries").and_then(|v| v.as_i64()),
+            Some(1)
+        );
         assert_eq!(res.get("entries").and_then(|v| v.as_i64()), Some(1));
         assert!(mk2.revoked_tokens.contains("tok-good"));
         assert!(!mk2.revoked_tokens.contains("tok-evil"));
@@ -3552,8 +3853,14 @@ mod tests {
         ))
         .unwrap();
         let res3 = st3.get("result").unwrap();
-        assert_eq!(res3.get("integrity_ok").and_then(|v| v.as_bool()), Some(true));
-        assert_eq!(res3.get("corrupted_entries").and_then(|v| v.as_i64()), Some(0));
+        assert_eq!(
+            res3.get("integrity_ok").and_then(|v| v.as_bool()),
+            Some(true)
+        );
+        assert_eq!(
+            res3.get("corrupted_entries").and_then(|v| v.as_i64()),
+            Some(0)
+        );
         assert_eq!(res3.get("entries").and_then(|v| v.as_i64()), Some(2));
         assert!(mk3.revoked_tokens.contains("tok-good"));
         assert!(mk3.revoked_tokens.contains("tok-after-recovery"));
@@ -3566,19 +3873,28 @@ mod tests {
     #[test]
     fn micro_os_tiers_aead_secret_checkpoint_channel_sched_and_devfs() {
         let mut wal_path = std::env::temp_dir();
-        wal_path.push(format!("aetheris_tier123_test_{}.jsonl", std::process::id()));
+        wal_path.push(format!(
+            "aetheris_tier123_test_{}.jsonl",
+            std::process::id()
+        ));
         let ckpt_path = PathBuf::from(format!("{}.ckpt.json", wal_path.to_string_lossy()));
         let _ = std::fs::remove_file(&wal_path);
         let _ = std::fs::remove_file(&ckpt_path);
 
         {
-            let mut mk = MicrokernelState::with_wal("master-aead-key".to_string(), Some(wal_path.clone()));
+            let mut mk =
+                MicrokernelState::with_wal("master-aead-key".to_string(), Some(wal_path.clone()));
             let reg = parse_json(&mk.handle_json_rpc_line(
                 r#"{"jsonrpc":"2.0","id":"1","method":"secret_register","params":{"name":"API_TOK","value":"sk_live_987654321","allowed_domains":["api.openai.com"],"allowed_sessions":["s-ok"]},"auth":"t"}"#,
                 "t",
             ))
             .unwrap();
-            assert_eq!(reg.get("result").and_then(|r| r.get("ok")).and_then(|v| v.as_bool()), Some(true));
+            assert_eq!(
+                reg.get("result")
+                    .and_then(|r| r.get("ok"))
+                    .and_then(|v| v.as_bool()),
+                Some(true)
+            );
 
             // Phantom $SECRET resolution succeeds for allowed session+domain, denied otherwise
             let ok_hdr = parse_json(&mk.handle_json_rpc_line(
@@ -3587,7 +3903,11 @@ mod tests {
             ))
             .unwrap();
             assert_eq!(
-                ok_hdr.get("result").and_then(|r| r.get("headers")).and_then(|h| h.get("Authorization")).and_then(|v| v.as_str()),
+                ok_hdr
+                    .get("result")
+                    .and_then(|r| r.get("headers"))
+                    .and_then(|h| h.get("Authorization"))
+                    .and_then(|v| v.as_str()),
                 Some("Bearer sk_live_987654321")
             );
             let bad_dom = parse_json(&mk.handle_json_rpc_line(
@@ -3595,7 +3915,13 @@ mod tests {
                 "t",
             ))
             .unwrap();
-            assert_eq!(bad_dom.get("result").and_then(|r| r.get("allowed")).and_then(|v| v.as_bool()), Some(false));
+            assert_eq!(
+                bad_dom
+                    .get("result")
+                    .and_then(|r| r.get("allowed"))
+                    .and_then(|v| v.as_bool()),
+                Some(false)
+            );
 
             // Checkpoint compaction writes valid checkpoint file
             let cmp = parse_json(&mk.handle_json_rpc_line(
@@ -3603,18 +3929,30 @@ mod tests {
                 "t",
             ))
             .unwrap();
-            assert_eq!(cmp.get("result").and_then(|r| r.get("ok")).and_then(|v| v.as_bool()), Some(true));
+            assert_eq!(
+                cmp.get("result")
+                    .and_then(|r| r.get("ok"))
+                    .and_then(|v| v.as_bool()),
+                Some(true)
+            );
         }
 
         // AEAD replay restores secret cleanly with matching master key
         {
-            let mut mk2 = MicrokernelState::with_wal("master-aead-key".to_string(), Some(wal_path.clone()));
+            let mut mk2 =
+                MicrokernelState::with_wal("master-aead-key".to_string(), Some(wal_path.clone()));
             let scrub = parse_json(&mk2.handle_json_rpc_line(
                 r#"{"jsonrpc":"2.0","id":"5","method":"secret_scrub","params":{"text":"leak sk_live_987654321 here"},"auth":"t"}"#,
                 "t",
             ))
             .unwrap();
-            assert_eq!(scrub.get("result").and_then(|r| r.get("redacted_count")).and_then(|v| v.as_i64()), Some(1));
+            assert_eq!(
+                scrub
+                    .get("result")
+                    .and_then(|r| r.get("redacted_count"))
+                    .and_then(|v| v.as_i64()),
+                Some(1)
+            );
 
             // Session checkpoint -> branch -> restore
             let ckpt = parse_json(&mk2.handle_json_rpc_line(
@@ -3622,13 +3960,23 @@ mod tests {
                 "t",
             ))
             .unwrap();
-            let ckpt_id = ckpt.get("result").and_then(|r| r.get("checkpoint_id")).and_then(|v| v.as_str()).unwrap().to_string();
+            let ckpt_id = ckpt
+                .get("result")
+                .and_then(|r| r.get("checkpoint_id"))
+                .and_then(|v| v.as_str())
+                .unwrap()
+                .to_string();
             let br = parse_json(&mk2.handle_json_rpc_line(
                 &format!(r#"{{"jsonrpc":"2.0","id":"7","method":"session_branch","params":{{"checkpoint_id":"{ckpt_id}","branch_session_id":"branch-1"}},"auth":"t"}}"#),
                 "t",
             ))
             .unwrap();
-            assert_eq!(br.get("result").and_then(|r| r.get("ok")).and_then(|v| v.as_bool()), Some(true));
+            assert_eq!(
+                br.get("result")
+                    .and_then(|r| r.get("ok"))
+                    .and_then(|v| v.as_bool()),
+                Some(true)
+            );
 
             // Capability-typed IPC channel propagates taint
             let _ = mk2.handle_json_rpc_line(
@@ -3666,7 +4014,13 @@ mod tests {
                 "t",
             ))
             .unwrap();
-            assert_eq!(adm_bg.get("result").and_then(|r| r.get("admitted")).and_then(|v| v.as_bool()), Some(false));
+            assert_eq!(
+                adm_bg
+                    .get("result")
+                    .and_then(|r| r.get("admitted"))
+                    .and_then(|v| v.as_bool()),
+                Some(false)
+            );
 
             // devfs exclusive actuator lease & E-stop
             let _ = mk2.handle_json_rpc_line(
@@ -3678,7 +4032,13 @@ mod tests {
                 "t",
             ))
             .unwrap();
-            assert_eq!(wr_ok.get("result").and_then(|r| r.get("allowed")).and_then(|v| v.as_bool()), Some(true));
+            assert_eq!(
+                wr_ok
+                    .get("result")
+                    .and_then(|r| r.get("allowed"))
+                    .and_then(|v| v.as_bool()),
+                Some(true)
+            );
             let _ = mk2.handle_json_rpc_line(
                 r#"{"jsonrpc":"2.0","id":"16","method":"dev_estop","params":{"device":"/dev/actuator/arm"},"auth":"t"}"#,
                 "t",
@@ -3688,7 +4048,13 @@ mod tests {
                 "t",
             ))
             .unwrap();
-            assert_eq!(wr_stop.get("result").and_then(|r| r.get("allowed")).and_then(|v| v.as_bool()), Some(false));
+            assert_eq!(
+                wr_stop
+                    .get("result")
+                    .and_then(|r| r.get("allowed"))
+                    .and_then(|v| v.as_bool()),
+                Some(false)
+            );
         }
 
         let _ = std::fs::remove_file(&wal_path);

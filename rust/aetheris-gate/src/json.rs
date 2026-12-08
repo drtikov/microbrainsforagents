@@ -145,7 +145,9 @@ struct Parser<'a> {
 
 impl<'a> Parser<'a> {
     fn skip_ws(&mut self) {
-        while self.pos < self.bytes.len() && matches!(self.bytes[self.pos], b' ' | b'\t' | b'\r' | b'\n') {
+        while self.pos < self.bytes.len()
+            && matches!(self.bytes[self.pos], b' ' | b'\t' | b'\r' | b'\n')
+        {
             self.pos += 1;
         }
     }
@@ -220,11 +222,14 @@ impl<'a> Parser<'a> {
                     b'u' => {
                         let u1 = self.parse_hex4()?;
                         if (0xD800..=0xDBFF).contains(&u1) {
-                            if self.pos + 2 <= self.bytes.len() && self.bytes[self.pos..self.pos + 2] == *b"\\u" {
+                            if self.pos + 2 <= self.bytes.len()
+                                && self.bytes[self.pos..self.pos + 2] == *b"\\u"
+                            {
                                 self.pos += 2;
                                 let u2 = self.parse_hex4()?;
                                 if (0xDC00..=0xDFFF).contains(&u2) {
-                                    let cp = 0x10000 + (((u1 as u32 - 0xD800) << 10) | (u2 as u32 - 0xDC00));
+                                    let cp = 0x10000
+                                        + (((u1 as u32 - 0xD800) << 10) | (u2 as u32 - 0xDC00));
                                     if let Some(ch) = char::from_u32(cp) {
                                         out.push(ch);
                                         continue;
@@ -245,7 +250,10 @@ impl<'a> Parser<'a> {
             }
             // Fast scan of plain UTF-8 bytes without quotes or backslashes
             let start = self.pos;
-            while self.pos < self.bytes.len() && self.bytes[self.pos] != b'"' && self.bytes[self.pos] != b'\\' {
+            while self.pos < self.bytes.len()
+                && self.bytes[self.pos] != b'"'
+                && self.bytes[self.pos] != b'\\'
+            {
                 if self.bytes[self.pos] < 0x20 {
                     return Err("unescaped control character in string".to_string());
                 }

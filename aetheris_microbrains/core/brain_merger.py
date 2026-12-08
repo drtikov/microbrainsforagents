@@ -13,12 +13,11 @@ multi-task neuro-brain without gradient descent and without parameter interferen
 from __future__ import annotations
 
 import logging
-from pathlib import Path
-from typing import Any, Dict, List, Optional, Tuple
+from typing import List, Optional, Tuple
 import numpy as np
 
 from .analytical_micro_transformer import AnalyticalMicroTransformer
-from .brain_nursery import AutonomousBrainNursery, STORE_DIR
+from .brain_nursery import AutonomousBrainNursery
 from .topological_persistence_merger import TopologicalPersistenceMerger
 
 logger = logging.getLogger(__name__)

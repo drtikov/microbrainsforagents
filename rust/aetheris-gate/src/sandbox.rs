@@ -130,7 +130,9 @@ pub fn parse_sandbox_args(args: &[String]) -> Result<SandboxOpts, String> {
             "--unshare" => opts.unshare = true,
             "--deny-net" => opts.deny_net = true,
             "--strip-secrets" => opts.strip_secrets = true,
-            "--allow-no-landlock" | "--allow-degraded-sandbox" => opts.allow_degraded_sandbox = true,
+            "--allow-no-landlock" | "--allow-degraded-sandbox" => {
+                opts.allow_degraded_sandbox = true
+            }
             other => {
                 if other.starts_with('-') {
                     return Err(format!("unknown sandbox flag: {other}"));
@@ -192,7 +194,9 @@ pub fn build_seccomp_bpf_program_for_arch(profile: &str, arch: &str) -> Vec<[u16
     if block_net {
         if is_aarch64 {
             // aarch64: socket, bind, listen, accept, connect, sendto, sendmsg, accept4, recvmmsg, sendmmsg, io_uring_*
-            blocked.extend_from_slice(&[198, 200, 201, 202, 203, 206, 211, 242, 243, 269, 425, 426, 427]);
+            blocked.extend_from_slice(&[
+                198, 200, 201, 202, 203, 206, 211, 242, 243, 269, 425, 426, 427,
+            ]);
         } else {
             // x86_64: socket, connect, accept, sendto, sendmsg, bind, listen, accept4, recvmmsg, sendmmsg, io_uring_*
             blocked.extend_from_slice(&[41, 42, 43, 44, 46, 49, 50, 288, 299, 307, 425, 426, 427]);
@@ -352,7 +356,10 @@ pub(crate) mod win_job {
 
     #[link(name = "kernel32")]
     extern "system" {
-        fn CreateJobObjectW(lp_job_attributes: *const core::ffi::c_void, lp_name: *const u16) -> Handle;
+        fn CreateJobObjectW(
+            lp_job_attributes: *const core::ffi::c_void,
+            lp_name: *const u16,
+        ) -> Handle;
         fn SetInformationJobObject(
             h_job: Handle,
             info_class: u32,
@@ -381,7 +388,9 @@ pub(crate) mod win_job {
 
     impl core::fmt::Debug for JobGuard {
         fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
-            f.debug_struct("JobGuard").field("active", &(!self.handle.is_null())).finish()
+            f.debug_struct("JobGuard")
+                .field("active", &(!self.handle.is_null()))
+                .finish()
         }
     }
 
@@ -421,7 +430,8 @@ pub(crate) mod win_job {
             if let Some(pct) = max_cpu_pct {
                 let clamped = pct.clamp(1, 100);
                 let cpu_info = JobObjectCpuRateControlInformation {
-                    control_flags: JOB_OBJECT_CPU_RATE_CONTROL_ENABLE | JOB_OBJECT_CPU_RATE_CONTROL_HARD_CAP,
+                    control_flags: JOB_OBJECT_CPU_RATE_CONTROL_ENABLE
+                        | JOB_OBJECT_CPU_RATE_CONTROL_HARD_CAP,
                     cpu_rate: clamped * 100,
                 };
                 // SAFETY: `h` is a valid Job handle and `cpu_info` is a stack-allocated `#[repr(C)]` struct matching the passed size.
@@ -541,7 +551,15 @@ pub(crate) mod linux_landlock {
     const O_PATH: i32 = 0o10000000;
     const O_CLOEXEC: i32 = 0o2000000;
 
-    pub fn apply(rw_paths: &[PathBuf], seccomp_profile: Option<&str>, max_mem_mb: Option<u64>, max_cpu_pct: Option<u32>, do_unshare: bool, deny_net: bool, allow_degraded_sandbox: bool) -> Result<(), i32> {
+    pub fn apply(
+        rw_paths: &[PathBuf],
+        seccomp_profile: Option<&str>,
+        max_mem_mb: Option<u64>,
+        max_cpu_pct: Option<u32>,
+        do_unshare: bool,
+        deny_net: bool,
+        allow_degraded_sandbox: bool,
+    ) -> Result<(), i32> {
         // SAFETY: Runs inside `Command::pre_exec` after `fork`; all stack structs (`RLimit`, `RulesetAttr`,
         // `SockFprog`), owned ruleset fds, and kernel syscall arguments are valid for their respective calls.
         unsafe {
@@ -571,7 +589,8 @@ pub(crate) mod linux_landlock {
                     rlim_cur: cpu_secs,
                     rlim_max: cpu_secs + 5,
                 };
-                if setrlimit(RLIMIT_CPU, &rlim_cpu as *const RLimit) < 0 && !allow_degraded_sandbox {
+                if setrlimit(RLIMIT_CPU, &rlim_cpu as *const RLimit) < 0 && !allow_degraded_sandbox
+                {
                     return Err(1);
                 }
             }
@@ -604,7 +623,9 @@ pub(crate) mod linux_landlock {
                         return Err(1);
                     }
                 } else {
-                    for ro in ["/usr", "/bin", "/sbin", "/lib", "/lib64", "/etc", "/dev", "/proc", "/opt"] {
+                    for ro in [
+                        "/usr", "/bin", "/sbin", "/lib", "/lib64", "/etc", "/dev", "/proc", "/opt",
+                    ] {
                         add_path(rs_fd, ro, ro_access);
                     }
                     for env_key in ["VIRTUAL_ENV", "CONDA_PREFIX"] {
@@ -729,17 +750,23 @@ pub fn run_sandbox_command(args: &[String]) -> i32 {
         cmd.env("AETHERIS_SANDBOX_DENY_NET", "1");
     }
     if !opts.allow_domains.is_empty() {
-        cmd.env("AETHERIS_SANDBOX_ALLOW_DOMAINS", opts.allow_domains.join(","));
+        cmd.env(
+            "AETHERIS_SANDBOX_ALLOW_DOMAINS",
+            opts.allow_domains.join(","),
+        );
     }
 
     #[cfg(target_os = "linux")]
     {
         use std::os::unix::process::CommandExt;
         let rw = opts.rw_paths.clone();
-        let eff_seccomp = opts
-            .seccomp_profile
-            .clone()
-            .or_else(|| if opts.deny_net { Some("net-deny".to_string()) } else { None });
+        let eff_seccomp = opts.seccomp_profile.clone().or_else(|| {
+            if opts.deny_net {
+                Some("net-deny".to_string())
+            } else {
+                None
+            }
+        });
         let max_mem_mb = opts.max_mem_mb;
         let max_cpu_pct = opts.max_cpu_pct;
         let do_unshare = opts.unshare;
@@ -748,8 +775,16 @@ pub fn run_sandbox_command(args: &[String]) -> i32 {
         // SAFETY: The `pre_exec` closure runs in the forked child prior to `exec` using owned cloned paths/options.
         unsafe {
             cmd.pre_exec(move || {
-                linux_landlock::apply(&rw, eff_seccomp.as_deref(), max_mem_mb, max_cpu_pct, do_unshare, deny_net, allow_degraded)
-                    .map_err(std::io::Error::from_raw_os_error)
+                linux_landlock::apply(
+                    &rw,
+                    eff_seccomp.as_deref(),
+                    max_mem_mb,
+                    max_cpu_pct,
+                    do_unshare,
+                    deny_net,
+                    allow_degraded,
+                )
+                .map_err(std::io::Error::from_raw_os_error)
             });
         }
     }
@@ -838,7 +873,8 @@ mod tests {
         let has_k = |prog: &[[u16; 4]], nr: u32| -> bool {
             let lo = (nr & 0xFFFF) as u16;
             let hi = (nr >> 16) as u16;
-            prog.iter().any(|w| w[0] == 0x15 && w[2] == lo && w[3] == hi)
+            prog.iter()
+                .any(|w| w[0] == 0x15 && w[2] == lo && w[3] == hi)
         };
         assert!(has_k(&prog_x86, 299)); // recvmmsg x86_64
         assert!(has_k(&prog_x86, 307)); // sendmmsg x86_64

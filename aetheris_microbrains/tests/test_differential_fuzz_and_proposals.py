@@ -7,7 +7,6 @@ import json
 from pathlib import Path
 import random
 import socket
-import sys
 import uuid
 
 import pytest

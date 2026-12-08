@@ -16,9 +16,7 @@ import pytest
 
 from aetheris_microbrains.core.layered_decision_engine import (
     TOOL_RISK_CLASSES,
-    _is_command_allowlisted,
     analyze_shell_command,
-    decide,
 )
 from aetheris_microbrains.hook import _normalize_hook_payload, evaluate_hook_payload
 

@@ -11,7 +11,7 @@ import hashlib
 import json
 import logging
 from pathlib import Path
-from typing import Dict, List, Optional, Tuple, Any
+from typing import Dict, List, Optional, Any
 
 import numpy as np
 
@@ -162,8 +162,8 @@ class EpigeneticLensManager:
         from .wsp_merger import WeightSpaceMerger
 
         loaded = [self.load_lens(name) for name in lens_names]
-        d_W1_list = [l["delta_W1"] for l in loaded]
-        d_W2_list = [l["delta_W2"] for l in loaded]
+        d_W1_list = [lens["delta_W1"] for lens in loaded]
+        d_W2_list = [lens["delta_W2"] for lens in loaded]
 
         if method == "dare":
             d_W1_list = [WeightSpaceMerger.apply_dare(d, drop_rate=drop_rate) for d in d_W1_list]

@@ -12,8 +12,8 @@ Manages persistent biological signals:
 
 from __future__ import annotations
 import logging
-from dataclasses import dataclass, field
-from typing import Any, Dict, List, Optional
+from dataclasses import dataclass
+from typing import Dict, Optional
 
 log = logging.getLogger("aetheris.hormonal_homeostasis")
 

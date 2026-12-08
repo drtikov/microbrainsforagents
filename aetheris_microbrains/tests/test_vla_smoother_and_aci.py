@@ -12,20 +12,20 @@ for p in (str(_PKG_DIR), str(_REPO_ROOT)):
     if p not in sys.path:
         sys.path.insert(0, p)
 
-import numpy as np
+import numpy as np  # noqa: E402
 
-from aetheris_microbrains.core.action_chunk_smoother import (
+from aetheris_microbrains.core.action_chunk_smoother import (  # noqa: E402
     ActionChunkSmoother,
     logsumexp_barrier_value_and_grad,
     rk4_step,
 )
-from aetheris_microbrains.core.adaptive_conformal_robotics import (
+from aetheris_microbrains.core.adaptive_conformal_robotics import (  # noqa: E402
     DirectionalBarrierInflator,
     OnlineACICalibrator,
     WorldModelSurprisalBridge,
 )
-from aetheris_microbrains.core.predictive_coding_engine import PredictiveCodingEngine
-from aetheris_microbrains.core.state_cbf_filter import (
+from aetheris_microbrains.core.predictive_coding_engine import PredictiveCodingEngine  # noqa: E402
+from aetheris_microbrains.core.state_cbf_filter import (  # noqa: E402
     ControlAffineDynamics,
     HalfPlaneBarrier,
     LinearDynamics,

@@ -10,9 +10,12 @@ not included, so this is the MCP boundary cost, not a whole-DSH-request profile.
 """
 from __future__ import annotations
 
+import argparse
 import json
 import statistics
+import sys
 import time
+import urllib.error
 import urllib.request
 from pathlib import Path
 from typing import Any, Dict, List
@@ -130,8 +133,8 @@ def inprocess(session: List[Dict[str, Any]]) -> Dict[str, Any]:
     return {"results": results, "latencies_ms": latencies}
 
 
-def via_mcp(session: List[Dict[str, Any]]) -> Dict[str, Any]:
-    client = McpClient(ENDPOINT)
+def via_mcp(session: List[Dict[str, Any]], endpoint: str = ENDPOINT) -> Dict[str, Any]:
+    client = McpClient(endpoint)
     client.initialize()
     results = []
     latencies = []
@@ -162,12 +165,22 @@ def summarize(name: str, latencies: List[float]) -> Dict[str, Any]:
     }
 
 
-def main() -> None:
+def main(argv: List[str] | None = None) -> int:
+    ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
+    ap.add_argument("--endpoint", default=ENDPOINT, help=f"MCP HTTP endpoint (default: {ENDPOINT})")
+    ap.add_argument("--output", type=Path, default=Path("benchmark_dsh_mcp_ab_results.json"), help="Result JSON path")
+    args = ap.parse_args(argv)
+
     session = build_session()
     baseline = run_scenario_a(session)
     local = inprocess(session)
     local_acc = compute_accounting(baseline, local, session)
-    remote = via_mcp(session)
+    try:
+        remote = via_mcp(session, args.endpoint)
+    except (urllib.error.URLError, ConnectionError, TimeoutError, RuntimeError) as exc:
+        print(f"MCP benchmark endpoint unavailable at {args.endpoint}: {exc}", file=sys.stderr)
+        print("Start the DSH MCP server first, or pass --endpoint <url>.", file=sys.stderr)
+        return 1
 
     local_timing = summarize("inprocess", local["latencies_ms"])
     remote_timing = summarize("mcp", remote["latencies_ms"])
@@ -222,7 +235,7 @@ def main() -> None:
         },
     }
 
-    output = Path("benchmark_dsh_mcp_ab_results.json")
+    output = args.output
     output.write_text(json.dumps(result, indent=2), encoding="utf-8")
     print("=" * 78)
     print("DSH MCP A/B REPORT — measured decisions and latency (zero LLM calls)")
@@ -250,7 +263,8 @@ def main() -> None:
     print(f"MCP transport added latency: {c['mcp_transport_added_ms']:.2f} ms ({c['mcp_transport_added_pct_of_mcp_total']}% of MCP total)")
     print(f"MCP/in-process latency ratio: {c['mcp_vs_inprocess_latency_ratio']}x")
     print(f"Raw results: {output.resolve()}")
+    return 0
 
 
 if __name__ == "__main__":
-    main()
+    raise SystemExit(main())

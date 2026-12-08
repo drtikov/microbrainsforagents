@@ -6,7 +6,6 @@ Verifies:
 3. Colony-wide neuro-brain health scan.
 """
 
-import pytest
 import numpy as np
 from aetheris_microbrains.core.wsp_neural_surgeon import WSPNeuralSurgeon
 
@@ -62,6 +61,8 @@ def test_wsp_direct_rank1_implant():
     W_implanted, res = surgeon.direct_rank1_implant(W_orig, k_key, v_target)
 
     # Must recall perfectly (cosine similarity ~ 1.0)
+    post_cos = float(np.dot(np.dot(W_implanted, k_key), v_target))
+    assert post_cos > initial_cos
     assert res.key_recalled_similarity > 0.99
     assert res.latency_ms < 5.0  # Typically < 0.1 ms
 

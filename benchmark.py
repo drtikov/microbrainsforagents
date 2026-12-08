@@ -7,7 +7,6 @@ import time
 import json
 import statistics
 import httpx
-from typing import Dict, List
 
 async def benchmark_microbrains():
     """Benchmark Hermes with and without microbrains."""

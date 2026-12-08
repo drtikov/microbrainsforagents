@@ -30,7 +30,7 @@ from typing import Any, Dict, Optional, Sequence, Tuple
 
 _LOG = logging.getLogger(__name__)
 
-from .runtime_paths import file_lock
+from .runtime_paths import file_lock  # noqa: E402
 
 # Tool-name fragments that indicate state-changing, code-execution, or
 # exfiltration operations, matched case-insensitively on the tool segment.

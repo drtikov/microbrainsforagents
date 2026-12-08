@@ -15,10 +15,10 @@ for p in [str(_PKG_DIR), str(_AETHER_DIR)]:
     if p not in sys.path:
         sys.path.insert(0, p)
 
-import numpy as np
-import pytest
+import numpy as np  # noqa: E402
+import pytest  # noqa: E402
 
-from aetheris_microbrains.core.state_cbf_filter import (
+from aetheris_microbrains.core.state_cbf_filter import (  # noqa: E402
     EulerLagrangeDynamics,
     HalfPlaneBarrier,
     HighOrderBarrier,
@@ -26,7 +26,7 @@ from aetheris_microbrains.core.state_cbf_filter import (
     SphereBarrier,
     StateCBFSafetyFilter,
 )
-from aetheris_microbrains.core.whole_body_barriers import (
+from aetheris_microbrains.core.whole_body_barriers import (  # noqa: E402
     CapsulePairBarrier,
     KineticEnergyBarrier,
     ManipulabilityBarrier,
@@ -165,7 +165,6 @@ class TestRelaxationAndSimplexFallback:
         def g_fn(q):
             return np.array([0.8, -0.4])
 
-        dyn = EulerLagrangeDynamics(n_dof=1)  # 1-DOF just for simple state? Use 2-DOF!
         dyn2 = EulerLagrangeDynamics(n_dof=2, g_fn=g_fn)
         backup = SimplexBackupController(n_dof=2, kd=3.0, g_fn=g_fn)
 

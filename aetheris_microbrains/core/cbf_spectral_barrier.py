@@ -12,8 +12,7 @@ Enforces forward-invariant safety boundaries on:
 
 from __future__ import annotations
 import logging
-import math
-from typing import Any, Dict, List, Optional, Tuple, Union
+from typing import Any, Dict, Optional, Tuple
 import numpy as np
 
 log = logging.getLogger("aetheris.cbf_barrier")

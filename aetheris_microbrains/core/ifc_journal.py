@@ -13,15 +13,15 @@ from typing import Any, Dict, Iterable, List, Optional, Sequence, Set
 
 _LOG = logging.getLogger(__name__)
 
-from .layered_decision_engine import (
+from .layered_decision_engine import (  # noqa: E402
     diagnose_patch,
     get_recent_decision_journal,
     recalibrate_from_decision_journal,
     record_decision_journal,
 )
-from .mcp_tiers import is_writeish_mcp_tool, parse_mcp_tool_name
-from .runtime_paths import file_lock, get_state_dir
-from .secrets import scrub_tool_output
+from .mcp_tiers import is_writeish_mcp_tool, parse_mcp_tool_name  # noqa: E402
+from .runtime_paths import file_lock, get_state_dir  # noqa: E402
+from .secrets import scrub_tool_output  # noqa: E402
 
 TAINT_UNTRUSTED_WEB = "UNTRUSTED_WEB"
 TAINT_UNTRUSTED_MCP = "UNTRUSTED_MCP"

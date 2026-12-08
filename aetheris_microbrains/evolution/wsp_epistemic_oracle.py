@@ -9,10 +9,9 @@ Provides the agent with an instantaneous 'Novelty / Ignorance' metric:
 """
 
 from __future__ import annotations
-import json
 import logging
 from pathlib import Path
-from typing import Dict, List, Optional, Tuple, Any
+from typing import Dict, Any
 
 import numpy as np
 

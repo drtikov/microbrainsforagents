@@ -26,24 +26,24 @@ for p in [str(_PKG_DIR), str(_AETHER_DIR)]:
     if p not in sys.path:
         sys.path.insert(0, p)
 
-import numpy as np
-import pytest
+import numpy as np  # noqa: E402
+import pytest  # noqa: E402
 
-from aetheris_microbrains.core.adaptive_conformal_robotics import DirectionalBarrierInflator
-from aetheris_microbrains.core.capability_tokens import (
+from aetheris_microbrains.core.adaptive_conformal_robotics import DirectionalBarrierInflator  # noqa: E402
+from aetheris_microbrains.core.capability_tokens import (  # noqa: E402
     CapabilityCaveat,
     attenuate_capability,
     mint_root_capability,
 )
-from aetheris_microbrains.core.linear_state_space_microbrain import LinearStateSpaceMicroBrain
-from aetheris_microbrains.core.proprioceptive_ssm_monitor import ProprioceptiveSSMMonitor
-from aetheris_microbrains.core.state_cbf_filter import (
+from aetheris_microbrains.core.linear_state_space_microbrain import LinearStateSpaceMicroBrain  # noqa: E402
+from aetheris_microbrains.core.proprioceptive_ssm_monitor import ProprioceptiveSSMMonitor  # noqa: E402
+from aetheris_microbrains.core.state_cbf_filter import (  # noqa: E402
     EulerLagrangeDynamics,
     HalfPlaneBarrier,
     HighOrderBarrier,
     StateCBFSafetyFilter,
 )
-from aetheris_microbrains.core.swarm_cbf_coordinator import (
+from aetheris_microbrains.core.swarm_cbf_coordinator import (  # noqa: E402
     DecentralizedSwarmCBF,
     SwarmAgentDescriptor,
     compute_capability_priority,

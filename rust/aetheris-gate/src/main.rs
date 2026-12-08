@@ -16,16 +16,12 @@ use aetheris_gate::layer0::{
 use aetheris_gate::sandbox::run_sandbox_command;
 
 fn run_self_test() -> i32 {
-    let mut flags = parse_cli_flags(&[
-        "--host".to_string(),
-        "antigravity".to_string(),
-    ]);
+    let mut flags = parse_cli_flags(&["--host".to_string(), "antigravity".to_string()]);
     flags.shadow = false;
     flags.log_decisions = false;
-    let probe = parse_json(
-        r#"{"toolCall":{"name":"write_file","args":{"Path":".env","Content":"K=1"}}}"#,
-    )
-    .expect("valid json");
+    let probe =
+        parse_json(r#"{"toolCall":{"name":"write_file","args":{"Path":".env","Content":"K=1"}}}"#)
+            .expect("valid json");
     let veto = fast_layer0_veto(&probe, &flags);
     let ok = veto
         .as_ref()
@@ -35,7 +31,10 @@ fn run_self_test() -> i32 {
         to_json_string(&obj(vec![
             ("ok", JsonValue::Bool(ok)),
             ("binary", JsonValue::Str("aetheris-gate".to_string())),
-            ("version", JsonValue::Str(env!("CARGO_PKG_VERSION").to_string())),
+            (
+                "version",
+                JsonValue::Str(env!("CARGO_PKG_VERSION").to_string())
+            ),
             ("layer0_native_veto", JsonValue::Bool(ok)),
             (
                 "state_dir",
@@ -43,7 +42,11 @@ fn run_self_test() -> i32 {
             ),
         ]))
     );
-    if ok { 0 } else { 1 }
+    if ok {
+        0
+    } else {
+        1
+    }
 }
 
 fn run_scrub_command() -> i32 {

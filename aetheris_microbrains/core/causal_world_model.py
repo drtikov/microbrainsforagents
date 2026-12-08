@@ -12,13 +12,10 @@ of mechanisms, replacing blind Monte Carlo simulations with causal inference.
 
 from __future__ import annotations
 
-import ast
-import hashlib
-import json
 import logging
 from dataclasses import dataclass, field
 from pathlib import Path
-from typing import Any, Callable, Dict, List, Optional, Set, Tuple
+from typing import Any, Callable, Dict, List, Optional
 
 log = logging.getLogger(__name__)
 
@@ -225,7 +222,6 @@ class StructuralCausalModel:
     ) -> CausalSimulationResult:
         """Evaluate the causal DAG under observational or interventional conditions."""
         interventions = interventions or {}
-        model = self.do(interventions) if interventions else self
 
         # Populate endogenous states
         act = interventions.get("action_type", action)

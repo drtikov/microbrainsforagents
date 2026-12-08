@@ -6,7 +6,6 @@ using an in-memory sparse recurrent liquid without requiring backpropagation thr
 """
 
 from __future__ import annotations
-import math
 import numpy as np
 from typing import Any, Dict, List, Mapping, Optional, Tuple, Union
 

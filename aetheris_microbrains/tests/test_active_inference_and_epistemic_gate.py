@@ -13,10 +13,10 @@ for p in [str(_PKG_DIR), str(_AETHER_DIR)]:
     if p not in sys.path:
         sys.path.insert(0, p)
 
-import numpy as np
-import pytest
+import numpy as np  # noqa: E402
+import pytest  # noqa: E402
 
-from aetheris_microbrains.core.pymdp_efe import (
+from aetheris_microbrains.core.pymdp_efe import (  # noqa: E402
     EFPAgent,
     FactoredGenerativeModel,
     GenerativeModel,
@@ -24,13 +24,13 @@ from aetheris_microbrains.core.pymdp_efe import (
     expected_free_energy,
     expected_free_energy_multimodal,
 )
-from aetheris_microbrains.core.state_cbf_filter import (
+from aetheris_microbrains.core.state_cbf_filter import (  # noqa: E402
     ControlAffineDynamics,
     HalfPlaneBarrier,
     SphereBarrier,
     StateCBFSafetyFilter,
 )
-from aetheris_microbrains.core.vla_gating import (
+from aetheris_microbrains.core.vla_gating import (  # noqa: E402
     ConformalActionGate,
     SkillLibrary,
     VLActionGate,

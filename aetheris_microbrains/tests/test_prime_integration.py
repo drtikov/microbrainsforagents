@@ -114,7 +114,7 @@ def test_prime_sync_and_async_wrappers_install_idempotency():
     mcp_mod = types.SimpleNamespace(call_tool=_async_mcp)
 
     # Install twice -> idempotent, never double-wraps
-    gate = install_prime_gate(rlm_mod=rlm_mod, edit_mod=edit_mod, mcp_mod=mcp_mod, profile="dev")
+    install_prime_gate(rlm_mod=rlm_mod, edit_mod=edit_mod, mcp_mod=mcp_mod, profile="dev")
     install_prime_gate(rlm_mod=rlm_mod, edit_mod=edit_mod, mcp_mod=mcp_mod, profile="dev")
 
     with pytest.raises(PrimeMicrobrainsBlockedError):

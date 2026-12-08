@@ -95,7 +95,12 @@ fn write_py_float(n: f64, out: &mut String) {
     out.push_str(&s);
 }
 
-fn write_canonical_value(val: &JsonValue, float_fields: &[&str], field_name: &str, out: &mut String) {
+fn write_canonical_value(
+    val: &JsonValue,
+    float_fields: &[&str],
+    field_name: &str,
+    out: &mut String,
+) {
     match val {
         JsonValue::Null => out.push_str("null"),
         JsonValue::Bool(b) => out.push_str(if *b { "true" } else { "false" }),
@@ -120,7 +125,8 @@ fn write_canonical_value(val: &JsonValue, float_fields: &[&str], field_name: &st
             out.push(']');
         }
         JsonValue::Object(entries) => {
-            let mut sorted: Vec<(&String, &JsonValue)> = entries.iter().map(|(k, v)| (k, v)).collect();
+            let mut sorted: Vec<(&String, &JsonValue)> =
+                entries.iter().map(|(k, v)| (k, v)).collect();
             sorted.sort_by(|a, b| a.0.cmp(b.0));
             out.push('{');
             for (i, (k, v)) in sorted.iter().enumerate() {
@@ -313,9 +319,19 @@ pub fn verify_macaroon_json(req_json: &str) -> String {
         .unwrap_or("")
         .trim()
         .to_ascii_lowercase();
-    let path_str = req.get("path").and_then(|v| v.as_str()).unwrap_or("").trim();
-    let is_write = req.get("is_write").and_then(|v| v.as_bool()).unwrap_or(false);
-    let is_shell = req.get("is_shell").and_then(|v| v.as_bool()).unwrap_or(false);
+    let path_str = req
+        .get("path")
+        .and_then(|v| v.as_str())
+        .unwrap_or("")
+        .trim();
+    let is_write = req
+        .get("is_write")
+        .and_then(|v| v.as_bool())
+        .unwrap_or(false);
+    let is_shell = req
+        .get("is_shell")
+        .and_then(|v| v.as_bool())
+        .unwrap_or(false);
     let now_opt = match req.get("now") {
         Some(JsonValue::Number(n)) if n.is_finite() => Some(*n),
         Some(JsonValue::Null) | None => {
@@ -352,7 +368,12 @@ pub fn verify_macaroon_json(req_json: &str) -> String {
                 return auth_json(false, "token_expired", token_id, caveats.len());
             }
         }
-        if is_shell && matches!(cav.get("allow_shell").and_then(|v| v.as_bool()), Some(false)) {
+        if is_shell
+            && matches!(
+                cav.get("allow_shell").and_then(|v| v.as_bool()),
+                Some(false)
+            )
+        {
             return auth_json(false, "shell_not_allowed", token_id, caveats.len());
         }
         if !tool_low.is_empty() {

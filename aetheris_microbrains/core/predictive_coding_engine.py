@@ -9,7 +9,7 @@ Allows lock-free, multi-threaded continuous online adaptation on CPU.
 
 from __future__ import annotations
 import math
-from typing import Any, Dict, List, Optional, Tuple, Union
+from typing import Any, Dict, List, Optional, Union
 import numpy as np
 
 class PredictiveCodingLayer:
@@ -92,8 +92,8 @@ class HierarchicalPredictiveCodingEngine:
         e0 = self.layers[0].compute_local_error(r0, r1)
 
         # Local weight updates without global adjoints
-        delta_norm1 = self.layers[1].adapt_local_weights(r2)
-        delta_norm0 = self.layers[0].adapt_local_weights(r1)
+        self.layers[1].adapt_local_weights(r2)
+        self.layers[0].adapt_local_weights(r1)
 
         self.training_steps += 1
         total_error_energy = float(np.linalg.norm(e0) + np.linalg.norm(e1))

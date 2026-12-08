@@ -641,7 +641,7 @@ def _scenario_actuator_thermal_derating(native_lib: NativeRTGateLib | None) -> D
         tau_meas = prev_u * true_authority
 
         t0 = time.perf_counter_ns()
-        mon_out = monitor.step(
+        monitor.step(
             tau_cmd=prev_u,
             tau_meas=tau_meas,
             q=[x[0]],

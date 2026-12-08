@@ -11,7 +11,7 @@ Runs a lightweight battery of 5 synthetic benchmark probes in < 1ms:
 
 from __future__ import annotations
 import time
-from typing import Dict, List, Optional, Tuple, Any
+from typing import Dict, Optional, Any
 
 import numpy as np
 

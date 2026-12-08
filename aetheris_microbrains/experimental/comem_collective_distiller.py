@@ -10,8 +10,8 @@ Prevents memory pollution and behavioral homogenization across 45+ micro-brains:
 
 from __future__ import annotations
 import logging
-from dataclasses import dataclass, field
-from typing import Any, Dict, List, Optional, Set, Tuple
+from dataclasses import dataclass
+from typing import Dict, List, Optional
 import numpy as np
 
 log = logging.getLogger("aetheris.comem_collective")

@@ -18,7 +18,6 @@ import aetheris_microbrains as mb
 from aetheris_microbrains.core.analytical_micro_transformer import AnalyticalMicroTransformer
 from aetheris_microbrains.core.layered_decision_engine import (
     analyze_code_diff,
-    analyze_shell_command,
     evaluate_layer0_policy,
 )
 

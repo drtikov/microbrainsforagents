@@ -11,7 +11,7 @@ Replaces flat context window tokens with layer-localized fast-weight outer produ
 from __future__ import annotations
 import logging
 from dataclasses import dataclass
-from typing import Any, Dict, List, Optional, Tuple, Union
+from typing import Any, Dict, List, Optional, Union
 import numpy as np
 
 log = logging.getLogger("aetheris.mone_fast_weights")

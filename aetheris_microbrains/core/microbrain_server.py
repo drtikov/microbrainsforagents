@@ -15,7 +15,6 @@ import logging
 import os
 import re
 import socket
-import sys
 import time
 import yaml
 from contextlib import asynccontextmanager

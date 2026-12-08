@@ -6,9 +6,8 @@ completely bypassing external LLM prompt planning.
 """
 
 from __future__ import annotations
-import math
 import time
-from typing import Any, Dict, List, Optional, Tuple, Union
+from typing import Any, Dict, Optional
 import numpy as np
 
 from .hyperdimensional_vsa_engine import HyperdimensionalVSAEngine

@@ -6,11 +6,10 @@ Replaces floating-point matrix multiplications with ternary additions and subtra
 
 from __future__ import annotations
 import logging
-import os
 import json
 import math
 from pathlib import Path
-from typing import Any, Dict, List, Optional, Tuple, Union
+from typing import Any, Dict, Optional, Tuple, Union
 import numpy as np
 
 _LOG = logging.getLogger(__name__)

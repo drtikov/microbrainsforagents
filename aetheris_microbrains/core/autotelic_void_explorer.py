@@ -14,11 +14,10 @@ Scans the micro-brain semantic space and tool capability graph to detect:
 
 from __future__ import annotations
 import hashlib
-import json
 import logging
-from dataclasses import dataclass, field
+from dataclasses import dataclass
 from pathlib import Path
-from typing import Any, Dict, List, Optional, Set, Tuple
+from typing import Dict, List, Optional, Set, Tuple
 import numpy as np
 
 log = logging.getLogger("aetheris.autotelic_voids")

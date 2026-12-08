@@ -126,7 +126,12 @@ pub fn send_rtps_damping_burst(
     let mut sent = 0usize;
     let count = burst.max(1);
     for i in 0..count {
-        let pkt = pack_rtps_data_packet_with_seq(domain_id, writer_entity_id, (i + 1) as u64, cdr_payload);
+        let pkt = pack_rtps_data_packet_with_seq(
+            domain_id,
+            writer_entity_id,
+            (i + 1) as u64,
+            cdr_payload,
+        );
         if sock.send_to(&pkt, dest).is_ok() {
             sent += 1;
         }

@@ -5,11 +5,10 @@ upon successful tool verification without full backpropagation.
 """
 
 from __future__ import annotations
-import os
 import json
 import time
 from pathlib import Path
-from typing import Any, Dict, List, Optional, Tuple, Union
+from typing import Any, Dict, List, Optional, Union
 import numpy as np
 
 from .cbf_spectral_barrier import CBFSpectralBarrierEngine

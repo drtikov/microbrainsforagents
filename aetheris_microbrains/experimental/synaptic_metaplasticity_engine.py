@@ -7,9 +7,11 @@ while exploratory pathways remain fluid (high plasticity).
 """
 
 from __future__ import annotations
-import math
-from typing import Any, Dict, List, Optional, Tuple, Union
+import logging
+from typing import Any, Dict, List, Optional, Union
 import numpy as np
+
+log = logging.getLogger(__name__)
 
 class SynapticMetaplasticityEngine:
     """Manages dual-state synaptic plasticity to protect consolidated knowledge from catastrophic overwrite."""
@@ -69,9 +71,9 @@ class SynapticMetaplasticityEngine:
         try:
             from ..core.cbf_spectral_barrier import CBFSpectralBarrierEngine
             cbf = CBFSpectralBarrierEngine.get_instance()
-            dW, was_projected = cbf.enforce_safe_update(self.W, dW)
-        except Exception:
-            was_projected = False
+            dW, _was_projected = cbf.enforce_safe_update(self.W, dW)
+        except Exception as exc:
+            log.debug("CBF spectral barrier unavailable; using unprojected update: %s", exc)
 
         self.W = (self.W + dW).astype(np.float32)
         s_max = float(np.linalg.norm(self.W, ord=2))

@@ -2,7 +2,7 @@
   "id": "aetheris-microbrains",
   "name": "Aetheris Microbrains Security Gate",
   "description": "Deterministic sub-2ms pre-flight policy gate, polyglot AST/deferred-exec scanner, IFC session taint tracker, and synchronous DLP transcript scrubber for OpenClaw.",
-  "version": "0.7.6",
+  "version": "0.9.5",
   "configSchema": {
     "type": "object",
     "additionalProperties": false,

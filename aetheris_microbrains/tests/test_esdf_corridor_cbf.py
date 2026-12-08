@@ -3,7 +3,6 @@
 from __future__ import annotations
 
 import numpy as np
-import pytest
 
 from aetheris_microbrains.core.capability_tokens import (
     CapabilityCaveat,

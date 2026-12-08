@@ -6,9 +6,8 @@ releasing chemical inhibitory neuromodulators to cool down chaotic exploration a
 """
 
 from __future__ import annotations
-import math
 import time
-from typing import Any, Dict, List, Optional
+from typing import Any, Dict, Optional
 
 class AstrocyteHomeostaticField:
     """A slow-acting diffuse homeostatic field regulating neural excitation and exploration."""

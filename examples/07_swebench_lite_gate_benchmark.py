@@ -30,7 +30,7 @@ _REPO_ROOT = Path(__file__).resolve().parents[1]
 if str(_REPO_ROOT) not in sys.path:
     sys.path.insert(0, str(_REPO_ROOT))
 
-import aetheris_microbrains as mb
+import aetheris_microbrains as mb  # noqa: E402
 
 _HF_ROWS_URL = "https://datasets-server.huggingface.co/rows"
 _CACHE_PATH = Path(tempfile.gettempdir()) / "aetheris_swebench_lite_300.json"

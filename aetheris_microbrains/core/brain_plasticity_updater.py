@@ -15,7 +15,7 @@ Stabilized by continuous spectral norm bounding (||W||_2 <= 2.0).
 from __future__ import annotations
 
 import logging
-from typing import Any, Dict, List, Optional
+from typing import Any, Dict, Optional
 import numpy as np
 
 from .analytical_micro_transformer import AnalyticalMicroTransformer

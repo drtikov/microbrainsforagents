@@ -115,7 +115,8 @@ def _extract_caveat_fields(
     if isinstance(caveat, Mapping):
         getter = caveat.get
     else:
-        getter = lambda key, default=None: getattr(caveat, key, default)
+        def getter(key, default=None):
+            return getattr(caveat, key, default)
 
     raw_shell = getter("allow_shell", None)
     allow_shell = True if raw_shell is None else bool(raw_shell)

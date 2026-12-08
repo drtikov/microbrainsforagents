@@ -6,13 +6,11 @@ Comprehensive test suite for the 4 Advanced Pillars of Weight-Space Programming 
 4. Formal Spectral Invariants (Lyapunov Stability & Bound Protection)
 """
 
-import json
 import numpy as np
 import pytest
 
-from aetheris_microbrains.evolution.wsp_substrate import CPUMicroRouter, ROMEAssociativeMemory
+from aetheris_microbrains.evolution.wsp_substrate import CPUMicroRouter
 from aetheris_microbrains.evolution.wsp_sae import ConceptSparseAutoencoder
-from aetheris_microbrains.evolution.wsp_lenses import EpigeneticLensManager
 from aetheris_microbrains.evolution.wsp_engine import WSPEngine, WSPSpectralInvariantViolation
 
 
@@ -94,7 +92,7 @@ def test_epigenetic_lens_switching(clean_wsp_env):
 
     # Verify default lenses exist
     lenses = engine.lens_manager.list_lenses()
-    lens_names = [l["name"] for l in lenses]
+    lens_names = [lens["name"] for lens in lenses]
     assert "lens_audit_guard" in lens_names
     assert "lens_creative_research" in lens_names
 

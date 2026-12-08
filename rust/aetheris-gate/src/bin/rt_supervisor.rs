@@ -112,7 +112,10 @@ fn read_raw_frame_from_file(file: &mut File) -> Option<[u8; FRAME_BYTES]> {
 
 /// Race-safe double-read Seqlock reader over an already-open persistent `File` handle
 /// with an `Acquire` atomic fence between reads (zero per-tick `open()` syscalls).
-pub fn read_heartbeat_handle_consistent(file: &mut File, max_retries: usize) -> Option<HeartbeatFrame> {
+pub fn read_heartbeat_handle_consistent(
+    file: &mut File,
+    max_retries: usize,
+) -> Option<HeartbeatFrame> {
     for _ in 0..max_retries.max(1) {
         let b1 = read_raw_frame_from_file(file)?;
         let f1 = decode_frame(&b1);
@@ -130,7 +133,10 @@ pub fn read_heartbeat_handle_consistent(file: &mut File, max_retries: usize) -> 
 
 /// Race-safe double-read Seqlock reader: opens `path` once and delegates to
 /// [`read_heartbeat_handle_consistent`].
-pub fn read_heartbeat_file_consistent(path: &PathBuf, max_retries: usize) -> Option<HeartbeatFrame> {
+pub fn read_heartbeat_file_consistent(
+    path: &PathBuf,
+    max_retries: usize,
+) -> Option<HeartbeatFrame> {
     let mut file = File::open(path).ok()?;
     read_heartbeat_handle_consistent(&mut file, max_retries)
 }
@@ -158,7 +164,12 @@ fn write_stop_marker(
     );
     print!("{}", payload);
     if let Some(p) = stop_file {
-        if let Ok(mut f) = OpenOptions::new().create(true).write(true).truncate(true).open(p) {
+        if let Ok(mut f) = OpenOptions::new()
+            .create(true)
+            .write(true)
+            .truncate(true)
+            .open(p)
+        {
             let _ = f.write_all(payload.as_bytes());
             let _ = f.flush();
         }
@@ -189,7 +200,12 @@ pub fn unitree_crc32(words: &[u32]) -> u32 {
 
 /// Pack a `unitree_hg::msg::dds_::LowCmd_` damping-stop payload (`mode=0, kp=0, kd=kd, tau=0`)
 /// plus trailing 4-byte `unitree_crc32`: `4 + n_slots * 28 + 16 + 4` bytes.
-pub fn pack_hg_damping_lowcmd_with_mode(n_slots: usize, kd: f32, mode_pr: u8, mode_machine: u8) -> Vec<u8> {
+pub fn pack_hg_damping_lowcmd_with_mode(
+    n_slots: usize,
+    kd: f32,
+    mode_pr: u8,
+    mode_machine: u8,
+) -> Vec<u8> {
     let total_pre_crc = 4 + n_slots * 28 + 16;
     let mut buf = Vec::with_capacity(total_pre_crc + 4);
     buf.extend_from_slice(&[mode_pr, mode_machine, 0u8, 0u8]);
@@ -481,7 +497,8 @@ fn dispatch_damping_stop(
             })
         }
         "canfd" => {
-            let (sent, ok) = send_canfd_damping_burst_nodes(can_iface, can_protocol, can_nodes, kd, burst);
+            let (sent, ok) =
+                send_canfd_damping_burst_nodes(can_iface, can_protocol, can_nodes, kd, burst);
             Some(UdpDeliveryReport {
                 packets_sent: sent,
                 ack_received: false,
@@ -664,9 +681,14 @@ fn main() {
             }
             if let Some(ref mut af_handle) = asmb_file {
                 asmb_buf.clear();
-                if af_handle.seek(SeekFrom::Start(0)).is_ok() && af_handle.read_to_end(&mut asmb_buf).is_ok() {
+                if af_handle.seek(SeekFrom::Start(0)).is_ok()
+                    && af_handle.read_to_end(&mut asmb_buf).is_ok()
+                {
                     if let Some(af) = decode_asmb_latest_frame(&asmb_buf) {
-                        if af.min_barrier_slack < 0.0 || af.tank_energy <= 0.0 || af.watchdog_scale <= 0.0 {
+                        if af.min_barrier_slack < 0.0
+                            || af.tank_energy <= 0.0
+                            || af.watchdog_scale <= 0.0
+                        {
                             let udp_rep = dispatch_damping_stop(
                                 &transport,
                                 udp_target.as_deref(),
@@ -773,7 +795,12 @@ fn main() {
                     mode_pr,
                     mode_machine,
                 );
-                write_stop_marker(&stop_path, v.age_ms, "unreadable_or_torn_frame_timeout", udp_rep);
+                write_stop_marker(
+                    &stop_path,
+                    v.age_ms,
+                    "unreadable_or_torn_frame_timeout",
+                    udp_rep,
+                );
                 let rc = match udp_rep {
                     Some(r) if !r.delivery_ok => 3,
                     _ => 0,
@@ -833,7 +860,10 @@ mod tests {
 
     #[test]
     fn unitree_crc32_and_lowcmd_damping_packet_layout() {
-        assert_eq!(unitree_crc32(&[0x1234_5678, 0x9ABC_DEF0]), unitree_crc32(&[0x1234_5678, 0x9ABC_DEF0]));
+        assert_eq!(
+            unitree_crc32(&[0x1234_5678, 0x9ABC_DEF0]),
+            unitree_crc32(&[0x1234_5678, 0x9ABC_DEF0])
+        );
         let pkt = pack_hg_damping_lowcmd(12, 3.0);
         assert_eq!(pkt.len(), 4 + 12 * 28 + 16 + 4);
         let pre_words: Vec<u32> = pkt[..pkt.len() - 4]
@@ -868,7 +898,11 @@ mod tests {
 
         let w_path = path.clone();
         let writer = thread::spawn(move || {
-            let mut fh = OpenOptions::new().read(true).write(true).open(&w_path).unwrap();
+            let mut fh = OpenOptions::new()
+                .read(true)
+                .write(true)
+                .open(&w_path)
+                .unwrap();
             for step in 0..200u64 {
                 let odd = encode_frame(&HeartbeatFrame {
                     seq: step * 2 + 1,

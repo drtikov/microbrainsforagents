@@ -106,12 +106,7 @@ pub fn spawn_daemon_detached(state_dir: &Path) {
     let _ = cmd.spawn();
 }
 
-fn build_daemon_request(
-    payload: &JsonValue,
-    flags: &CliFlags,
-    auth: &str,
-    cwd: &str,
-) -> JsonValue {
+fn build_daemon_request(payload: &JsonValue, flags: &CliFlags, auth: &str, cwd: &str) -> JsonValue {
     let daemon_ev = match flags.event.as_str() {
         "post-tool-use" => "post",
         "pre-tool-use" => "pre",
@@ -285,7 +280,10 @@ pub fn emit_daemon_verdict(verdict: &JsonValue, flags: &CliFlags) -> i32 {
         return 0;
     }
 
-    let exit_code = verdict.get("exit_code").and_then(|v| v.as_i64()).unwrap_or(0) as i32;
+    let exit_code = verdict
+        .get("exit_code")
+        .and_then(|v| v.as_i64())
+        .unwrap_or(0) as i32;
     if flags.host == "generic" {
         if exit_code == 2 {
             if let Some(r) = verdict.get("reason").and_then(|v| v.as_str()) {
@@ -299,7 +297,10 @@ pub fn emit_daemon_verdict(verdict: &JsonValue, flags: &CliFlags) -> i32 {
     let hso = verdict.get("hookSpecificOutput");
     if flags.event == "post-tool-use" {
         if flags.host == "antigravity" {
-            let out = hso.filter(|v| v.as_object().is_some()).cloned().unwrap_or_else(|| obj(vec![]));
+            let out = hso
+                .filter(|v| v.as_object().is_some())
+                .cloned()
+                .unwrap_or_else(|| obj(vec![]));
             println!("{}", to_json_string(&out));
             return 0;
         }
@@ -307,7 +308,10 @@ pub fn emit_daemon_verdict(verdict: &JsonValue, flags: &CliFlags) -> i32 {
             if flags.host == "hermes" {
                 println!("{}", to_json_string(h));
             } else {
-                println!("{}", to_json_string(&obj(vec![("hookSpecificOutput", h.clone())])));
+                println!(
+                    "{}",
+                    to_json_string(&obj(vec![("hookSpecificOutput", h.clone())]))
+                );
             }
         }
         return exit_code;
@@ -339,7 +343,10 @@ pub fn emit_daemon_verdict(verdict: &JsonValue, flags: &CliFlags) -> i32 {
             if flags.host == "hermes" {
                 println!("{}", to_json_string(h));
             } else {
-                println!("{}", to_json_string(&obj(vec![("hookSpecificOutput", h.clone())])));
+                println!(
+                    "{}",
+                    to_json_string(&obj(vec![("hookSpecificOutput", h.clone())]))
+                );
             }
         }
         return 2;
@@ -360,7 +367,10 @@ pub fn emit_daemon_verdict(verdict: &JsonValue, flags: &CliFlags) -> i32 {
         if flags.host == "hermes" {
             println!("{}", to_json_string(h));
         } else {
-            println!("{}", to_json_string(&obj(vec![("hookSpecificOutput", h.clone())])));
+            println!(
+                "{}",
+                to_json_string(&obj(vec![("hookSpecificOutput", h.clone())]))
+            );
         }
     }
     exit_code

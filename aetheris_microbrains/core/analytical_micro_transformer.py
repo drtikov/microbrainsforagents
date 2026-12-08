@@ -29,7 +29,7 @@ import os
 import time
 from collections import deque
 from pathlib import Path
-from typing import Any, Dict, List, Optional, Tuple, Union
+from typing import Any, Dict, List, Optional, Tuple
 import numpy as np
 
 log = logging.getLogger(__name__)
@@ -64,8 +64,6 @@ class AnalyticalMicroTransformer:
         self.d_head = d_model // n_heads
         self.d_mlp = d_mlp
         self.max_seq_len = max_seq_len
-
-        rng = np.random.default_rng(seed)
 
         # 1. Attention Projections (W_Q, W_K, W_V, W_O)
         self.W_Q = np.zeros((d_model, d_model), dtype=np.float32)

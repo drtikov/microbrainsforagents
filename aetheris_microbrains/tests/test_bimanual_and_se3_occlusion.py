@@ -4,7 +4,6 @@ from __future__ import annotations
 
 import math
 import numpy as np
-import pytest
 
 from aetheris_microbrains.core.bimanual_grasp_cbf import (
     ClosedChainKinematicBarrier,

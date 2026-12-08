@@ -25,6 +25,15 @@ All notable changes to `aetheris-microbrains` are documented in this file.
 - **Escalation UX & forensics:** Risk-tiered escalation contracts (`LOW`/`MEDIUM`/`HIGH`), AST `structural_context` (scope/line/column/symbol) preserved through vetoes, journal timestamps, and analytical `xargs` pipeline allowlists (`git ls-files | xargs grep`, `jq`, `yq`, `cut`, `tr`, `column`).
 - **Repo hygiene & docs:** Added PEP 561 `py.typed` marker, CI `ruff` lint job (`E9,F63,F7,F82`), explicit out-of-scope threat boundaries in `SECURITY.md` and `README.md`, and subprocess cold-start, file-size scaling, and conformal calibration limit benchmarks in `README.md`.
 
+## [0.9.5] - 2026-12-08
+
+- **Repository audit & hardening pass:**
+  - *Test hermeticity:* calibration/VSA audits now iterate the shipped fleet inventoried by `weight_space_vsa.npz` instead of every git-ignored local brain; the plasticity cycle test stages candidates in `tmp_path` instead of the production brain store; cascade/ensemble tests assert fail-closed invariants rather than exact outputs of mutable local weights.
+  - *WASM SDK:* `teleop_shield.mjs` is now published with the package and re-exported from the root entry, matching `index.d.ts`; manifest version aligned to 0.9.5.
+  - *Docs & CI:* trimmed the Microbrains skill back under the 10k markdown budget, CI now installs hooks before the installer self-test and enforces `doctor --check-budget`; host plugin/manifest versions aligned at 0.9.5.
+  - *Code quality:* removed a duplicate audit reason-code entry, cleared the full-default ruff backlog (unused imports/variables, ambiguous names, `noqa` for intentional import-after-code), formatted the Rust crates, and gave the benchmark/health scripts proper argparse and connection-error handling.
+- Note: intermediate 0.8.x-0.9.4 releases were not individually recorded here; see the [Unreleased] notes above for the accumulated feature history since 0.7.6.
+
 ## [0.7.6] - 2026-11-20
 
 - Applied STRIDE and Round 3 security hardening (fail-closed server auth bind guard, timing-safe token digest, safe `AETHERIS_SERVER_MAX_BODY_BYTES` parsing, hook error-text credential redaction).

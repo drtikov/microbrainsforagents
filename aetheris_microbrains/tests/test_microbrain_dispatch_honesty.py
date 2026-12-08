@@ -17,9 +17,7 @@ Contracts encoded here (all red against the pre-fix bodies):
 import ast
 import inspect
 from pathlib import Path
-from unittest import mock
 
-import numpy as np
 import pytest
 
 from aetheris_microbrains.core.opencl_microbrain_accelerator import (

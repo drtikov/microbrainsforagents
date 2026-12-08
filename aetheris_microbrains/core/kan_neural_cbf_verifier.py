@@ -10,7 +10,7 @@ from __future__ import annotations
 
 import heapq
 import itertools
-from typing import Any, Callable, Dict, List, Optional, Sequence, Tuple, Union
+from typing import Any, Dict, List, Optional, Sequence, Tuple, Union
 
 import numpy as np
 from numpy.polynomial import chebyshev as np_cheb
@@ -693,7 +693,6 @@ class FormalCBFVerifier:
 
         # Pad for potential interior non-monotonicity when f or g is nonlinear
         f_mid = f_vals[0]
-        g_mid = g_vals[0]
         if np.any(np.abs(f_hi - f_lo) > 1e-12):
             j_mid = np.asarray(dynamics.df_dx(mid), dtype=np.float64)
             f_lin_dev = np.abs(j_mid) @ half

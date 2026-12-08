@@ -15,8 +15,6 @@ Usage:
 from __future__ import annotations
 
 import argparse
-import json
-import os
 import sys
 import tempfile
 import time
@@ -27,12 +25,10 @@ _REPO_ROOT = Path(__file__).resolve().parents[1]
 if str(_REPO_ROOT) not in sys.path:
     sys.path.insert(0, str(_REPO_ROOT))
 
-from aetheris_microbrains import (
+from aetheris_microbrains import (  # noqa: E402
     MCPManifestPinner,
-    SessionToolSurface,
     ToolRoutingMoE,
     ToolSchemaIndex,
-    detect_prompt_injection,
     scan_mcp_tools,
 )
 
@@ -431,27 +427,27 @@ def main() -> int:
     )
 
     r_sec = res["multi_domain_routing"]
-    print(f"\n[1] Multi-Domain Tool Schema Routing:")
+    print("\n[1] Multi-Domain Tool Schema Routing:")
     print(f"    Total Test Cases : {r_sec['total_queries']}")
     print(f"    Top-1 Accuracy   : {r_sec['top1_accuracy'] * 100:.1f}%")
     print(f"    Top-3 Accuracy   : {r_sec['top3_accuracy'] * 100:.1f}%")
     print(f"    Status           : {'PASS' if r_sec['passed'] else 'FAIL'}")
 
     o_sec = res["ood_irrelevance_detection"]
-    print(f"\n[2] Out-of-Distribution Irrelevance Detection:")
+    print("\n[2] Out-of-Distribution Irrelevance Detection:")
     print(f"    Total OOD Queries: {o_sec['total_ood_queries']}")
     print(f"    Abstention Rate  : {o_sec['abstention_rate'] * 100:.1f}%")
     print(f"    Status           : {'PASS' if o_sec['passed'] else 'FAIL'}")
 
     s_sec = res["mcp_supply_chain_security"]
-    print(f"\n[3] MCP Supply-Chain Security & Rug-Pull Defenses:")
+    print("\n[3] MCP Supply-Chain Security & Rug-Pull Defenses:")
     print(f"    Poison Detected  : {s_sec['poison_detected']}")
     print(f"    Shadow Detected  : {s_sec['shadow_detected']}")
     print(f"    Rug-Pull Detected: {s_sec['rug_pull_detected']}")
     print(f"    Status           : {'PASS' if s_sec['passed'] else 'FAIL'}")
 
     c_sec = res["online_crc"]
-    print(f"\n[4] Online Adaptive Conformal (CRC) Feedback:")
+    print("\n[4] Online Adaptive Conformal (CRC) Feedback:")
     print(f"    Initial Basis    : {c_sec['initial_basis']}")
     print(f"    Final Basis      : {c_sec['final_basis']}")
     print(f"    Converged        : {c_sec['converged']}")

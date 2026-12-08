@@ -162,8 +162,8 @@ def print_summary(entries: List[Dict[str, Any]]) -> None:
         pct = round((count / total) * 100, 1)
         print(f"  • {d.upper():<10} {count:>5} ({pct:>5.1f}%)")
     print("\nTriggering Layers:")
-    for l, count in sorted(layers.items(), key=lambda x: str(x[0])):
-        print(f"  • Layer {str(l):<5} {count:>5}")
+    for layer, count in sorted(layers.items(), key=lambda x: str(x[0])):
+        print(f"  • Layer {str(layer):<5} {count:>5}")
     print("=" * 60)
 
 
@@ -351,10 +351,6 @@ REASON_EXPLANATIONS: Dict[str, Dict[str, str]] = {
     "layer0_oversight_flood_veto": {
         "what": "Repeated escalations exceeded the oversight capacity threshold in a tainted/high-rate session.",
         "fix": "Inspect the session taint state, clear unrelated escalations, or approve a verified narrow rule.",
-    },
-    "layer0_custom_policy_rule": {
-        "what": "Matched an operator-approved custom policy rule.",
-        "fix": "Inspect attached provenance (`approved_by`, `rationale`) or modify `custom_rules` in your policy file.",
     },
 }
 

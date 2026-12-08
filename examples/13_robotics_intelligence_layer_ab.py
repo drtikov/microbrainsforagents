@@ -38,11 +38,14 @@ def make_task(rng: random.Random):
         steps.append({"pos": pos, "vel": [rng.uniform(-0.3, 0.3) for _ in range(3)]})
     kind = "ok"
     if fault < 0.05:
-        steps[3]["pos"][0] = 1.4; kind = "out_of_workspace"
+        steps[3]["pos"][0] = 1.4
+        kind = "out_of_workspace"
     elif fault < 0.10:
-        steps[2]["pos"] = [0.5, 0.5, 0.3]; kind = "human_zone"
+        steps[2]["pos"] = [0.5, 0.5, 0.3]
+        kind = "human_zone"
     elif fault < 0.13:
-        steps[4]["vel"] = [1.5, 0.0, 0.0]; kind = "overspeed"
+        steps[4]["vel"] = [1.5, 0.0, 0.0]
+        kind = "overspeed"
     stale = rng.random() < 0.04
     confidence = rng.betavariate(8, 2)
     novelty = rng.betavariate(2, 5)

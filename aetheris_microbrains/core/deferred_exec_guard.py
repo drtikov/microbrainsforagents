@@ -17,7 +17,7 @@ import ast
 import json
 import re
 from pathlib import Path
-from typing import Any, Dict, List, Optional, Tuple
+from typing import Any, Dict, List, Optional
 
 _PKG_LIFECYCLE_HOOKS = frozenset({
     "preinstall",

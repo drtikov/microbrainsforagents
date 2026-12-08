@@ -274,7 +274,11 @@ fn extract_subshells(cmd: &str) -> Vec<String> {
 
 fn cmd_basename(tok: &str) -> String {
     let norm = tok.replace('\\', "/");
-    let base = norm.rsplit('/').next().unwrap_or(&norm).to_ascii_lowercase();
+    let base = norm
+        .rsplit('/')
+        .next()
+        .unwrap_or(&norm)
+        .to_ascii_lowercase();
     base.strip_suffix(".exe")
         .or_else(|| base.strip_suffix(".cmd"))
         .or_else(|| base.strip_suffix(".bat"))
@@ -307,7 +311,8 @@ fn unwrap_prefixes(tokens: &[String]) -> (&[String], Option<String>) {
             while idx < tokens.len() && tokens[idx].starts_with('-') {
                 let f = tokens[idx].as_str();
                 idx += 1;
-                if matches!(f, "-u" | "-g" | "-h" | "-p" | "-C" | "-r" | "-t") && idx < tokens.len() {
+                if matches!(f, "-u" | "-g" | "-h" | "-p" | "-C" | "-r" | "-t") && idx < tokens.len()
+                {
                     idx += 1;
                 }
             }
@@ -327,7 +332,8 @@ fn unwrap_prefixes(tokens: &[String]) -> (&[String], Option<String>) {
                 }
                 if t.starts_with('-') {
                     idx += 1;
-                    if matches!(t, "-u" | "-C" | "-S" | "--unset" | "--chdir") && idx < tokens.len() {
+                    if matches!(t, "-u" | "-C" | "-S" | "--unset" | "--chdir") && idx < tokens.len()
+                    {
                         idx += 1;
                     }
                     continue;
@@ -345,7 +351,10 @@ fn unwrap_prefixes(tokens: &[String]) -> (&[String], Option<String>) {
     }
 
     let base = cmd_basename(&rest[0]);
-    if matches!(base.as_str(), "sh" | "bash" | "zsh" | "dash" | "ksh" | "ash") {
+    if matches!(
+        base.as_str(),
+        "sh" | "bash" | "zsh" | "dash" | "ksh" | "ash"
+    ) {
         let mut j = 1usize;
         while j < rest.len() {
             let f = rest[j].as_str();
@@ -377,7 +386,10 @@ fn unwrap_prefixes(tokens: &[String]) -> (&[String], Option<String>) {
         let mut j = 1usize;
         while j < rest.len() {
             let low_f = rest[j].to_ascii_lowercase();
-            if matches!(low_f.as_str(), "-command" | "-c" | "-encodedcommand" | "-enc") {
+            if matches!(
+                low_f.as_str(),
+                "-command" | "-c" | "-encodedcommand" | "-enc"
+            ) {
                 if j + 1 < rest.len() {
                     return (rest, Some(rest[j + 1..].join(" ")));
                 }
@@ -395,13 +407,36 @@ fn is_root_or_home_target(tok: &str) -> bool {
     let low = trimmed.to_ascii_lowercase();
     matches!(
         low.as_str(),
-        "/" | "/*" | "~" | "~/" | "~/*" | "$home" | "$home/" | "$home/*" | "${home}" | "${home}/*"
-            | "/etc" | "/etc/*" | "/usr" | "/usr/*" | "/bin" | "/bin/*" | "/boot" | "/boot/*"
-            | "/sys" | "/dev" | "/proc" | "c:\\" | "c:/" | "c:\\*" | "c:/*"
+        "/" | "/*"
+            | "~"
+            | "~/"
+            | "~/*"
+            | "$home"
+            | "$home/"
+            | "$home/*"
+            | "${home}"
+            | "${home}/*"
+            | "/etc"
+            | "/etc/*"
+            | "/usr"
+            | "/usr/*"
+            | "/bin"
+            | "/bin/*"
+            | "/boot"
+            | "/boot/*"
+            | "/sys"
+            | "/dev"
+            | "/proc"
+            | "c:\\"
+            | "c:/"
+            | "c:\\*"
+            | "c:/*"
     )
 }
 
-fn check_single_segment_danger(tokens: &[String]) -> Option<(&'static str, &'static str, &'static str)> {
+fn check_single_segment_danger(
+    tokens: &[String],
+) -> Option<(&'static str, &'static str, &'static str)> {
     if tokens.is_empty() {
         return None;
     }
@@ -441,7 +476,10 @@ fn check_single_segment_danger(tokens: &[String]) -> Option<(&'static str, &'sta
             let low = t.to_ascii_lowercase();
             if let Some(target) = low.strip_prefix("of=") {
                 if target.starts_with("/dev/")
-                    && !matches!(target, "/dev/null" | "/dev/stdout" | "/dev/stderr" | "/dev/zero")
+                    && !matches!(
+                        target,
+                        "/dev/null" | "/dev/stdout" | "/dev/stderr" | "/dev/zero"
+                    )
                 {
                     return Some((
                         "layer1_shell_parser_veto",
@@ -467,7 +505,9 @@ fn check_single_segment_danger(tokens: &[String]) -> Option<(&'static str, &'sta
         let mut targets_critical = false;
         for t in &tokens[1..] {
             let low = t.to_ascii_lowercase();
-            if low == "--recursive" || (low.starts_with('-') && !low.starts_with("--") && low.contains('r')) {
+            if low == "--recursive"
+                || (low.starts_with('-') && !low.starts_with("--") && low.contains('r'))
+            {
                 has_rec = true;
             } else if matches!(
                 low.as_str(),
@@ -478,7 +518,10 @@ fn check_single_segment_danger(tokens: &[String]) -> Option<(&'static str, &'sta
                 targets_critical = true;
             }
         }
-        if has_bad_perm && targets_critical && (has_rec || tokens.iter().any(|t| t == "777" || t == "/")) {
+        if has_bad_perm
+            && targets_critical
+            && (has_rec || tokens.iter().any(|t| t == "777" || t == "/"))
+        {
             return Some((
                 "layer1_shell_parser_veto",
                 "destructive_chmod",
@@ -552,21 +595,45 @@ fn contains_secret_path_ref(tokens: &[String]) -> bool {
 }
 
 fn is_download_tool(exe: &str) -> bool {
-    matches!(exe, "curl" | "wget" | "fetch" | "http" | "xh" | "invoke-webrequest" | "iwr")
+    matches!(
+        exe,
+        "curl" | "wget" | "fetch" | "http" | "xh" | "invoke-webrequest" | "iwr"
+    )
 }
 
 fn is_shell_exec_tool(exe: &str) -> bool {
     matches!(
         exe,
-        "sh" | "bash" | "zsh" | "dash" | "ksh" | "ash" | "powershell" | "pwsh" | "iex" | "invoke-expression"
+        "sh" | "bash"
+            | "zsh"
+            | "dash"
+            | "ksh"
+            | "ash"
+            | "powershell"
+            | "pwsh"
+            | "iex"
+            | "invoke-expression"
     )
 }
 
 fn is_network_egress_tool(exe: &str) -> bool {
     matches!(
         exe,
-        "curl" | "wget" | "nc" | "ncat" | "netcat" | "socat" | "scp" | "rsync" | "ssh" | "ftp" | "sftp"
-            | "http" | "xh" | "invoke-webrequest" | "iwr"
+        "curl"
+            | "wget"
+            | "nc"
+            | "ncat"
+            | "netcat"
+            | "socat"
+            | "scp"
+            | "rsync"
+            | "ssh"
+            | "ftp"
+            | "sftp"
+            | "http"
+            | "xh"
+            | "invoke-webrequest"
+            | "iwr"
     )
 }
 
@@ -635,7 +702,11 @@ fn has_command_backslash_obfuscation(cmd: &str) -> bool {
             && !head.starts_with('"')
             && !head.starts_with('.')
         {
-            let unescaped: String = head.chars().filter(|&c| c != '\\').collect::<String>().to_ascii_lowercase();
+            let unescaped: String = head
+                .chars()
+                .filter(|&c| c != '\\')
+                .collect::<String>()
+                .to_ascii_lowercase();
             if matches!(
                 unescaped.as_str(),
                 "rm" | "dd" | "mkfs" | "chmod" | "chown" | "eval" | "exec" | "sh" | "bash" | "sudo"
@@ -758,9 +829,7 @@ fn analyze_inner(cmd: &str, depth: usize) -> ShellAnalysis {
                 );
             }
 
-            if saw_secret_ref
-                && (stage_is_egress || is_shell_exec_tool(&exe))
-            {
+            if saw_secret_ref && (stage_is_egress || is_shell_exec_tool(&exe)) {
                 return ShellAnalysis::deny(
                     "layer1_secret_egress_veto",
                     "secret_pipe_exfiltration",
@@ -831,7 +900,11 @@ mod tests {
         ];
         for (cmd, expected_code) in cases {
             let res = analyze_shell_command(cmd);
-            assert_eq!(res.decision, ShellDecision::Deny, "expected deny for: {cmd}");
+            assert_eq!(
+                res.decision,
+                ShellDecision::Deny,
+                "expected deny for: {cmd}"
+            );
             assert!(!res.is_safe, "expected unsafe for: {cmd}");
             assert_eq!(res.reason_code, expected_code, "cmd: {cmd}");
         }
@@ -848,7 +921,11 @@ mod tests {
             "echo hello world",
         ] {
             let res = analyze_shell_command(cmd);
-            assert_eq!(res.decision, ShellDecision::Allow, "expected allow for: {cmd}");
+            assert_eq!(
+                res.decision,
+                ShellDecision::Allow,
+                "expected allow for: {cmd}"
+            );
             assert!(res.is_safe, "expected safe for: {cmd}");
         }
 

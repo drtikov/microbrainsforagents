@@ -15,10 +15,12 @@ health-only pass). Exit code 1 when neither endpoint responds.
 
 from __future__ import annotations
 
+import argparse
 import json
 import sys
 import urllib.error
 import urllib.request
+from typing import List, Optional
 
 MCP_INIT_BODY = json.dumps({
     "jsonrpc": "2.0",
@@ -120,6 +122,12 @@ def check_server(base_url: str = "http://127.0.0.1:8080") -> int:
     return 1
 
 
+def main(argv: Optional[List[str]] = None) -> int:
+    ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
+    ap.add_argument("base_url", nargs="?", default="http://127.0.0.1:8080", help="Server base URL (default: http://127.0.0.1:8080)")
+    args = ap.parse_args(argv)
+    return check_server(args.base_url.rstrip("/"))
+
+
 if __name__ == "__main__":
-    target = sys.argv[1] if len(sys.argv) > 1 else "http://127.0.0.1:8080"
-    raise SystemExit(check_server(target.rstrip("/")))
+    raise SystemExit(main())

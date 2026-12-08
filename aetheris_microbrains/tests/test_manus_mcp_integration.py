@@ -10,8 +10,8 @@ import pytest
 pytest.importorskip("mcp")
 TestClient = pytest.importorskip("starlette.testclient").TestClient
 
-from aetheris_microbrains.manus_auth import BearerAuthMiddleware
-from aetheris_microbrains.mcp_server import (
+from aetheris_microbrains.manus_auth import BearerAuthMiddleware  # noqa: E402
+from aetheris_microbrains.mcp_server import (  # noqa: E402
     MANUS_STATELESS_TOOLS,
     build_mcp_server,
     build_streamable_http_app,

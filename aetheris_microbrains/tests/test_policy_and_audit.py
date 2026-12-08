@@ -9,7 +9,6 @@ from aetheris_microbrains import (
     get_journal_entries,
     format_entry,
 )
-from aetheris_microbrains.audit import main as audit_main
 
 
 def test_policy_config_from_json(tmp_path: Path):

@@ -15,17 +15,17 @@ for p in [str(_PKG_DIR), str(_AETHER_DIR)]:
     if p not in sys.path:
         sys.path.insert(0, p)
 
-import numpy as np
-import pytest
+import numpy as np  # noqa: E402
+import pytest  # noqa: E402
 
-from aetheris_microbrains.core.bitnet_ternary_engine import BitLinearLayer
-from aetheris_microbrains.core.liquid_state_reservoir import LiquidStateReservoir
-from aetheris_microbrains.core.nir_export import (
+from aetheris_microbrains.core.bitnet_ternary_engine import BitLinearLayer  # noqa: E402
+from aetheris_microbrains.core.liquid_state_reservoir import LiquidStateReservoir  # noqa: E402
+from aetheris_microbrains.core.nir_export import (  # noqa: E402
     DVSEventSpikeEncoder,
     export_reservoir_nir_certified,
 )
-from aetheris_microbrains.core.sensorimotor_loop import AsyncMultiRateSensorimotorLoop
-from aetheris_microbrains.core.ternary_edge_runtime import (
+from aetheris_microbrains.core.sensorimotor_loop import AsyncMultiRateSensorimotorLoop  # noqa: E402
+from aetheris_microbrains.core.ternary_edge_runtime import (  # noqa: E402
     PackedTernaryLinear,
     export_packed_linear_onnx_int8,
 )

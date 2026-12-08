@@ -75,7 +75,12 @@ pub fn check_mode_terminations(input: &TerminationCheckInput<'_>) -> ModeFault {
         let lo = input.q_min[i];
         let hi = input.q_max[i];
         let dqi = input.dq[i];
-        if !is_finite_f64(qi) || !is_finite_f64(lo) || !is_finite_f64(hi) || !is_finite_f64(dqi) || lo > hi {
+        if !is_finite_f64(qi)
+            || !is_finite_f64(lo)
+            || !is_finite_f64(hi)
+            || !is_finite_f64(dqi)
+            || lo > hi
+        {
             return ModeFault::NonFiniteInput;
         }
         if qi < lo || qi > hi {

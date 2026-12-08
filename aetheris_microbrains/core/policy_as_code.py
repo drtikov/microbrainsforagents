@@ -15,7 +15,6 @@ Aetheris Microbrains' `PolicyConfig.custom_rules`:
 from __future__ import annotations
 
 import fnmatch
-import json
 import re
 from dataclasses import dataclass
 from typing import Any, Dict, List, Optional, Sequence, Tuple

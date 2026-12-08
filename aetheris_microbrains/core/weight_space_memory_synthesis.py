@@ -10,7 +10,7 @@ import os
 import json
 import hashlib
 from pathlib import Path
-from typing import Any, Dict, List, Optional, Tuple, Union
+from typing import Any, Dict, List, Optional, Union
 import numpy as np
 
 from .runtime_paths import get_state_dir
@@ -144,7 +144,7 @@ class WeightSpaceMemorySynthesizer:
         try:
             with open(self.memory_brain_path, "r", encoding="utf-8") as f:
                 data = json.load(f)
-        except Exception as e:
+        except Exception:
             return {"resonance": 0.0, "status": "error"}
 
         W = np.array(data.get("weights", {}).get("associative_memory", []), dtype=np.float32)

@@ -20,16 +20,16 @@ from urllib.parse import parse_qs, urlsplit
 
 _LOG = logging.getLogger(__name__)
 
-from .directive_vault import DirectiveVault
-from .economics_ledger import (
+from .directive_vault import DirectiveVault  # noqa: E402
+from .economics_ledger import (  # noqa: E402
     read_savings_events,
     summarize_capability_twins,
     summarize_savings,
 )
-from .ifc_journal import IFCTaintLattice
-from .otel_exporter import build_otlp_trace_payload
-from .policy_governance import PendingRuleQueue
-from .runtime_paths import file_lock, get_state_dir
+from .ifc_journal import IFCTaintLattice  # noqa: E402
+from .otel_exporter import build_otlp_trace_payload  # noqa: E402
+from .policy_governance import PendingRuleQueue  # noqa: E402
+from .runtime_paths import file_lock, get_state_dir  # noqa: E402
 
 
 def _collect_pending_directives(directives_path: Optional[str | Path]) -> List[Dict[str, Any]]:

@@ -14,7 +14,7 @@ import json
 import logging
 import math
 from pathlib import Path
-from typing import Dict, List, Optional, Tuple, Any
+from typing import Dict, Optional, Any
 
 import numpy as np
 
@@ -173,7 +173,6 @@ class WSPEngine:
         old_top_s = float(S[0])
         old_energy = float(np.sum(S**2))
 
-        reduction = (1.0 - damping_factor) * S[0]
         new_S = S.copy()
         new_S[0] = S[0] * damping_factor
 

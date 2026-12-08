@@ -34,7 +34,6 @@ from __future__ import annotations
 import statistics
 import sys
 import time
-import traceback
 from pathlib import Path
 from typing import Any, Dict, List
 
@@ -42,7 +41,7 @@ _REPO_ROOT = Path(__file__).resolve().parents[2]
 if str(_REPO_ROOT) not in sys.path:
     sys.path.insert(0, str(_REPO_ROOT))
 
-import aetheris_microbrains as mb
+import aetheris_microbrains as mb  # noqa: E402
 
 # --- Cost model constants (documented estimates) -------------------------------
 TOKENS_PER_CHAR = 0.25  # ~4 chars per token for English/code

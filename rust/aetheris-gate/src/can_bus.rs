@@ -11,7 +11,11 @@ pub fn pack_canfd_frame(can_id: u32, payload: &[u8]) -> [u8; CANFD_FRAME_LEN] {
 }
 
 /// Pack a 72-byte `struct canfd_frame` with explicit CAN-FD `flags` (e.g. `CANFD_BRS`).
-pub fn pack_canfd_frame_with_flags(can_id: u32, payload: &[u8], flags: u8) -> [u8; CANFD_FRAME_LEN] {
+pub fn pack_canfd_frame_with_flags(
+    can_id: u32,
+    payload: &[u8],
+    flags: u8,
+) -> [u8; CANFD_FRAME_LEN] {
     let mut frame = [0u8; CANFD_FRAME_LEN];
     frame[0..4].copy_from_slice(&can_id.to_ne_bytes());
     let len = payload.len().min(CANFD_MAX_DLEN);
@@ -172,7 +176,13 @@ pub mod socketcan {
         /// Write a 72-byte `canfd_frame` to the SocketCAN interface.
         pub fn write_frame(&self, frame: &[u8; CANFD_FRAME_LEN]) -> bool {
             // SAFETY: `self.fd` is an open SocketCAN fd and `frame` points to `CANFD_FRAME_LEN` readable bytes.
-            let n = unsafe { write(self.fd, frame.as_ptr().cast::<core::ffi::c_void>(), CANFD_FRAME_LEN) };
+            let n = unsafe {
+                write(
+                    self.fd,
+                    frame.as_ptr().cast::<core::ffi::c_void>(),
+                    CANFD_FRAME_LEN,
+                )
+            };
             n == CANFD_FRAME_LEN as isize
         }
     }
@@ -193,7 +203,11 @@ pub mod socketcan {
         kd: f32,
     ) -> Vec<[u8; CANFD_FRAME_LEN]> {
         let proto = protocol.trim().to_ascii_lowercase();
-        let nodes = if node_ids.is_empty() { &[0u32][..] } else { node_ids };
+        let nodes = if node_ids.is_empty() {
+            &[0u32][..]
+        } else {
+            node_ids
+        };
         let mut out = Vec::new();
         for &nid in nodes {
             match proto.as_str() {
@@ -244,7 +258,11 @@ pub fn build_canfd_damping_frames(
     kd: f32,
 ) -> Vec<[u8; CANFD_FRAME_LEN]> {
     let proto = protocol.trim().to_ascii_lowercase();
-    let nodes = if node_ids.is_empty() { &[0u32][..] } else { node_ids };
+    let nodes = if node_ids.is_empty() {
+        &[0u32][..]
+    } else {
+        node_ids
+    };
     let mut out = Vec::new();
     for &nid in nodes {
         match proto.as_str() {
@@ -304,7 +322,10 @@ mod tests {
     fn odrive_and_damiao_damping_frames_encode_zero_kp_and_kd() {
         let od = pack_canfd_odrive_damping(3, 2.5);
         let expected_id = (3u32 << 5) | 0x00D;
-        assert_eq!(u32::from_ne_bytes(od[0..4].try_into().unwrap()), expected_id);
+        assert_eq!(
+            u32::from_ne_bytes(od[0..4].try_into().unwrap()),
+            expected_id
+        );
         assert_eq!(od[4], 12);
         assert_eq!(f32::from_le_bytes(od[8..12].try_into().unwrap()), 0.0);
         assert_eq!(f32::from_le_bytes(od[12..16].try_into().unwrap()), 0.0);
@@ -325,11 +346,17 @@ mod tests {
     fn configurable_canfd_node_ids_and_protocol_selection() {
         let od_frames = build_canfd_damping_frames("odrive", &[2, 5, 9], 3.0);
         assert_eq!(od_frames.len(), 3);
-        assert_eq!(u32::from_ne_bytes(od_frames[2][0..4].try_into().unwrap()), (9 << 5) | 0x00D);
+        assert_eq!(
+            u32::from_ne_bytes(od_frames[2][0..4].try_into().unwrap()),
+            (9 << 5) | 0x00D
+        );
 
         let dm_frames = build_canfd_damping_frames("damiao", &[4, 8], 2.0);
         assert_eq!(dm_frames.len(), 2);
-        assert_eq!(u32::from_ne_bytes(dm_frames[1][0..4].try_into().unwrap()), 8);
+        assert_eq!(
+            u32::from_ne_bytes(dm_frames[1][0..4].try_into().unwrap()),
+            8
+        );
 
         let both_frames = build_canfd_damping_frames("both", &[1, 2], 2.0);
         assert_eq!(both_frames.len(), 4);
