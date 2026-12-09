@@ -3,9 +3,11 @@
 Three composable pieces:
 
 * :class:`AdaptiveConformalThreshold` - adaptive conformal inference (ACI):
-  ``q_{t+1} = q_t + gamma * (1[error_t > q_t] - alpha)`` keeps long-run
-  miscoverage at ``alpha`` even under distribution shift (Gibbs & Candes):
-  a miss widens the threshold, coverage shrinks it.
+  ``q_{t+1} = q_t + gamma * (1[error_t > q_t] - alpha)`` (Gibbs & Candes):
+  a miss widens the threshold, coverage shrinks it.  The long-run miscoverage
+  guarantee is established for a fixed step size; this module optionally
+  boosts ``gamma`` on detected drift, which is an engineering heuristic and
+  carries no such guarantee.
 * :class:`AdaptiveConformalSafetyFilter` - an ACoFi-style switch between a
   nominal action and a safe action based on the *lower/upper* predicted safety
   score, updating its threshold from observed errors.
@@ -148,9 +150,10 @@ class AdaptiveConformalThreshold:
 
     The drift-triggered ``gamma`` boost is an engineering heuristic: standard
     ACI long-run miscoverage guarantees are derived for a fixed step size and
-    do not automatically carry over to a time-varying one.  No guarantee is
-    claimed for this variant; it is conservative by construction (a detected
-    drift can only widen the threshold faster), and its statistical properties
+    do not automatically carry over to a time-varying one.  Boosting ``gamma``
+    accelerates adaptation in *both* directions - a miss widens the threshold
+    faster, but a covered sample also shrinks it faster - so the variant is not
+    monotone-conservative.  No guarantee is claimed; its statistical properties
     require separate analysis and controlled-shift experiments.
     """
 

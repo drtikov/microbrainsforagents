@@ -83,6 +83,10 @@ jobs:
           retention-days: 30
 
   test-macos:
+    # macOS arm64 hosted runners are capacity-limited (jobs can be cancelled
+    # before a runner is acquired). Run on demand or with a PR label instead of
+    # failing every push.
+    if: github.event_name == 'workflow_dispatch' || (github.event_name == 'pull_request' && contains(github.event.pull_request.labels.*.name, 'macos-ci'))
     runs-on: macos-latest
     steps:
       - uses: actions/checkout@v6
