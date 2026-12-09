@@ -127,6 +127,34 @@ def _finite(*values: float) -> bool:
     return all(math.isfinite(float(v)) for v in values)
 
 
+def unit_vector_error_bound(distance: float, position_uncertainty: float) -> float:
+    """Strict upper bound on ``||rhat_true - rhat_nominal||``.
+
+    With ``r_true = r_nom + delta`` and ``||delta|| <= e``, the maximal angle
+    between the two vectors satisfies ``sin(theta_max) = e / d`` (tangent from
+    the origin to the uncertainty ball).  Therefore::
+
+        ||rhat_true - rhat_nom|| = 2 sin(theta/2) <= sqrt(2 (1 - cos theta_max))
+
+    with ``cos theta_max = sqrt(1 - (e/d)^2)``.  The bound is capped at 2 (the
+    diameter of the unit circle) and also capped by the conservative
+    ``2e/(d-e)`` estimate.  Returns 0 when ``e == 0`` and 2 when ``e >= d``
+    (the true direction is then unconstrained).
+    """
+    d = float(distance)
+    e = max(0.0, float(position_uncertainty))
+    if not (math.isfinite(d) and math.isfinite(e)) or d <= 0.0:
+        return 2.0
+    if e <= 0.0:
+        return 0.0
+    if e >= d:
+        return 2.0
+    cos_theta = math.sqrt(max(0.0, 1.0 - (e / d) ** 2))
+    exact = math.sqrt(max(0.0, 2.0 * (1.0 - cos_theta)))
+    coarse = 2.0 * e / (d - e)
+    return min(2.0, exact, coarse)
+
+
 @dataclass(frozen=True)
 class NeighborUncertainty:
     """Conservative uncertainty of one delayed neighbour state."""
@@ -208,6 +236,18 @@ class DistributedCBFFilter:
     u_max: Point = (2.0, 2.0)
     neighbor_accel_bound: float = 2.0
 
+    def __post_init__(self) -> None:
+        if not (math.isfinite(self.min_separation) and self.min_separation >= 0.0):
+            raise ValueError("min_separation must be finite and non-negative")
+        if not (math.isfinite(self.k1) and self.k1 > 0.0 and math.isfinite(self.k2) and self.k2 > 0.0):
+            raise ValueError("k1 and k2 must be finite and positive")
+        if not _finite(*self.u_min, *self.u_max):
+            raise ValueError("u_min/u_max must be finite")
+        if self.u_min[0] > self.u_max[0] or self.u_min[1] > self.u_max[1]:
+            raise ValueError("u_min must be <= u_max componentwise")
+        if not (math.isfinite(self.neighbor_accel_bound) and self.neighbor_accel_bound >= 0.0):
+            raise ValueError("neighbor_accel_bound must be finite and non-negative")
+
     def filter(
         self,
         name: str,
@@ -264,25 +304,33 @@ class DistributedCBFFilter:
             # hdot_err. h_lo/hdot_lo/psi1_lo are the conservative (worst-case)
             # values used for reporting and invariant checking.
             h_lo = dist - pos_rad - self.min_separation
-            h_hi = dist + pos_rad - self.min_separation
-            hdot_err = spd_rad + (pos_rad / max(dist, 1e-9)) * math.hypot(vrx, vry)
+            # Strict direction-error bound: |rhat_true - rhat_nom| <= dir_err.
+            dir_err = unit_vector_error_bound(dist, pos_rad)
+            # |hdot_true - hdot_nom| <= dir_err ||v_rel|| + ||delta_v||.
+            hdot_err = dir_err * math.hypot(vrx, vry) + spd_rad
             hdot_lo = hdot_nom - hdot_err
-            hdot_hi = hdot_nom + hdot_err
             psi1_lo = hdot_lo + self.k1 * h_lo
-            psi1_hi = hdot_hi + self.k1 * h_hi
             min_h = min(min_h, h_lo)
             min_hdot = min(min_hdot, hdot_lo)
             min_psi1 = min(min_psi1, psi1_lo)
-            # Sufficient second-order constraint: the centripetal term is
-            # non-negative and is deliberately dropped, while hdot/psi1 use
-            # their worst-case (largest) values.  This guarantees
-            # psi2 = hddot + k1 hdot + k2 psi1 >= 0 for every state consistent
-            # with the uncertainty bounds.
-            rhs = -self.k1 * hdot_hi - self.k2 * psi1_hi
+            # Sufficient second-order constraint:
+            #   rhat_true . a_i >= rhat_true . a_j - centripetal - k1 hdot_true - k2 psi1_true
+            # The centripetal term is non-negative and dropped; the right-hand
+            # side is largest at hdot_lo/psi1_lo (negative coefficients).
+            rhs = -self.k1 * hdot_lo - self.k2 * psi1_lo
             if aj is not None:
-                rhs += rx * aj[0] + ry * aj[1]
+                rhs += rx * aj[0] + ry * aj[1] + dir_err * math.hypot(aj[0], aj[1])
             else:
+                # |rhat_true . a_j| <= ||a_j|| <= neighbor_accel_bound for any direction.
                 rhs += abs(self.neighbor_accel_bound)
+            # Compensate the direction uncertainty on the decision variable:
+            # rhat_true . a_i >= rhat_nom . a_i - dir_err ||a_i||, and the box
+            # bounds ||a_i|| by its corner norm.
+            u_norm = math.hypot(
+                max(abs(self.u_min[0]), abs(self.u_max[0])),
+                max(abs(self.u_min[1]), abs(self.u_max[1])),
+            )
+            rhs += dir_err * u_norm
             rows.append((rx, ry))
             bounds.append(rhs)
             labels.append(other)
@@ -360,6 +408,7 @@ class FleetCoordinator:
         min_separation: float = 0.5,
         delay_steps: int = 0,
         stop_fn: Optional[Callable[[Point], Sequence[float]]] = None,
+        stop_validated: bool = False,
         brake_dt: float = 0.05,
         max_neighbor_age_s: float = 0.5,
         clock: Callable[[], float] = time.monotonic,
@@ -370,6 +419,8 @@ class FleetCoordinator:
             raise ValueError("at least one robot is required")
         if not math.isfinite(float(max_neighbor_age_s)) or float(max_neighbor_age_s) <= 0.0:
             raise ValueError("max_neighbor_age_s must be finite and positive")
+        if not math.isfinite(float(brake_dt)) or float(brake_dt) <= 0.0:
+            raise ValueError("brake_dt must be finite and positive")
         if invariant_violation_policy not in ("stop", "project"):
             raise ValueError("invariant_violation_policy must be 'stop' or 'project'")
         self.zenoh_prefix = str(zenoh_prefix)
@@ -385,6 +436,7 @@ class FleetCoordinator:
         self.last_control_result: Optional[FleetControlResult] = None
         self.last_plan: Optional[FleetPlan] = None
         self.stop_fn = stop_fn
+        self.stop_validated = bool(stop_validated)
         self.brake_dt = float(brake_dt)
 
     def _clip(self, u: Sequence[float]) -> List[float]:
@@ -409,20 +461,24 @@ class FleetCoordinator:
 
         Stop modes are explicit about their provenance:
 
-        * ``validated_stop`` - platform hook returned a finite in-box command,
+        * ``validated_stop`` - hook passed the contract *and* the platform
+          integrator asserted validation (``stop_validated=True``),
+        * ``platform_stop_accepted`` - hook passed the contract (shape, finite,
+          in-box); this alone does not prove a physical stop,
         * ``platform_stop_clipped`` - hook returned a finite command outside the box,
         * ``stop_hook_invalid_brake`` / ``stop_hook_error_brake`` - hook failed,
           bounded braking is used instead,
         * ``brake`` - bounded braking (not a validated emergency stop),
         * ``zero_velocity_confirmed`` - robot is already at rest,
-        * ``invalid_velocity`` - velocity was not finite.
+        * ``hardware_stop_required`` - velocity is not finite, so software cannot
+          compute braking: an independent hardware stop mechanism is required.
         """
         try:
             v = (float(velocity[0]), float(velocity[1]))
         except (TypeError, ValueError, IndexError):
-            return [0.0, 0.0], "invalid_velocity"
+            return [0.0, 0.0], "hardware_stop_required"
         if not _finite(*v):
-            return [0.0, 0.0], "invalid_velocity"
+            return [0.0, 0.0], "hardware_stop_required"
         if self.stop_fn is not None:
             try:
                 raw = self.stop_fn(v)
@@ -432,7 +488,7 @@ class FleetCoordinator:
                 clipped = self._clip(arr)
                 if any(abs(clipped[i] - arr[i]) > 1e-12 for i in range(2)):
                     return clipped, "platform_stop_clipped"
-                return arr, "validated_stop"
+                return arr, "validated_stop" if self.stop_validated else "platform_stop_accepted"
             except Exception:  # noqa: BLE001 - the stop mechanism must still return a result
                 return self._brake(v)[0], "stop_hook_error_brake"
         return self._brake(v)

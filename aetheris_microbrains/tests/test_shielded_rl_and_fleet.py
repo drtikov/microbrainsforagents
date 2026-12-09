@@ -12,9 +12,11 @@ from aetheris_microbrains.core.shielded_rl import (
 )
 from aetheris_microbrains.hosts.fleet_coordinator import (
     DelayedNeighborBuffer,
+    DistributedCBFFilter,
     FleetCoordinator,
     FleetPlan,
     FleetRobot,
+    unit_vector_error_bound,
 )
 from aetheris_microbrains.hosts.rmf_fleet_adapter import Delay, FleetTask
 
@@ -159,7 +161,7 @@ def test_fleet_non_finite_inputs_never_verify():
         neighbor_velocities={"b": (0.0, 0.0)},
     )
     assert out.verified_safe is False
-    assert out.stop_mode == "invalid_velocity"
+    assert out.stop_mode == "hardware_stop_required"
 
 
 def test_fleet_heuristic_vs_cbf_are_separate():
@@ -216,15 +218,64 @@ def test_fleet_plan_delays_brake_instead_of_zero_acceleration():
     assert resumed.u == [1.0, 0.0]
 
 
-def test_fleet_validated_stop_hook_is_used():
+def test_platform_stop_accepted_is_distinct_from_validated_stop():
     coord = FleetCoordinator(
         [FleetRobot("a", (0.0, 0.0))],
         stop_fn=lambda v: [0.25, 0.0],
     )
     coord.apply_plan(FleetPlan(delays=[Delay("a", 1, "yield")]))
     out = coord.control("a", [1.0, 0.0], velocity=[1.0, 0.0])
-    assert out.stop_mode == "validated_stop"
+    # Contract check only: this does not prove the action physically stops the robot.
+    assert out.stop_mode == "platform_stop_accepted"
     assert out.u == [0.25, 0.0]
+
+    validated = FleetCoordinator(
+        [FleetRobot("a", (0.0, 0.0))],
+        stop_fn=lambda v: [0.25, 0.0],
+        stop_validated=True,
+    )
+    validated.apply_plan(FleetPlan(delays=[Delay("a", 1, "yield")]))
+    assert validated.control("a", [1.0, 0.0], velocity=[1.0, 0.0]).stop_mode == "validated_stop"
+
+
+def test_unit_vector_error_bound_is_sound_and_monotone():
+    assert unit_vector_error_bound(1.0, 0.0) == 0.0
+    assert unit_vector_error_bound(1.0, 1.0) == 2.0
+    assert unit_vector_error_bound(1.0, 2.0) == 2.0
+    assert unit_vector_error_bound(1.0, 0.1) <= unit_vector_error_bound(1.0, 0.2)
+    assert unit_vector_error_bound(2.0, 0.2) <= unit_vector_error_bound(1.0, 0.2)
+
+    rng = np.random.default_rng(0)
+    for _ in range(500):
+        d = float(rng.uniform(0.2, 2.0))
+        e = float(rng.uniform(0.0, 0.9 * d))
+        delta = rng.uniform(-e, e, size=2)
+        if np.linalg.norm(delta) > e:
+            continue
+        r_true = np.array([d, 0.0]) + delta
+        if np.linalg.norm(r_true) < 1e-12:
+            continue
+        r_nom_hat = np.array([1.0, 0.0])
+        r_true_hat = r_true / np.linalg.norm(r_true)
+        chord = float(np.linalg.norm(r_true_hat - r_nom_hat))
+        assert chord <= unit_vector_error_bound(d, e) + 1e-12
+
+
+def test_fleet_parameter_validation():
+    with pytest.raises(ValueError):
+        DistributedCBFFilter(min_separation=-1.0)
+    with pytest.raises(ValueError):
+        DistributedCBFFilter(k1=0.0)
+    with pytest.raises(ValueError):
+        DistributedCBFFilter(k2=float("nan"))
+    with pytest.raises(ValueError):
+        DistributedCBFFilter(u_min=(1.0, -2.0), u_max=(0.0, 2.0))
+    with pytest.raises(ValueError):
+        DistributedCBFFilter(neighbor_accel_bound=float("nan"))
+    with pytest.raises(ValueError):
+        FleetCoordinator([FleetRobot("a", (0.0, 0.0))], brake_dt=0.0)
+    with pytest.raises(ValueError):
+        FleetCoordinator([FleetRobot("a", (0.0, 0.0))], brake_dt=float("inf"))
 
 
 def test_fleet_missing_neighbor_velocity_fails_closed():
