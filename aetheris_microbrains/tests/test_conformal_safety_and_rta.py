@@ -109,6 +109,35 @@ def test_ks_monitor_detects_distribution_shift():
         KSWindowMonitor().set_reference([])
 
 
+def test_ks_statistic_edge_cases():
+    ks = KSWindowMonitor._ks
+    # Identical samples with repeated values -> distance exactly 0.
+    assert ks([1.0, 1.0, 1.0], [1.0, 1.0, 1.0]) == 0.0
+    assert ks([1.0, 1.0, 2.0, 2.0], [1.0, 1.0, 2.0, 2.0]) == 0.0
+    # Different samples with repeats -> positive, bounded by 1.
+    stat = ks([1.0, 1.0, 2.0, 3.0], [1.0, 2.0, 2.0, 2.0, 3.0])
+    assert 0.0 < stat <= 1.0
+    # Fully separated samples.
+    assert ks([0.0, 0.0, 0.0], [10.0, 10.0, 10.0]) == 1.0
+    # Different sample sizes.
+    assert ks([1.0, 2.0, 3.0, 4.0], [1.0, 2.0]) == pytest.approx(0.5)
+    # Empty samples: both empty = 0, one empty = maximally distant (fail-closed).
+    assert ks([], []) == 0.0
+    assert ks([], [1.0]) == 1.0
+    assert ks([1.0], []) == 1.0
+
+
+def test_ks_monitor_no_false_drift_on_repeated_identical_values():
+    ref = [1.0] * 10 + [2.0] * 10
+    mon = KSWindowMonitor(window=20, threshold=0.3)
+    mon.set_reference(ref)
+    assert not any(mon.update(v) for v in ref)
+
+    shifted = KSWindowMonitor(window=20, threshold=0.3)
+    shifted.set_reference(ref)
+    assert any(shifted.update(100.0 + v) for v in ref)
+
+
 def test_aci_drift_accelerates_threshold_widening():
     base = AdaptiveConformalThreshold(alpha=0.1, gamma=0.01, q=0.5)
     drifting = AdaptiveConformalThreshold(

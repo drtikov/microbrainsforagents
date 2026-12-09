@@ -94,16 +94,33 @@ class KSWindowMonitor:
 
     @staticmethod
     def _ks(a: Sequence[float], b: Sequence[float]) -> float:
+        """Two-sample Kolmogorov-Smirnov statistic for sorted samples.
+
+        Ties are consumed from *both* samples at once, otherwise identical
+        samples with repeated values would produce a spurious statistic near 1.
+        An empty sample is treated as maximally distant (fail-closed for
+        drift), except when both are empty.
+        """
+        na, nb = len(a), len(b)
+        if na == 0 and nb == 0:
+            return 0.0
+        if na == 0 or nb == 0:
+            return 1.0
         i = j = 0
         stat = 0.0
-        na, nb = len(a), len(b)
         while i < na and j < nb:
-            if a[i] <= b[j]:
+            if a[i] < b[j]:
                 i += 1
-            else:
+            elif a[i] > b[j]:
                 j += 1
+            else:
+                value = a[i]
+                while i < na and a[i] == value:
+                    i += 1
+                while j < nb and b[j] == value:
+                    j += 1
             stat = max(stat, abs(i / na - j / nb))
-        return max(stat, abs(1.0 - i / na - (1.0 - j / nb)))
+        return max(stat, abs(i / na - j / nb))
 
     def update(self, value: float) -> bool:
         if not self._reference_sorted:
@@ -127,7 +144,15 @@ class KSWindowMonitor:
 
 @dataclass
 class AdaptiveConformalThreshold:
-    """ACI threshold with long-run miscoverage tracking."""
+    """ACI threshold with miscoverage tracking.
+
+    The drift-triggered ``gamma`` boost is an engineering heuristic: standard
+    ACI long-run miscoverage guarantees are derived for a fixed step size and
+    do not automatically carry over to a time-varying one.  No guarantee is
+    claimed for this variant; it is conservative by construction (a detected
+    drift can only widen the threshold faster), and its statistical properties
+    require separate analysis and controlled-shift experiments.
+    """
 
     alpha: float = 0.1
     gamma: float = 0.01
