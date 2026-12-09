@@ -383,7 +383,9 @@ class FleetControlResult:
     status: str  # "cbf_safe" | "conflict_delay_stop" | "cbf_infeasible_stop"
     verified_safe: bool
     invariant_ok: bool
-    stop_mode: str = "none"  # "none" | "brake" | "validated_stop" | "zero_velocity_confirmed"
+    # "none" | "brake" | "platform_stop_accepted" | "validated_stop" |
+    # "zero_velocity_confirmed" | "hardware_stop_required" | "stop_hook_*"
+    stop_mode: str = "none"
     cbf: Optional[DistributedCBFResult] = None
 
     def to_dict(self) -> Dict[str, Any]:
@@ -407,6 +409,8 @@ class FleetCoordinator:
         zenoh_prefix: str = "fleet",
         min_separation: float = 0.5,
         delay_steps: int = 0,
+        u_min: Point = (-2.0, -2.0),
+        u_max: Point = (2.0, 2.0),
         stop_fn: Optional[Callable[[Point], Sequence[float]]] = None,
         stop_validated: bool = False,
         brake_dt: float = 0.05,
@@ -430,7 +434,7 @@ class FleetCoordinator:
         self.invariant_violation_policy = invariant_violation_policy
         self.buffer = DelayedNeighborBuffer(delay_steps, max_age_s=self.max_neighbor_age_s)
         self.buffer.push({name: r.position for name, r in self.robots.items()}, now_s=self.clock())
-        self.cbf = DistributedCBFFilter(min_separation=self.min_separation)
+        self.cbf = DistributedCBFFilter(min_separation=self.min_separation, u_min=u_min, u_max=u_max)
         self._delay_counters: Dict[str, int] = {}
         self.last_cbf_result: Optional[DistributedCBFResult] = None
         self.last_control_result: Optional[FleetControlResult] = None
@@ -445,16 +449,46 @@ class FleetCoordinator:
             for i in range(2)
         ]
 
+    @staticmethod
+    def _nonneg(value: Any, field_name: str) -> float:
+        val = float(value)
+        if not math.isfinite(val) or val < 0.0:
+            raise ValueError(f"{field_name} must be finite and non-negative")
+        return val
+
     def _brake(self, velocity: Point) -> Tuple[List[float], str]:
-        speed = math.hypot(velocity[0], velocity[1])
+        """Bounded deceleration that provably opposes the velocity, if possible.
+
+        Per axis only the extremum that opposes the current velocity can brake:
+        ``u_min[i]`` for positive velocity, ``u_max[i]`` for negative velocity.
+        If the control box cannot produce ``v . u < 0`` the result is
+        ``braking_unavailable`` - software cannot stop the robot and a hardware
+        stop is required. Clipping is never treated as proof of braking.
+        """
+        v = (float(velocity[0]), float(velocity[1]))
+        speed = math.hypot(v[0], v[1])
         if speed <= 1e-9:
             return [0.0, 0.0], "zero_velocity_confirmed"
-        brake_cap = min(
-            max(abs(self.cbf.u_min[0]), abs(self.cbf.u_max[0])),
-            max(abs(self.cbf.u_min[1]), abs(self.cbf.u_max[1])),
-        )
-        magnitude = min(speed / max(self.brake_dt, 1e-6), brake_cap)
-        return self._clip([-velocity[0] / speed * magnitude, -velocity[1] / speed * magnitude]), "brake"
+        needed = speed / max(self.brake_dt, 1e-6)
+        u = [0.0, 0.0]
+        for i in range(2):
+            if v[i] > 0.0:
+                cap = max(0.0, -self.cbf.u_min[i])
+                u[i] = -min(needed * (v[i] / speed), cap)
+            elif v[i] < 0.0:
+                cap = max(0.0, self.cbf.u_max[i])
+                u[i] = min(needed * (-v[i] / speed), cap)
+        u = self._clip(u)
+        dot = v[0] * u[0] + v[1] * u[1]
+        if dot >= -1e-9:
+            return [0.0, 0.0], "braking_unavailable"
+        return u, "brake"
+
+    def _brake_or_hardware(self, velocity: Point, prefix: str) -> Tuple[List[float], str]:
+        u, mode = self._brake(velocity)
+        if mode == "brake":
+            return u, f"{prefix}_brake"
+        return u, "hardware_stop_required"
 
     def _stop_command(self, velocity: Sequence[float]) -> Tuple[List[float], str]:
         """Return (acceleration command, stop_mode); never raises.
@@ -484,14 +518,19 @@ class FleetCoordinator:
                 raw = self.stop_fn(v)
                 arr = [float(raw[0]), float(raw[1])]
                 if not _finite(*arr):
-                    return self._brake(v)[0], "stop_hook_invalid_brake"
+                    return self._brake_or_hardware(v, "stop_hook_invalid")
                 clipped = self._clip(arr)
                 if any(abs(clipped[i] - arr[i]) > 1e-12 for i in range(2)):
-                    return clipped, "platform_stop_clipped"
+                    # An out-of-box stop command violates its contract; do not
+                    # send an arbitrary clipped command as if it were a stop.
+                    return self._brake_or_hardware(v, "stop_hook_out_of_box")
                 return arr, "validated_stop" if self.stop_validated else "platform_stop_accepted"
             except Exception:  # noqa: BLE001 - the stop mechanism must still return a result
-                return self._brake(v)[0], "stop_hook_error_brake"
-        return self._brake(v)
+                return self._brake_or_hardware(v, "stop_hook_error")
+        u, mode = self._brake(v)
+        # "braking_unavailable" is the diagnosis; the actionable policy is that
+        # an independent hardware stop is required.
+        return u, ("hardware_stop_required" if mode == "braking_unavailable" else mode)
 
     def _neighbors(
         self,
@@ -501,40 +540,78 @@ class FleetCoordinator:
         *,
         now_s: Optional[float] = None,
         assume_zero_velocity: bool = False,
-    ) -> Tuple[Dict[str, Tuple[Point, ...]], List[str], float, Dict[str, NeighborUncertainty]]:
-        """Build delayed neighbour entries.
+    ) -> Tuple[Dict[str, Tuple[Point, ...]], Dict[str, str], float, Dict[str, NeighborUncertainty]]:
+        """Build delayed neighbour entries with explicit data-quality problems.
 
-        Returns ``(neighbors, missing_velocity, age_s, uncertainty)``.  A
-        neighbour without a supplied velocity is reported as *missing*, never
-        silently treated as stationary; callers must apply a failure policy.
+        Returns ``(neighbors, problems, age_s, uncertainty)``.  ``problems``
+        maps a neighbour (or ``__buffer__``/``__clock__``) to a reason such as
+        ``missing_velocity``, ``invalid_velocity``, ``invalid_acceleration``,
+        ``future_timestamp`` or ``invalid_now``.  Callers must apply a
+        fail-safe policy when it is non-empty; nothing is silently treated as
+        stationary.
         """
         ts, positions = self.buffer.latest_entry()
-        now = self.clock() if now_s is None else float(now_s)
-        age = math.inf if ts is None else max(0.0, now - ts)
+        problems: Dict[str, str] = {}
+        try:
+            now = self.clock() if now_s is None else float(now_s)
+            if not math.isfinite(now):
+                raise ValueError("now must be finite")
+        except (TypeError, ValueError):
+            problems["__clock__"] = "invalid_now"
+            now = math.nan
+        if ts is None:
+            age = math.inf
+        elif not math.isfinite(now):
+            age = math.inf
+        else:
+            age_raw = now - ts
+            if age_raw < -1e-9:
+                # A future timestamp is clock skew, not a fresh measurement.
+                problems["__buffer__"] = "future_timestamp"
+                age = math.inf
+            else:
+                age = age_raw
         neighbors: Dict[str, Tuple[Point, ...]] = {}
-        missing: List[str] = []
         uncertainty: Dict[str, NeighborUncertainty] = {}
         accel_bound = abs(self.cbf.neighbor_accel_bound)
+        vel_map = neighbor_velocities or {}
+        accel_map = neighbor_accelerations or {}
         for other, pos in positions.items():
             if other == name:
                 continue
-            vel_map = neighbor_velocities or {}
             if other in vel_map:
-                vel_raw = vel_map[other]
-                vel = (float(vel_raw[0]), float(vel_raw[1]))
+                try:
+                    raw = vel_map[other]
+                    if raw is None or len(raw) != 2:
+                        raise ValueError("velocity must be a 2-vector")
+                    vel = (float(raw[0]), float(raw[1]))
+                    if not _finite(*vel):
+                        raise ValueError("non-finite velocity")
+                except (TypeError, ValueError, IndexError, KeyError):
+                    problems.setdefault(other, "invalid_velocity")
+                    vel = (0.0, 0.0)
             elif assume_zero_velocity:
                 vel = (0.0, 0.0)
             else:
-                missing.append(other)
+                problems.setdefault(other, "missing_velocity")
                 vel = (0.0, 0.0)
-            if not _finite(*vel):
-                missing.append(other)
-                vel = (0.0, 0.0)
-            acc = (neighbor_accelerations or {}).get(other)
+            if other in accel_map:
+                try:
+                    raw_a = accel_map[other]
+                    if raw_a is None or len(raw_a) != 2:
+                        raise ValueError("acceleration must be a 2-vector")
+                    acc = (float(raw_a[0]), float(raw_a[1]))
+                    if not _finite(*acc):
+                        raise ValueError("non-finite acceleration")
+                except (TypeError, ValueError, IndexError, KeyError):
+                    problems.setdefault(other, "invalid_acceleration")
+                    acc = None
+            else:
+                acc = None
             if acc is None:
                 neighbors[other] = (pos, vel)
             else:
-                neighbors[other] = (pos, vel, (float(acc[0]), float(acc[1])))
+                neighbors[other] = (pos, vel, acc)
             speed_j = math.hypot(vel[0], vel[1])
             if math.isfinite(age):
                 uncertainty[other] = NeighborUncertainty(
@@ -544,7 +621,7 @@ class FleetCoordinator:
             else:
                 # Unknown age is rejected before the filter is consulted.
                 uncertainty[other] = NeighborUncertainty(position_m=0.0, speed_mps=0.0)
-        return neighbors, sorted(set(missing)), age, uncertainty
+        return neighbors, problems, age, uncertainty
 
     def plan(self, tasks: Sequence[FleetTask], topics: Sequence[str] = ()) -> FleetPlan:
         assignment: AssignmentResult = award(tasks, [r.to_rmf() for r in self.robots.values()])
@@ -592,6 +669,8 @@ class FleetCoordinator:
         neighbor_accelerations: Optional[Mapping[str, Sequence[float]]] = None,
         assume_zero_neighbor_velocity: bool = False,
         now_s: Optional[float] = None,
+        self_position_uncertainty_m: float = 0.0,
+        self_speed_uncertainty_mps: float = 0.0,
     ) -> FleetControlResult:
         """Delay-aware HOCBF projection with an explicit failure policy.
 
@@ -604,46 +683,61 @@ class FleetCoordinator:
         """
         if name not in self.robots:
             raise KeyError(f"unknown robot {name!r}")
+        try:
+            vel = (float(velocity[0]), float(velocity[1]))
+            u_nom = [float(u_nominal[0]), float(u_nominal[1])]
+            self_pos_unc = self._nonneg(self_position_uncertainty_m, "self_position_uncertainty_m")
+            self_spd_unc = self._nonneg(self_speed_uncertainty_mps, "self_speed_uncertainty_mps")
+        except (TypeError, ValueError, IndexError):
+            result = FleetControlResult([0.0, 0.0], "invalid_input", False, False, "hardware_stop_required")
+            self.last_control_result = result
+            return result
         if self._delay_counters.get(name, 0) > 0:
             self._delay_counters[name] -= 1
-            u, stop_mode = self._stop_command(velocity)
+            u, stop_mode = self._stop_command(vel)
             result = FleetControlResult(u, "conflict_delay_stop", False, False, stop_mode)
             self.last_control_result = result
             return result
-        neighbors, missing, age, uncertainty = self._neighbors(
+        neighbors, problems, age, uncertainty = self._neighbors(
             name,
             neighbor_velocities,
             neighbor_accelerations,
             now_s=now_s,
             assume_zero_velocity=assume_zero_neighbor_velocity,
         )
-        if missing:
-            u, stop_mode = self._stop_command(velocity)
+        if uncertainty and (self_pos_unc or self_spd_unc):
+            # Relative-state uncertainty includes the robot's own localization error.
+            uncertainty = {
+                k: NeighborUncertainty(v.position_m + self_pos_unc, v.speed_mps + self_spd_unc)
+                for k, v in uncertainty.items()
+            }
+        if problems:
+            u, stop_mode = self._stop_command(vel)
             result = FleetControlResult(u, "incomplete_neighbor_state", False, False, stop_mode)
             self.last_control_result = result
             return result
         if not math.isfinite(age) or age > self.max_neighbor_age_s:
-            u, stop_mode = self._stop_command(velocity)
+            u, stop_mode = self._stop_command(vel)
             result = FleetControlResult(u, "stale_neighbor_state", False, False, stop_mode)
             self.last_control_result = result
             return result
         res = self.cbf.filter(
             name,
             self.robots[name].position,
-            (float(velocity[0]), float(velocity[1])),
+            vel,
             neighbors,
-            u_nominal,
+            u_nom,
             neighbor_uncertainty=uncertainty,
         )
         self.last_cbf_result = res
         if not res.verified_safe:
-            u, stop_mode = self._stop_command(velocity)
+            u, stop_mode = self._stop_command(vel)
             result = FleetControlResult(u, "cbf_infeasible_stop", False, False, stop_mode, res)
         elif not res.invariant_ok:
             if self.invariant_violation_policy == "project":
                 result = FleetControlResult(list(res.u_safe), "invariant_violated", False, False, "cbf_pushback", res)
             else:
-                u, stop_mode = self._stop_command(velocity)
+                u, stop_mode = self._stop_command(vel)
                 result = FleetControlResult(u, "invariant_violated", False, False, stop_mode, res)
         else:
             result = FleetControlResult(list(res.u_safe), "cbf_safe", True, True, "none", res)
@@ -660,34 +754,49 @@ class FleetCoordinator:
         neighbor_accelerations: Optional[Mapping[str, Sequence[float]]] = None,
         assume_zero_neighbor_velocity: bool = False,
         now_s: Optional[float] = None,
+        self_position_uncertainty_m: float = 0.0,
+        self_speed_uncertainty_mps: float = 0.0,
     ) -> Dict[str, Any]:
         """Report the second-order CBF margins, age and projection feasibility."""
         if name not in self.robots:
             raise KeyError(f"unknown robot {name!r}")
+        try:
+            vel = (float(velocity[0]), float(velocity[1]))
+            u_nom = [float(u_nominal[0]), float(u_nominal[1])]
+            self_pos_unc = self._nonneg(self_position_uncertainty_m, "self_position_uncertainty_m")
+            self_spd_unc = self._nonneg(self_speed_uncertainty_mps, "self_speed_uncertainty_mps")
+        except (TypeError, ValueError, IndexError):
+            return {"robot": name, "invariant_ok": False, "projection_feasible": False,
+                    "reason": "invalid_input", "stop_mode": "hardware_stop_required"}
         if self._delay_counters.get(name, 0) > 0:
-            _, stop_mode = self._stop_command(velocity)
+            _, stop_mode = self._stop_command(vel)
             return {"robot": name, "min_barrier": None, "min_hdot": None, "min_psi1": None,
                     "invariant_ok": False, "projection_feasible": False, "residual": None,
                     "stop_mode": stop_mode, "reason": "conflict_delay_stop"}
-        neighbors, missing, age, uncertainty = self._neighbors(
+        neighbors, problems, age, uncertainty = self._neighbors(
             name,
             neighbor_velocities,
             neighbor_accelerations,
             now_s=now_s,
             assume_zero_velocity=assume_zero_neighbor_velocity,
         )
-        if missing:
+        if uncertainty and (self_pos_unc or self_spd_unc):
+            uncertainty = {
+                k: NeighborUncertainty(v.position_m + self_pos_unc, v.speed_mps + self_spd_unc)
+                for k, v in uncertainty.items()
+            }
+        if problems:
             return {"robot": name, "invariant_ok": False, "projection_feasible": False,
-                    "reason": "incomplete_neighbor_state", "missing_velocity": missing}
+                    "reason": "incomplete_neighbor_state", "neighbor_problems": dict(problems)}
         if not math.isfinite(age) or age > self.max_neighbor_age_s:
             return {"robot": name, "invariant_ok": False, "projection_feasible": False,
                     "reason": "stale_neighbor_state", "neighbor_age_s": None if not math.isfinite(age) else round(age, 6)}
         res = self.cbf.filter(
             name,
             self.robots[name].position,
-            (float(velocity[0]), float(velocity[1])),
+            vel,
             neighbors,
-            u_nominal,
+            u_nom,
             neighbor_uncertainty=uncertainty,
         )
         return {

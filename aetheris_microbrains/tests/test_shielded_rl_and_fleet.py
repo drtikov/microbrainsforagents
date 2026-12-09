@@ -238,6 +238,64 @@ def test_platform_stop_accepted_is_distinct_from_validated_stop():
     assert validated.control("a", [1.0, 0.0], velocity=[1.0, 0.0]).stop_mode == "validated_stop"
 
 
+def test_brake_only_claims_when_it_opposes_velocity():
+    # No negative authority on X: cannot brake a +X motion.
+    no_brake = FleetCoordinator(
+        [FleetRobot("a", (0.0, 0.0))], u_min=(0.0, -2.0), u_max=(2.0, 2.0),
+    )
+    no_brake.apply_plan(FleetPlan(delays=[Delay("a", 1, "yield")]))
+    out = no_brake.control("a", [0.0, 0.0], velocity=[1.0, 0.0])
+    assert out.stop_mode == "hardware_stop_required"
+    assert out.u == [0.0, 0.0]
+
+    # Positive-only X authority is even worse: a naive clip would accelerate.
+    positive_only = FleetCoordinator(
+        [FleetRobot("a", (0.0, 0.0))], u_min=(1.0, -2.0), u_max=(2.0, 2.0),
+    )
+    positive_only.apply_plan(FleetPlan(delays=[Delay("a", 1, "yield")]))
+    out2 = positive_only.control("a", [0.0, 0.0], velocity=[1.0, 0.0])
+    assert out2.stop_mode == "hardware_stop_required"
+    assert out2.u[0] <= 0.0
+
+    # Asymmetric bounds still allow braking when the opposing extremum exists.
+    asymmetric = FleetCoordinator(
+        [FleetRobot("a", (0.0, 0.0))], u_min=(-1.0, -1.0), u_max=(0.5, 0.5),
+    )
+    asymmetric.apply_plan(FleetPlan(delays=[Delay("a", 1, "yield")]))
+    braked = asymmetric.control("a", [0.0, 0.0], velocity=[1.0, 0.0])
+    assert braked.stop_mode == "brake"
+    assert braked.u[0] == pytest.approx(-1.0)
+    assert braked.u[0] * 1.0 < 0.0
+
+
+def test_fleet_malformed_neighbor_data_fails_closed():
+    coord = FleetCoordinator([FleetRobot("a", (0.0, 0.0)), FleetRobot("b", (1.5, 0.0))])
+    for bad in (None, (1.0,), ("x", 0.0), (float("nan"), 0.0)):
+        out = coord.control("a", [0.0, 0.0], neighbor_velocities={"b": bad})
+        assert out.status == "incomplete_neighbor_state"
+        assert out.verified_safe is False
+    out = coord.control("a", [0.0, 0.0], neighbor_velocities={"b": (0.0, 0.0)},
+                        neighbor_accelerations={"b": (None, 0.0)})
+    assert out.status == "incomplete_neighbor_state"
+
+    # A timestamp in the future is clock skew, not a fresh measurement.
+    future = coord.control("a", [0.0, 0.0], neighbor_velocities={"b": (0.0, 0.0)}, now_s=-1.0)
+    assert future.status == "incomplete_neighbor_state"
+
+
+def test_fleet_self_uncertainty_enters_the_invariant():
+    coord = FleetCoordinator(
+        [FleetRobot("a", (0.0, 0.0)), FleetRobot("b", (5.0, 0.0))],
+        min_separation=0.5, clock=lambda: 0.0,
+    )
+    clean = coord.certify("a", neighbor_velocities={"b": (0.0, 0.0)})
+    assert clean["invariant_ok"] is True
+    uncertain = coord.certify(
+        "a", neighbor_velocities={"b": (0.0, 0.0)}, self_position_uncertainty_m=100.0,
+    )
+    assert uncertain["invariant_ok"] is False
+
+
 def test_unit_vector_error_bound_is_sound_and_monotone():
     assert unit_vector_error_bound(1.0, 0.0) == 0.0
     assert unit_vector_error_bound(1.0, 1.0) == 2.0
@@ -320,8 +378,10 @@ def test_fleet_stop_hook_failures_are_contained():
     coord_clip = FleetCoordinator([FleetRobot("a", (0.0, 0.0))], stop_fn=lambda v: [99.0, 0.0])
     coord_clip.apply_plan(FleetPlan(delays=[Delay("a", 1, "yield")]))
     clipped = coord_clip.control("a", [1.0, 0.0], velocity=[1.0, 0.0])
-    assert clipped.stop_mode == "platform_stop_clipped"
-    assert clipped.u[0] == coord_clip.cbf.u_max[0]
+    # An out-of-box stop command is not silently clipped into a "stop": fall
+    # back to provable braking instead.
+    assert clipped.stop_mode == "stop_hook_out_of_box_brake"
+    assert clipped.u[0] < 0.0
 
 
 def test_fleet_invariant_violation_is_not_reported_safe():
