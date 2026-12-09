@@ -165,6 +165,31 @@ def test_hardened_stack_factory_uses_real_components():
     assert "dcm_plan" in out
 
 
+def test_hardened_stack_components_actually_interact():
+    from aetheris_microbrains.core.robotics_runtime_factory import build_hardened_stack
+
+    stack = build_hardened_stack("go2")
+    # The configured obstacle must actually exist in the discretized failure set.
+    assert stack.reachability.failure_mask().any()
+    assert stack.reachability.is_safe(1.5, 0.0) is False
+    receipt = stack.vla_gate.gate([0.0], [1.5, 0.0], [0.0])
+    assert receipt["decision"] == "escalate_human"
+    assert receipt["reason"] == "reachability_veto"
+
+    out = stack.pipeline.step(
+        **_go2_step_args(),
+        guard_verdicts=[GuardVerdict("external", "deny", "operator stop", hard=True)],
+    )
+    assert out["arbitration"]["decision"] == "deny"
+    assert out["arbitration_blocked"] is True
+    assert out["admitted"] is False
+
+    with pytest.raises(ValueError):
+        build_hardened_stack("go2", reachability_obstacle_centers=(50.0,))
+    with pytest.raises(ValueError):
+        build_hardened_stack("go2", reachability_obstacle_radius=0.0)
+
+
 def test_whole_body_pipeline_arbiter_and_dcm_stage():
     pipe = WholeBodySafetyPipeline.for_quadruped("go2")
     pipe.arbiter = SafetyArbiter()

@@ -3,7 +3,6 @@
 from __future__ import annotations
 
 import pytest
-from pydantic import ValidationError
 
 from aetheris_microbrains.core.deferred_exec_guard import analyze_deferred_execution
 from aetheris_microbrains.core.layered_decision_engine import analyze_code_diff, decide
@@ -70,6 +69,12 @@ def test_relative_write_escape_escalates_but_plain_path_allows():
 
 
 def test_pydantic_list_limits_are_enforced():
+    # Optional [server] dependencies: skip cleanly in a minimal install.
+    pytest.importorskip("pydantic")
+    pytest.importorskip("fastapi")
+    pytest.importorskip("yaml")
+    from pydantic import ValidationError
+
     from aetheris_microbrains.core.microbrain_server import (
         EmbodiedFirewallRequest,
         GateRequest,

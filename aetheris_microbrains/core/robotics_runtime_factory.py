@@ -18,6 +18,7 @@ replaced by a stub.
 
 from __future__ import annotations
 
+import math
 from dataclasses import dataclass, field
 from typing import Any, Dict, Optional, Sequence
 
@@ -50,6 +51,8 @@ def build_hardened_stack(
     predictive_model: Optional[Any] = None,
     predictive_constraints: Optional[Sequence[Any]] = None,
     max_state_age_ms: float = 20.0,
+    reachability_obstacle_centers: Sequence[float] = (1.5,),
+    reachability_obstacle_radius: float = 0.25,
 ) -> HardenedRoboticsStack:
     """Build the deterministic robotics chain from real components."""
     from .mpc_cbf import CentroidalDCMPlanner
@@ -79,9 +82,21 @@ def build_hardened_stack(
     reachability = None
     if enable_reachability:
         grid = DoubleIntegratorGrid(x_lo=-2.0, x_hi=2.0, v_lo=-2.0, v_hi=2.0, nx=41, nv=41)
-        reachability = HJReachability1D(grid, u_max=1.0, dt=0.05, obstacle_centers=(5.0,), obstacle_radius=0.25)
+        centers = tuple(float(c) for c in reachability_obstacle_centers)
+        if not centers:
+            raise ValueError("reachability_obstacle_centers must not be empty")
+        if not (math.isfinite(reachability_obstacle_radius) and reachability_obstacle_radius > 0.0):
+            raise ValueError("reachability_obstacle_radius must be finite and positive")
+        if not any(grid.x_lo <= c <= grid.x_hi for c in centers):
+            raise ValueError("at least one reachability obstacle must lie inside the grid x-range")
+        reachability = HJReachability1D(
+            grid, u_max=1.0, dt=0.05,
+            obstacle_centers=centers, obstacle_radius=reachability_obstacle_radius,
+        )
         reachability.compute()
-        notes["reachability"] = "HJ viability kernel on a 2-D double-integrator grid"
+        notes["reachability"] = (
+            f"HJ viability kernel on a 2-D double-integrator grid, obstacles={centers}, radius={reachability_obstacle_radius}"
+        )
     else:
         notes["reachability"] = "disabled by enable_reachability=False"
     vla_gate = VLActionGate(reachability_critic=reachability)

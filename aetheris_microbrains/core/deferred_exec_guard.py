@@ -276,8 +276,20 @@ _DOWNLOAD_EXEC_RE = re.compile(
 )
 
 
-def _check_tox_ini(text: str, policy: Any = None) -> List[str]:
-    findings: List[str] = []
+def _parse_ini_sections(text: str) -> Dict[str, Dict[str, str]]:
+    """Structural INI parse via configparser (returns {} when not INI)."""
+    import configparser
+
+    parser = configparser.ConfigParser(interpolation=None, strict=False)
+    try:
+        parser.read_string(str(text or ""))
+    except configparser.Error:
+        return {}
+    return {sec: dict(parser.items(sec, raw=True)) for sec in parser.sections()}
+
+
+def _tox_commands_linewise(text: str) -> List[str]:
+    commands: List[str] = []
     in_commands = False
     for ln in str(text or "").splitlines():
         stripped = ln.strip()
@@ -289,13 +301,28 @@ def _check_tox_ini(text: str, policy: Any = None) -> List[str]:
         m = re.match(r"^(commands|commands_pre|commands_post|install_command)\s*=\s*(.*)$", stripped, re.IGNORECASE)
         if m:
             in_commands = True
-            rest = m.group(2).strip()
+            commands.append(m.group(2).strip())
         elif in_commands and ln[:1] in (" ", "\t"):
-            rest = stripped
+            commands.append(stripped)
         else:
             in_commands = False
+    return commands
+
+
+def _check_tox_ini(text: str, policy: Any = None) -> List[str]:
+    findings: List[str] = []
+    commands: List[str] = []
+    for section, opts in _parse_ini_sections(text).items():
+        if not section.lower().startswith("testenv"):
             continue
-        cmd = rest.lstrip("-").strip()
+        for key in ("commands", "commands_pre", "commands_post", "install_command"):
+            value = opts.get(key)
+            if value:
+                commands.extend(ln.strip() for ln in str(value).splitlines() if ln.strip())
+    if not commands:
+        commands = _tox_commands_linewise(text)
+    for raw in commands:
+        cmd = raw.lstrip("-").strip()
         if cmd and (not _check_shell_cmd(cmd, policy=policy) or _PKG_SUSPICIOUS_LIFECYCLE_RE.search(cmd)):
             findings.append("deferred_exec_tox_unsafe_command")
     return findings
@@ -329,8 +356,31 @@ def _check_noxfile(text: str, policy: Any = None) -> List[str]:
     return findings
 
 
-def _check_taskfile(text: str, policy: Any = None) -> List[str]:
-    findings: List[str] = []
+def _taskfile_commands(text: str) -> List[str]:
+    """Structural YAML extraction when PyYAML is available, line fallback otherwise."""
+    try:
+        import yaml
+
+        data = yaml.safe_load(text)
+    except Exception:
+        data = None
+    commands: List[str] = []
+    if isinstance(data, dict) and isinstance(data.get("tasks"), dict):
+        for task in data["tasks"].values():
+            if not isinstance(task, dict):
+                continue
+            for key in ("cmds", "cmd"):
+                val = task.get(key)
+                if isinstance(val, str):
+                    commands.append(val)
+                elif isinstance(val, list):
+                    for item in val:
+                        if isinstance(item, str):
+                            commands.append(item)
+                        elif isinstance(item, dict) and isinstance(item.get("cmd"), str):
+                            commands.append(item["cmd"])
+    if commands:
+        return commands
     in_cmds = False
     for ln in _join_backslash_continuations(text):
         stripped = ln.strip()
@@ -346,7 +396,13 @@ def _check_taskfile(text: str, policy: Any = None) -> List[str]:
             if re.match(r"^[A-Za-z0-9_.\-]+\s*:", stripped):
                 in_cmds = False
             continue
-        cmd = m.group(1).strip().strip("\"'")
+        commands.append(m.group(1).strip().strip("\"'"))
+    return commands
+
+
+def _check_taskfile(text: str, policy: Any = None) -> List[str]:
+    findings: List[str] = []
+    for cmd in _taskfile_commands(text):
         if cmd and (not _check_shell_cmd(cmd, policy=policy) or _PKG_SUSPICIOUS_LIFECYCLE_RE.search(cmd)):
             findings.append("deferred_exec_taskfile_unsafe_cmd")
     return findings
@@ -364,10 +420,25 @@ def _check_cargo_config(text: str, policy: Any = None) -> List[str]:
 def _check_build_config(text: str, policy: Any = None) -> List[str]:
     findings: List[str] = []
     src = str(text or "")
-    for m in _EXEC_CONFIG_KEY_RE.finditer(src):
-        value = m.group(2).strip().strip("\"',")
-        if value and (not _check_shell_cmd(value, policy=policy) or _PKG_SUSPICIOUS_LIFECYCLE_RE.search(value)):
-            findings.append("deferred_exec_build_config_unsafe_hook")
+    exec_keys = {
+        "addopts", "commands", "cmdclass", "build-backend", "script", "scripts",
+        "hooks", "pre-commit", "entry_points", "console_scripts",
+    }
+    sections = _parse_ini_sections(src)
+    if sections:
+        # Structural INI path (setup.cfg, pytest.ini, ...).
+        for opts in sections.values():
+            for key, value in opts.items():
+                if key.strip().lower() in exec_keys and value.strip():
+                    if not _check_shell_cmd(value, policy=policy) or _PKG_SUSPICIOUS_LIFECYCLE_RE.search(value):
+                        findings.append("deferred_exec_build_config_unsafe_hook")
+    else:
+        # TOML / other formats: key-targeted regex until a stdlib TOML parser
+        # is available on every supported Python version.
+        for m in _EXEC_CONFIG_KEY_RE.finditer(src):
+            value = m.group(2).strip().strip("\"',")
+            if value and (not _check_shell_cmd(value, policy=policy) or _PKG_SUSPICIOUS_LIFECYCLE_RE.search(value)):
+                findings.append("deferred_exec_build_config_unsafe_hook")
     for ln in src.splitlines():
         stripped = ln.strip()
         if stripped and not stripped.startswith(("#", ";")) and _DOWNLOAD_EXEC_RE.search(stripped):
