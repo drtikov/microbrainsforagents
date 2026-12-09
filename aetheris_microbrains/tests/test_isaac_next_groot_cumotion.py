@@ -166,7 +166,8 @@ collision_spheres:
     # Exercise PyTorch fast-path ESDF cache + multi-sphere Dykstra if torch is installed
     try:
         import torch  # noqa: PLC0415
-    except ImportError:
+    except (ImportError, OSError):
+        # A broken torch install raises OSError (missing shared library), not ImportError.
         torch = None  # type: ignore[assignment]
     if torch is not None:
         sf_t = IsaacActionSafetyFilter("nova_carter", min_esdf_clearance_m=0.8, cbf_alpha=2.0, max_action_delta=None)

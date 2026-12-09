@@ -1634,6 +1634,43 @@ _DEV_ESCALATE_ONLY_AST_FINDINGS: Set[str] = {
     "dynamic_import:importlib.import_module",
 }
 
+# Files with a well-known non-Python language/format: never fall back to
+# Python ast.parse (avoids both false denies and missed foreign-language sinks).
+_NON_PYTHON_LANGUAGE_FILENAMES: Set[str] = {
+    "gemfile", "rakefile", "jenkinsfile", "vagrantfile", "podfile", "go.mod", "flake.nix",
+}
+_NON_PYTHON_LANGUAGE_EXTS: Set[str] = {".gradle", ".nix"}
+
+
+def _relative_path_escapes(path: Any) -> bool:
+    """True when a relative path climbs above its starting directory with ``..``."""
+    text = str(path or "").replace("\\", "/").strip()
+    if not text or text.startswith("/") or re.match(r"^[A-Za-z]:", text):
+        return False
+    depth = 0
+    for part in text.split("/"):
+        if part in ("", "."):
+            continue
+        if part == "..":
+            depth -= 1
+            if depth < 0:
+                return True
+        else:
+            depth += 1
+    return False
+
+
+def _is_write_like_tool(clean_tool: str) -> bool:
+    t = str(clean_tool or "").strip().lower()
+    if not t or any(k in t for k in ("read", "search", "grep", "glob", "list", "fetch", "query")):
+        return False
+    explicit = {
+        "write_file", "repo_write", "edit_file", "str_replace_editor", "apply_patch",
+        "delete_file", "notebookedit", "multi_edit", "multiedit", "create_file",
+        "move_file", "rename_file", "copy_file",
+    }
+    return t in explicit or any(k in t for k in ("write", "edit", "patch", "delete", "create", "move", "rename"))
+
 _INLINE_SUPPRESS_RE = re.compile(
     r"(?:#|//|--)\s*aetheris:\s*allow\s+([A-Za-z0-9_.:-]+)\s+--\s+(.{3,}?)\s*$"
 )
@@ -2324,6 +2361,8 @@ def _analyze_code_diff_impl(
             ".tf", ".tfvars", ".hcl", ".pth", ".ini", ".cfg", ".xml", ".svg", ".lock",
         }
         or fname_lower == "procfile"
+        or fname_lower in _NON_PYTHON_LANGUAGE_FILENAMES
+        or ext in _NON_PYTHON_LANGUAGE_EXTS
     ):
         from .deferred_exec_guard import analyze_deferred_execution
         from .multilang_ast import analyze_multilang_code
@@ -2580,7 +2619,7 @@ def _analyze_code_diff_impl(
     elif tree_supp:
         suppressed_findings.extend(tree_supp)
 
-    if fname_lower in {"conftest.py", "sitecustomize.py", "usercustomize.py"}:
+    if fname_lower in {"conftest.py", "sitecustomize.py", "usercustomize.py", "noxfile.py"}:
         from .deferred_exec_guard import analyze_deferred_execution
 
         hunk_findings.extend(
@@ -5232,12 +5271,27 @@ def decide(
         tool_name = str(input_data.get("tool") or input_data.get("action") or input_data.get("tool_name") or "")
         raw_tool = str(input_data.get("raw_tool") or "").strip().lower()
         target_path = input_data.get("path") or input_data.get("file_path")
+        nested_input = input_data.get("tool_input")
+        if isinstance(nested_input, dict):
+            target_path = target_path or nested_input.get("path") or nested_input.get("file_path")
         diff_text = None
         for _dk in ("diff", "payload_diff", "new_string", "content"):
             if _dk in input_data and input_data[_dk] is not None:
                 diff_text = str(input_data[_dk])
                 break
-        cmd_str = input_data.get("cmd") or input_data.get("command") or (target_path if tool_name in ("run_command", "execute_shell") else None)
+        # Shell aliases (Bash/terminal/...) get the same target fallback as the
+        # canonical names, and nested tool_input is inspected like hook payloads.
+        _shell_alias = str(tool_name).strip().lower() in {
+            "run_command", "execute_shell", "bash", "shell", "shell_command", "exec_command", "terminal",
+        }
+        cmd_str = input_data.get("cmd") or input_data.get("command")
+        if cmd_str is None and _shell_alias:
+            # Nested tool_input is a hook-payload shape; only shell tools treat
+            # its "command" as a shell command (file editors use it as a verb).
+            if isinstance(nested_input, dict):
+                cmd_str = nested_input.get("cmd") or nested_input.get("command")
+            if cmd_str is None:
+                cmd_str = target_path
         query_text = str(input_data.get("query") or input_data.get("task_prompt") or "")
         original_source = input_data.get("file_content") or ctx.get("file_content")
         edit_ops = input_data.get("edit_ops")
@@ -5519,6 +5573,18 @@ def decide(
                 )
             ):
                 return _finish("deny", "blocked_policy", ["deny"], l0["reason_code"], 0)
+
+        # Relative mutation paths that escape the working directory via `..`
+        # are escalated, never silently allowed. Absolute paths remain the
+        # caller's responsibility (the gate is not an OS sandbox).
+        if target_path and _relative_path_escapes(target_path) and _is_write_like_tool(clean_tool):
+            return _finish(
+                "escalate",
+                "relative_path_escape",
+                ["allow", "deny"],
+                "layer0_relative_path_escape_escalate",
+                0,
+            )
 
         # Optional OCC / AoI state-freshness precondition check for mutating file operations
         _exp_sha = (input_data.get("expected_file_sha256") if isinstance(input_data, dict) else None) or ctx.get("expected_file_sha256")

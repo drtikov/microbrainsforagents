@@ -149,6 +149,22 @@ def _go2_step_args():
     }
 
 
+def test_hardened_stack_factory_uses_real_components():
+    from aetheris_microbrains.core.robotics_runtime_factory import build_hardened_stack
+
+    stack = build_hardened_stack("go2")
+    desc = stack.describe()
+    assert desc["arbiter_installed"] is True
+    assert desc["dcm_planner_installed"] is True
+    assert desc["reachability_installed"] is True
+    assert desc["predictive_reviewer_installed"] is False
+    assert stack.vla_gate.reachability_critic is stack.reachability
+
+    out = stack.pipeline.step(**_go2_step_args())
+    assert "arbitration" in out
+    assert "dcm_plan" in out
+
+
 def test_whole_body_pipeline_arbiter_and_dcm_stage():
     pipe = WholeBodySafetyPipeline.for_quadruped("go2")
     pipe.arbiter = SafetyArbiter()

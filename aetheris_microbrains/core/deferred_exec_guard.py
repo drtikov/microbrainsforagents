@@ -261,6 +261,135 @@ def _check_ci_workflow(text: str, policy: Any = None) -> List[str]:
     return findings
 
 
+_CARGO_RUNNER_RE = re.compile(r"(?im)^\s*(?:runner|rustc-wrapper|linker)\s*=\s*[\"']([^\"']+)[\"']")
+_RUBY_GROOVY_SINK_RE = re.compile(
+    r"(?i)(?:\bsystem\s*\(|\bexec\s*\(|\bspawn\s*\(|\bsh\s*[\(\"']|\bIO\.popen|\bOpen3\.|"
+    r"\beval\s*\(|%x\(|`[^`]+`|\.execute\s*\(|\bprocess\s*\[)"
+)
+_EXEC_CONFIG_KEY_RE = re.compile(
+    r"(?im)^\s*(addopts|commands?|cmdclass|build-backend|script|scripts|hooks?|pre-commit|"
+    r"entry_points|console_scripts)\s*[=:]\s*(.+)$"
+)
+_DOWNLOAD_EXEC_RE = re.compile(
+    r"(?i)(\|\s*(?:sh|bash|zsh)\b|(?:curl|wget)\s+[^\n#]*\|\s*(?:sh|bash|zsh)|"
+    r"base64\s+(?:-d|--decode)[^\n#]*\|\s*(?:sh|bash|zsh))"
+)
+
+
+def _check_tox_ini(text: str, policy: Any = None) -> List[str]:
+    findings: List[str] = []
+    in_commands = False
+    for ln in str(text or "").splitlines():
+        stripped = ln.strip()
+        if not stripped or stripped.startswith("#"):
+            continue
+        if stripped.startswith("[") and stripped.endswith("]"):
+            in_commands = False
+            continue
+        m = re.match(r"^(commands|commands_pre|commands_post|install_command)\s*=\s*(.*)$", stripped, re.IGNORECASE)
+        if m:
+            in_commands = True
+            rest = m.group(2).strip()
+        elif in_commands and ln[:1] in (" ", "\t"):
+            rest = stripped
+        else:
+            in_commands = False
+            continue
+        cmd = rest.lstrip("-").strip()
+        if cmd and (not _check_shell_cmd(cmd, policy=policy) or _PKG_SUSPICIOUS_LIFECYCLE_RE.search(cmd)):
+            findings.append("deferred_exec_tox_unsafe_command")
+    return findings
+
+
+def _check_noxfile(text: str, policy: Any = None) -> List[str]:
+    findings: List[str] = []
+    try:
+        tree = ast.parse(text)
+    except SyntaxError:
+        return []
+    for node in ast.walk(tree):
+        if not isinstance(node, ast.Call) or not isinstance(node.func, ast.Attribute):
+            continue
+        func = node.func
+        if func.attr not in {"run", "run_always"}:
+            continue
+        if not (isinstance(func.value, ast.Name) and func.value.id in {"session", "nox", "venv"}):
+            continue
+        cmd_parts: List[str] = []
+        for arg in node.args:
+            if isinstance(arg, ast.Constant) and isinstance(arg.value, str):
+                cmd_parts.append(arg.value)
+            elif isinstance(arg, ast.List):
+                cmd_parts.extend(
+                    e.value for e in arg.elts if isinstance(e, ast.Constant) and isinstance(e.value, str)
+                )
+        cmd = " ".join(cmd_parts).strip()
+        if cmd and (not _check_shell_cmd(cmd, policy=policy) or _PKG_SUSPICIOUS_LIFECYCLE_RE.search(cmd)):
+            findings.append("deferred_exec_noxfile_unsafe_session")
+    return findings
+
+
+def _check_taskfile(text: str, policy: Any = None) -> List[str]:
+    findings: List[str] = []
+    in_cmds = False
+    for ln in _join_backslash_continuations(text):
+        stripped = ln.strip()
+        if not stripped or stripped.startswith("#"):
+            continue
+        if re.match(r"^cmds?\s*:", stripped):
+            in_cmds = True
+            continue
+        if not in_cmds:
+            continue
+        m = re.match(r"^-\s*(.+)$", stripped)
+        if not m:
+            if re.match(r"^[A-Za-z0-9_.\-]+\s*:", stripped):
+                in_cmds = False
+            continue
+        cmd = m.group(1).strip().strip("\"'")
+        if cmd and (not _check_shell_cmd(cmd, policy=policy) or _PKG_SUSPICIOUS_LIFECYCLE_RE.search(cmd)):
+            findings.append("deferred_exec_taskfile_unsafe_cmd")
+    return findings
+
+
+def _check_cargo_config(text: str, policy: Any = None) -> List[str]:
+    findings: List[str] = []
+    for m in _CARGO_RUNNER_RE.finditer(str(text or "")):
+        cmd = m.group(1).strip()
+        if cmd and (not _check_shell_cmd(cmd, policy=policy) or _PKG_SUSPICIOUS_LIFECYCLE_RE.search(cmd)):
+            findings.append("deferred_exec_cargo_runner_unsafe")
+    return findings
+
+
+def _check_build_config(text: str, policy: Any = None) -> List[str]:
+    findings: List[str] = []
+    src = str(text or "")
+    for m in _EXEC_CONFIG_KEY_RE.finditer(src):
+        value = m.group(2).strip().strip("\"',")
+        if value and (not _check_shell_cmd(value, policy=policy) or _PKG_SUSPICIOUS_LIFECYCLE_RE.search(value)):
+            findings.append("deferred_exec_build_config_unsafe_hook")
+    for ln in src.splitlines():
+        stripped = ln.strip()
+        if stripped and not stripped.startswith(("#", ";")) and _DOWNLOAD_EXEC_RE.search(stripped):
+            findings.append("deferred_exec_build_config_unsafe_hook")
+    return findings
+
+
+def _check_ruby_groovy_buildfile(text: str, policy: Any = None) -> List[str]:
+    findings: List[str] = []
+    for ln in str(text or "").splitlines():
+        stripped = ln.strip()
+        if not stripped or stripped.startswith("#"):
+            continue
+        if not _RUBY_GROOVY_SINK_RE.search(stripped):
+            continue
+        snippets = re.findall(r"[\"']([^\"']+)[\"']", stripped)
+        cmd = " ".join(snippets).strip() if snippets else stripped
+        if _PKG_SUSPICIOUS_LIFECYCLE_RE.search(stripped) or _DOWNLOAD_EXEC_RE.search(stripped) or not _check_shell_cmd(cmd, policy=policy):
+            findings.append("deferred_exec_ruby_groovy_unsafe_hook")
+    return findings
+
+
 def analyze_deferred_execution(
     file_path: Optional[str],
     content_text: str,
@@ -292,6 +421,18 @@ def analyze_deferred_execution(
                 break
     elif fname in {"conftest.py", "sitecustomize.py", "usercustomize.py"}:
         findings.extend(_check_python_autoload(src))
+    elif fname in {"gemfile", "rakefile", "vagrantfile", "podfile", "jenkinsfile", "build.gradle"} or fname.endswith(".gemspec"):
+        findings.extend(_check_ruby_groovy_buildfile(src, policy=policy))
+    elif fname == "tox.ini":
+        findings.extend(_check_tox_ini(src, policy=policy))
+    elif fname == "noxfile.py":
+        findings.extend(_check_noxfile(src, policy=policy))
+    elif fname in {"taskfile.yml", "taskfile.yaml", "taskfile.dist.yml", "taskfile.dist.yaml"}:
+        findings.extend(_check_taskfile(src, policy=policy))
+    elif fname == "config.toml" and ".cargo/" in norm:
+        findings.extend(_check_cargo_config(src, policy=policy))
+    elif fname in {"setup.cfg", "pyproject.toml", "pytest.ini"}:
+        findings.extend(_check_build_config(src, policy=policy))
     elif (
         ".github/workflows/" in norm
         or fname in {".gitlab-ci.yml", ".gitlab-ci.yaml", "action.yml", "action.yaml"}

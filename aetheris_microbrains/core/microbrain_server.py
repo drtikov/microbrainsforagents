@@ -25,6 +25,39 @@ from fastapi import FastAPI, HTTPException, Request
 from fastapi.responses import JSONResponse
 from pydantic import BaseModel, Field
 
+
+def _list_limit(*field_names: str, max_items: int):
+    """Version-compatible validator enforcing a maximum item count on list fields.
+
+    ``Field(max_length=...)`` on ``List[...]`` is Pydantic-v2 only; this helper
+    registers the equivalent check under both v1 (``validator``) and v2
+    (``field_validator``) so the server module imports in either environment.
+    """
+    def _limit(value):
+        if value is not None and hasattr(value, "__len__") and len(value) > int(max_items):
+            raise ValueError(f"{'/'.join(field_names)} exceeds the maximum of {max_items} items")
+        return value
+
+    try:
+        import pydantic as _pydantic
+
+        _is_v2 = int(str(getattr(_pydantic, "VERSION", "0")).split(".")[0]) >= 2
+    except Exception:
+        _is_v2 = False
+    if _is_v2:
+        from pydantic import field_validator
+
+        def _check_v2(cls, value):
+            return _limit(value)
+
+        return field_validator(*field_names)(_check_v2)
+    from pydantic import validator
+
+    def _check_v1(cls, value):
+        return _limit(value)
+
+    return validator(*field_names, allow_reuse=True)(_check_v1)
+
 try:
     from .. import __version__ as _PKG_VERSION
 except Exception:
@@ -110,10 +143,12 @@ class ValidationResponse(BaseModel):
 
 class PrefilterRequest(BaseModel):
     candidates: List[Dict[str, Any]] = Field(
-        ..., max_length=200, description="List of candidate envelopes with 'code' field"
+        ..., description="List of candidate envelopes with 'code' field"
     )
     max_results: int = Field(10, ge=1, le=50)
     threshold: float = Field(0.5, ge=0.0, le=1.0)
+
+    _limit_candidates = _list_limit("candidates", max_items=200)
 
 
 class PrefilterResult(BaseModel):
@@ -1103,19 +1138,22 @@ class GateRequest(BaseModel):
     """Per-step VLA gating request. Barriers/u-bounds are per-request so the
     endpoint stays stateless; risk_score is the caller's action risk estimate."""
 
-    scene: List[float] = Field(default_factory=list, max_length=2048, description="Raw scene/observation vector (any dim)")
-    state: List[float] = Field(..., max_length=512, description="Robot state x (control-affine filter input)")
-    nominal_action: List[float] = Field(..., max_length=512, description="Action to gate")
+    scene: List[float] = Field(default_factory=list, description="Raw scene/observation vector (any dim)")
+    state: List[float] = Field(..., description="Robot state x (control-affine filter input)")
+    nominal_action: List[float] = Field(..., description="Action to gate")
     risk_score: float = Field(1.0, ge=0.0, le=1.0)
-    u_min: Optional[List[float]] = Field(None, max_length=512)
-    u_max: Optional[List[float]] = Field(None, max_length=512)
+    u_min: Optional[List[float]] = Field(None)
+    u_max: Optional[List[float]] = Field(None)
     barriers: List[Dict[str, Any]] = Field(
         default_factory=list,
-        max_length=128,
         description='[{"type":"sphere","center":[..],"radius":r,"alpha":a}, {"type":"halfplane","a":[..],"b":c,"alpha":a}]',
     )
     dt: float = Field(0.05, gt=0.0)
     conformal_margin: float = Field(0.0, ge=0.0)
+
+    _limit_scene = _list_limit("scene", max_items=2048)
+    _limit_vectors = _list_limit("state", "nominal_action", "u_min", "u_max", max_items=512)
+    _limit_barriers = _list_limit("barriers", max_items=128)
 
 
 class GateResponse(BaseModel):
@@ -1217,16 +1255,18 @@ async def gate_action(req: GateRequest):
 
 
 class RoboticsCBFFilterRequest(BaseModel):
-    state: List[float] = Field(..., max_length=512, description="Robot state vector x")
-    nominal_action: List[float] = Field(..., max_length=512, description="Nominal control u_nom")
-    u_min: Optional[List[float]] = Field(None, max_length=512)
-    u_max: Optional[List[float]] = Field(None, max_length=512)
+    state: List[float] = Field(..., description="Robot state vector x")
+    nominal_action: List[float] = Field(..., description="Nominal control u_nom")
+    u_min: Optional[List[float]] = Field(None)
+    u_max: Optional[List[float]] = Field(None)
     barriers: List[Dict[str, Any]] = Field(
         default_factory=list,
-        max_length=128,
         description='[{"type":"sphere","center":[..],"radius":r,"alpha":a}, {"type":"halfplane"|"linear","a":[..],"b":c,"alpha":a}]',
     )
     conformal_margin: float = Field(0.0, ge=0.0)
+
+    _limit_vectors = _list_limit("state", "nominal_action", "u_min", "u_max", max_items=512)
+    _limit_barriers = _list_limit("barriers", max_items=128)
 
 
 class RoboticsCBFFilterResponse(BaseModel):
@@ -1243,9 +1283,10 @@ class RoboticsCBFFilterResponse(BaseModel):
 class VLAGateV1Request(GateRequest):
     calibration_scores: Optional[List[float]] = Field(
         None,
-        max_length=2048,
         description="Optional per-request conformal calibration residual window",
     )
+
+    _limit_calibration = _list_limit("calibration_scores", max_items=2048)
 
 
 class EmbodiedFirewallRequest(BaseModel):
@@ -1256,10 +1297,12 @@ class EmbodiedFirewallRequest(BaseModel):
     mission_secret: Optional[str] = None
     scene_text: Optional[Any] = None
     carrying_payload_n: Optional[float] = None
-    current_position: Optional[List[float]] = Field(None, max_length=16)
+    current_position: Optional[List[float]] = Field(None)
     sensor_observation: Optional[Dict[str, Any]] = None
     capability_token: Optional[Dict[str, Any]] = None
     root_secret: Optional[str] = None
+
+    _limit_position = _list_limit("current_position", max_items=16)
 
 
 @app.post("/v1/robotics/cbf-filter", response_model=RoboticsCBFFilterResponse)

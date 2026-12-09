@@ -219,6 +219,7 @@ LAB_RESEARCH_MODULES: Tuple[str, ...] = (
     "core/predictive_ril",
     "core/runtime_assurance",
     "core/shielded_rl",
+    "core/robotics_runtime_factory",
 )
 
 # Optional server/MCP/experimental/tools modules tracked explicitly so every

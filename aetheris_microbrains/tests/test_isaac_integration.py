@@ -341,7 +341,10 @@ def test_isaac_joint_jacobian_requirement_and_rclpy_filter_joint_command_wiring(
 def test_isaac_torch_batched_esdf_cbf_fast_path():
     import pytest
 
-    torch = pytest.importorskip("torch")
+    try:
+        torch = pytest.importorskip("torch")
+    except OSError as exc:
+        pytest.skip(f"torch is installed but unusable: {exc}")
     from aetheris_microbrains.hosts.isaac_adapter import IsaacActionSafetyFilter
 
     nx, ny, nz, vs = 5, 5, 5, 0.5
@@ -553,7 +556,10 @@ def test_isaac_batched_per_env_aoi_host_and_torch():
     assert v_whole.safe_action == q_host
 
     # PyTorch GPU/CPU fast-path with batched ESDF + per-env multi-sensor AoI tensors
-    torch = pytest.importorskip("torch")
+    try:
+        torch = pytest.importorskip("torch")
+    except OSError as exc:
+        pytest.skip(f"torch is installed but unusable: {exc}")
     nx, ny, nz, vs = 5, 5, 5, 0.5
     grid_xyz = [float(ix + 0.5) * vs for ix in range(nx) for _iy in range(ny) for _iz in range(nz)]
     esdf_msg = {"data": grid_xyz, "nx": nx, "ny": ny, "nz": nz, "voxel_size": vs, "origin": [0.0, 0.0, 0.0]}
