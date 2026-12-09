@@ -461,6 +461,30 @@ def _check_ruby_groovy_buildfile(text: str, policy: Any = None) -> List[str]:
     return findings
 
 
+_CMAKE_EXEC_RE = re.compile(
+    r"(?i)\b(execute_process|add_custom_command|add_custom_target|ExternalProject_Add|"
+    r"FetchContent_Declare|file\s*\(\s*DOWNLOAD)\b"
+)
+
+
+def _check_cmake(text: str, policy: Any = None) -> List[str]:
+    findings: List[str] = []
+    for ln in _join_backslash_continuations(text):
+        stripped = ln.strip()
+        if not stripped or stripped.startswith("#"):
+            continue
+        if _DOWNLOAD_EXEC_RE.search(stripped):
+            findings.append("deferred_exec_cmake_unsafe_command")
+            continue
+        if not _CMAKE_EXEC_RE.search(stripped):
+            continue
+        snippets = re.findall(r"[\"']([^\"']+)[\"']", stripped)
+        cmd = " ".join(snippets).strip() if snippets else stripped
+        if _PKG_SUSPICIOUS_LIFECYCLE_RE.search(stripped) or not _check_shell_cmd(cmd, policy=policy):
+            findings.append("deferred_exec_cmake_unsafe_command")
+    return findings
+
+
 def analyze_deferred_execution(
     file_path: Optional[str],
     content_text: str,
@@ -504,6 +528,8 @@ def analyze_deferred_execution(
         findings.extend(_check_cargo_config(src, policy=policy))
     elif fname in {"setup.cfg", "pyproject.toml", "pytest.ini"}:
         findings.extend(_check_build_config(src, policy=policy))
+    elif fname == "cmakelists.txt" or fname.endswith(".cmake"):
+        findings.extend(_check_cmake(src, policy=policy))
     elif (
         ".github/workflows/" in norm
         or fname in {".gitlab-ci.yml", ".gitlab-ci.yaml", "action.yml", "action.yaml"}

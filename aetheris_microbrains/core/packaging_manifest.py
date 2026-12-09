@@ -133,6 +133,7 @@ CORE_SECURITY_MODULES: Tuple[str, ...] = (
     "hosts/zenoh_bridge",
     "hosts/rmf_fleet_adapter",
     "hosts/fleet_coordinator",
+    "hosts/node_attestation",
     "core/conformal_safety",
     "core/fieldbus_transport",
 )

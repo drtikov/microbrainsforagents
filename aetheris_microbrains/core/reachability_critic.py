@@ -153,8 +153,10 @@ class HJReachability1D:
         iv, ok_v = self._clamp_index(np.array([v]), self.grid.v_lo, self.grid.v_hi, self.grid.nv)
         if not (ok_x[0] and ok_v[0]):
             return False
-        assert self.safe is not None
-        return bool(self.safe[ix[0], iv[0]])
+        safe = self.safe
+        if safe is None:  # explicit fail-closed guard (never an assert)
+            raise RuntimeError("reachability kernel not computed")
+        return bool(safe[ix[0], iv[0]])
 
     def margin(self, x: float, v: float) -> float:
         """Signed grid-step margin: > 0 safe, <= 0 unsafe."""
@@ -163,9 +165,11 @@ class HJReachability1D:
         iv, ok_v = self._clamp_index(np.array([v]), self.grid.v_lo, self.grid.v_hi, self.grid.nv)
         if not (ok_x[0] and ok_v[0]):
             return -1.0
-        assert self.margin_grid is not None
+        margin_grid = self.margin_grid
+        if margin_grid is None:  # explicit fail-closed guard (never an assert)
+            raise RuntimeError("reachability margin not computed")
         dx, dv = self.grid.dx(), self.grid.dv()
-        return float(self.margin_grid[ix[0], iv[0]] * min(dx, dv))
+        return float(margin_grid[ix[0], iv[0]] * min(dx, dv))
 
     def compare_with_cbf(
         self,
@@ -195,7 +199,9 @@ class HJReachability1D:
 
     def to_dict(self) -> Dict[str, object]:
         self._require_computed()
-        assert self.safe is not None
+        safe = self.safe
+        if safe is None:  # explicit fail-closed guard (never an assert)
+            raise RuntimeError("reachability kernel not computed")
         return {
             "grid": {
                 "x": [self.grid.x_lo, self.grid.x_hi, self.grid.nx],
@@ -204,7 +210,7 @@ class HJReachability1D:
             "u_max": self.u_max,
             "disturbance": self.disturbance,
             "iterations": self.iterations,
-            "safe_cells": int(self.safe.sum()),
-            "total_cells": int(self.safe.size),
-            "safe_ratio": round(float(self.safe.mean()), 4),
+            "safe_cells": int(safe.sum()),
+            "total_cells": int(safe.size),
+            "safe_ratio": round(float(safe.mean()), 4),
         }

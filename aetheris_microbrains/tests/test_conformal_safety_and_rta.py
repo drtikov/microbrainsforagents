@@ -8,6 +8,8 @@ from aetheris_microbrains.core.conformal_safety import (
     AdaptiveConformalSafetyFilter,
     AdaptiveConformalThreshold,
     ConformalPerceptionCalibrator,
+    KSWindowMonitor,
+    PageHinkleyDriftDetector,
     TrustedInferenceRegion,
     binomial_upper_failure_bound,
 )
@@ -83,6 +85,66 @@ def test_trusted_inference_region_calibration_and_certification():
         region.certify([1.0], [True, False])
     with pytest.raises(RuntimeError):
         TrustedInferenceRegion().is_trusted(1.0)
+
+
+def test_page_hinkley_detects_mean_shift():
+    ph = PageHinkleyDriftDetector(delta=0.01, threshold=2.0)
+    assert not any(ph.update(0.0) for _ in range(30))
+    assert any(ph.update(5.0) for _ in range(30))
+    with pytest.raises(ValueError):
+        PageHinkleyDriftDetector(threshold=0.0)
+
+
+def test_ks_monitor_detects_distribution_shift():
+    ref = [float(i) for i in range(40)]
+    same = KSWindowMonitor(window=40, threshold=0.4)
+    same.set_reference(ref)
+    assert not any(same.update(float(i)) for i in range(40))
+    shifted = KSWindowMonitor(window=40, threshold=0.4)
+    shifted.set_reference(ref)
+    assert any(shifted.update(100.0 + i) for i in range(40))
+    with pytest.raises(ValueError):
+        KSWindowMonitor(window=2)
+    with pytest.raises(ValueError):
+        KSWindowMonitor().set_reference([])
+
+
+def test_aci_drift_accelerates_threshold_widening():
+    base = AdaptiveConformalThreshold(alpha=0.1, gamma=0.01, q=0.5)
+    drifting = AdaptiveConformalThreshold(
+        alpha=0.1, gamma=0.01, q=0.5,
+        drift_detector=PageHinkleyDriftDetector(delta=0.01, threshold=0.5),
+        drift_gamma_scale=5.0,
+    )
+    for _ in range(30):
+        base.update(0.0)
+        drifting.update(0.0)
+    for _ in range(30):
+        base.update(1.0)
+        drifting.update(1.0)
+    assert drifting.drift_events > 0
+    assert drifting.q >= base.q
+    with pytest.raises(ValueError):
+        AdaptiveConformalThreshold(drift_gamma_scale=0.5)
+
+
+def test_filter_drift_margin_and_certificate():
+    filt = AdaptiveConformalSafetyFilter(
+        AdaptiveConformalThreshold(
+            alpha=0.1, gamma=0.05, q=0.5,
+            drift_detector=PageHinkleyDriftDetector(delta=0.01, threshold=0.5),
+        )
+    )
+    for _ in range(30):
+        filt.observe(0.0)
+    for _ in range(30):
+        filt.observe(1.0)
+    assert filt.aci.drift_events > 0
+    assert filt.drift_margin_scale() < 1.0
+    cert = filt.drift_stop_certificate(robot="go2")
+    assert cert["event"] in ("drift_observed", "drift_induced_stop")
+    assert cert["recommended_mode"] in ("tighten_margins", "validated_hold")
+    assert filt.drift_induced_stop(max_events=1) is True
 
 
 def test_binomial_upper_bound_edges():

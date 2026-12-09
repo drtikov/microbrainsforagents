@@ -17,12 +17,14 @@ from __future__ import annotations
 import hashlib
 import hmac
 import json
+import math
 import os
 import re
 import tempfile
 import time
 import unicodedata
 from contextlib import contextmanager
+from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any, Dict, Iterator, List, Optional, Sequence, Set, Tuple
 
@@ -988,3 +990,147 @@ def safe_urlopen(
         else urllib.request.Request(res)
     )
     return opener.open(req_obj, timeout=timeout)
+
+
+# ---------------------------------------------------------------------------
+# Capability decay & mid-session schema locking
+# ---------------------------------------------------------------------------
+
+@dataclass
+class CapabilityGrant:
+    """Use- and time-bounded capability for an MCP tool or server."""
+
+    name: str
+    max_uses: Optional[int] = None
+    ttl_s: Optional[float] = None
+    issued_at_s: float = field(default_factory=time.time)
+    uses: int = 0
+
+    def __post_init__(self) -> None:
+        self.name = str(self.name).strip()
+        if not self.name:
+            raise ValueError("capability name must be non-empty")
+        if self.max_uses is not None and int(self.max_uses) < 1:
+            raise ValueError("max_uses must be >= 1 or None")
+        if self.ttl_s is not None and (not math.isfinite(float(self.ttl_s)) or float(self.ttl_s) <= 0.0):
+            raise ValueError("ttl_s must be finite and positive or None")
+        if not math.isfinite(float(self.issued_at_s)):
+            raise ValueError("issued_at_s must be finite")
+
+    def remaining_uses(self) -> Optional[int]:
+        return None if self.max_uses is None else max(0, int(self.max_uses) - self.uses)
+
+    def remaining_s(self, now_s: Optional[float] = None) -> Optional[float]:
+        if self.ttl_s is None:
+            return None
+        now = time.time() if now_s is None else float(now_s)
+        return max(0.0, float(self.issued_at_s) + float(self.ttl_s) - now)
+
+    def expired(self, now_s: Optional[float] = None) -> bool:
+        if self.max_uses is not None and self.uses >= int(self.max_uses):
+            return True
+        rem = self.remaining_s(now_s)
+        return rem is not None and rem <= 0.0
+
+    def consume(self, now_s: Optional[float] = None) -> bool:
+        if self.expired(now_s):
+            return False
+        self.uses += 1
+        return True
+
+    def to_dict(self, now_s: Optional[float] = None) -> Dict[str, Any]:
+        return {
+            "name": self.name,
+            "uses": self.uses,
+            "max_uses": self.max_uses,
+            "remaining_uses": self.remaining_uses(),
+            "ttl_s": self.ttl_s,
+            "remaining_s": self.remaining_s(now_s),
+            "expired": self.expired(now_s),
+        }
+
+
+class CapabilityDecayRegistry:
+    """Explicit decaying capabilities; an unknown capability is denied."""
+
+    def __init__(self) -> None:
+        self._grants: Dict[str, CapabilityGrant] = {}
+
+    def grant(
+        self,
+        name: str,
+        *,
+        max_uses: Optional[int] = None,
+        ttl_s: Optional[float] = None,
+        now_s: Optional[float] = None,
+    ) -> CapabilityGrant:
+        grant = CapabilityGrant(
+            name,
+            max_uses=max_uses,
+            ttl_s=ttl_s,
+            issued_at_s=time.time() if now_s is None else float(now_s),
+        )
+        self._grants[grant.name] = grant
+        return grant
+
+    def revoke(self, name: str) -> bool:
+        return self._grants.pop(str(name), None) is not None
+
+    def consume(self, name: str, now_s: Optional[float] = None) -> bool:
+        grant = self._grants.get(str(name))
+        if grant is None:
+            return False  # fail closed
+        ok = grant.consume(now_s)
+        if not ok:
+            self._grants.pop(str(name), None)
+        return ok
+
+    def active(self, now_s: Optional[float] = None) -> List[str]:
+        for name in [n for n, g in self._grants.items() if g.expired(now_s)]:
+            del self._grants[name]
+        return sorted(self._grants)
+
+    def to_dict(self, now_s: Optional[float] = None) -> Dict[str, Any]:
+        return {name: grant.to_dict(now_s) for name, grant in sorted(self._grants.items())}
+
+
+@dataclass
+class ToolSchemaLock:
+    """Detect mid-session MCP tool-schema changes (rug pull / poisoning).
+
+    ``lock()`` records the canonical hashes at session start; ``check()`` on
+    every reconnect or tools/list refresh severs the connection when a schema
+    is modified or a tool is added. A missing baseline is itself a failure.
+    """
+
+    pinned: Dict[str, str] = field(default_factory=dict)
+
+    def lock(self, tools: Sequence[Dict[str, Any]]) -> Dict[str, str]:
+        self.pinned = {
+            str(t.get("name") or ""): _canonical_tool_hash(t)
+            for t in tools
+            if isinstance(t, dict) and t.get("name")
+        }
+        return dict(self.pinned)
+
+    def check(self, tools: Sequence[Dict[str, Any]]) -> Dict[str, Any]:
+        if not self.pinned:
+            return {"ok": False, "severe": True, "reason": "no_pinned_baseline",
+                    "action": "require_human_approval", "modified": [], "added": [], "removed": []}
+        current = {
+            str(t.get("name") or ""): _canonical_tool_hash(t)
+            for t in tools
+            if isinstance(t, dict) and t.get("name")
+        }
+        modified = sorted(k for k in current if k in self.pinned and current[k] != self.pinned[k])
+        added = sorted(k for k in current if k not in self.pinned)
+        removed = sorted(k for k in self.pinned if k not in current)
+        severe = bool(modified or added)
+        return {
+            "ok": not (modified or added or removed),
+            "severe": severe,
+            "modified": modified,
+            "added": added,
+            "removed": removed,
+            "action": "sever_connection" if severe else ("reapprove_removed_tools" if removed else "continue"),
+        }

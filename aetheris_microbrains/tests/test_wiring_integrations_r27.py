@@ -293,6 +293,7 @@ def test_sbom_and_bench_external_cli(tmp_path, capsys):
     sbom = json.loads(sbom_path.read_text(encoding="utf-8"))
     assert sbom["bomFormat"] == "CycloneDX"
     assert sbom["metadata"]["component"]["version"] == __version__
+    assert sbom["components"]  # the bare command now enumerates the distribution
 
     episodes = tmp_path / "episodes.jsonl"
     rows = [

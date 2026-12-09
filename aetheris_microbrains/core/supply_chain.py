@@ -104,6 +104,57 @@ def write_sbom(path: Union[str, os.PathLike], sbom: Dict[str, Any]) -> None:
     Path(path).write_text(json.dumps(sbom, indent=2, sort_keys=True), encoding="utf-8")
 
 
+def default_distribution_components(
+    version: str,
+    *,
+    package_dir: Optional[Union[str, os.PathLike]] = None,
+    repo_root: Optional[Union[str, os.PathLike]] = None,
+) -> List[Component]:
+    """Enumerate the shipped distribution: package, brain manifests and native artifacts.
+
+    This is what the bare ``aetheris sbom`` command reports so that the
+    document is a meaningful bill of materials instead of an empty list.
+    """
+    pkg = Path(package_dir) if package_dir is not None else Path(__file__).resolve().parents[1]
+    root = Path(repo_root) if repo_root is not None else pkg.parent
+    components: List[Component] = [
+        Component("aetheris-microbrains", str(version), "pkg:pypi/aetheris-microbrains", license="Apache-2.0")
+    ]
+    seen = {c.purl for c in components}
+
+    def _add(comp: Component) -> None:
+        if comp.purl not in seen:
+            seen.add(comp.purl)
+            components.append(comp)
+
+    brain_dir = pkg / "memory" / "store" / "neuro_brains"
+    if brain_dir.is_dir():
+        for meta in sorted(brain_dir.glob("*_meta.json")):
+            name = meta.stem[: -len("_meta")] if meta.stem.endswith("_meta") else meta.stem
+            weights = brain_dir / f"{name}_weights.npz"
+            hashes = (("SHA-256", sha256_file(weights)),) if weights.is_file() else ()
+            _add(Component(name, "brain", f"pkg:aetheris/brain/{name}", hashes=hashes))
+
+    native_patterns = (
+        "rust/*/target/release/*.exe",
+        "rust/*/target/release/*.dll",
+        "rust/*/target/release/*.so",
+        "rust/*/target/release/*.dylib",
+        "rust/aetheris-gate/target/wasm32-unknown-unknown/release/*.wasm",
+    )
+    for pattern in native_patterns:
+        for artifact in sorted(root.glob(pattern)):
+            _add(
+                Component(
+                    artifact.stem,
+                    "native",
+                    f"pkg:aetheris/native/{artifact.stem}",
+                    hashes=(("SHA-256", sha256_file(artifact)),),
+                )
+            )
+    return components
+
+
 @dataclass(frozen=True)
 class Artifact:
     """A file covered by a provenance manifest (path relative to the root)."""

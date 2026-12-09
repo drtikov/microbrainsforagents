@@ -23,7 +23,102 @@ from __future__ import annotations
 
 import math
 from dataclasses import dataclass, field
-from typing import Dict, List, Optional, Sequence
+from typing import Any, Dict, List, Optional, Sequence
+
+
+# ---------------------------------------------------------------------------
+# Drift detection
+# ---------------------------------------------------------------------------
+
+@dataclass
+class PageHinkleyDriftDetector:
+    """CUSUM/Page-Hinkley mean-shift detector on nonconformity scores.
+
+    Non-finite scores are treated as a large error (fail-closed).
+    """
+
+    delta: float = 0.005
+    threshold: float = 5.0
+    _n: int = 0
+    _mean: float = 0.0
+    _sum: float = 0.0
+    _min_sum: float = 0.0
+
+    def __post_init__(self) -> None:
+        if not (math.isfinite(self.delta) and self.delta >= 0.0):
+            raise ValueError("delta must be finite and non-negative")
+        if not (math.isfinite(self.threshold) and self.threshold > 0.0):
+            raise ValueError("threshold must be finite and positive")
+
+    def update(self, value: float) -> bool:
+        v = float(value)
+        if not math.isfinite(v):
+            v = 1.0
+        self._n += 1
+        self._mean += (v - self._mean) / self._n
+        self._sum += v - self._mean - self.delta
+        self._min_sum = min(self._min_sum, self._sum)
+        return (self._sum - self._min_sum) > self.threshold
+
+    def reset(self) -> None:
+        self._n = 0
+        self._mean = 0.0
+        self._sum = 0.0
+        self._min_sum = 0.0
+
+
+@dataclass
+class KSWindowMonitor:
+    """Two-sample Kolmogorov-Smirnov monitor against a frozen reference window."""
+
+    reference: Sequence[float] = ()
+    window: int = 100
+    threshold: float = 0.2
+    _reference_sorted: List[float] = field(default_factory=list)
+    _current: List[float] = field(default_factory=list)
+
+    def __post_init__(self) -> None:
+        if int(self.window) < 5:
+            raise ValueError("window must be >= 5")
+        if not (math.isfinite(self.threshold) and 0.0 < self.threshold <= 1.0):
+            raise ValueError("threshold must be in (0, 1]")
+        if self.reference:
+            self.set_reference(self.reference)
+
+    def set_reference(self, values: Sequence[float]) -> None:
+        ref = sorted(float(v) for v in values if math.isfinite(float(v)))
+        if not ref:
+            raise ValueError("reference window must contain finite values")
+        self._reference_sorted = ref
+        self._current = []
+
+    @staticmethod
+    def _ks(a: Sequence[float], b: Sequence[float]) -> float:
+        i = j = 0
+        stat = 0.0
+        na, nb = len(a), len(b)
+        while i < na and j < nb:
+            if a[i] <= b[j]:
+                i += 1
+            else:
+                j += 1
+            stat = max(stat, abs(i / na - j / nb))
+        return max(stat, abs(1.0 - i / na - (1.0 - j / nb)))
+
+    def update(self, value: float) -> bool:
+        if not self._reference_sorted:
+            return False
+        v = float(value)
+        if not math.isfinite(v):
+            v = self._reference_sorted[-1] + 1.0
+        self._current.append(v)
+        if len(self._current) > int(self.window):
+            del self._current[0]
+        # Compare only full windows: a partially filled window has a different
+        # empirical CDF and would report spurious drift.
+        if len(self._current) < int(self.window):
+            return False
+        return self._ks(self._reference_sorted, sorted(self._current)) > self.threshold
 
 
 # ---------------------------------------------------------------------------
@@ -38,6 +133,9 @@ class AdaptiveConformalThreshold:
     gamma: float = 0.01
     q: float = 0.5
     window: int = 500
+    drift_detector: Optional[Any] = None
+    drift_gamma_scale: float = 4.0
+    drift_events: int = 0
     _misses: List[int] = field(default_factory=list)
 
     def __post_init__(self) -> None:
@@ -49,6 +147,8 @@ class AdaptiveConformalThreshold:
             raise ValueError("initial q must be a finite non-negative number")
         if int(self.window) < 1:
             raise ValueError("window must be >= 1")
+        if not math.isfinite(self.drift_gamma_scale) or self.drift_gamma_scale < 1.0:
+            raise ValueError("drift_gamma_scale must be finite and >= 1")
 
     def update(self, error: float) -> float:
         """Observe one nonconformity value and return the next threshold."""
@@ -57,7 +157,13 @@ class AdaptiveConformalThreshold:
             miss = 1
         else:
             miss = 1 if float(error) > self.q else 0
-        self.q = max(0.0, self.q + self.gamma * (miss - self.alpha))
+        drifted = bool(self.drift_detector.update(error)) if self.drift_detector is not None else False
+        if drifted:
+            self.drift_events += 1
+        # React faster to a detected shift: widen the threshold aggressively so
+        # the next decisions are conservative.
+        gamma = self.gamma * (self.drift_gamma_scale if drifted else 1.0)
+        self.q = max(0.0, self.q + gamma * (miss - self.alpha))
         self._misses.append(miss)
         if len(self._misses) > self.window:
             del self._misses[0]
@@ -117,10 +223,34 @@ class AdaptiveConformalSafetyFilter:
         reason = "score_upper_below_threshold" if score_upper < q else "ambiguous_switch_to_safe"
         return SwitchDecision("safe", reason, score_lower, score_upper, q)
 
-    def observe(self, actual_score: float) -> float:
-        """Update the threshold from the realized safety score of the nominal action."""
-        error = max(0.0, self.aci.q - float(actual_score))
-        return self.aci.update(error)
+    def observe(self, nonconformity: float) -> float:
+        """Feed an explicit nonconformity score into the ACI update.
+
+        The score must be the raw error (e.g. ``|predicted - actual|`` or a
+        safety-value shortfall), not a value already clipped by ``q``: clipping
+        would make a miss impossible and let the threshold decay to zero.
+        """
+        return self.aci.update(float(nonconformity))
+
+    def drift_margin_scale(self) -> float:
+        """CBF margin scale: 1.0 without drift, shrinking with each drift event."""
+        return 1.0 / (1.0 + float(getattr(self.aci, "drift_events", 0)))
+
+    def drift_induced_stop(self, max_events: int = 10) -> bool:
+        return int(getattr(self.aci, "drift_events", 0)) >= int(max_events)
+
+    def drift_stop_certificate(self, *, robot: str = "") -> Dict[str, object]:
+        """Machine-readable recommendation after drift (never a certification)."""
+        events = int(getattr(self.aci, "drift_events", 0))
+        return {
+            "event": "drift_induced_stop" if self.drift_induced_stop() else "drift_observed",
+            "robot": robot,
+            "drift_events": events,
+            "margin_scale": round(self.drift_margin_scale(), 6),
+            "threshold": round(self.aci.q, 6),
+            "empirical_coverage": None if self.aci.empirical_coverage is None else round(self.aci.empirical_coverage, 6),
+            "recommended_mode": "validated_hold" if self.drift_induced_stop() else "tighten_margins",
+        }
 
 
 # ---------------------------------------------------------------------------

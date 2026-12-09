@@ -1639,7 +1639,7 @@ _DEV_ESCALATE_ONLY_AST_FINDINGS: Set[str] = {
 _NON_PYTHON_LANGUAGE_FILENAMES: Set[str] = {
     "gemfile", "rakefile", "jenkinsfile", "vagrantfile", "podfile", "go.mod", "flake.nix",
 }
-_NON_PYTHON_LANGUAGE_EXTS: Set[str] = {".gradle", ".nix"}
+_NON_PYTHON_LANGUAGE_EXTS: Set[str] = {".gradle", ".nix", ".cmake"}
 
 
 def _relative_path_escapes(path: Any) -> bool:

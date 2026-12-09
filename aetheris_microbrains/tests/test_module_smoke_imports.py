@@ -56,3 +56,14 @@ def test_smoke_list_is_not_empty():
 def test_module_imports(module: str):
     mod = importlib.import_module(module)
     assert mod is not None
+
+
+def test_decorative_values_use_illustrative_naming():
+    from aetheris_microbrains.experimental.auto_dreamer_consolidator import MemoryNote
+
+    note = MemoryNote(
+        note_id="n", category="c", target_component="t", rule_or_trap="r", supporting_evidence_count=1,
+    )
+    payload = note.to_dict()
+    assert "illustrative_salience" in payload
+    assert "salience" not in payload

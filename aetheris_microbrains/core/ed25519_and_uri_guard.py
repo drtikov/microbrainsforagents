@@ -136,7 +136,18 @@ def _ed_points_equal(p: Tuple[int, int, int, int], q: Tuple[int, int, int, int])
     return proj_eq and hmac.compare_digest(_ed_encode_point(p), _ed_encode_point(q))
 
 
+_CRYPTO_BACKEND_MODES = frozenset({"", "auto", "default", "python", "require-native", "native-only", "strict"})
+
+
 def _check_signing_policy() -> None:
+    backend = str(os.environ.get("AETHERIS_CRYPTO_BACKEND") or "").strip().lower()
+    if backend not in _CRYPTO_BACKEND_MODES:
+        raise PermissionError(
+            f"Unknown AETHERIS_CRYPTO_BACKEND={backend!r}; expected auto, python, or require-native"
+        )
+    if backend in {"require-native", "native-only", "strict"}:
+        # Hard requirement: the non-constant-time Python fallback is disabled.
+        os.environ["AETHERIS_ED25519_FORBID_PYTHON_SIGN"] = "1"
     if str(os.environ.get("AETHERIS_ED25519_EXTERNAL_SIGN_ONLY") or "").strip() == "1":
         raise PermissionError(
             "In-process Ed25519 private-key signing is disabled by AETHERIS_ED25519_EXTERNAL_SIGN_ONLY=1; "

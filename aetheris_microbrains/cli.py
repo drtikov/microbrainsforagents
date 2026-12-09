@@ -1766,9 +1766,12 @@ def main(argv: Optional[List[str]] = None) -> int:
 
     if known.command == "sbom":
         from . import __version__
-        from .core.supply_chain import build_cyclonedx_sbom
+        from .core.supply_chain import build_cyclonedx_sbom, default_distribution_components
 
-        text = json.dumps(build_cyclonedx_sbom("aetheris-microbrains", __version__), indent=2, sort_keys=True)
+        sbom = build_cyclonedx_sbom(
+            "aetheris-microbrains", __version__, default_distribution_components(__version__)
+        )
+        text = json.dumps(sbom, indent=2, sort_keys=True)
         if known.output:
             Path(known.output).write_text(text, encoding="utf-8")
         else:

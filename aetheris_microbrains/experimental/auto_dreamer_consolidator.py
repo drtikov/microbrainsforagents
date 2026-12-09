@@ -36,9 +36,9 @@ class MemoryNote:
     created_at: float = field(default_factory=time.time)
     # Editorial placeholder, not a measurement: nothing computes salience and
     # no consumer ranks by it — every note gets the same constant (0.85 here,
-    # 0.90 for trap notes below). Treat the field as decoration until a real
-    # scorer lands.
-    salience: float = 0.85
+    # 0.90 for trap notes below). The `illustrative_` prefix marks it as
+    # non-telemetry until a real scorer lands.
+    illustrative_salience: float = 0.85
 
     def to_dict(self) -> Dict[str, Any]:
         return asdict(self)
@@ -137,7 +137,7 @@ class AutoDreamerConsolidator:
                     target_component=cluster_key,
                     rule_or_trap=rule_text,
                     supporting_evidence_count=count,
-                    salience=0.90,  # same decorative placeholder as the field default
+                    illustrative_salience=0.90,  # same decorative placeholder as the field default
                 )
                 new_notes.append(note)
 
@@ -264,7 +264,7 @@ class AutoDreamerConsolidator:
         else:
             W = np.eye(dim, dtype=np.float64)
 
-        # Deterministic pseudo-embedding for key (target component) and value (salience/rule)
+        # Deterministic pseudo-embedding for key (target component) and value (rule text)
         key_hash = hashlib.sha256(note.target_component.encode("utf-8")).digest()
         key_vec = np.array([(b / 128.0) - 1.0 for b in key_hash[:dim]], dtype=np.float64)
         norm_k = np.linalg.norm(key_vec)

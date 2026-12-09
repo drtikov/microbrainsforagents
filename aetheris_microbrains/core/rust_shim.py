@@ -82,16 +82,36 @@ def find_aetheris_gate_cdylib(repo_root: Optional[Path] = None) -> Optional[str]
     return None
 
 
+def _packaged_gate_available() -> bool:
+    """True when this distribution ships the native gate in ``_bin`` (not just a dev build)."""
+    if os.name == "nt":
+        lib_name = "aetheris_gate.dll"
+    elif sys.platform == "darwin":
+        lib_name = "libaetheris_gate.dylib"
+    else:
+        lib_name = "libaetheris_gate.so"
+    return (Path(__file__).resolve().parents[1] / "_bin" / lib_name).is_file()
+
+
 def build_hook_command(
     host: str,
     *,
     event_args: List[str],
     extra_args: List[str],
-    use_rust_shim: bool = False,
+    use_rust_shim: Optional[bool] = None,
     auto_daemon: bool = True,
     repo_root: Optional[Path] = None,
 ) -> Tuple[str, List[str]]:
-    """Build ``(executable, argv)`` preferring ``aetheris-gate --auto-daemon`` when enabled; uses ``-I`` for Python to prevent CWD shadowing."""
+    """Build ``(executable, argv)`` preferring ``aetheris-gate --auto-daemon`` when enabled.
+
+    ``use_rust_shim=None`` (the default) is Rust-first *only when the native
+    gate is actually shipped in this distribution's ``_bin`` directory*; a
+    development checkout without it keeps using the Python hook. Explicit
+    ``True``/``False`` always wins. Python is invoked with ``-I`` to prevent
+    CWD shadowing.
+    """
+    if use_rust_shim is None:
+        use_rust_shim = _packaged_gate_available()
     if use_rust_shim:
         gate_bin = find_aetheris_gate(repo_root=repo_root)
         if gate_bin:
