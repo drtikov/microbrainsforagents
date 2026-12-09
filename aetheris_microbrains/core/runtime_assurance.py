@@ -27,10 +27,13 @@ stop for every robot: callers should pass a platform-validated ``hold_action``
 
 from __future__ import annotations
 
+import logging
 from dataclasses import dataclass, field
 from typing import Any, Callable, Dict, List, Optional, Sequence
 
 import numpy as np
+
+log = logging.getLogger(__name__)
 
 
 @dataclass(frozen=True)
@@ -167,8 +170,10 @@ class RuntimeAssuranceArchitecture:
                 candidate = np.asarray(self.hold_action(state), dtype=np.float64).flatten()
                 if np.all(np.isfinite(candidate)) and (ref is None or candidate.shape == ref.shape):
                     return candidate, "validated_hold"
-            except Exception:  # noqa: BLE001 - fall back to the explicit zero hold
-                pass
+                log.warning("hold_action returned an invalid action (finite=%s shape=%s); using zero hold",
+                            bool(np.all(np.isfinite(candidate))), candidate.shape)
+            except Exception as exc:  # noqa: BLE001 - fall back to the explicit zero hold
+                log.warning("hold_action raised %s; using zero hold", type(exc).__name__)
         zeros = np.zeros(0 if ref is None else ref.shape[0], dtype=np.float64)
         return zeros, "zero_hold_unvalidated"
 

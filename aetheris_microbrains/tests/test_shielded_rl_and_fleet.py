@@ -101,20 +101,40 @@ def test_fleet_second_order_cbf_satisfies_hocbf_condition():
     coord = FleetCoordinator(
         [FleetRobot("a", (0.0, 0.0)), FleetRobot("b", (0.6, 0.0))],
         min_separation=0.5,
+        clock=lambda: 0.0,
     )
-    out = coord.control("a", [0.0, 0.0], velocity=[0.5, 0.0], neighbor_accelerations={"b": (0.0, 0.0)})
-    assert out.status == "cbf_safe"
-    assert out.verified_safe is True
-    assert out.u[0] == pytest.approx(-0.9, abs=1e-6)
-    assert out.u[1] == pytest.approx(0.0, abs=1e-6)
+    out = coord.control(
+        "a", [0.0, 0.0], velocity=[0.5, 0.0],
+        neighbor_velocities={"b": (0.0, 0.0)}, neighbor_accelerations={"b": (0.0, 0.0)},
+    )
+    # h > 0 but psi1 = hdot + k1 h < 0: the invariant is already violated, so
+    # this must NOT be reported as cbf_safe even though the projection works.
+    assert out.status == "invariant_violated"
+    assert out.verified_safe is False
+    # The default policy stops: the emitted command is braking, not the CBF push.
+    assert out.stop_mode == "brake"
+    assert out.u[0] < 0.0
     cbf = out.cbf
     assert cbf is not None and cbf.relative_degree == 2
-    # hddot + k1 hdot + k2 psi1 for a_j = 0
-    hddot = -out.u[0] + (0.5**2 - cbf.min_hdot**2) / 0.6
+    assert cbf.u_safe[0] == pytest.approx(-0.9, abs=1e-6)
+    assert cbf.u_safe[1] == pytest.approx(0.0, abs=1e-6)
+    # psi2 = hddot + k1 hdot + k2 psi1 must be satisfied by the projected u.
+    hddot = -cbf.u_safe[0] + (0.5**2 - cbf.min_hdot**2) / 0.6
     psi2 = hddot + 1.0 * cbf.min_hdot + 1.0 * cbf.min_psi1
     assert psi2 >= -1e-6
     assert cbf.min_barrier == pytest.approx(0.1)
     assert cbf.min_hdot == pytest.approx(-0.5)
+
+    # With the invariant intact (neighbour far away) the same filter certifies.
+    healthy = FleetCoordinator(
+        [FleetRobot("a", (0.0, 0.0)), FleetRobot("b", (2.0, 0.0))],
+        min_separation=0.5, clock=lambda: 0.0,
+    ).control(
+        "a", [0.0, 0.0], velocity=[0.5, 0.0],
+        neighbor_velocities={"b": (0.0, 0.0)}, neighbor_accelerations={"b": (0.0, 0.0)},
+    )
+    assert healthy.status == "cbf_safe"
+    assert healthy.verified_safe is True and healthy.invariant_ok is True
 
 
 def test_fleet_cbf_infeasible_returns_stop_not_unverified_action():
@@ -122,7 +142,7 @@ def test_fleet_cbf_infeasible_returns_stop_not_unverified_action():
         [FleetRobot("a", (0.0, 0.0)), FleetRobot("b", (-0.1, 0.0)), FleetRobot("c", (0.1, 0.0))],
         min_separation=0.5,
     )
-    out = coord.control("a", [0.0, 0.0])
+    out = coord.control("a", [0.0, 0.0], neighbor_velocities={"b": (0.0, 0.0), "c": (0.0, 0.0)})
     assert out.verified_safe is False
     assert out.status == "cbf_infeasible_stop"
     assert out.cbf is not None and out.cbf.reason == "cbf_infeasible"
@@ -134,7 +154,10 @@ def test_fleet_non_finite_inputs_never_verify():
     res = coord.cbf.filter("a", (float("nan"), 0.0), (0.0, 0.0), {"b": ((0.5, 0.0), (0.0, 0.0))}, [0.0, 0.0])
     assert res.verified_safe is False
     assert res.reason == "non_finite_input"
-    out = coord.control("a", [0.0, 0.0], velocity=[float("nan"), 0.0])
+    out = coord.control(
+        "a", [0.0, 0.0], velocity=[float("nan"), 0.0],
+        neighbor_velocities={"b": (0.0, 0.0)},
+    )
     assert out.verified_safe is False
     assert out.stop_mode == "invalid_velocity"
 
@@ -153,7 +176,7 @@ def test_fleet_heuristic_vs_cbf_are_separate():
         [FleetRobot("a", (0.0, 0.0)), FleetRobot("b", (1.5, 0.0))],
         min_separation=1.0,
     )
-    out = cbf_coord.control("a", [0.0, 0.0])
+    out = cbf_coord.control("a", [0.0, 0.0], neighbor_velocities={"b": (0.0, 0.0)})
     assert out.verified_safe is True and out.invariant_ok is True
     with pytest.raises(KeyError):
         cbf_coord.control("unknown", [0.0, 0.0])
@@ -161,15 +184,21 @@ def test_fleet_heuristic_vs_cbf_are_separate():
 
 def test_fleet_certify_reports_invariant_status():
     coord = FleetCoordinator([FleetRobot("a", (0.0, 0.0)), FleetRobot("b", (5.0, 0.0))], min_separation=0.5)
-    report = coord.certify("a")
+    report = coord.certify("a", neighbor_velocities={"b": (0.0, 0.0)})
     assert report["invariant_ok"] is True
     assert report["min_barrier"] == pytest.approx(4.5)
     assert report["relative_degree"] == 2
 
-    close = FleetCoordinator([FleetRobot("a", (0.0, 0.0)), FleetRobot("b", (0.1, 0.0))], min_separation=0.5)
-    report = close.certify("a")
+    close = FleetCoordinator(
+        [FleetRobot("a", (0.0, 0.0)), FleetRobot("b", (0.1, 0.0))],
+        min_separation=0.5, clock=lambda: 0.0,
+    )
+    report = close.certify(
+        "a", neighbor_velocities={"b": (0.0, 0.0)}, neighbor_accelerations={"b": (0.0, 0.0)},
+    )
     assert report["min_barrier"] == pytest.approx(-0.4)
     assert report["invariant_ok"] is False
+    assert report["reason"] == "invariant_violated"
 
 
 def test_fleet_plan_delays_brake_instead_of_zero_acceleration():
@@ -196,6 +225,92 @@ def test_fleet_validated_stop_hook_is_used():
     out = coord.control("a", [1.0, 0.0], velocity=[1.0, 0.0])
     assert out.stop_mode == "validated_stop"
     assert out.u == [0.25, 0.0]
+
+
+def test_fleet_missing_neighbor_velocity_fails_closed():
+    coord = FleetCoordinator([FleetRobot("a", (0.0, 0.0)), FleetRobot("b", (1.5, 0.0))], min_separation=1.0)
+    missing = coord.control("a", [0.0, 0.0])
+    assert missing.status == "incomplete_neighbor_state"
+    assert missing.verified_safe is False
+    assert missing.stop_mode in ("zero_velocity_confirmed", "brake")
+    # Explicit opt-in is the only way unmeasured neighbours are treated as still.
+    assumed = coord.control("a", [0.0, 0.0], assume_zero_neighbor_velocity=True)
+    assert assumed.status in ("cbf_safe", "invariant_violated", "cbf_infeasible_stop")
+
+
+def test_fleet_stale_neighbor_state_fails_closed():
+    now = {"t": 0.0}
+    coord = FleetCoordinator(
+        [FleetRobot("a", (0.0, 0.0)), FleetRobot("b", (2.0, 0.0))],
+        min_separation=0.5, clock=lambda: now["t"],
+    )
+    now["t"] = 10.0
+    out = coord.control("a", [0.0, 0.0], neighbor_velocities={"b": (0.0, 0.0)})
+    assert out.status == "stale_neighbor_state"
+    assert out.verified_safe is False
+    cert = coord.certify("a", neighbor_velocities={"b": (0.0, 0.0)})
+    assert cert["reason"] == "stale_neighbor_state"
+
+
+def test_fleet_stop_hook_failures_are_contained():
+    def boom(v):
+        raise RuntimeError("hook down")
+
+    coord = FleetCoordinator([FleetRobot("a", (0.0, 0.0))], stop_fn=boom)
+    coord.apply_plan(FleetPlan(delays=[Delay("a", 1, "yield")]))
+    out = coord.control("a", [1.0, 0.0], velocity=[1.0, 0.0])
+    assert out.stop_mode == "stop_hook_error_brake"
+    assert out.u[0] < 0.0
+
+    coord_bad = FleetCoordinator([FleetRobot("a", (0.0, 0.0))], stop_fn=lambda v: [float("nan"), 0.0])
+    coord_bad.apply_plan(FleetPlan(delays=[Delay("a", 1, "yield")]))
+    assert coord_bad.control("a", [1.0, 0.0], velocity=[1.0, 0.0]).stop_mode == "stop_hook_invalid_brake"
+
+    coord_clip = FleetCoordinator([FleetRobot("a", (0.0, 0.0))], stop_fn=lambda v: [99.0, 0.0])
+    coord_clip.apply_plan(FleetPlan(delays=[Delay("a", 1, "yield")]))
+    clipped = coord_clip.control("a", [1.0, 0.0], velocity=[1.0, 0.0])
+    assert clipped.stop_mode == "platform_stop_clipped"
+    assert clipped.u[0] == coord_clip.cbf.u_max[0]
+
+
+def test_fleet_invariant_violation_is_not_reported_safe():
+    coord = FleetCoordinator(
+        [FleetRobot("a", (0.0, 0.0)), FleetRobot("b", (0.1, 0.0))],
+        min_separation=0.5,
+    )
+    out = coord.control(
+        "a", [0.0, 0.0],
+        neighbor_velocities={"b": (0.0, 0.0)}, neighbor_accelerations={"b": (0.0, 0.0)},
+    )
+    assert out.status == "invariant_violated"
+    assert out.verified_safe is False
+
+    projected = FleetCoordinator(
+        [FleetRobot("a", (0.0, 0.0)), FleetRobot("b", (0.1, 0.0))],
+        min_separation=0.5, invariant_violation_policy="project",
+    ).control(
+        "a", [0.0, 0.0],
+        neighbor_velocities={"b": (0.0, 0.0)}, neighbor_accelerations={"b": (0.0, 0.0)},
+    )
+    assert projected.status == "invariant_violated"
+    assert projected.stop_mode == "cbf_pushback"
+    assert projected.u[0] < 0.0
+
+    with pytest.raises(ValueError):
+        FleetCoordinator([FleetRobot("a", (0.0, 0.0))], invariant_violation_policy="ignore")
+    with pytest.raises(ValueError):
+        FleetCoordinator([FleetRobot("a", (0.0, 0.0))], max_neighbor_age_s=0.0)
+
+
+def test_fleet_delay_buffer_tracks_age():
+    buf = DelayedNeighborBuffer(delay_steps=2)
+    buf.push({"r": (0.0, 0.0)}, now_s=10.0)
+    buf.push({"r": (1.0, 0.0)}, now_s=11.0)
+    buf.push({"r": (2.0, 0.0)}, now_s=12.0)
+    ts, snap = buf.latest_entry()
+    assert ts == 10.0 and snap == {"r": (0.0, 0.0)}
+    assert buf.age_s(now_s=13.0) == pytest.approx(3.0)
+    assert buf.age_s(now_s=9.0) == 0.0
 
 
 def test_fleet_step_updates_positions_and_rejects_unknown():
