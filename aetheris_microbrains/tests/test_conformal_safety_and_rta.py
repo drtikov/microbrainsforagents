@@ -109,6 +109,14 @@ def test_ks_monitor_detects_distribution_shift():
         KSWindowMonitor().set_reference([])
 
 
+def test_page_hinkley_non_finite_is_scale_relative():
+    ph = PageHinkleyDriftDetector(delta=0.01, threshold=1.0)
+    for _ in range(20):
+        ph.update(100.0)
+    # A NaN on a scale of ~100 must look like a large error, not like 1.0.
+    assert ph.update(float("nan")) is True
+
+
 def test_ks_statistic_edge_cases():
     ks = KSWindowMonitor._ks
     # Identical samples with repeated values -> distance exactly 0.

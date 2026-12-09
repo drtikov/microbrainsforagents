@@ -1101,6 +1101,11 @@ class ToolSchemaLock:
     ``lock()`` records the canonical hashes at session start; ``check()`` on
     every reconnect or tools/list refresh severs the connection when a schema
     is modified or a tool is added. A missing baseline is itself a failure.
+
+    Removal alone is not severe (it reduces capability), but it is reported as
+    ``reapprove_removed_tools``: an operator must re-approve the new tool
+    surface, because downstream workflows that relied on a vanished tool can
+    break silently.
     """
 
     pinned: Dict[str, str] = field(default_factory=dict)

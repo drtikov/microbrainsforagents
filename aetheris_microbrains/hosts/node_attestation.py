@@ -137,6 +137,9 @@ def verify_node_attestation(
 
     if isinstance(trusted_keys, Mapping):
         trusted = trusted_keys.get(str(evidence.node_id))
+        if trusted is not None and bytes(trusted) != bytes(evidence.public_key):
+            # The attested key field must agree with the pinned key for the node.
+            reasons.append("attested_key_mismatch")
     else:
         trusted = next((k for k in trusted_keys if bytes(k) == bytes(evidence.public_key)), None)
     if trusted is None:

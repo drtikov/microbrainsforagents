@@ -142,8 +142,9 @@ _CRYPTO_BACKEND_MODES = frozenset({"", "auto", "default", "python", "require-nat
 def _check_signing_policy() -> None:
     backend = str(os.environ.get("AETHERIS_CRYPTO_BACKEND") or "").strip().lower()
     if backend not in _CRYPTO_BACKEND_MODES:
+        accepted = ", ".join(sorted(m or "<empty>" for m in _CRYPTO_BACKEND_MODES))
         raise PermissionError(
-            f"Unknown AETHERIS_CRYPTO_BACKEND={backend!r}; expected auto, python, or require-native"
+            f"Unknown AETHERIS_CRYPTO_BACKEND={backend!r}; accepted values: {accepted}"
         )
     if backend in {"require-native", "native-only", "strict"}:
         # Hard requirement: the non-constant-time Python fallback is disabled.

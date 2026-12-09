@@ -8,6 +8,7 @@ import pytest
 
 from aetheris_microbrains.core import mcp_security
 from aetheris_microbrains.core import ed25519_and_uri_guard as guard
+from aetheris_microbrains.core.ed25519_and_uri_guard import ed25519_public_key_from_seed
 from aetheris_microbrains.hosts.node_attestation import (
     AttestationEvidence,
     attest_node_software,
@@ -108,6 +109,13 @@ def test_software_attestation_roundtrip_and_policy():
         tampered, expected_nonce="nonce-1", trusted_keys={"r1": pub}, now_s=1001.0,
     ).reasons
 
+    # The attested public_key must agree with the pinned key for the node.
+    other_pub = ed25519_public_key_from_seed(b"\x08" * 32)
+    mismatch = verify_node_attestation(
+        ev, expected_nonce="nonce-1", trusted_keys={"r1": other_pub}, now_s=1001.0,
+    )
+    assert "attested_key_mismatch" in mismatch.reasons
+
 
 # ---------------------------------------------------------------------------
 # Crypto backend policy
@@ -127,8 +135,9 @@ def test_crypto_backend_policy(monkeypatch):
             guard.ed25519_sign(b"\x01" * 32, b"msg")
 
         monkeypatch.setenv("AETHERIS_CRYPTO_BACKEND", "bogus")
-        with pytest.raises(PermissionError):
+        with pytest.raises(PermissionError) as excinfo:
             guard.ed25519_sign(b"\x01" * 32, b"msg")
+        assert "native-only" in str(excinfo.value)
     finally:
         if original is None:
             os.environ.pop("AETHERIS_ED25519_FORBID_PYTHON_SIGN", None)

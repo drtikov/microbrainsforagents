@@ -287,6 +287,30 @@ def test_doctor_stop_certificate_cli(tmp_path):
     assert doctor_main(["--stop-cert", str(path)]) == 1
 
 
+def test_meta_proxy_is_runnable_via_python_m():
+    import subprocess
+    import sys
+
+    proc = subprocess.run(
+        [sys.executable, "-m", "aetheris_microbrains.core.meta_proxy", "--help"],
+        capture_output=True, text=True, timeout=120,
+    )
+    assert proc.returncode == 0
+    assert "usage" in (proc.stdout + proc.stderr).lower()
+
+
+def test_mcp_server_info_version_matches_package():
+    pytest.importorskip("mcp")
+    from aetheris_microbrains import __version__
+    from aetheris_microbrains.mcp_server import build_mcp_server
+
+    server = build_mcp_server("aetheris-microbrains")
+    inner = getattr(server, "_mcp_server", None)
+    if inner is None:
+        pytest.skip("installed mcp SDK does not expose the low-level server")
+    assert getattr(inner, "version", None) == __version__
+
+
 def test_sbom_and_bench_external_cli(tmp_path, capsys):
     sbom_path = tmp_path / "sbom.json"
     assert cli_main(["sbom", "--output", str(sbom_path)]) == 0

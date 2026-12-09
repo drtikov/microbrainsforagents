@@ -1596,3 +1596,7 @@ __all__ = [
     "translate_request_payload",
     "translate_response_payload",
 ]
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

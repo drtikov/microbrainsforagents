@@ -18,6 +18,7 @@ from __future__ import annotations
 import base64
 import hashlib
 import json
+import logging
 import os
 import uuid
 from dataclasses import dataclass, field
@@ -32,6 +33,8 @@ from .ed25519_and_uri_guard import (
 )
 
 DSSE_PAYLOAD_TYPE = "application/vnd.aetheris.provenance+json"
+
+log = logging.getLogger(__name__)
 
 
 def sha256_bytes(data: bytes) -> str:
@@ -132,8 +135,14 @@ def default_distribution_components(
         for meta in sorted(brain_dir.glob("*_meta.json")):
             name = meta.stem[: -len("_meta")] if meta.stem.endswith("_meta") else meta.stem
             weights = brain_dir / f"{name}_weights.npz"
-            hashes = (("SHA-256", sha256_file(weights)),) if weights.is_file() else ()
-            _add(Component(name, "brain", f"pkg:aetheris/brain/{name}", hashes=hashes))
+            if not weights.is_file():
+                # A hashless component weakens the BOM: skip it and say so.
+                log.warning("SBOM: skipping brain %s (missing %s)", name, weights.name)
+                continue
+            _add(
+                Component(name, "brain", f"pkg:aetheris/brain/{name}",
+                          hashes=(("SHA-256", sha256_file(weights)),))
+            )
 
     native_patterns = (
         "rust/*/target/release/*.exe",

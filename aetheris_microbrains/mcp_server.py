@@ -15,10 +15,13 @@ from __future__ import annotations
 
 import argparse
 import json
+import logging
 import os
 import sys
 from pathlib import Path
 from typing import Any, Dict, List, Optional, Tuple
+
+log = logging.getLogger(__name__)
 
 _VALID_MCP_PROFILES = ("local", "manus", "remote")
 MANUS_STATELESS_TOOLS: Tuple[str, ...] = (
@@ -75,6 +78,17 @@ def build_mcp_server(
             streamable_http_path=streamable_http_path,
             json_response=bool(json_response),
         )
+        # FastMCP in the declared mcp range has no version kwarg, so the
+        # initialize handshake would advertise the SDK version.  Set it on the
+        # underlying low-level server so serverInfo.version matches the package.
+        try:
+            from . import __version__ as _pkg_version
+
+            _inner = getattr(server, "_mcp_server", None)
+            if _inner is not None and hasattr(_inner, "version"):
+                _inner.version = _pkg_version
+        except Exception as exc:  # noqa: BLE001 - version metadata must not break server construction
+            log.debug("Could not set MCP server version metadata: %s", exc)
     except (ModuleNotFoundError, ImportError) as fastmcp_exc:
         try:
             from mcp.server.mcpserver import MCPServer

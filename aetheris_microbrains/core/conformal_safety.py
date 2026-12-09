@@ -45,6 +45,7 @@ class PageHinkleyDriftDetector:
     _mean: float = 0.0
     _sum: float = 0.0
     _min_sum: float = 0.0
+    _max_seen: float = 0.0
 
     def __post_init__(self) -> None:
         if not (math.isfinite(self.delta) and self.delta >= 0.0):
@@ -54,8 +55,12 @@ class PageHinkleyDriftDetector:
 
     def update(self, value: float) -> bool:
         v = float(value)
-        if not math.isfinite(v):
-            v = 1.0
+        if math.isfinite(v):
+            self._max_seen = max(self._max_seen, v)
+        else:
+            # Scale-relative sentinel: a non-finite score is treated as larger
+            # than anything observed so far, instead of the scale-dependent 1.0.
+            v = 2.0 * max(self._max_seen, 1.0)
         self._n += 1
         self._mean += (v - self._mean) / self._n
         self._sum += v - self._mean - self.delta
@@ -67,6 +72,7 @@ class PageHinkleyDriftDetector:
         self._mean = 0.0
         self._sum = 0.0
         self._min_sum = 0.0
+        self._max_seen = 0.0
 
 
 @dataclass

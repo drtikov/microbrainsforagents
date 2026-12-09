@@ -105,6 +105,8 @@ def test_sbom_default_components(tmp_path):
     brain.mkdir(parents=True)
     (brain / "neuro_x_meta.json").write_text("{}", encoding="utf-8")
     (brain / "neuro_x_weights.npz").write_bytes(b"123")
+    # A brain without weights must be skipped (hashless components weaken the BOM).
+    (brain / "neuro_y_meta.json").write_text("{}", encoding="utf-8")
     wasm_dir = tmp_path / "rust" / "aetheris-gate" / "target" / "wasm32-unknown-unknown" / "release"
     wasm_dir.mkdir(parents=True)
     (wasm_dir / "aetheris_gate.wasm").write_bytes(b"wasm")
@@ -112,6 +114,7 @@ def test_sbom_default_components(tmp_path):
     comps = default_distribution_components("9.9.9", package_dir=pkg, repo_root=tmp_path)
     names = {c.name for c in comps}
     assert {"aetheris-microbrains", "neuro_x", "aetheris_gate"} <= names
+    assert "neuro_y" not in names
     assert {c.name: c for c in comps}["neuro_x"].hashes
 
 
