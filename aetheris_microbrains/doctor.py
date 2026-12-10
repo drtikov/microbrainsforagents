@@ -18,6 +18,7 @@ import argparse
 import json
 import logging
 import os
+import platform
 import re
 import sys
 import time
@@ -419,6 +420,45 @@ def _check_secret_vault(rep: _Report, state_dir: Optional[Path] = None) -> None:
         rep.ok("secret-vault", f"vault healthy ({vault_file})")
 
 
+def check_realtime_readiness() -> Dict[str, Any]:
+    """Inspect Linux real-time readiness without changing the host.
+
+    Non-Linux hosts are reported as not applicable. A Linux host that does not
+    show PREEMPT_RT is reported as not RT-ready so latency claims are scoped to
+    a non-RT host.
+    """
+    checks: Dict[str, Any] = {}
+    if not sys.platform.startswith("linux"):
+        return {"ok": True, "applicable": False, "rt_ready": False,
+                "platform": sys.platform, "reason": "not_linux", "checks": checks}
+    preempt_sysfs = False
+    rt_file = Path("/sys/kernel/realtime")
+    try:
+        if rt_file.is_file():
+            preempt_sysfs = rt_file.read_text(encoding="utf-8").strip() == "1"
+    except OSError:
+        preempt_sysfs = False
+    kernel_string = "PREEMPT_RT" in platform.version() or "PREEMPT_RT" in platform.release()
+    checks["preempt_rt_sysfs"] = preempt_sysfs
+    checks["preempt_rt_kernel_string"] = kernel_string
+    try:
+        checks["cpu_isolation"] = Path("/sys/devices/system/cpu/isolated").read_text(encoding="utf-8").strip()
+    except OSError:
+        checks["cpu_isolation"] = ""
+    checks["effective_uid"] = os.geteuid() if hasattr(os, "geteuid") else None
+    checks["mlockall_privilege_likely"] = bool(hasattr(os, "geteuid") and os.geteuid() == 0)
+    rt_ready = bool(preempt_sysfs or kernel_string)
+    return {
+        "ok": True,
+        "applicable": True,
+        "rt_ready": rt_ready,
+        "platform": sys.platform,
+        "kernel": platform.release(),
+        "reason": "" if rt_ready else "preempt_rt_not_detected",
+        "checks": checks,
+    }
+
+
 def run_doctor(
     project_dir: Optional[Path] = None,
     policy_path: Optional[str] = None,
@@ -533,6 +573,7 @@ def main(argv: Optional[List[str]] = None) -> int:
     parser.add_argument("--max-chars", type=int, default=10_000, help="Character ceiling for --check-budget (default: 10000)")
     parser.add_argument("--compliance", action="store_true", help="Print the ISO 10218 / IEC 62443 evidence gap analysis (not a certification)")
     parser.add_argument("--stop-cert", default=None, metavar="FILE", help="Verify a sealed T0/T1/T2 stop-latency certificate JSON")
+    parser.add_argument("--rt", action="store_true", help="Inspect real-time host readiness (PREEMPT_RT, CPU isolation, mlockall)")
     args = parser.parse_args(argv)
 
     if hasattr(sys.stdout, "reconfigure"):
@@ -560,6 +601,18 @@ def main(argv: Optional[List[str]] = None) -> int:
             status = "ok" if budget["ok"] else "FAIL"
             print(f"[{status}] {md_path}: {budget['chars']}/{budget['max_chars']} chars, placeholders={budget['placeholders']}")
         return 0 if budget["ok"] else 1
+
+    if args.rt:
+        rep = check_realtime_readiness()
+        if args.json:
+            print(json.dumps(rep, indent=2))
+        else:
+            status = "ok" if rep.get("rt_ready") else ("n/a" if not rep.get("applicable") else "warn")
+            print(f"[{status}] realtime_ready={rep.get('rt_ready')} platform={rep.get('platform')} "
+                  f"reason={rep.get('reason') or '-'} checks={json.dumps(rep.get('checks', {}), sort_keys=True)}")
+        if not rep.get("applicable"):
+            return 0
+        return 0 if rep.get("rt_ready") else 1
 
     if args.stop_cert:
         from .core.stop_latency_certificate import verify_certificate_file
