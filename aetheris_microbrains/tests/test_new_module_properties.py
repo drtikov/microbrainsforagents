@@ -3,7 +3,12 @@
 from __future__ import annotations
 
 import numpy as np
-from hypothesis import given, settings, strategies as st
+import pytest
+
+try:
+    from hypothesis import given, settings, strategies as st
+except ImportError:  # optional dev dependency
+    pytest.skip("hypothesis is an optional dev dependency", allow_module_level=True)
 
 from aetheris_microbrains.core.ethercat_transport import PdoEntry, PdoMapping
 from aetheris_microbrains.core.neural_cbf_verification import Interval, ReLULayer, ReLUNetwork

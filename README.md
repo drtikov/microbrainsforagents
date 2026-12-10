@@ -1464,6 +1464,8 @@ pytest aetheris_microbrains/tests -q
 
 </details>
 
+> **Operational notes:** prebuilt native binaries are not shipped in the wheel/sdist - without building `rust/aetheris-gate` (`python scripts/build_native_dist.py` or `cargo build --release`) the Python hook is the default path and the Rust-shim tests skip. On memory-constrained CI (e.g. a 2 GB container) run the suite in file chunks rather than one process when the `torch`/`onnx` extras are installed.
+
 ### 📋 Evidence Base & Readiness Boundaries (Verified vs. Open)
 
 | Area | Current Evidence Base | Explicitly Open / Not Claimed |

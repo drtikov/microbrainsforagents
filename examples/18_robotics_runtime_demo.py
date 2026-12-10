@@ -23,6 +23,13 @@ from aetheris_microbrains.core.runtime_assurance import (
     RuntimeAssuranceArchitecture,
     SafetyMonitor,
 )
+from aetheris_microbrains.core.safety_protocols import (
+    FsoeConnection,
+    FsoeFrame,
+    SrdoEncoder,
+    SrdoPair,
+    SrdoReceiver,
+)
 from aetheris_microbrains.core.shielded_rl import (
     DiscreteShield,
     ShieldedPolicyImprovement,
@@ -85,7 +92,24 @@ def main() -> int:
     transport.emergency_damping_stop()
     print("fieldbus frames:", len(sent), "state:", transport.health()["state"])
 
-    # 5) Shielded policy improvement on the toy corridor.
+    # 5) FSoE black channel (CRC inheritance) + CANopen Safety SRDO redundancy.
+    connection = FsoeConnection(connection_id=0x1234, watchdog_s=0.1)
+    first = connection.receive(
+        FsoeFrame(command=0x01, data=b"\x01\x02", connection_id=0x1234, sequence=0).encode(0),
+        now_s=0.0,
+    )
+    second = connection.receive(
+        FsoeFrame(command=0x01, data=b"\x03\x04", connection_id=0x1234, sequence=1).encode(first["crc0"]),
+        now_s=0.01,
+    )
+    print("fsoe:", {"first_ok": first["ok"], "second_ok": second["ok"], "crc0": hex(second["crc0"])})
+    pair = SrdoPair(0x180, 0x183)
+    primary, secondary = SrdoEncoder(pair).encode(b"\x0A\x0B")
+    srdo_receiver = SrdoReceiver(pair)
+    srdo_receiver.feed(primary, 0.0)
+    print("srdo:", srdo_receiver.feed(secondary, 0.01))
+
+    # 6) Shielded policy improvement on the toy corridor.
     policy = TabularSoftmaxPolicy(5, 3, lr=0.2, seed=0)
     shield = DiscreteShield(lambda s, a: not (s == 1 and a == 0), fallback_fn=lambda s: 1, candidates=(0, 1, 2))
     report = ShieldedPolicyImprovement(policy, shield).train(Corridor(), episodes=100, horizon=10)
