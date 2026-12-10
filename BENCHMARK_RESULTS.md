@@ -44,7 +44,7 @@ Real measurements from the Aetheris Microbrains HTTP server integrated with Herm
 
 ## Comparison: With vs Without Microbrains
 
-| Task | Microbrains | Direct LLM | Speedup |
+| Task | Microbrains (measured) | Simulated Direct LLM | Simulated-Baseline Speedup |
 |------|-------------|------------|---------|
 | Intent Classification | 6.66ms | 515.26ms | **77.4x** |
 | Typical Agent Step | 14.28ms | 2515.26ms | **176.1x** |
@@ -100,4 +100,4 @@ The benchmark used:
 - **1 code sample**: Function with missing return type
 - **4 candidates**: test_func, dangerous code, good_function, invalid code
 
-All measurements are real (no simulation) except the "Direct LLM" comparison which uses typical LLM API latency estimates.
+All Microbrains measurements are real (no simulation). The "Direct LLM" column is **simulated**: 500 ms simulated LLM latency plus a hardcoded 2,000 ms manual-review allowance, not a live LLM measurement.

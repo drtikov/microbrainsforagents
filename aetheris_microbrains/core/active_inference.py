@@ -16,7 +16,7 @@ model", and a positional ``run_active_inference_simulation(initial_state,
 candidate_actions, ...)`` form), while the pinned consumer contract —
 persona-drive simulation over the four named personas plus file-backed
 Bayesian persona memory — was a stub.  The live surfaces are now the
-ones the kernel and the tests actually pin.
+ones the tests actually pin.  This module is a lab/research surface: the microkernel does not import it.
 """
 
 from __future__ import annotations

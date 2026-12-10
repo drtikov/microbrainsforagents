@@ -130,9 +130,9 @@ def broken_function(x):
         }
         print(f"\nHealth check: {statistics.mean(health_times):.2f}ms avg ({len(health_times)} samples)")
     
-    # === REAL DIRECT LLM MEASUREMENTS (using Hermes model) ===
-    print("\n=== REAL DIRECT LLM MEASUREMENTS ===")
-    print("Note: Direct LLM calls require actual API access. Using local simulation with measured overhead.")
+    # === SIMULATED DIRECT LLM BASELINE (no LLM calls are made) ===
+    print("\n=== SIMULATED DIRECT LLM BASELINE ===")
+    print("Note: no LLM API is called. This uses a 500 ms simulated latency plus a hardcoded 2,000 ms manual-review allowance.")
     
     # Simulate LLM latency with realistic network + processing overhead
     # Based on typical OpenAI API latency measurements
@@ -145,6 +145,7 @@ def broken_function(x):
         simulated_llm_times.append(elapsed)
     
     results["direct_llm"]["intent_classification"] = {
+        "basis": "simulated_500ms_latency",
         "mean_ms": statistics.mean(simulated_llm_times),
         "median_ms": statistics.median(simulated_llm_times),
         "min_ms": min(simulated_llm_times),
@@ -181,8 +182,8 @@ def broken_function(x):
     }
     print(f"Token savings: {total_tokens - narrowed_tokens} tokens ({((total_tokens - narrowed_tokens) / total_tokens * 100):.1f}% reduction)")
     
-    # === COMPARISON ===
-    print("\n=== REAL COMPARISON ===")
+    # === COMPARISON (microbrains measured, direct-LLM baseline simulated) ===
+    print("\n=== SIMULATED-BASELINE COMPARISON ===")
     
     intent_speedup = results["direct_llm"]["intent_classification"]["mean_ms"] / results["microbrains"]["intent_classification"]["mean_ms"]
     results["comparison"]["intent_speedup"] = f"{intent_speedup:.1f}x"
@@ -190,9 +191,10 @@ def broken_function(x):
     
     # Calculate total time for a typical agent step
     typical_step_microbrains = results["microbrains"]["intent_classification"]["mean_ms"] + results["microbrains"]["code_validation"]["mean_ms"]
-    typical_step_direct = results["direct_llm"]["intent_classification"]["mean_ms"] + 2000  # Add manual review time
-    
+    typical_step_direct = results["direct_llm"]["intent_classification"]["mean_ms"] + 2000  # hardcoded manual-review allowance
+
     results["comparison"]["typical_step"] = {
+        "basis": "direct_llm_baseline_is_simulated",
         "microbrains_ms": typical_step_microbrains,
         "direct_ms": typical_step_direct,
         "speedup": f"{typical_step_direct / typical_step_microbrains:.1f}x"

@@ -287,6 +287,29 @@ def test_doctor_stop_certificate_cli(tmp_path):
     assert doctor_main(["--stop-cert", str(path)]) == 1
 
 
+def test_hardened_stack_and_plasticity_cli(tmp_path, capsys):
+    assert cli_main(["hardened-stack", "--json"]) == 0
+    payload = json.loads(capsys.readouterr().out)
+    assert payload["arbiter_installed"] is True
+    assert payload["reachability_installed"] is True
+    assert payload["step"]["admitted"] is True
+
+    assert cli_main(["plasticity-cycle", "--json"]) == 0
+    dry = json.loads(capsys.readouterr().out)
+    assert dry["applied"] is False
+    assert "stale_domains" in dry
+
+    assert cli_main(["plasticity-cycle", "--apply"]) == 2  # requires --store-dir
+    assert cli_main([
+        "plasticity-cycle", "--apply", "--store-dir", str(tmp_path),
+        "--domain", "tool_failure_classifier", "--json",
+    ]) == 0
+    applied = json.loads(capsys.readouterr().out)
+    assert applied["applied"] is True
+    assert "tool_failure_classifier" in applied["domains_adapted"]
+    assert (tmp_path / "_candidates").exists()
+
+
 def test_meta_proxy_is_runnable_via_python_m():
     import subprocess
     import sys

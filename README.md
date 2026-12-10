@@ -571,14 +571,16 @@ Measured on `2026-11-23` across two fresh, isolated subagent contexts on the sam
 Hermes Agent connects directly to Aetheris Microbrains via **FastMCP** (zero-port `stdio` or Streamable HTTP) and pre/post tool execution hooks.
 
 ### ⚡ Performance Gains with Hermes
-Real measurements from live benchmark runs ([benchmark.py](benchmark.py) & [BENCHMARK_RESULTS.md](BENCHMARK_RESULTS.md)) on an earlier pre-consolidation local server snapshot (`80+` models; `41` models tracked in current git `aetheris_microbrains/memory/store/neuro_brains/`):
+Microbrains-side measurements are real ([benchmark.py](benchmark.py) & [BENCHMARK_RESULTS.md](BENCHMARK_RESULTS.md)) on an earlier pre-consolidation local server snapshot (`80+` models; `41` models tracked in current git `aetheris_microbrains/memory/store/neuro_brains/`). The direct-LLM column is a **simulated baseline**, not a live LLM measurement:
 
-| Task / Operation | Microbrains Latency | Direct LLM Equivalent | Measured Speedup |
+| Task / Operation | Microbrains Latency | Simulated Direct-LLM Baseline | Simulated-Baseline Speedup |
 | :--- | :--- | :--- | :--- |
 | **Intent Classification** (`/microbrain/intent`) | **6.66 ms** (median 5.83 ms) | 515.26 ms | **77.4x faster** |
 | **Code Validation** (`/microbrain/validate`) | **7.62 ms** (median 5.11 ms) | ~2,000 ms (LLM turn) | **>250x faster** |
 | **Candidate Prefiltering** (`/microbrain/prefilter`) | **11.33 ms** (median 4.96 ms) | N/A | Sub-15ms top-K selection |
 | **End-to-End Typical Agent Step** | **14.28 ms** | 2,515.26 ms | **176.1x faster** |
+
+> The direct-LLM baseline is simulated: 500 ms simulated LLM latency plus a hardcoded 2,000 ms manual-review allowance. Only the Microbrains latencies are measured.
 
 - **Token Economy:** Pruning full tool catalogs to top-4 candidates drops active tool schema overhead from **350 tokens down to 183 tokens** (**47.7% token reduction** per step).
 - **Aggregate 10-Step Loop:** Reduces overall routing and validation overhead from **~25.2s down to ~0.14s** (**~99.4% faster** execution).
@@ -1330,7 +1332,7 @@ Research-backed additions (all software-layer, unit-tested; no certification cla
 | **R22 — Learned Residual Dynamics** | Sparse-GP residual model plus split-conformal error bands that tighten CBF margins in `core/gp_residual_dynamics.py`. |
 | **R23 — Predictive RIL** | Latent linear dynamics fitted from logged transitions, covariance rollout and sampled constraint-violation review before admitting an action chunk in `core/predictive_ril.py`. |
 | **R24 — Safety Arbitration & Stop Certificates** | Fail-closed guard arbitration with anytime degradation (`core/safety_arbiter.py`) and statistical T0/T1/T2 stop-latency certificates (`core/stop_latency_certificate.py`). |
-| **R25 — Fleet & Middleware Security** | SROS2 enclave validation (`hosts/ros2_security.py`), Zenoh bridge planning/QoS (`hosts/zenoh_bridge.py`), Open-RMF bidding/deconfliction (`hosts/rmf_fleet_adapter.py`), CiA 402 CANopen (`core/canopen_transport.py`) and EtherCAT reference codecs (`core/ethercat_transport.py`). |
+| **R25 — Fleet & Middleware Security** | SROS2 enclave validation (`hosts/ros2_security.py`), Zenoh bridge planning/QoS (`hosts/zenoh_bridge.py`), Open-RMF bidding/deconfliction (`hosts/rmf_fleet_adapter.py`), CiA 402 CANopen (`core/canopen_transport.py`) and EtherCAT reference codecs (`core/ethercat_transport.py`). These are reference planners/codecs with injectable senders: no live Zenoh, Open-RMF, SocketCAN or EtherCAT master I/O is shipped. |
 | **R26 — Cross-Domain Assurance Tooling** | ISO 10218 / IEC 62443 evidence gap analysis (`core/compliance_evidence.py`, `aetheris doctor --compliance`), generated cartridge conformance cases (`core/domain_conformance.py`), external embodied-safety benchmark adapters (`core/external_benchmark_adapters.py`) and CycloneDX SBOM + signed provenance (`core/supply_chain.py`). |
 | **R27 — Runtime Assurance & Closed-Loop Integration** | ASTM F3269-style RTA with simplex recovery and constrained recompute (`core/runtime_assurance.py`); adaptive conformal thresholds, ACoFi switching, trusted-inference certification and perception calibration (`core/conformal_safety.py`); shielded policy improvement (`core/shielded_rl.py`); fleet coordinator tying RMF assignment, Zenoh routes and delay-robust distributed CBF (`hosts/fleet_coordinator.py`); unified fieldbus transport over CANopen/EtherCAT (`core/fieldbus_transport.py`); reachability veto wired into `VLActionGate`, predictive review into RIL, conformal disturbance bounds into `RobustAdaptiveCBFFilter`, guard arbitration + DCM horizon planning into `WholeBodySafetyPipeline`, stop certificates into HIL/doctor, signed fleet-bundle extensions, `verify-domains --conformance`, `bench-external` and `sbom` CLI commands. The deterministic chain is assembled from real components by `build_hardened_stack()` (`core/robotics_runtime_factory.py`). |
 
@@ -1588,12 +1590,14 @@ Live benchmark measuring latency and token savings on an earlier pre-consolidati
 python benchmark.py
 ```
 
-| Task / Operation | Microbrains Latency | Direct LLM Equivalent | Measured Speedup |
+| Task / Operation | Microbrains Latency | Simulated Direct-LLM Baseline | Simulated-Baseline Speedup |
 | :--- | :--- | :--- | :--- |
 | **Intent Classification** (`/microbrain/intent`) | **6.66 ms** (median 5.83 ms) | 515.26 ms | **77.4x faster** |
 | **Code Validation** (`/microbrain/validate`) | **7.62 ms** (median 5.11 ms) | ~2,000 ms (LLM lint turn) | **>250x faster** |
 | **Candidate Prefiltering** (`/microbrain/prefilter`) | **11.33 ms** (median 4.96 ms) | N/A | Sub-15ms top-K selection |
 | **End-to-End Typical Agent Step** | **14.28 ms** | 2,515.26 ms | **176.1x faster** |
+
+> The direct-LLM baseline is simulated (500 ms simulated latency + 2,000 ms manual-review allowance); only the Microbrains latencies are measured.
 
 - **Token Economy:** Pruning full tool catalogs to top-4 candidates drops active tool schema overhead from **350 tokens down to 183 tokens** (**47.7% token reduction** per step).
 - **Aggregate 10-Step Loop:** Reduces overall routing and validation overhead from **~25.2s down to ~0.14s** (**~99.4% faster** execution).

@@ -1112,6 +1112,17 @@ def main(argv: Optional[List[str]] = None) -> int:
     )
     p_rhb.add_argument("--json", action="store_true", help="Output full HIL benchmark report as JSON")
 
+    p_hs = sub.add_parser("hardened-stack", help="Assemble the hardened robotics stack from real components and run one synthetic step")
+    p_hs.add_argument("--robot", default="go2", help="Robot spec name (go2, g1_29dof, ...)")
+    p_hs.add_argument("--morphology", default="quadruped", choices=["quadruped", "humanoid", "bimanual"], help="Morphology preset")
+    p_hs.add_argument("--json", action="store_true", help="Output the stack summary as JSON")
+
+    p_pc = sub.add_parser("plasticity-cycle", help="Report stale microbrains or run a plasticity cycle (dry-run by default)")
+    p_pc.add_argument("--apply", action="store_true", help="Stage plasticity candidates (requires --store-dir)")
+    p_pc.add_argument("--store-dir", default=None, help="Directory receiving staged candidates/audit for --apply")
+    p_pc.add_argument("--domain", action="append", default=None, help="Target domain(s) for --apply")
+    p_pc.add_argument("--json", action="store_true", help="Output the report as JSON")
+
     p_ud = sub.add_parser("unitree-doctor", help="Inspect Unitree hardware profile limits, CycloneDDS readiness, and safety bridge health")
     p_ud.add_argument("--robot", default="g1_29dof", help="Unitree robot profile (go2, b2, z1, h1, h1_2, g1_23dof, g1_29dof, dex3_1)")
     p_ud.add_argument("--json", action="store_true", help="Output diagnostic report as JSON")
@@ -1429,6 +1440,78 @@ def main(argv: Optional[List[str]] = None) -> int:
             print(json.dumps(rep, indent=2, ensure_ascii=False))
         else:
             print(format_hil_report(rep))
+        return 0
+
+    if known.command == "hardened-stack":
+        from .core.robotics_runtime_factory import build_hardened_stack
+
+        stack = build_hardened_stack(known.robot, morphology=known.morphology)
+        summary = stack.describe()
+        if known.morphology == "quadruped":
+            from .core.unitree_safety_bridge import UNITREE_ROBOT_SPECS
+
+            spec = UNITREE_ROBOT_SPECS.get(str(known.robot).strip().lower())
+            if spec is None:
+                print(f"Unknown Unitree robot profile: {known.robot}", file=sys.stderr)
+                return 2
+            out = stack.pipeline.step(
+                {"q": list(spec.nominal_stand_q), "dq": [0.0] * spec.n_dof,
+                 "tau": [0.0] * spec.n_dof, "tilt_rad": 0.0},
+                state_observed_at_s=100.0,
+                now_s=100.0,
+                confidence=0.9,
+                dcm_state_xy_vxy=[0.0, 0.0, 0.0, 0.0],
+                nominal_zmp_xy=[0.0, 0.0],
+                active_feet=[[-0.19, -0.13], [-0.19, 0.13], [0.19, -0.13], [0.19, 0.13]],
+            )
+            summary["step"] = {
+                "admitted": out.get("admitted"),
+                "arbitration": out.get("arbitration"),
+                "dcm_plan": out.get("dcm_plan"),
+            }
+        if known.json:
+            print(json.dumps(summary, indent=2, ensure_ascii=False, default=str))
+        else:
+            step = summary.get("step") or {}
+            print(
+                f"stack_ok=True | morphology={summary['morphology']} | arbiter={summary['arbiter_installed']} | "
+                f"dcm={summary['dcm_planner_installed']} | reachability={summary['reachability_installed']} | "
+                f"admitted={step.get('admitted')}"
+            )
+        return 0
+
+    if known.command == "plasticity-cycle":
+        from .core.plasticity_cycle import get_plasticity_scheduler
+
+        sched = get_plasticity_scheduler()
+        if known.apply:
+            if not known.store_dir:
+                print("--apply requires --store-dir (never write to the production store implicitly)", file=sys.stderr)
+                return 2
+            store = Path(known.store_dir)
+            # Reads stay on the installed store; only staged output is redirected.
+            sched.pipeline.candidates_dir = store / "_candidates"
+            sched.pipeline.rollback_dir = store / "_rollback"
+            sched.pipeline.audit_log_path = store / "audit.json"
+            sched.log_path = store / "plasticity.jsonl"
+            sched.telemetry_path = store / "telemetry.jsonl"
+            rep = sched.run_cycle(target_domains=known.domain, force=True)
+            payload = {
+                "applied": True,
+                "domains_adapted": rep.domains_adapted,
+                "tokens_updated": rep.total_tokens_updated,
+                "status": rep.status,
+            }
+        else:
+            stale = sched.discover_stale_brains()
+            payload = {"applied": False, "stale_domains": stale, "count": len(stale)}
+        if known.json:
+            print(json.dumps(payload, indent=2, ensure_ascii=False))
+        else:
+            if payload["applied"]:
+                print(f"applied=True | domains={payload['domains_adapted']} | tokens={payload['tokens_updated']}")
+            else:
+                print(f"applied=False | stale_domains={payload['count']}")
         return 0
 
     if known.command == "unitree-doctor":
