@@ -77,6 +77,8 @@ def build_hardened_stack(
 
     notes: Dict[str, str] = {}
     pipeline.arbiter = SafetyArbiter()
+    # Safety deployment: an empty constraint set must escalate, not admit.
+    pipeline.ril.require_constraints = True
     if enable_mpc:
         pipeline.dcm_planner = CentroidalDCMPlanner(com_height=max(0.1, float(getattr(pipeline, "z_com", 0.35))), dt=0.01)
     else:

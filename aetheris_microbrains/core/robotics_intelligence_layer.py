@@ -76,6 +76,13 @@ class DivergenceReport:
 
 def select_compute_tier(*, novelty: float, confidence: float, needs_vision: bool = False) -> str:
     """Cheapest sufficient compute tier. novelty/confidence in [0, 1]."""
+    for value in (novelty, confidence):
+        try:
+            v = float(value)
+        except (TypeError, ValueError):
+            return "escalate"
+        if not math.isfinite(v) or not 0.0 <= v <= 1.0:
+            return "escalate"
     if confidence < 0.2:
         return "escalate"
     if needs_vision and novelty > 0.5:
@@ -102,9 +109,14 @@ class RoboticsIntelligenceLayer:
         recovery_hysteresis_steps: int = 1,
         latch_on_fault: bool = False,
         predictive_reviewer: Optional[Any] = None,
+        require_constraints: bool = False,
     ) -> None:
         self.constraints: Dict[str, ConstraintCheck] = dict(constraints or {})
         self.predictive_reviewer = predictive_reviewer
+        # An intentionally generic/advisory instance may run constraint-free;
+        # safety-oriented deployments set this so an empty constraint set
+        # escalates instead of admitting every fresh, confident plan.
+        self.require_constraints = bool(require_constraints)
         self.max_state_age_ms = float(max_state_age_ms)
         self.min_confidence = float(min_confidence)
         self.divergence_tolerance = float(divergence_tolerance)
@@ -225,8 +237,15 @@ class RoboticsIntelligenceLayer:
                                  freshness=fresh.to_dict())
         elif not plan:
             verdict = RILVerdict(False, "reject", "empty_plan", "escalate", math.nan, freshness=fresh.to_dict())
+        elif not _valid_confidence(confidence):
+            # NaN comparisons are always false, so validate before the threshold.
+            verdict = RILVerdict(False, "escalate", f"invalid_confidence:{confidence!r}", "escalate", math.nan,
+                                 freshness=fresh.to_dict())
         elif confidence < self.min_confidence:
             verdict = RILVerdict(False, "escalate", f"low_confidence:{confidence:.2f}", "escalate", math.nan,
+                                 freshness=fresh.to_dict())
+        elif self.require_constraints and not self.constraints:
+            verdict = RILVerdict(False, "escalate", "no_constraints_configured", "escalate", math.nan,
                                  freshness=fresh.to_dict())
         elif (pred := self._predictive_check(plan, predictive_state, predictive_actions, predictive_action_key)) is not None and not pred.admit:
             verdict = RILVerdict(
@@ -308,10 +327,12 @@ class RoboticsIntelligenceLayer:
             else:
                 tier = "escalate" if core_gate_decision != "allow" else "vla"
         else:
-            tier = select_compute_tier(novelty=novelty, confidence=confidence, needs_vision=needs_vision)
+            conf_safe = float(confidence) if _valid_confidence(confidence) else 0.0
+            tier = select_compute_tier(novelty=novelty, confidence=conf_safe, needs_vision=needs_vision)
 
         if verdict.admitted and tier == "escalate":
-            verdict = RILVerdict(False, "escalate", f"low_confidence:{confidence:.2f}", tier, verdict.min_slack,
+            conf_safe = float(confidence) if _valid_confidence(confidence) else 0.0
+            verdict = RILVerdict(False, "escalate", f"low_confidence:{conf_safe:.2f}", tier, verdict.min_slack,
                                  freshness=fresh.to_dict())
         else:
             verdict.tier = tier
@@ -334,28 +355,60 @@ class RoboticsIntelligenceLayer:
         *,
         preconditions: Optional[Mapping[str, bool]] = None,
     ) -> DivergenceReport:
-        """Compare expected vs observed state trajectories after execution."""
+        """Compare expected vs observed state trajectories after execution.
+
+        Structural problems (length mismatch, per-state dimension mismatch,
+        NaN/Inf entries) are rejected explicitly instead of being silently
+        skipped by zip().
+        """
+        exp_list = [list(e) for e in expected]
+        obs_list = [list(o) for o in observed]
+        structural: List[str] = []
+        if len(exp_list) != len(obs_list):
+            structural.append("trajectory_length_mismatch")
         first: Optional[int] = None
         max_err = 0.0
-        for i, (e, o) in enumerate(zip(expected, observed)):
-            err = math.sqrt(sum((float(a) - float(b)) ** 2 for a, b in zip(e, o)))
+        for i, (e, o) in enumerate(zip(exp_list, obs_list)):
+            if len(e) != len(o):
+                structural.append("state_dimension_mismatch")
+                first = i if first is None else first
+                break
+            try:
+                diffs = [float(a) - float(b) for a, b in zip(e, o)]
+            except (TypeError, ValueError):
+                structural.append("non_numeric_state")
+                first = i if first is None else first
+                break
+            if not all(math.isfinite(d) for d in diffs):
+                structural.append("non_finite_state")
+                first = i if first is None else first
+                break
+            err = math.sqrt(sum(d * d for d in diffs))
             max_err = max(max_err, err)
             if first is None and err > self.divergence_tolerance:
                 first = i
-        if len(observed) < len(expected) and first is None:
-            first = len(observed)  # execution stopped early
-        broken = sorted(k for k, ok in (preconditions or {}).items() if not ok)
+        broken = sorted(set(k for k, ok in (preconditions or {}).items() if not ok) | set(structural))
+        if structural:
+            max_err = math.inf
+            if first is None:
+                first = min(len(exp_list), len(obs_list))
         diverged = first is not None or bool(broken)
         if not diverged:
             rec = "continue"
-        elif max_err > 10 * self.divergence_tolerance:
+        elif structural or max_err > 10 * self.divergence_tolerance:
             rec = "safe_stop"
         else:
             rec = "replan"
         report = DivergenceReport(diverged, first, max_err, broken, rec)
         self._tick += 1
+        logged = report.to_dict()
+        if not math.isfinite(float(logged.get("max_error", 0.0))):
+            # The flight log rejects non-finite JSON numbers; keep the report
+            # itself faithful while recording an explicit marker.
+            logged["max_error"] = None
+            logged["max_error_non_finite"] = True
         self.recorder.record(
-            tick=self._tick, timestamp_ns=time.time_ns(), state={"divergence": report.to_dict()},
+            tick=self._tick, timestamp_ns=time.time_ns(), state={"divergence": logged},
             u_nominal=None, u_filtered=None, min_barrier_slack=0.0, aci_q_hat=0.0,
             token_id=None, status=f"reconcile:{rec}",
         )
@@ -484,6 +537,15 @@ def keep_out_sphere(
         return math.sqrt(sum((p[i] - ctr[i]) ** 2 for i in range(len(ctr)))) - rad
 
     return check
+
+
+def _valid_confidence(value: Any) -> bool:
+    """True only for a finite confidence in [0, 1] (NaN must not bypass thresholds)."""
+    try:
+        v = float(value)
+    except (TypeError, ValueError):
+        return False
+    return math.isfinite(v) and 0.0 <= v <= 1.0
 
 
 def joint_bounds_check(

@@ -805,6 +805,11 @@ class SafeUnitreeLowLevelBridge:
         rx_ts = self._extract_rx_time_s(low_state, packet_time_s)
         if rx_ts is not None and not math.isfinite(rx_ts):
             return "non_finite_lowstate", False, 0.0
+        future_tol = float(getattr(self, "packet_future_tolerance_s", 1.0))
+        if self.last_lowstate_s is not None and self.last_lowstate_s > t_now + future_tol:
+            return "packet_timestamp_in_future", False, 0.0
+        if rx_ts is not None and rx_ts > t_now + future_tol:
+            return "packet_timestamp_in_future", False, 0.0
 
         if self.last_lowstate_s is not None and (t_now - self.last_lowstate_s) * 1000.0 > self.watchdog_ttl_ms:
             age_ms = max(0.0, (t_now - self.last_lowstate_s) * 1000.0)

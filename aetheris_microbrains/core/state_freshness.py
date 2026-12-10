@@ -65,6 +65,7 @@ class StateFreshnessContract:
     max_age_ms: Optional[float] = None
     expected_version: Optional[str] = None
     source_mode: str = "observed"  # "observed" | "cached" | "assumed"
+    future_tolerance_s: float = 1.0  # clock-skew allowance before a timestamp is invalid
 
     def verify(
         self,
@@ -87,7 +88,29 @@ class StateFreshnessContract:
                     subject_id=self.subject_id,
                     source_mode=self.source_mode,
                 )
-            age_ms = max(0.0, (now - float(self.observed_at_s)) * 1000.0)
+            tolerance = float(self.future_tolerance_s)
+            if not math.isfinite(tolerance) or tolerance < 0.0:
+                return FreshnessVerdict(
+                    fresh=False,
+                    action="escalate",
+                    reason="invalid_future_tolerance",
+                    age_ms=None,
+                    subject_id=self.subject_id,
+                    source_mode=self.source_mode,
+                )
+            delta_s = now - float(self.observed_at_s)
+            if delta_s < -tolerance:
+                # A timestamp in the future is clock skew / a bad observation,
+                # not zero-age fresh state.
+                return FreshnessVerdict(
+                    fresh=False,
+                    action="escalate",
+                    reason="future_timestamp",
+                    age_ms=None,
+                    subject_id=self.subject_id,
+                    source_mode=self.source_mode,
+                )
+            age_ms = max(0.0, delta_s * 1000.0)
 
         if require_observed and self.source_mode != "observed":
             return FreshnessVerdict(
