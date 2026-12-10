@@ -1,0 +1,379 @@
+"""Provenance-typed data envelopes and data/instruction separation.
+
+The model cannot reliably distinguish data from instructions; the runtime can.
+Every piece of content is wrapped in a :class:`DataEnvelope` that records where
+it came from, how much it is trusted, which taint labels it carries and what it
+may be used for. Derived and joined data can only lose trust and uses, never
+gain them.
+
+:class:`ContextAssembler` refuses to place untrusted content in an instruction
+slot. :class:`DeclassificationEvent` is the only way to remove taint - it is an
+explicit, Ed25519-signed, auditable event, never a model decision.
+:class:`ProvenanceGraph` keeps the ancestry across subagent handoffs so taint
+cannot be laundered between agents.
+"""
+
+from __future__ import annotations
+
+import hashlib
+import json
+import math
+import time
+from dataclasses import dataclass, field, replace
+from typing import Any, Dict, FrozenSet, Iterable, List, Mapping, Optional, Set, Tuple
+
+from .ed25519_and_uri_guard import ed25519_public_key_from_seed, ed25519_sign, ed25519_verify
+
+TRUST_DOMAINS = frozenset({
+    "user", "system", "policy", "tool_output", "mcp", "web", "file", "subagent", "model",
+})
+USES = frozenset({"instruction", "data", "tool_arg", "egress", "memory", "handoff"})
+_SEGMENT_ROLES = frozenset({"instruction", "data", "tool_result", "policy"})
+_CONFIDENTIALITY_RANK = {"public": 0, "internal": 1, "secret": 2}
+# Lower rank = less trusted. Used when two envelopes are joined.
+_TRUST_RANK = {
+    "system": 4, "policy": 4, "user": 3,
+    "file": 2, "subagent": 2, "tool_output": 2, "mcp": 2, "model": 2, "web": 1,
+}
+
+
+class ProvenanceViolation(PermissionError):
+    """Untrusted data attempted to acquire instruction authority or trust."""
+
+
+def _canonical(obj: Any) -> bytes:
+    return json.dumps(obj, sort_keys=True, separators=(",", ":"), default=str).encode("utf-8")
+
+
+def _digest(obj: Any) -> str:
+    return hashlib.sha256(_canonical(obj)).hexdigest()
+
+
+def _frozenset_str(values: Iterable[Any]) -> FrozenSet[str]:
+    return frozenset(str(v).strip() for v in values if str(v).strip())
+
+
+@dataclass(frozen=True)
+class DataEnvelope:
+    """Immutable descriptor of one piece of content and its provenance."""
+
+    source: str
+    trust_domain: str
+    origin_id: str
+    taint_labels: FrozenSet[str] = frozenset()
+    allowed_uses: FrozenSet[str] = frozenset(USES)
+    integrity: str = "untrusted"  # "trusted" | "untrusted"
+    confidentiality: str = "public"
+    parents: Tuple[str, ...] = ()
+
+    def __post_init__(self) -> None:
+        if not str(self.source).strip():
+            raise ValueError("source must be non-empty")
+        if str(self.trust_domain) not in TRUST_DOMAINS:
+            raise ValueError(f"unknown trust_domain {self.trust_domain!r}")
+        if not str(self.origin_id).strip():
+            raise ValueError("origin_id must be non-empty")
+        if str(self.integrity) not in ("trusted", "untrusted"):
+            raise ValueError("integrity must be 'trusted' or 'untrusted'")
+        if str(self.confidentiality) not in _CONFIDENTIALITY_RANK:
+            raise ValueError(f"unknown confidentiality {self.confidentiality!r}")
+        uses = _frozenset_str(self.allowed_uses)
+        unknown = uses - USES
+        if unknown:
+            raise ValueError(f"unknown allowed_uses: {sorted(unknown)}")
+        object.__setattr__(self, "taint_labels", _frozenset_str(self.taint_labels))
+        object.__setattr__(self, "allowed_uses", uses)
+        object.__setattr__(self, "parents", tuple(str(p) for p in self.parents))
+
+    @property
+    def trusted(self) -> bool:
+        return self.integrity == "trusted"
+
+    def allows(self, use: str) -> bool:
+        return str(use) in self.allowed_uses
+
+    def to_dict(self) -> Dict[str, Any]:
+        return {
+            "source": self.source,
+            "trust_domain": self.trust_domain,
+            "origin_id": self.origin_id,
+            "taint_labels": sorted(self.taint_labels),
+            "allowed_uses": sorted(self.allowed_uses),
+            "integrity": self.integrity,
+            "confidentiality": self.confidentiality,
+            "parents": list(self.parents),
+        }
+
+    @classmethod
+    def from_dict(cls, data: Mapping[str, Any]) -> "DataEnvelope":
+        return cls(
+            source=str(data["source"]),
+            trust_domain=str(data["trust_domain"]),
+            origin_id=str(data["origin_id"]),
+            taint_labels=_frozenset_str(data.get("taint_labels") or ()),
+            allowed_uses=_frozenset_str(data.get("allowed_uses") or USES),
+            integrity=str(data.get("integrity", "untrusted")),
+            confidentiality=str(data.get("confidentiality", "public")),
+            parents=tuple(str(p) for p in (data.get("parents") or ())),
+        )
+
+    def digest(self) -> str:
+        return _digest(self.to_dict())
+
+    def derive(
+        self,
+        *,
+        source: str,
+        transform: str = "derive",
+        origin_id: Optional[str] = None,
+        extra_taints: Iterable[str] = (),
+        uses: Optional[Iterable[str]] = None,
+        trust_domain: Optional[str] = None,
+    ) -> "DataEnvelope":
+        """Provenance-preserving transform: taint can only grow, uses only shrink."""
+        new_uses = self.allowed_uses if uses is None else self.allowed_uses & _frozenset_str(uses)
+        return replace(
+            self,
+            source=str(source),
+            origin_id=str(origin_id) if origin_id else f"{self.origin_id}:{transform}",
+            trust_domain=str(trust_domain) if trust_domain else self.trust_domain,
+            taint_labels=self.taint_labels | _frozenset_str(extra_taints),
+            allowed_uses=new_uses,
+            parents=tuple(sorted(set(self.parents) | {self.digest()})),
+        )
+
+
+def join(a: DataEnvelope, b: DataEnvelope) -> DataEnvelope:
+    """Least-privilege merge: taint union, uses intersection, trust degrades."""
+    if a.origin_id == b.origin_id and a.digest() == b.digest():
+        return a
+    trust_domain = a.trust_domain
+    if a.trust_domain != b.trust_domain:
+        trust_domain = min((a.trust_domain, b.trust_domain), key=lambda d: (_TRUST_RANK.get(d, 0), d))
+    confidentiality = max((a.confidentiality, b.confidentiality), key=lambda c: _CONFIDENTIALITY_RANK.get(c, 0))
+    integrity = "trusted" if (a.trusted and b.trusted) else "untrusted"
+    parents = tuple(sorted(set(a.parents) | set(b.parents) | {a.digest(), b.digest()}))
+    return DataEnvelope(
+        source=f"join:{a.source}+{b.source}",
+        trust_domain=trust_domain,
+        origin_id="join:" + _digest(sorted([a.origin_id, b.origin_id]))[:16],
+        taint_labels=a.taint_labels | b.taint_labels,
+        allowed_uses=a.allowed_uses & b.allowed_uses,
+        integrity=integrity,
+        confidentiality=confidentiality,
+        parents=parents,
+    )
+
+
+@dataclass(frozen=True)
+class DeclassificationEvent:
+    """Signed, explicit removal of taint labels - the only trust-raising event."""
+
+    origin_id: str
+    labels: FrozenSet[str]
+    justification: str
+    approver: str
+    policy_version: str
+    issued_at_s: float
+    promote_integrity: bool = False
+    public_key: bytes = b""
+    signature: bytes = b""
+
+    def __post_init__(self) -> None:
+        if not str(self.approver).strip():
+            raise ValueError("approver must be non-empty")
+        if len(str(self.justification).strip()) < 8:
+            raise ValueError("justification must be at least 8 characters")
+        if not str(self.policy_version).strip():
+            raise ValueError("policy_version must be non-empty")
+        if not math.isfinite(float(self.issued_at_s)):
+            raise ValueError("issued_at_s must be finite")
+        labels = _frozenset_str(self.labels)
+        if not labels:
+            raise ValueError("at least one label must be declassified")
+        object.__setattr__(self, "labels", labels)
+
+    def canonical_payload(self) -> bytes:
+        return _canonical({
+            "origin_id": self.origin_id,
+            "labels": sorted(self.labels),
+            "justification": self.justification,
+            "approver": self.approver,
+            "policy_version": self.policy_version,
+            "issued_at_s": float(self.issued_at_s),
+            "promote_integrity": bool(self.promote_integrity),
+        })
+
+    def to_dict(self) -> Dict[str, Any]:
+        return {
+            **json.loads(self.canonical_payload()),
+            "public_key": bytes(self.public_key).hex(),
+            "signature": bytes(self.signature).hex(),
+        }
+
+    @classmethod
+    def from_dict(cls, data: Mapping[str, Any]) -> "DeclassificationEvent":
+        return cls(
+            origin_id=str(data["origin_id"]),
+            labels=_frozenset_str(data.get("labels") or ()),
+            justification=str(data.get("justification", "")),
+            approver=str(data.get("approver", "")),
+            policy_version=str(data.get("policy_version", "")),
+            issued_at_s=float(data["issued_at_s"]),
+            promote_integrity=bool(data.get("promote_integrity", False)),
+            public_key=bytes.fromhex(str(data.get("public_key", ""))),
+            signature=bytes.fromhex(str(data.get("signature", ""))),
+        )
+
+    @classmethod
+    def create(
+        cls,
+        origin_id: str,
+        labels: Iterable[str],
+        *,
+        justification: str,
+        approver: str,
+        policy_version: str,
+        seed32: bytes,
+        now_s: Optional[float] = None,
+        promote_integrity: bool = False,
+    ) -> "DeclassificationEvent":
+        event = cls(
+            origin_id=str(origin_id),
+            labels=_frozenset_str(labels),
+            justification=str(justification),
+            approver=str(approver),
+            policy_version=str(policy_version),
+            issued_at_s=float(time.time() if now_s is None else now_s),
+            promote_integrity=bool(promote_integrity),
+            public_key=ed25519_public_key_from_seed(seed32),
+        )
+        return replace(event, signature=ed25519_sign(seed32, event.canonical_payload()))
+
+    def verify(self, trusted_key: bytes) -> bool:
+        if bytes(trusted_key) != bytes(self.public_key) and self.public_key:
+            return False
+        return ed25519_verify(trusted_key, self.canonical_payload(), self.signature)
+
+    def apply(self, envelope: DataEnvelope, trusted_key: bytes) -> DataEnvelope:
+        """Remove only the authorized labels; integrity is raised only if requested."""
+        if not self.verify(trusted_key):
+            raise ProvenanceViolation("invalid declassification signature")
+        if envelope.origin_id != self.origin_id:
+            raise ProvenanceViolation("declassification origin does not match the envelope")
+        remaining = envelope.taint_labels - self.labels
+        integrity = envelope.integrity
+        if self.promote_integrity and not remaining:
+            integrity = "trusted"
+        return replace(envelope, taint_labels=remaining, integrity=integrity)
+
+
+@dataclass(frozen=True)
+class ContextSegment:
+    segment_id: str
+    role: str
+    envelope: DataEnvelope
+    content: str = ""
+
+    def __post_init__(self) -> None:
+        if str(self.role) not in _SEGMENT_ROLES:
+            raise ValueError(f"unknown segment role {self.role!r}")
+
+    def to_dict(self) -> Dict[str, Any]:
+        return {
+            "segment_id": self.segment_id,
+            "role": self.role,
+            "envelope": self.envelope.to_dict(),
+            "content_sha256": hashlib.sha256(self.content.encode("utf-8")).hexdigest() if self.content else "",
+        }
+
+
+@dataclass
+class ContextAssembler:
+    """Builds a context manifest and refuses untrusted instruction slots."""
+
+    allow_untrusted_instructions: bool = False
+    segments: List[ContextSegment] = field(default_factory=list)
+
+    def add(
+        self,
+        role: str,
+        envelope: DataEnvelope,
+        content: str = "",
+        *,
+        segment_id: Optional[str] = None,
+    ) -> ContextSegment:
+        sid = str(segment_id or f"seg{len(self.segments)}")
+        if role == "instruction":
+            if not envelope.trusted and not self.allow_untrusted_instructions:
+                raise ProvenanceViolation(
+                    f"untrusted segment {sid} ({envelope.trust_domain}) cannot occupy an instruction slot"
+                )
+            if not envelope.allows("instruction"):
+                raise ProvenanceViolation(f"segment {sid} is not allowed to carry instructions")
+        segment = ContextSegment(segment_id=sid, role=str(role), envelope=envelope, content=str(content))
+        self.segments.append(segment)
+        return segment
+
+    def manifest(self) -> Dict[str, Any]:
+        return {
+            "schema": "aetheris-context-manifest/v1",
+            "ok": True,
+            "instruction_ids": [s.segment_id for s in self.segments if s.role == "instruction"],
+            "untrusted_ids": [s.segment_id for s in self.segments if not s.envelope.trusted],
+            "segments": [s.to_dict() for s in self.segments],
+        }
+
+    def prompt_text(self) -> str:
+        return "\n".join(f"<{s.role} id={s.segment_id}>\n{s.content}\n</{s.role}>" for s in self.segments)
+
+
+@dataclass
+class ProvenanceGraph:
+    """Ancestry of envelopes across agents; taint cannot be laundered by handoff."""
+
+    nodes: Dict[str, DataEnvelope] = field(default_factory=dict)
+    edges: Dict[str, Set[str]] = field(default_factory=dict)
+
+    def add(self, envelope: DataEnvelope) -> str:
+        digest = envelope.digest()
+        self.nodes[digest] = envelope
+        for parent in envelope.parents:
+            self.edges.setdefault(digest, set()).add(parent)
+        return digest
+
+    def ancestors(self, envelope_or_digest: Any) -> Set[str]:
+        start = envelope_or_digest.digest() if isinstance(envelope_or_digest, DataEnvelope) else str(envelope_or_digest)
+        seen: Set[str] = set()
+        stack = [start]
+        while stack:
+            node = stack.pop()
+            for parent in self.edges.get(node, ()):
+                if parent not in seen:
+                    seen.add(parent)
+                    stack.append(parent)
+        return seen
+
+    def taint_closure(self, envelope: DataEnvelope) -> FrozenSet[str]:
+        labels = set(envelope.taint_labels)
+        for digest in self.ancestors(envelope):
+            node = self.nodes.get(digest)
+            if node is not None:
+                labels |= set(node.taint_labels)
+        return frozenset(labels)
+
+    def handoff(
+        self,
+        envelope: DataEnvelope,
+        child_agent: str,
+        *,
+        uses: Iterable[str] = ("data", "tool_arg"),
+    ) -> DataEnvelope:
+        child = envelope.derive(
+            source=f"subagent:{child_agent}",
+            transform="handoff",
+            origin_id=f"{envelope.origin_id}->{child_agent}",
+            uses=uses,
+        )
+        self.add(child)
+        return child

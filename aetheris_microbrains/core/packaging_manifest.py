@@ -145,6 +145,7 @@ CORE_SECURITY_MODULES: Tuple[str, ...] = (
     "core/ebpf_policy_compiler",
     "core/isolation_provider",
     "core/policy_ir_schema",
+    "core/context_provenance",
 )
 
 LAB_RESEARCH_MODULES: Tuple[str, ...] = (

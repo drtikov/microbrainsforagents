@@ -66,6 +66,34 @@ def test_capability_attenuation_is_monotonic():
     assert verify_capability_and_authorize(tampered, ROOT_SECRET, tool_name="read_file", now=1005.0)["authorized"] is False
 
 
+def test_capability_allowed_labels_are_enforced():
+    from aetheris_microbrains.core.capability_tokens import CapabilityCaveat, attenuate_capability, mint_root_capability
+
+    token = mint_root_capability(
+        ROOT_SECRET, subject="agent",
+        caveat=CapabilityCaveat(allowed_labels=("UNTRUSTED_WEB", "PII_READ")),
+        now=1000.0,
+    )
+    assert verify_capability_and_authorize(
+        token, ROOT_SECRET, tool_name="read_file", now=1000.0, data_labels=["UNTRUSTED_WEB"],
+    )["authorized"] is True
+    denied = verify_capability_and_authorize(
+        token, ROOT_SECRET, tool_name="read_file", now=1000.0, data_labels=["SECRET_READ"],
+    )
+    assert denied["authorized"] is False
+    assert denied["reason"].startswith("data_label_not_permitted")
+    assert verify_capability_and_authorize(token, ROOT_SECRET, tool_name="read_file", now=1000.0)["authorized"] is True
+
+    child = attenuate_capability(token, CapabilityCaveat(allowed_labels=("UNTRUSTED_WEB",)))
+    assert verify_capability_and_authorize(
+        child, ROOT_SECRET, tool_name="read_file", now=1000.0, data_labels=["PII_READ"],
+    )["authorized"] is False
+
+    # Unset labels stay out of the canonical caveat mapping (hash compatibility).
+    assert "allowed_labels" not in CapabilityCaveat().to_dict()
+    assert CapabilityCaveat.from_dict({"allowed_labels": ["A"]}).allowed_labels == ("A",)
+
+
 def test_revocation_policy_freshness(monkeypatch):
     from aetheris_microbrains.core import capability_tokens as ct
 

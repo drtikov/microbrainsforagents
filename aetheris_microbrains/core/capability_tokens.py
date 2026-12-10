@@ -22,7 +22,7 @@ import secrets
 import time
 from dataclasses import dataclass
 from enum import Enum
-from typing import Any, Dict, Iterable, List, Mapping, Optional, Tuple, Union
+from typing import Any, Dict, Iterable, List, Mapping, Optional, Sequence, Tuple, Union
 
 
 def _coerce_str_tuple(value: Optional[Iterable[str]], field_name: str) -> Optional[Tuple[str, ...]]:
@@ -226,6 +226,7 @@ class CapabilityCaveat:
     allowed_actuators: Optional[Tuple[str, ...]] = None
     geofence_polytope: Optional[Tuple[Tuple[Tuple[float, ...], float], ...]] = None
     sealed_taints: Optional[Tuple[str, ...]] = None
+    allowed_labels: Optional[Tuple[str, ...]] = None
 
     def __post_init__(self) -> None:
         object.__setattr__(self, "allowed_tools", _coerce_str_tuple(self.allowed_tools, "allowed_tools"))
@@ -255,6 +256,7 @@ class CapabilityCaveat:
             object.__setattr__(self, "sealed_taints", norm_taints)
         else:
             object.__setattr__(self, "sealed_taints", None)
+        object.__setattr__(self, "allowed_labels", _coerce_str_tuple(self.allowed_labels, "allowed_labels"))
 
     def to_dict(self) -> Dict[str, Any]:
         """Serialize caveat into a deterministic JSON-compatible mapping."""
@@ -282,6 +284,9 @@ class CapabilityCaveat:
             data["geofence_polytope"] = [[list(normal), offset] for normal, offset in self.geofence_polytope]
         if self.sealed_taints is not None:
             data["sealed_taints"] = list(self.sealed_taints)
+        if self.allowed_labels is not None:
+            # Omitted when unset so existing caveat hashes stay byte-identical.
+            data["allowed_labels"] = list(self.allowed_labels)
         return data
 
     @classmethod
@@ -303,6 +308,7 @@ class CapabilityCaveat:
             allowed_actuators=tuple(data["allowed_actuators"]) if data.get("allowed_actuators") is not None else None,
             geofence_polytope=data.get("geofence_polytope"),
             sealed_taints=tuple(data["sealed_taints"]) if data.get("sealed_taints") is not None else None,
+            allowed_labels=tuple(data["allowed_labels"]) if data.get("allowed_labels") is not None else None,
         )
 
 
@@ -694,6 +700,30 @@ def _advance_chain_metadata(
     return None, effective_depth, pinned_subagent, effective_expires_at
 
 
+def check_capability_data_labels(
+    token: "CapabilityToken",
+    data_labels: Optional[Sequence[str]],
+) -> Optional[str]:
+    """Return a denial reason when requested data labels exceed ``allowed_labels``.
+
+    Every caveat that declares ``allowed_labels`` is an upper bound; the
+    requested labels must fit in all of them (monotonic intersection).
+    """
+    if data_labels is None:
+        return None
+    requested = {str(label).strip().upper() for label in data_labels if str(label).strip()}
+    if not requested:
+        return None
+    for caveat in token.caveats:
+        if caveat.allowed_labels is None:
+            continue
+        permitted = {str(label).strip().upper() for label in caveat.allowed_labels}
+        offending = sorted(requested - permitted)
+        if offending:
+            return f"data_label_not_permitted:{','.join(offending)}"
+    return None
+
+
 def verify_capability_and_authorize(
     token: CapabilityToken,
     root_secret: Union[bytes, str],
@@ -707,6 +737,7 @@ def verify_capability_and_authorize(
     now: Optional[float] = None,
     require_expiry: bool = False,
     revocation_policy: Optional[RevocationPolicy] = None,
+    data_labels: Optional[Sequence[str]] = None,
 ) -> Dict[str, Any]:
     """Verify HMAC chain integrity and authorize a requested action against all caveats.
 
@@ -724,6 +755,10 @@ def verify_capability_and_authorize(
     rev_reason = _check_capability_revocation_for(token, revocation_policy, current_time)
     if rev_reason is not None:
         return _auth_result(False, rev_reason, subject, chain_depth)
+
+    label_reason = check_capability_data_labels(token, data_labels)
+    if label_reason is not None:
+        return _auth_result(False, label_reason, subject, chain_depth)
 
     clean_tool = str(tool_name or "").strip().lower()
     if not clean_tool:

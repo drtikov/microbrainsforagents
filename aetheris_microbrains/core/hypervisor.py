@@ -463,6 +463,22 @@ class AgentHypervisor:
 
         # 1) Cryptographic capability verification (always fail closed if token present)
         tok = extract_capability_token(payload, env=env)
+        session_taints: List[str] = []
+        if tok is not None:
+            # Data-label gate for every backend: a caveat's allowed_labels bound
+            # the IFC taints of the data this action may consume.
+            from .capability_tokens import check_capability_data_labels
+
+            session_taints = list(IFCTaintLattice(state_dir=self.state_dir.parent).get_taints(self.session_id))
+            label_reason = check_capability_data_labels(tok, session_taints)
+            if label_reason:
+                return {
+                    "override_decision": "deny",
+                    "reason_code": f"capability_{label_reason}",
+                    "label": f"Capability data-label violation ({label_reason}).",
+                    "layer": 0,
+                    "capability_enforced": True,
+                }
         if self._kernel_client is not None and tok is not None:
             cap_res = self._kernel_client.verify_capability(
                 tok,
@@ -485,6 +501,7 @@ class AgentHypervisor:
                 is_write=is_write,
                 is_shell=is_shell,
                 env=env,
+                data_labels=session_taints or None,
             )
         if cap_res.get("enforced") and not cap_res.get("allowed"):
             return {

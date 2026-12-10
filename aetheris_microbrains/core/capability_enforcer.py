@@ -272,6 +272,7 @@ def enforce_capability_for_hook(
     secret_handle: Optional[str] = None,
     env: Optional[Mapping[str, Any]] = None,
     now: Optional[float] = None,
+    data_labels: Optional[Sequence[str]] = None,
 ) -> Dict[str, Any]:
     """Verify and enforce a capability token (if present) for a hook event.
 
@@ -307,6 +308,7 @@ def enforce_capability_for_hook(
         secret_handle=secret_handle,
         domain=domain,
         now=now,
+        data_labels=data_labels,
     )
     allowed = bool(auth.get("authorized", False))
     return {
