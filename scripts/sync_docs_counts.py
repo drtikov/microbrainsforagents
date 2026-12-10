@@ -15,9 +15,17 @@ import argparse
 import re
 import sys
 from pathlib import Path
-from typing import List, Pattern, Tuple
+from typing import List, Optional, Pattern, Tuple
 
-from aetheris_microbrains.core.packaging_manifest import CORE_SECURITY_MODULES, LAB_RESEARCH_MODULES
+_REPO_ROOT = Path(__file__).resolve().parents[1]
+if str(_REPO_ROOT) not in sys.path:
+    # The lint job runs this without installing the package.
+    sys.path.insert(0, str(_REPO_ROOT))
+
+from aetheris_microbrains.core.packaging_manifest import (  # noqa: E402
+    CORE_SECURITY_MODULES,
+    LAB_RESEARCH_MODULES,
+)
 
 DOCS = ("README.md", "WHITEPAPER.md")
 
