@@ -104,6 +104,53 @@ def test_reconcile_rejects_structural_mismatches():
     assert "invalid_trajectory_structure" in mixed.broken_preconditions
 
 
+def test_rejected_plan_never_reports_a_compute_tier():
+    ril = _ril()
+    verdict = ril.review(
+        [{"q": [0.0]}], state_observed_at_s=100.0, confidence=0.9, novelty=float("nan"), now_s=100.0,
+    )
+    assert verdict.admitted is False
+    assert verdict.action == "escalate"
+    assert verdict.tier == "escalate"
+
+    routed = RoboticsIntelligenceLayer(meta_router=MetaComputeRouter())
+    verdict = routed.review(
+        [{"q": [0.0]}], state_observed_at_s=100.0, confidence=0.9, novelty=float("nan"), now_s=100.0,
+    )
+    assert verdict.admitted is False
+    assert verdict.tier == "escalate"
+
+    violating = RoboticsIntelligenceLayer({"always_fail": lambda step: -1.0})
+    verdict = violating.review(
+        [{"q": [0.0]}], state_observed_at_s=100.0, confidence=0.9, novelty=0.1, now_s=100.0,
+    )
+    assert verdict.admitted is False
+    assert verdict.tier == "escalate"
+
+
+def test_reconcile_rejects_string_and_mapping_states():
+    ril = _ril()
+    for bad in ("ab", {"x": 1}):
+        rep = ril.reconcile([bad], [[0.0]])
+        assert "invalid_trajectory_structure" in rep.broken_preconditions
+    top_level_string = ril.reconcile("01", [[0], [1]])
+    assert "invalid_trajectory_structure" in top_level_string.broken_preconditions
+
+
+def test_overflowing_numbers_are_invalid_not_crashing():
+    huge = 10**400
+    ril = _ril()
+    verdict = ril.review(
+        [{"q": [0.0]}], state_observed_at_s=100.0, confidence=huge, now_s=100.0,
+    )
+    assert verdict.admitted is False
+    assert "invalid_confidence" in verdict.reason
+    assert select_compute_tier(novelty=huge, confidence=0.9) == "escalate"
+    rep = ril.reconcile([[huge]], [[0.0]])
+    assert rep.diverged is True
+    assert "non_numeric_state" in rep.broken_preconditions
+
+
 def test_freshness_rejects_future_timestamp():
     future = StateFreshnessContract(
         subject_id="x", observed_at_s=105.0, max_age_ms=50.0, future_tolerance_s=1.0,

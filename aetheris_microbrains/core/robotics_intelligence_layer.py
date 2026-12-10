@@ -78,7 +78,7 @@ def _unit_or_none(value: Any) -> Optional[float]:
     """Convert to a finite float in [0, 1], else None (used for novelty)."""
     try:
         v = float(value)
-    except (TypeError, ValueError):
+    except (TypeError, ValueError, OverflowError):
         return None
     return v if math.isfinite(v) and 0.0 <= v <= 1.0 else None
 
@@ -340,12 +340,18 @@ class RoboticsIntelligenceLayer:
             else ("deny" if verdict.action == "reject" else "escalate")
         )
         if self.meta_router is not None and novelty_val is not None:
+            # The router observes the Safety Core decision (ordering invariant)
+            # but can never turn a rejection into an admitted compute tier.
             ctx = f"robot:n{min(9, max(0, int(novelty_val * 10)))}"
             m_dec = self.meta_router.route(ctx, risk=risk, gate_decision=core_gate_decision)
-            if m_dec.tier in TIERS:
-                tier = m_dec.tier
+            if core_gate_decision != "allow":
+                tier = "escalate"
             else:
-                tier = "escalate" if core_gate_decision != "allow" else "vla"
+                tier = m_dec.tier if m_dec.tier in TIERS else "vla"
+        elif core_gate_decision != "allow":
+            # Safety Core did not admit the plan: never account a compute tier
+            # for it (keeps tier_counts / economics honest).
+            tier = "escalate"
         else:
             conf_safe = float(confidence) if _valid_confidence(confidence) else 0.0
             novelty_for_tier = novelty_val if novelty_val is not None else 0.0
@@ -383,10 +389,23 @@ class RoboticsIntelligenceLayer:
         skipped by zip().
         """
         def _as_trajectory(value: Any) -> tuple:
-            try:
-                return [list(step) for step in value], ""
-            except (TypeError, ValueError):
+            # Strings, bytes and mappings are iterable but are never valid
+            # trajectory structures: reject them before any numeric coercion.
+            if isinstance(value, (str, bytes, bytearray)) or isinstance(value, Mapping):
                 return [], "invalid_trajectory_structure"
+            try:
+                steps = list(value)
+            except TypeError:
+                return [], "invalid_trajectory_structure"
+            out: List[List[Any]] = []
+            for step in steps:
+                if isinstance(step, (str, bytes, bytearray)) or isinstance(step, Mapping):
+                    return [], "invalid_trajectory_structure"
+                try:
+                    out.append(list(step))
+                except TypeError:
+                    return [], "invalid_trajectory_structure"
+            return out, ""
 
         exp_list, exp_err = _as_trajectory(expected)
         obs_list, obs_err = _as_trajectory(observed)
@@ -406,7 +425,7 @@ class RoboticsIntelligenceLayer:
                 break
             try:
                 diffs = [float(a) - float(b) for a, b in zip(e, o)]
-            except (TypeError, ValueError):
+            except (TypeError, ValueError, OverflowError):
                 structural.append("non_numeric_state")
                 first = i if first is None else first
                 break
@@ -574,7 +593,7 @@ def _valid_confidence(value: Any) -> bool:
     """True only for a finite confidence in [0, 1] (NaN must not bypass thresholds)."""
     try:
         v = float(value)
-    except (TypeError, ValueError):
+    except (TypeError, ValueError, OverflowError):
         return False
     return math.isfinite(v) and 0.0 <= v <= 1.0
 
