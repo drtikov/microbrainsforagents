@@ -30,6 +30,7 @@ class HardenedRoboticsStack:
     reachability: Optional[Any] = None
     predictive_reviewer: Optional[Any] = None
     notes: Dict[str, str] = field(default_factory=dict)
+    contracts: Dict[str, Any] = field(default_factory=dict)
 
     def describe(self) -> Dict[str, Any]:
         return {
@@ -38,6 +39,7 @@ class HardenedRoboticsStack:
             "dcm_planner_installed": getattr(self.pipeline, "dcm_planner", None) is not None,
             "reachability_installed": self.reachability is not None,
             "predictive_reviewer_installed": self.predictive_reviewer is not None,
+            "contracts_ok": bool(self.contracts.get("ok", False)),
             "notes": dict(self.notes),
         }
 
@@ -55,6 +57,7 @@ def build_hardened_stack(
     reachability_obstacle_radius: float = 0.25,
 ) -> HardenedRoboticsStack:
     """Build the deterministic robotics chain from real components."""
+    from .component_contract import Contract, ContractBook
     from .mpc_cbf import CentroidalDCMPlanner
     from .predictive_ril import PredictivePlanReviewer
     from .reachability_critic import DoubleIntegratorGrid, HJReachability1D
@@ -109,10 +112,34 @@ def build_hardened_stack(
     else:
         notes["predictive_reviewer"] = "not installed: supply predictive_model and predictive_constraints"
 
+    # Assume/guarantee composition: refuse to assemble a stack whose
+    # contracts do not discharge each other's assumptions.
+    book = ContractBook(environment={"sensor_state", "task_plan", "guard_verdicts", "bounded_state_2d"})
+    book.register(Contract("ril", assumptions=frozenset({"sensor_state", "task_plan"}),
+                           guarantees=frozenset({"plan_reviewed"})))
+    gate_assumptions = {"plan_reviewed"}
+    if reachability is not None:
+        book.register(Contract("reachability", assumptions=frozenset({"bounded_state_2d"}),
+                               guarantees=frozenset({"reachability_margin"})))
+        gate_assumptions.add("reachability_margin")
+    book.register(Contract("vla_gate", assumptions=frozenset(gate_assumptions),
+                           guarantees=frozenset({"gate_decision"})))
+    balance_assumptions = set()
+    if enable_mpc:
+        book.register(Contract("dcm_planner", assumptions=frozenset({"bounded_state_2d"}),
+                               guarantees=frozenset({"zmp_horizon"})))
+        balance_assumptions.add("zmp_horizon")
+    book.register(Contract("balance_cbf", assumptions=frozenset(balance_assumptions),
+                           guarantees=frozenset({"safe_zmp"})))
+    book.register(Contract("arbiter", assumptions=frozenset({"gate_decision", "safe_zmp", "guard_verdicts"}),
+                           guarantees=frozenset({"arbitrated_action"})))
+    book.require_composed()
+
     return HardenedRoboticsStack(
         pipeline=pipeline,
         vla_gate=vla_gate,
         reachability=reachability,
         predictive_reviewer=reviewer,
         notes=notes,
+        contracts=book.to_dict(),
     )

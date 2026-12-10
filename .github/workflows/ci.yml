@@ -30,6 +30,8 @@ jobs:
           python aetheris_microbrains/cli.py verify-core --strict
           python aetheris_microbrains/cli.py verify-domains --strict
           python -m aetheris_microbrains.cli --help > /dev/null
+      - name: Dead-module ratchet (fails on newly unimported modules)
+        run: python scripts/dead_modules_lint.py
 
   test:
     runs-on: ubuntu-latest

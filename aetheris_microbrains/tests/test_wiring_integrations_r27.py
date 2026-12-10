@@ -165,6 +165,40 @@ def test_hardened_stack_factory_uses_real_components():
     assert "dcm_plan" in out
 
 
+def test_hardened_stack_contracts_compose():
+    from aetheris_microbrains.core.robotics_runtime_factory import build_hardened_stack
+
+    stack = build_hardened_stack("go2")
+    assert stack.describe()["contracts_ok"] is True
+    assert stack.contracts["missing_assumptions"] == {}
+    assert build_hardened_stack("go2", enable_mpc=False).describe()["contracts_ok"] is True
+    assert build_hardened_stack("go2", enable_reachability=False).describe()["contracts_ok"] is True
+
+
+def test_contract_book_rejects_undischarged_assumptions():
+    from aetheris_microbrains.core.component_contract import (
+        Contract,
+        ContractBook,
+        ContractCompositionError,
+    )
+
+    book = ContractBook(environment={"power"})
+    book.register(Contract("sensor", assumptions=frozenset({"power"}), guarantees=frozenset({"measurement"})))
+    assert book.check()[0] is True
+    book.register(Contract("controller", assumptions=frozenset({"measurement", "clock"})))
+    ok, missing = book.check()
+    assert ok is False
+    assert missing == {"controller": ["clock"]}
+    with pytest.raises(ContractCompositionError):
+        book.require_composed()
+    with pytest.raises(ValueError):
+        Contract("bad", assumptions=frozenset({"x"}), guarantees=frozenset({"x"}))
+    with pytest.raises(ValueError):
+        book.register(Contract("sensor"))
+    with pytest.raises(KeyError):
+        book.check(["unknown"])
+
+
 def test_hardened_stack_components_actually_interact():
     from aetheris_microbrains.core.robotics_runtime_factory import build_hardened_stack
 
