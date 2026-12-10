@@ -56,6 +56,29 @@ class AttestationEvidence:
     def hardware_backed(self) -> bool:
         return str(self.root_of_trust).strip().lower() in HARDWARE_ROOTS
 
+    def to_dict(self) -> Dict[str, Any]:
+        return {
+            "node_id": self.node_id,
+            "nonce": self.nonce,
+            "root_of_trust": self.root_of_trust,
+            "public_key": bytes(self.public_key).hex(),
+            "signature": bytes(self.signature).hex(),
+            "issued_at_s": float(self.issued_at_s),
+            "pcr_digests": [[str(k), str(v)] for k, v in self.pcr_digests],
+        }
+
+    @classmethod
+    def from_dict(cls, data: Mapping[str, Any]) -> "AttestationEvidence":
+        return cls(
+            node_id=str(data["node_id"]),
+            nonce=str(data["nonce"]),
+            root_of_trust=str(data["root_of_trust"]),
+            public_key=bytes.fromhex(str(data["public_key"])),
+            signature=bytes.fromhex(str(data["signature"])),
+            issued_at_s=float(data["issued_at_s"]),
+            pcr_digests=tuple((str(k), str(v)) for k, v in (data.get("pcr_digests") or ())),
+        )
+
     def canonical_payload(self) -> bytes:
         body = {
             "node_id": str(self.node_id),

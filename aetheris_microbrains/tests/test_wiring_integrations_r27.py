@@ -321,6 +321,42 @@ def test_doctor_stop_certificate_cli(tmp_path):
     assert doctor_main(["--stop-cert", str(path)]) == 1
 
 
+def test_fleet_verify_wires_enclave_and_attestation(tmp_path, monkeypatch):
+    import time
+
+    from aetheris_microbrains.core.fleet_bundle import create_signed_fleet_bundle
+    from aetheris_microbrains.hosts.node_attestation import attest_node_software
+
+    key = b"fleet-secret"
+    bundle = create_signed_fleet_bundle(org_id="org", version=1, policy={"p": 1}, signing_key=key)
+    bundle_path = tmp_path / "bundle.json"
+    bundle_path.write_text(json.dumps(bundle), encoding="utf-8")
+    monkeypatch.setenv("AETHERIS_FLEET_SIGNING_KEY", key.decode())
+
+    assert cli_main(["fleet-verify", "--bundle", str(bundle_path), "--json"]) == 0
+
+    evidence = attest_node_software("node-a", b"\x09" * 32, "nonce-1", now_s=time.time())
+    att_path = tmp_path / "att.json"
+    att_path.write_text(json.dumps(evidence.to_dict()), encoding="utf-8")
+    pub_hex = evidence.public_key.hex()
+
+    assert cli_main([
+        "fleet-verify", "--bundle", str(bundle_path), "--json",
+        "--attestation", str(att_path), "--attestation-nonce", "nonce-1",
+        "--attestation-key", pub_hex,
+    ]) == 0
+
+    assert cli_main([
+        "fleet-verify", "--bundle", str(bundle_path),
+        "--attestation", str(att_path), "--attestation-nonce", "wrong",
+        "--attestation-key", pub_hex,
+    ]) == 2
+
+    assert cli_main([
+        "fleet-verify", "--bundle", str(bundle_path), "--enclave-dir", str(tmp_path / "missing"),
+    ]) == 2
+
+
 def test_hardened_stack_and_plasticity_cli(tmp_path, capsys):
     assert cli_main(["hardened-stack", "--json"]) == 0
     payload = json.loads(capsys.readouterr().out)

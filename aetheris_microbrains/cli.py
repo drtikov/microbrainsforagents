@@ -1051,6 +1051,12 @@ def main(argv: Optional[List[str]] = None) -> int:
     p_fv.add_argument("--min-version", type=int, default=0, help="Minimum accepted monotonic bundle version")
     p_fv.add_argument("--journal-path", default="", help="Optional decision_journal.jsonl path for attestation")
     p_fv.add_argument("--json", action="store_true", help="Output verification/attestation report as JSON")
+    p_fv.add_argument("--enclave-dir", default=None, help="Optional SROS2 enclave directory to validate")
+    p_fv.add_argument("--command-topic", action="append", default=None, help="Command topic required to be publish-allowed/encrypted in the enclave")
+    p_fv.add_argument("--attestation", default=None, help="Optional node attestation evidence JSON")
+    p_fv.add_argument("--attestation-nonce", default=None, help="Expected challenge nonce for --attestation")
+    p_fv.add_argument("--attestation-key", default=None, help="Trusted Ed25519 public key (hex) for the attesting node")
+    p_fv.add_argument("--require-hardware-attestation", action="store_true", help="Reject software-root attestations")
 
     p_bm = sub.add_parser("benchmark", help="Run cross-harness A/B security and Engineering Efficiency suite")
     p_bm.add_argument("--hosts", default="claude,grok,cline,qwen,mcode,ouroboros,prime", help="Comma-separated hosts")
@@ -1259,6 +1265,42 @@ def main(argv: Optional[List[str]] = None) -> int:
         else:
             rep = verify_signed_fleet_bundle(bundle_obj, signing_key=key, min_version=known.min_version)
             ok = bool(rep.get("valid"))
+        extras: Dict[str, Any] = {}
+        if known.enclave_dir:
+            from .hosts.ros2_security import require_secure_enclave
+
+            try:
+                policy = require_secure_enclave(
+                    known.enclave_dir, command_topics=known.command_topic or (),
+                )
+                extras["enclave"] = {"ok": True, "policy": policy.name}
+            except Exception as exc:  # noqa: BLE001 - reported, not raised
+                extras["enclave"] = {"ok": False, "error": str(exc)}
+                ok = False
+        if known.attestation:
+            from .hosts.node_attestation import AttestationEvidence, verify_node_attestation
+
+            if not known.attestation_nonce or not known.attestation_key:
+                extras["attestation"] = {"ok": False, "error": "--attestation requires --attestation-nonce and --attestation-key"}
+                ok = False
+            else:
+                try:
+                    evidence = AttestationEvidence.from_dict(
+                        json.loads(Path(known.attestation).read_text(encoding="utf-8"))
+                    )
+                    att = verify_node_attestation(
+                        evidence,
+                        expected_nonce=known.attestation_nonce,
+                        trusted_keys={evidence.node_id: bytes.fromhex(known.attestation_key)},
+                        require_hardware=bool(known.require_hardware_attestation),
+                    )
+                    extras["attestation"] = att.to_dict()
+                    ok = ok and att.ok
+                except (OSError, ValueError, KeyError, TypeError) as exc:
+                    extras["attestation"] = {"ok": False, "error": str(exc)}
+                    ok = False
+        if extras:
+            rep = {**rep, **extras}
         if known.json:
             print(json.dumps(rep, indent=2, ensure_ascii=False))
         else:

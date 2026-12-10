@@ -30,8 +30,8 @@ jobs:
           python aetheris_microbrains/cli.py verify-core --strict
           python aetheris_microbrains/cli.py verify-domains --strict
           python -m aetheris_microbrains.cli --help > /dev/null
-      - name: Dead-module ratchet (fails on newly unimported modules)
-        run: python scripts/dead_modules_lint.py
+      - name: Dead-module ratchet (fails on newly unimported modules, experimental included)
+        run: python scripts/dead_modules_lint.py --include-experimental
 
   test:
     runs-on: ubuntu-latest
@@ -140,6 +140,10 @@ jobs:
           pip install -e ".[dev]"
       - name: Run minimal-install test suite
         run: python -m pytest aetheris_microbrains/tests/ -q -W "error::DeprecationWarning:aetheris_microbrains.*" -W "error:.*__package__.*:DeprecationWarning"
+      - name: Collection survives a missing optional dev dependency
+        run: |
+          pip uninstall -y hypothesis
+          python -m pytest aetheris_microbrains/tests/ --collect-only -q
       - name: Installed wheel smoke check (outside checkout)
         run: |
           pip wheel --no-deps . -w /tmp/wheelhouse

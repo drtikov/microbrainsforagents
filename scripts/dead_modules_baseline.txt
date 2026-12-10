@@ -1,6 +1,10 @@
 # Known unimported modules at the time of writing.
 # This is a ratchet: scripts/dead_modules_lint.py fails on NEW entries.
 # Remove a line when the module is wired (stale entries are reported).
+aetheris_microbrains.experimental.concentric_spiral_dag
+aetheris_microbrains.experimental.neural_decompiler
+aetheris_microbrains.experimental.wsp_liquid_router
+aetheris_microbrains.experimental.wsp_sleep_consolidation
 aetheris_microbrains.tools.conformal_collector
 aetheris_microbrains.tools.microbrain_lab
 aetheris_microbrains.tools.neuro_brain_incubator
