@@ -5,7 +5,10 @@ from __future__ import annotations
 import pytest
 
 hypothesis = pytest.importorskip("hypothesis")
-from hypothesis import given, settings, strategies as st  # noqa: E402
+try:
+    from hypothesis import given, settings, strategies as st  # noqa: E402
+except ImportError:  # partially installed/removed dependency
+    pytest.skip("hypothesis is installed but incomplete", allow_module_level=True)
 
 from aetheris_microbrains.core.layered_decision_engine import PolicyConfig, decide  # noqa: E402
 
