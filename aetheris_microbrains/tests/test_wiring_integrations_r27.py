@@ -380,6 +380,15 @@ def test_hardened_stack_and_plasticity_cli(tmp_path, capsys):
     assert (tmp_path / "_candidates").exists()
 
 
+def test_robo_demo_cli(capsys):
+    assert cli_main(["robo-demo", "--steps", "3", "--json"]) == 0
+    payload = json.loads(capsys.readouterr().out)
+    assert payload["steps"] == 3
+    assert payload["admitted"] == 3
+    assert payload["stopped"] == 0
+    assert payload["last"]["stages"]
+
+
 def test_meta_proxy_is_runnable_via_python_m():
     import subprocess
     import sys

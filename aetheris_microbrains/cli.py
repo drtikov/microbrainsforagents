@@ -1123,6 +1123,12 @@ def main(argv: Optional[List[str]] = None) -> int:
     p_hs.add_argument("--morphology", default="quadruped", choices=["quadruped", "humanoid", "bimanual"], help="Morphology preset")
     p_hs.add_argument("--json", action="store_true", help="Output the stack summary as JSON")
 
+    p_rd = sub.add_parser("robo-demo", help="Run the composed aetheris-rt pipeline in simulation (freshness -> ESDF -> ISO15066 -> RTA -> clamp)")
+    p_rd.add_argument("--robot", default="go2", help="Unitree robot profile")
+    p_rd.add_argument("--steps", type=int, default=20, help="Control ticks")
+    p_rd.add_argument("--human-distance-m", type=float, default=10.0, help="Human separation for the ISO/TS 15066 clamp")
+    p_rd.add_argument("--json", action="store_true", help="Output the full report as JSON")
+
     p_pc = sub.add_parser("plasticity-cycle", help="Report stale microbrains or run a plasticity cycle (dry-run by default)")
     p_pc.add_argument("--apply", action="store_true", help="Stage plasticity candidates (requires --store-dir)")
     p_pc.add_argument("--store-dir", default=None, help="Directory receiving staged candidates/audit for --apply")
@@ -1521,6 +1527,51 @@ def main(argv: Optional[List[str]] = None) -> int:
                 f"admitted={step.get('admitted')}"
             )
         return 0
+
+    if known.command == "robo-demo":
+        from .core.esdf_corridor_cbf import VoxelESDFGrid
+        from .core.rt_pipeline import AetherisRTPipeline
+        from .core.unitree_safety_bridge import UNITREE_ROBOT_SPECS
+
+        spec = UNITREE_ROBOT_SPECS.get(str(known.robot).strip().lower())
+        if spec is None:
+            print(f"Unknown Unitree robot profile: {known.robot}", file=sys.stderr)
+            return 2
+        # Plain lists: from_point_cloud converts them, keeping cli.py NumPy-free.
+        points = [[0.5, y * 0.1, z * 0.1] for y in range(10) for z in range(10)]
+        grid = VoxelESDFGrid.from_point_cloud(points, origin=(0.0, 0.0, 0.0), voxel_size=0.1, grid_shape=(10, 10, 10))
+        pipe = AetherisRTPipeline(known.robot, esdf_grid=grid)
+        reports = []
+        for i in range(max(1, int(known.steps))):
+            reports.append(
+                pipe.step(
+                    position=[0.9, 0.5, 0.5],
+                    velocity=[0.1, 0.0, 0.0],
+                    tau_nominal=[0.0] * spec.n_dof,
+                    q=list(spec.nominal_stand_q),
+                    dq=[0.0] * spec.n_dof,
+                    projected_gravity_xyz=[0.0, 0.0, -1.0],
+                    observed_at_s=100.0 + i * 0.001,
+                    now_s=100.0 + i * 0.001,
+                    human_distance_m=float(known.human_distance_m),
+                )
+            )
+        admitted = sum(1 for r in reports if r.admitted)
+        stops = sorted({r.stop_reason for r in reports if r.stop_reason})
+        summary = {
+            "robot": spec.name,
+            "steps": len(reports),
+            "admitted": admitted,
+            "stopped": len(reports) - admitted,
+            "stop_reasons": stops,
+            "mode": reports[-1].mode,
+            "last": reports[-1].to_dict(),
+        }
+        if known.json:
+            print(json.dumps(summary, indent=2, ensure_ascii=False, default=str))
+        else:
+            print(f"robo_demo_ok={admitted == len(reports)} | robot={spec.name} | admitted={admitted}/{len(reports)} | mode={summary['mode']} | stops={stops}")
+        return 0 if admitted == len(reports) else 2
 
     if known.command == "plasticity-cycle":
         from .core.plasticity_cycle import get_plasticity_scheduler

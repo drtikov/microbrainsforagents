@@ -21,6 +21,7 @@ import posixpath
 import secrets
 import time
 from dataclasses import dataclass
+from enum import Enum
 from typing import Any, Dict, Iterable, List, Mapping, Optional, Tuple, Union
 
 
@@ -402,6 +403,7 @@ def revoke_capability_token(token_id: str, *, reason: str = "revoked") -> Dict[s
             except OSError:
                 pass
             raise
+    _REVOCATION_READ_CACHE.clear()
     return {"ok": True, "token_id": tid, "revoked_count": len(revoked)}
 
 
@@ -442,7 +444,60 @@ def bump_capability_revocation_epoch(min_issued_at: Optional[float] = None) -> D
             except OSError:
                 pass
             raise
+    _REVOCATION_READ_CACHE.clear()
     return {"ok": True, "min_issued_at": new_min}
+
+
+class RevocationMode(str, Enum):
+    """How quickly a revocation must be observed by an authorization check."""
+
+    IMMEDIATE = "immediate"      # consult the store on every check
+    BOUNDED_DELAY = "bounded_delay"  # cached for at most max_delay_s
+    NEXT_CHECK = "next_check"    # adapter decides; the library treats it as immediate
+
+
+@dataclass(frozen=True)
+class RevocationPolicy:
+    """Explicit revocation freshness contract (per deployment, not per adapter)."""
+
+    mode: RevocationMode = RevocationMode.IMMEDIATE
+    max_delay_s: float = 0.0
+
+    def __post_init__(self) -> None:
+        mode = RevocationMode(self.mode)
+        object.__setattr__(self, "mode", mode)
+        if not math.isfinite(float(self.max_delay_s)) or float(self.max_delay_s) < 0.0:
+            raise ValueError("max_delay_s must be finite and non-negative")
+        if mode is RevocationMode.BOUNDED_DELAY and float(self.max_delay_s) <= 0.0:
+            raise ValueError("bounded_delay requires max_delay_s > 0")
+
+    def cache_ttl_s(self) -> float:
+        if self.mode is RevocationMode.BOUNDED_DELAY:
+            return float(self.max_delay_s)
+        return 0.0
+
+    def to_dict(self) -> Dict[str, Any]:
+        return {"mode": self.mode.value, "max_delay_s": self.max_delay_s}
+
+
+_REVOCATION_READ_CACHE: Dict[str, Tuple[float, Optional[str]]] = {}
+
+
+def _check_capability_revocation_for(
+    token: "CapabilityToken",
+    policy: Optional[RevocationPolicy],
+    now: float,
+) -> Optional[str]:
+    """Revocation check honoring the configured freshness policy."""
+    ttl = 0.0 if policy is None else policy.cache_ttl_s()
+    if ttl <= 0.0:
+        return _check_capability_revocation(token)
+    cached = _REVOCATION_READ_CACHE.get(token.token_id)
+    if cached is not None and 0.0 <= (now - cached[0]) < ttl:
+        return cached[1]
+    reason = _check_capability_revocation(token)
+    _REVOCATION_READ_CACHE[token.token_id] = (float(now), reason)
+    return reason
 
 
 def _check_capability_revocation(token: "CapabilityToken") -> Optional[str]:
@@ -651,24 +706,28 @@ def verify_capability_and_authorize(
     domain: Optional[str] = None,
     now: Optional[float] = None,
     require_expiry: bool = False,
+    revocation_policy: Optional[RevocationPolicy] = None,
 ) -> Dict[str, Any]:
-    """Verify HMAC chain integrity and authorize a requested action against all caveats."""
+    """Verify HMAC chain integrity and authorize a requested action against all caveats.
+
+    ``revocation_policy`` makes revocation freshness an explicit deployment
+    decision; the default (``None``) is an immediate store check.
+    """
     hmac_err = _verify_hmac_chain(token, root_secret)
     if hmac_err is not None:
         return hmac_err
 
     subject = token.subject
     chain_depth = len(token.caveats)
+    current_time = float(time.time() if now is None else now)
 
-    rev_reason = _check_capability_revocation(token)
+    rev_reason = _check_capability_revocation_for(token, revocation_policy, current_time)
     if rev_reason is not None:
         return _auth_result(False, rev_reason, subject, chain_depth)
 
     clean_tool = str(tool_name or "").strip().lower()
     if not clean_tool:
         return _auth_result(False, "missing_tool_name", subject, chain_depth)
-
-    current_time = float(time.time() if now is None else now)
     norm_path = _normalize_path(path) if path is not None else None
     clean_secret = str(secret_handle).strip() if secret_handle is not None else None
     clean_domain = _normalize_domain(domain) if domain is not None else None

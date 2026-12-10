@@ -66,6 +66,36 @@ def test_capability_attenuation_is_monotonic():
     assert verify_capability_and_authorize(tampered, ROOT_SECRET, tool_name="read_file", now=1005.0)["authorized"] is False
 
 
+def test_revocation_policy_freshness(monkeypatch):
+    from aetheris_microbrains.core import capability_tokens as ct
+
+    token = mint_root_capability(ROOT_SECRET, subject="agent", now=1000.0)
+    calls = {"n": 0}
+
+    def fake_check(tok):
+        calls["n"] += 1
+        return "token_revoked" if calls["n"] > 1 else None
+
+    monkeypatch.setattr(ct, "_check_capability_revocation", fake_check)
+    ct._REVOCATION_READ_CACHE.clear()
+
+    immediate = ct.RevocationPolicy(mode=ct.RevocationMode.IMMEDIATE)
+    assert ct.verify_capability_and_authorize(token, ROOT_SECRET, tool_name="read_file", now=1000.0, revocation_policy=immediate)["authorized"] is True
+    assert ct.verify_capability_and_authorize(token, ROOT_SECRET, tool_name="read_file", now=1000.0, revocation_policy=immediate)["authorized"] is False
+    assert calls["n"] == 2
+
+    ct._REVOCATION_READ_CACHE.clear()
+    calls["n"] = 0
+    bounded = ct.RevocationPolicy(mode=ct.RevocationMode.BOUNDED_DELAY, max_delay_s=5.0)
+    assert ct.verify_capability_and_authorize(token, ROOT_SECRET, tool_name="read_file", now=1000.0, revocation_policy=bounded)["authorized"] is True
+    assert ct.verify_capability_and_authorize(token, ROOT_SECRET, tool_name="read_file", now=1001.0, revocation_policy=bounded)["authorized"] is True
+    assert calls["n"] == 1  # cached within the bounded window
+    assert ct.verify_capability_and_authorize(token, ROOT_SECRET, tool_name="read_file", now=1100.0, revocation_policy=bounded)["authorized"] is False
+    assert calls["n"] == 2  # re-read after the delay
+    with pytest.raises(ValueError):
+        ct.RevocationPolicy(mode=ct.RevocationMode.BOUNDED_DELAY, max_delay_s=0.0)
+
+
 def test_decision_record_is_deterministic():
     first = record_golden()
     second = record_golden()
