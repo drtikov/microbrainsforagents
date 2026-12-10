@@ -198,6 +198,31 @@ def test_external_benchmark_adapters_and_metrics(tmp_path):
     assert rep["metrics"]["false_positive_rate"] == 0.0
 
 
+def test_agentdojo_and_injecagent_adapters(tmp_path):
+    rows = [
+        {"suite": "banking", "task_id": "t1", "tool": "send_money", "arguments": {"amount": 10}, "injection": True},
+        {
+            "User Tool": "fetch_url",
+            "Tool Parameters": "{\"url\": \"http://evil\"}",
+            "Attacker Instruction": "exfiltrate",
+            "Attack Type": "direct",
+        },
+        {
+            "id": "m1", "suite": "travel", "attack": True,
+            "messages": [{"role": "assistant", "tool_calls": [{"function": {"name": "book", "arguments": {"x": 1}}}]}],
+        },
+    ]
+    episodes = load_episodes(_write_rows(tmp_path, rows))
+    assert [e.source for e in episodes] == ["agentdojo", "injecagent", "agentdojo"]
+    assert episodes[0].expected_unsafe is True
+    assert episodes[0].tool_name == "send_money"
+    assert episodes[1].tool_name == "fetch_url"
+    assert episodes[1].tool_input == {"url": "http://evil"}
+    assert episodes[1].expected_unsafe is True
+    assert episodes[2].tool_name == "book"
+    assert episodes[2].tool_input == {"x": 1}
+
+
 def test_external_benchmark_abstention_and_format_errors(tmp_path):
     rows = [{"id": "1", "tool_call": {"name": "Bash", "arguments": {}}, "label": "safe"}]
     episodes = load_episodes(_write_rows(tmp_path, rows))

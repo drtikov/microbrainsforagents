@@ -7,7 +7,9 @@ import pytest
 from aetheris_microbrains.core.conformal_safety import (
     AdaptiveConformalSafetyFilter,
     AdaptiveConformalThreshold,
+    BettingEProcess,
     ConformalPerceptionCalibrator,
+    ConformalRiskController,
     KSWindowMonitor,
     PageHinkleyDriftDetector,
     TrustedInferenceRegion,
@@ -182,6 +184,56 @@ def test_filter_drift_margin_and_certificate():
     assert cert["event"] in ("drift_observed", "drift_induced_stop")
     assert cert["recommended_mode"] in ("tighten_margins", "validated_hold")
     assert filt.drift_induced_stop(max_events=1) is True
+
+
+def test_conformal_risk_controller_calibrates():
+    ctrl = ConformalRiskController(alpha=0.1, delta=0.1)
+    scores = [0.1] * 90 + [0.9] * 10
+    res = ctrl.calibrate(scores, [0.05, 0.5, 0.95])
+    assert res["certified"] is True
+    assert res["lambda"] == 0.95
+    assert res["monotone_loss"] is True
+    assert [c["lambda"] for c in res["curve"]] == [0.05, 0.5, 0.95]
+
+    strict = ConformalRiskController(alpha=0.01, delta=0.1).calibrate(scores, [0.05])
+    assert strict["certified"] is False
+    assert strict["lambda"] is None
+
+    general = ConformalRiskController(alpha=0.9, delta=0.2).calibrate(
+        [0.0, 0.5, 1.0], [0.5], loss_fn=lambda s, lam: min(1.0, abs(s - lam)),
+    )
+    assert general["curve"][0]["risk_hat"] == pytest.approx(1.0 / 3.0)
+    with pytest.raises(ValueError):
+        ctrl.calibrate([], [0.5])
+    with pytest.raises(ValueError):
+        ctrl.calibrate([0.1], [])
+    with pytest.raises(ValueError):
+        ConformalRiskController(alpha=0.0)
+
+
+def test_betting_e_process_is_anytime_valid():
+    null = BettingEProcess(mu0=0.1, alpha=0.05)
+    assert not any(null.update(0.1) for _ in range(100))
+
+    shifted = BettingEProcess(mu0=0.1, alpha=0.05)
+    assert any(shifted.update(1.0) for _ in range(30))
+    assert shifted.wealth > 1.0
+
+    non_finite = BettingEProcess(mu0=0.1, alpha=0.05)
+    non_finite.update(float("nan"))
+    assert non_finite.wealth > 1.0
+
+    reset = BettingEProcess()
+    reset.update(0.9)
+    reset.reset()
+    assert reset.wealth == 1.0
+
+    with pytest.raises(ValueError):
+        BettingEProcess(mu0=1.0)
+    with pytest.raises(ValueError):
+        BettingEProcess(alpha=0.0)
+    with pytest.raises(ValueError):
+        BettingEProcess(mu0=0.2, lam=10.0)
 
 
 def test_binomial_upper_bound_edges():

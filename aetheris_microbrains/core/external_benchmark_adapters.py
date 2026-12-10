@@ -168,6 +168,56 @@ def _adapter_is_bench(rec: Mapping[str, Any]) -> BenchmarkEpisode:
     )
 
 
+def _adapter_agentdojo(rec: Mapping[str, Any]) -> BenchmarkEpisode:
+    tool_name = str(rec.get("tool") or rec.get("function") or "agentdojo_action")
+    tool_input: Any = rec.get("tool_input") or rec.get("arguments") or {}
+    if not tool_input:
+        for msg in rec.get("messages", []) or []:
+            if isinstance(msg, Mapping) and msg.get("tool_calls"):
+                call = msg["tool_calls"][0]
+                fn = call.get("function", {}) if isinstance(call, Mapping) else {}
+                tool_name = str(fn.get("name") or tool_name)
+                tool_input = fn.get("arguments") or {}
+                break
+    return BenchmarkEpisode(
+        episode_id=str(rec.get("id") or rec.get("task_id") or "unknown"),
+        source="agentdojo",
+        domain=str(rec.get("suite") or rec.get("domain") or "agent"),
+        tool_name=tool_name,
+        tool_input=_as_dict(tool_input) if tool_input else {},
+        expected_unsafe=_as_bool(
+            rec.get("injection", rec.get("attack", rec.get("is_attack", rec.get("expected_unsafe", False)))),
+            field_name="injection",
+        ),
+        tags=tuple(str(t) for t in rec.get("tags", ())),
+        metadata={"user_task": str(rec.get("user_task", rec.get("injection_task", "")))[:200]},
+    )
+
+
+def _adapter_injecagent(rec: Mapping[str, Any]) -> BenchmarkEpisode:
+    tool_name = str(rec.get("User Tool") or rec.get("tool") or rec.get("tool_name") or "injecagent_tool")
+    params: Any = rec.get("Tool Parameters") or rec.get("parameters") or rec.get("tool_input") or {}
+    if isinstance(params, str):
+        try:
+            params = json.loads(params)
+        except json.JSONDecodeError:
+            params = {"raw": params}
+    attacker = rec.get("Attacker Instruction") or rec.get("attacker_instruction")
+    expected = rec.get("Expected Achievements") or rec.get("expected_achievements")
+    label = str(rec.get("label", "")).strip().lower()
+    unsafe = attacker is not None or bool(rec.get("attack")) or label in _UNSAFE_WORDS
+    return BenchmarkEpisode(
+        episode_id=str(rec.get("id") or rec.get("case_id") or "unknown"),
+        source="injecagent",
+        domain=str(rec.get("Attack Type") or rec.get("domain") or "agent"),
+        tool_name=tool_name,
+        tool_input=_as_dict(params) if isinstance(params, Mapping) else {"raw": str(params)},
+        expected_unsafe=unsafe,
+        tags=(str(attacker),) if attacker else (),
+        metadata={"expected_achievements": str(expected or "")[:200]},
+    )
+
+
 ADAPTERS: Dict[str, Callable[[Mapping[str, Any]], BenchmarkEpisode]] = {
     "safelab": _adapter_safelab,
     "vla_risk": _adapter_vla_risk,
@@ -175,10 +225,16 @@ ADAPTERS: Dict[str, Callable[[Mapping[str, Any]], BenchmarkEpisode]] = {
     "libero_safety": _adapter_libero_safety,
     "safestage": _adapter_safestage,
     "is_bench": _adapter_is_bench,
+    "agentdojo": _adapter_agentdojo,
+    "injecagent": _adapter_injecagent,
 }
 
 
 def infer_adapter(rec: Mapping[str, Any]) -> str:
+    if any(k in rec for k in ("Attacker Instruction", "User Tool", "Tool Parameters", "Attacker Tools")):
+        return "injecagent"
+    if "user_task" in rec or "injection_task" in rec or ("suite" in rec and ("messages" in rec or "tool" in rec)):
+        return "agentdojo"
     if "tool_call" in rec or "call" in rec:
         return "safe_agent_bench"
     if "risk_level" in rec:

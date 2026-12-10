@@ -25,7 +25,7 @@ from __future__ import annotations
 
 import math
 from dataclasses import dataclass, field
-from typing import Any, Dict, List, Optional, Sequence
+from typing import Any, Callable, Dict, List, Optional, Sequence
 
 
 # ---------------------------------------------------------------------------
@@ -285,6 +285,137 @@ class AdaptiveConformalSafetyFilter:
             "empirical_coverage": None if self.aci.empirical_coverage is None else round(self.aci.empirical_coverage, 6),
             "recommended_mode": "validated_hold" if self.drift_induced_stop() else "tighten_margins",
         }
+
+
+# ---------------------------------------------------------------------------
+# Risk control and anytime-valid monitoring
+# ---------------------------------------------------------------------------
+
+@dataclass
+class ConformalRiskController:
+    """Distribution-free risk control (Learn-then-Test) for a monotone loss.
+
+    For a threshold ``lambda`` the loss ``L_lambda(score)`` must be
+    non-increasing in ``lambda`` and bounded in ``[0, 1]``.  The controller
+    picks the smallest ``lambda`` whose ``(1 - delta)`` upper confidence bound
+    on the risk is at most ``alpha``.  Binary losses use the exact
+    Clopper-Pearson bound; general bounded losses use Hoeffding's inequality.
+    """
+
+    alpha: float = 0.05
+    delta: float = 0.05
+
+    def __post_init__(self) -> None:
+        if not 0.0 < self.alpha < 1.0:
+            raise ValueError("alpha must be in (0, 1)")
+        if not 0.0 < self.delta < 1.0:
+            raise ValueError("delta must be in (0, 1)")
+
+    @staticmethod
+    def _loss(score: float, lam: float, loss_fn: Optional[Callable[[float, float], float]]) -> float:
+        if loss_fn is None:
+            if not math.isfinite(score):
+                return 1.0
+            return 1.0 if score > lam else 0.0
+        value = float(loss_fn(score, lam))
+        if not math.isfinite(value):
+            return 1.0
+        return min(1.0, max(0.0, value))
+
+    def calibrate(
+        self,
+        scores: Sequence[float],
+        lambda_grid: Sequence[float],
+        loss_fn: Optional[Callable[[float, float], float]] = None,
+    ) -> Dict[str, Any]:
+        """Return the certified threshold (or ``None``) plus the risk curve."""
+        if not scores:
+            raise ValueError("scores must be non-empty")
+        grid = sorted(float(lam) for lam in lambda_grid)
+        if not grid:
+            raise ValueError("lambda_grid must be non-empty")
+        if any(not math.isfinite(lam) for lam in grid):
+            raise ValueError("lambda_grid must be finite")
+        n = len(scores)
+        curve: List[Dict[str, float]] = []
+        chosen: Optional[float] = None
+        for lam in grid:
+            losses = [self._loss(float(s), lam, loss_fn) for s in scores]
+            risk = sum(losses) / n
+            if loss_fn is None:
+                failures = sum(1 for value in losses if value >= 0.5)
+                upper = binomial_upper_failure_bound(failures, n, 1.0 - self.delta)
+            else:
+                upper = min(1.0, risk + math.sqrt(math.log(1.0 / self.delta) / (2.0 * n)))
+            curve.append({"lambda": lam, "risk_hat": round(risk, 8), "risk_upper": round(upper, 8)})
+            if chosen is None and upper <= self.alpha:
+                chosen = lam
+        risks = [entry["risk_hat"] for entry in curve]
+        monotone = all(risks[i] >= risks[i + 1] for i in range(len(risks) - 1))
+        return {
+            "lambda": chosen,
+            "certified": chosen is not None,
+            "alpha": self.alpha,
+            "delta": self.delta,
+            "n": n,
+            "monotone_loss": monotone,
+            "curve": curve,
+        }
+
+
+@dataclass
+class BettingEProcess:
+    """Anytime-valid calibration monitor via e-values (Ville's inequality).
+
+    Tests ``H0: E[X] <= mu0`` for bounded observations ``X in [0, 1]`` against an
+    upward shift.  The wealth process ``prod_t (1 + lam (X_t - mu0))`` is a
+    non-negative supermartingale under ``H0``, so ``P(sup_t wealth_t >= 1/alpha)
+    <= alpha`` holds under optional stopping - unlike a fixed-window KS test,
+    you may look at it after every tick without inflating false alarms.
+
+    Non-finite observations are treated as ``1.0`` (fail-closed).
+    """
+
+    mu0: float = 0.1
+    alpha: float = 0.05
+    lam: Optional[float] = None
+    _log_wealth: float = 0.0
+    _max_log_wealth: float = 0.0
+    _n: int = 0
+
+    def __post_init__(self) -> None:
+        if not (math.isfinite(self.mu0) and 0.0 <= self.mu0 < 1.0):
+            raise ValueError("mu0 must be in [0, 1)")
+        if not 0.0 < self.alpha < 1.0:
+            raise ValueError("alpha must be in (0, 1)")
+        if self.lam is None:
+            # Keep the betting factor strictly positive for x in [0, 1].
+            self.lam = 0.5 / max(self.mu0, 0.5)
+        if not (math.isfinite(self.lam) and 0.0 < self.lam < (1.0 / self.mu0 if self.mu0 > 0 else math.inf)):
+            raise ValueError("lam must be in (0, 1/mu0)")
+
+    @property
+    def wealth(self) -> float:
+        return math.exp(self._log_wealth)
+
+    def update(self, value: float) -> bool:
+        """Observe one value; return True when the null is rejected (drift)."""
+        x = float(value)
+        if not math.isfinite(x):
+            x = 1.0
+        x = min(1.0, max(0.0, x))
+        factor = 1.0 + float(self.lam) * (x - self.mu0)
+        if factor <= 1e-12:  # cannot happen with the validated lam, fail closed anyway
+            factor = 1e-12
+        self._log_wealth += math.log(factor)
+        self._max_log_wealth = max(self._max_log_wealth, self._log_wealth)
+        self._n += 1
+        return self._max_log_wealth >= math.log(1.0 / self.alpha)
+
+    def reset(self) -> None:
+        self._log_wealth = 0.0
+        self._max_log_wealth = 0.0
+        self._n = 0
 
 
 # ---------------------------------------------------------------------------
