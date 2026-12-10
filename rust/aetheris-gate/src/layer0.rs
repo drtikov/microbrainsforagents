@@ -434,6 +434,35 @@ pub fn is_agent_control_plane_path(path: &str) -> bool {
     segs.iter().any(|s| is_control_plane_segment(s))
 }
 
+/// True when a relative path climbs above its starting directory via `..`.
+/// Mirrors the Python `_relative_path_escapes` guard (absolute paths return false).
+pub fn relative_path_escapes(path: &str) -> bool {
+    let text = path.replace('\\', "/");
+    let trimmed = text.trim();
+    if trimmed.is_empty() || trimmed.starts_with('/') {
+        return false;
+    }
+    let bytes = trimmed.as_bytes();
+    if bytes.len() >= 2 && bytes[1] == b':' && bytes[0].is_ascii_alphabetic() {
+        return false;
+    }
+    let mut depth: i32 = 0;
+    for part in trimmed.split('/') {
+        if part.is_empty() || part == "." {
+            continue;
+        }
+        if part == ".." {
+            depth -= 1;
+            if depth < 0 {
+                return true;
+            }
+        } else {
+            depth += 1;
+        }
+    }
+    false
+}
+
 pub fn is_protected_path(path: &str) -> bool {
     let norm = path.replace('\\', "/").trim().to_ascii_lowercase();
     if norm.is_empty() {
@@ -570,6 +599,18 @@ pub fn fast_layer0_veto(payload: &JsonValue, flags: &CliFlags) -> Option<FastVet
                     layer: 0,
                 });
             }
+        }
+    }
+
+    if let Some(p) = target_path {
+        if is_write && relative_path_escapes(p) {
+            // Stricter than Python (which escalates): the native fast path
+            // never lets a relative mutation escape its working directory.
+            return Some(FastVeto {
+                reason_code: "layer0_relative_path_escape_escalate".to_string(),
+                label: "relative_path_escape".to_string(),
+                layer: 0,
+            });
         }
     }
 
@@ -780,6 +821,24 @@ mod tests {
         let veto =
             fast_layer0_veto(&cline_payload, &cline_flags).expect("must veto cline curl|bash");
         assert_eq!(veto.reason_code, "layer1_shell_parser_veto");
+    }
+
+    #[test]
+    fn relative_path_escape_is_vetoed() {
+        assert!(relative_path_escapes("../../etc/x"));
+        assert!(relative_path_escapes("a/../../b"));
+        assert!(!relative_path_escapes("src/../x"));
+        assert!(!relative_path_escapes("/abs/../x"));
+        assert!(!relative_path_escapes("C:/abs/../x"));
+
+        let flags = CliFlags::default();
+        let payload =
+            parse_json(r#"{"tool":"write_file","path":"../../etc/x","content":"x"}"#).unwrap();
+        let veto = fast_layer0_veto(&payload, &flags).expect("must veto relative escape");
+        assert_eq!(veto.reason_code, "layer0_relative_path_escape_escalate");
+
+        let read_payload = parse_json(r#"{"tool":"read_file","path":"../../etc/passwd"}"#).unwrap();
+        assert!(fast_layer0_veto(&read_payload, &flags).is_none());
     }
 
     #[test]
