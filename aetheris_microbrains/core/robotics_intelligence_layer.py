@@ -74,24 +74,32 @@ class DivergenceReport:
         return asdict(self)
 
 
+def _unit_or_none(value: Any) -> Optional[float]:
+    """Convert to a finite float in [0, 1], else None (used for novelty)."""
+    try:
+        v = float(value)
+    except (TypeError, ValueError):
+        return None
+    return v if math.isfinite(v) and 0.0 <= v <= 1.0 else None
+
+
 def select_compute_tier(*, novelty: float, confidence: float, needs_vision: bool = False) -> str:
     """Cheapest sufficient compute tier. novelty/confidence in [0, 1]."""
-    for value in (novelty, confidence):
-        try:
-            v = float(value)
-        except (TypeError, ValueError):
-            return "escalate"
-        if not math.isfinite(v) or not 0.0 <= v <= 1.0:
-            return "escalate"
-    if confidence < 0.2:
+    n = _unit_or_none(novelty)
+    c = _unit_or_none(confidence)
+    if n is None or c is None:
         return "escalate"
-    if needs_vision and novelty > 0.5:
+    # Compare the normalized floats, never the original objects (a numeric
+    # string would otherwise pass validation and then raise in a comparison).
+    if c < 0.2:
+        return "escalate"
+    if needs_vision and n > 0.5:
         return "vla"
-    if novelty < 0.2 and confidence >= 0.8:
+    if n < 0.2 and c >= 0.8:
         return "local"
-    if novelty < 0.5:
+    if n < 0.5:
         return "specialist"
-    if novelty < 0.8:
+    if n < 0.8:
         return "ensemble"
     return "vla"
 
@@ -120,6 +128,13 @@ class RoboticsIntelligenceLayer:
         self.max_state_age_ms = float(max_state_age_ms)
         self.min_confidence = float(min_confidence)
         self.divergence_tolerance = float(divergence_tolerance)
+        # Invalid thresholds must fail at construction, not silently disable a gate.
+        if not (math.isfinite(self.min_confidence) and 0.0 <= self.min_confidence <= 1.0):
+            raise ValueError("min_confidence must be finite and in [0, 1]")
+        if not (math.isfinite(self.max_state_age_ms) and self.max_state_age_ms > 0.0):
+            raise ValueError("max_state_age_ms must be finite and positive")
+        if not (math.isfinite(self.divergence_tolerance) and self.divergence_tolerance >= 0.0):
+            raise ValueError("divergence_tolerance must be finite and non-negative")
         self.recorder = recorder or FlightDataRecorder(capacity=4096)
         self.meta_router = meta_router
         self.recovery_hysteresis_steps = max(1, int(recovery_hysteresis_steps))
@@ -232,8 +247,13 @@ class RoboticsIntelligenceLayer:
             now_s=now_s,
         )
         verdict: RILVerdict
+        # Normalize novelty before it reaches the meta router (int(nan) raises).
+        novelty_val = _unit_or_none(novelty)
         if not fresh.fresh:
             verdict = RILVerdict(False, "escalate", f"stale_state:{fresh.reason}", "escalate", math.nan,
+                                 freshness=fresh.to_dict())
+        elif novelty_val is None:
+            verdict = RILVerdict(False, "escalate", f"invalid_novelty:{novelty!r}", "escalate", math.nan,
                                  freshness=fresh.to_dict())
         elif not plan:
             verdict = RILVerdict(False, "reject", "empty_plan", "escalate", math.nan, freshness=fresh.to_dict())
@@ -319,8 +339,8 @@ class RoboticsIntelligenceLayer:
             "allow" if verdict.action == "admit"
             else ("deny" if verdict.action == "reject" else "escalate")
         )
-        if self.meta_router is not None:
-            ctx = f"robot:n{min(9, max(0, int(novelty * 10)))}"
+        if self.meta_router is not None and novelty_val is not None:
+            ctx = f"robot:n{min(9, max(0, int(novelty_val * 10)))}"
             m_dec = self.meta_router.route(ctx, risk=risk, gate_decision=core_gate_decision)
             if m_dec.tier in TIERS:
                 tier = m_dec.tier
@@ -328,7 +348,8 @@ class RoboticsIntelligenceLayer:
                 tier = "escalate" if core_gate_decision != "allow" else "vla"
         else:
             conf_safe = float(confidence) if _valid_confidence(confidence) else 0.0
-            tier = select_compute_tier(novelty=novelty, confidence=conf_safe, needs_vision=needs_vision)
+            novelty_for_tier = novelty_val if novelty_val is not None else 0.0
+            tier = select_compute_tier(novelty=novelty_for_tier, confidence=conf_safe, needs_vision=needs_vision)
 
         if verdict.admitted and tier == "escalate":
             conf_safe = float(confidence) if _valid_confidence(confidence) else 0.0
@@ -361,10 +382,20 @@ class RoboticsIntelligenceLayer:
         NaN/Inf entries) are rejected explicitly instead of being silently
         skipped by zip().
         """
-        exp_list = [list(e) for e in expected]
-        obs_list = [list(o) for o in observed]
+        def _as_trajectory(value: Any) -> tuple:
+            try:
+                return [list(step) for step in value], ""
+            except (TypeError, ValueError):
+                return [], "invalid_trajectory_structure"
+
+        exp_list, exp_err = _as_trajectory(expected)
+        obs_list, obs_err = _as_trajectory(observed)
         structural: List[str] = []
-        if len(exp_list) != len(obs_list):
+        if exp_err:
+            structural.append(exp_err)
+        if obs_err:
+            structural.append(obs_err)
+        if not exp_err and not obs_err and len(exp_list) != len(obs_list):
             structural.append("trajectory_length_mismatch")
         first: Optional[int] = None
         max_err = 0.0

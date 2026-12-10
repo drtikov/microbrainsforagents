@@ -151,6 +151,19 @@ class StateFreshnessContract:
             )
 
         if self.max_age_ms is not None:
+            try:
+                max_age = float(self.max_age_ms)
+            except (TypeError, ValueError):
+                max_age = math.nan
+            if not math.isfinite(max_age) or max_age < 0.0:
+                return FreshnessVerdict(
+                    fresh=False,
+                    action="escalate",
+                    reason="invalid_max_age_ms",
+                    age_ms=age_ms,
+                    subject_id=self.subject_id,
+                    source_mode=self.source_mode,
+                )
             if age_ms is None:
                 return FreshnessVerdict(
                     fresh=False,
@@ -160,7 +173,7 @@ class StateFreshnessContract:
                     subject_id=self.subject_id,
                     source_mode=self.source_mode,
                 )
-            if age_ms > float(self.max_age_ms):
+            if age_ms > max_age:
                 return FreshnessVerdict(
                     fresh=False,
                     action="escalate",

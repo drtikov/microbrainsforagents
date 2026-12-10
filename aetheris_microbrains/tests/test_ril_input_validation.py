@@ -2,7 +2,13 @@
 
 from __future__ import annotations
 
-from aetheris_microbrains.core.robotics_intelligence_layer import RoboticsIntelligenceLayer
+import pytest
+
+from aetheris_microbrains.core.meta_compute_router import MetaComputeRouter
+from aetheris_microbrains.core.robotics_intelligence_layer import (
+    RoboticsIntelligenceLayer,
+    select_compute_tier,
+)
 from aetheris_microbrains.core.state_freshness import StateFreshnessContract
 from aetheris_microbrains.core.unitree_safety_bridge import SafeUnitreeLowLevelBridge
 
@@ -18,6 +24,43 @@ def test_nan_and_out_of_range_confidence_escalates():
         assert verdict.admitted is False, bad
         assert verdict.action == "escalate", bad
         assert "invalid_confidence" in verdict.reason, bad
+
+
+def test_invalid_novelty_escalates_with_meta_router():
+    ril = RoboticsIntelligenceLayer({"limit": lambda step: 1.0}, max_state_age_ms=50, meta_router=MetaComputeRouter())
+    for bad in (float("nan"), float("inf"), -0.1, 1.5, "high", None):
+        verdict = ril.review(
+            [{"q": [0.0]}], state_observed_at_s=100.0, confidence=0.9, novelty=bad, now_s=100.0,
+        )
+        assert verdict.admitted is False, bad
+        assert verdict.action == "escalate", bad
+        assert "invalid_novelty" in verdict.reason, bad
+
+    without_router = _ril()
+    assert without_router.review(
+        [{"q": [0.0]}], state_observed_at_s=100.0, confidence=0.9, novelty=float("nan"), now_s=100.0,
+    ).admitted is False
+
+
+def test_select_compute_tier_normalizes_before_comparing():
+    # Numeric strings pass validation and must not raise in a later comparison.
+    assert select_compute_tier(novelty="0.1", confidence="0.9") == "local"
+    assert select_compute_tier(novelty="0.9", confidence="0.9") == "vla"
+    assert select_compute_tier(novelty=float("nan"), confidence=0.9) == "escalate"
+    assert select_compute_tier(novelty=0.1, confidence=None) == "escalate"
+
+
+def test_constructor_rejects_invalid_thresholds():
+    for kwargs in (
+        {"min_confidence": float("nan")},
+        {"min_confidence": 1.5},
+        {"max_state_age_ms": float("nan")},
+        {"max_state_age_ms": 0.0},
+        {"divergence_tolerance": float("inf")},
+        {"divergence_tolerance": -0.1},
+    ):
+        with pytest.raises(ValueError):
+            RoboticsIntelligenceLayer(**kwargs)
 
 
 def test_require_constraints_escalates_empty_set():
@@ -51,6 +94,15 @@ def test_reconcile_rejects_structural_mismatches():
     assert ok.diverged is False
     assert ok.recommendation == "continue"
 
+    # Malformed top-level structures must yield a structural safe_stop, not raise.
+    scalar_steps = ril.reconcile([0, 1], [[0], [1]])
+    assert "invalid_trajectory_structure" in scalar_steps.broken_preconditions
+    assert scalar_steps.recommendation == "safe_stop"
+    not_iterable = ril.reconcile(None, [[0]])
+    assert "invalid_trajectory_structure" in not_iterable.broken_preconditions
+    mixed = ril.reconcile([[0], 5], [[0], [5]])
+    assert "invalid_trajectory_structure" in mixed.broken_preconditions
+
 
 def test_freshness_rejects_future_timestamp():
     future = StateFreshnessContract(
@@ -69,6 +121,13 @@ def test_freshness_rejects_future_timestamp():
         subject_id="x", observed_at_s=100.0, future_tolerance_s=float("nan"),
     ).verify(now_s=100.0)
     assert bad_tolerance.reason == "invalid_future_tolerance"
+
+    for bad_max_age in (float("nan"), float("inf"), -1.0):
+        verdict = StateFreshnessContract(
+            subject_id="x", observed_at_s=100.0, max_age_ms=bad_max_age,
+        ).verify(now_s=100.0)
+        assert verdict.fresh is False
+        assert verdict.reason == "invalid_max_age_ms"
 
 
 def test_unitree_freshness_contract_rejects_future_lowstate():
