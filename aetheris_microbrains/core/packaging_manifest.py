@@ -137,6 +137,7 @@ CORE_SECURITY_MODULES: Tuple[str, ...] = (
     "core/conformal_safety",
     "core/fieldbus_transport",
     "core/component_contract",
+    "core/safety_protocols",
 )
 
 LAB_RESEARCH_MODULES: Tuple[str, ...] = (
