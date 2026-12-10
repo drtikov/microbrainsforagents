@@ -32,6 +32,8 @@ jobs:
           python -m aetheris_microbrains.cli --help > /dev/null
       - name: Dead-module ratchet (fails on newly unimported modules, experimental included)
         run: python scripts/dead_modules_lint.py --include-experimental
+      - name: Documentation counts match the manifest
+        run: python scripts/sync_docs_counts.py
 
   test:
     runs-on: ubuntu-latest

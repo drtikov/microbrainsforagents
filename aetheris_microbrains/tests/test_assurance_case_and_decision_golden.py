@@ -48,6 +48,19 @@ def test_assurance_case_all_supported():
     assert case.root.status == "supported"
 
 
+def test_assurance_evidence_levels():
+    case = build_case_from_compliance(
+        _report(["supported", "partial"]), evidence_levels={"R0": "E4", "R1": "E2"},
+    )
+    assert case.root.evidence_level == "E2"
+    assert case.check()["below_e3"]
+    strong = build_case_from_compliance(_report(["supported"]), evidence_levels={"R0": "E5"})
+    assert strong.root.evidence_level == "E5"
+    assert strong.check()["below_e3"] == []
+    with pytest.raises(ValueError):
+        AssuranceNode("G", "goal", "x", evidence_level="E9")
+
+
 def test_assurance_node_validation():
     with pytest.raises(ValueError):
         AssuranceNode("G", "bogus", "x")

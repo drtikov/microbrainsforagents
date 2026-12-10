@@ -7,10 +7,12 @@ import pytest
 from aetheris_microbrains.core.durable_execution import (
     ActivityRequiresReauthorization,
     ActivitySpec,
+    CompensationError,
     DurableEngine,
     EventHistory,
     NonDeterminismError,
 )
+from aetheris_microbrains.core.ed25519_and_uri_guard import ed25519_public_key_from_seed
 
 
 def _two_step(ctx, counter, fail_second=False):
@@ -114,6 +116,95 @@ def test_tampered_history_is_detected():
     assert tampered.verify_chain() is False
     with pytest.raises(NonDeterminismError):
         DurableEngine(tampered, activities).run(_two_step, "order-1")
+
+
+def _three_step(ctx):
+    ctx.activity("a", 1)
+    ctx.activity("b", 2)
+    ctx.activity("c", 3)
+    return "done"
+
+
+def test_compensation_runs_in_reverse_order():
+    undone = []
+    activities = {
+        "a": ActivitySpec(lambda x: x, compensate=lambda result: undone.append("undo-a")),
+        "b": ActivitySpec(lambda x: x, compensate=lambda result: undone.append("undo-b")),
+        "c": ActivitySpec(lambda x: (_ for _ in ()).throw(RuntimeError("c failed"))),
+    }
+    history = EventHistory()
+    with pytest.raises(RuntimeError, match="c failed"):
+        DurableEngine(history, activities).run(_three_step)
+    assert undone == ["undo-b", "undo-a"]
+    kinds = [e.kind for e in history.events]
+    assert kinds.count("ActivityCompensated") == 2
+    assert history.verify_chain() is True
+
+
+def test_compensation_is_not_repeated_on_replay():
+    undone = []
+    activities = {
+        "a": ActivitySpec(lambda x: x, compensate=lambda result: undone.append("undo-a")),
+        "b": ActivitySpec(lambda x: x, compensate=lambda result: undone.append("undo-b")),
+        "c": ActivitySpec(lambda x: (_ for _ in ()).throw(RuntimeError("c failed"))),
+    }
+    history = EventHistory()
+    with pytest.raises(RuntimeError):
+        DurableEngine(history, activities).run(_three_step)
+    assert undone == ["undo-b", "undo-a"]
+    with pytest.raises(RuntimeError):
+        DurableEngine(history, activities).run(_three_step)
+    assert undone == ["undo-b", "undo-a"]  # replayed completions already compensated
+
+
+def test_compensation_failure_is_reported():
+    activities = {
+        "a": ActivitySpec(lambda x: x, compensate=lambda result: (_ for _ in ()).throw(OSError("bus down"))),
+        "b": ActivitySpec(lambda x: (_ for _ in ()).throw(RuntimeError("b failed"))),
+        "c": ActivitySpec(lambda x: x),
+    }
+    with pytest.raises(CompensationError):
+        DurableEngine(EventHistory(), activities).run(lambda ctx: (ctx.activity("a", 1), ctx.activity("b", 2)))
+
+
+def test_non_determinism_does_not_compensate():
+    undone = []
+    activities = {
+        "a": ActivitySpec(lambda x: x, compensate=lambda result: undone.append("undo-a")),
+        "b": ActivitySpec(lambda x: x, compensate=lambda result: undone.append("undo-b")),
+        "c": ActivitySpec(lambda x: x, compensate=lambda result: undone.append("undo-c")),
+    }
+    history = EventHistory()
+    DurableEngine(history, activities).run(lambda ctx: (ctx.activity("a", 1), ctx.activity("b", 2)))
+    with pytest.raises(NonDeterminismError):
+        DurableEngine(history, activities).run(lambda ctx: (ctx.activity("b", 2), ctx.activity("a", 1)))
+    assert undone == []
+
+
+def test_signed_history_and_checkpoint():
+    seed = b"\x05" * 32
+    pub = ed25519_public_key_from_seed(seed)
+    history = EventHistory(signing_seed=seed, actor="agent", session_id="s1", policy_version="v1")
+    history.append("ActivityScheduled", "a", payload_digest="d1")
+    history.append("ActivityCompleted", "a", payload_digest="d1", result=10)
+    assert history.verify_chain(pub) is True
+    assert history.verify_chain() is True
+    checkpoint = history.checkpoint()
+    assert checkpoint is not None
+
+    history.append("ActivityScheduled", "b", payload_digest="d2")
+    assert EventHistory.verify_checkpoint(checkpoint, history, pub) is True
+
+    shorter = EventHistory.from_dicts(history.to_dicts()[:2], signing_seed=seed)
+    assert EventHistory.verify_checkpoint(checkpoint, shorter, pub) is True
+
+    tampered = EventHistory.from_dicts(history.to_dicts(), signing_seed=seed)
+    tampered.events[1] = type(tampered.events[1])(**{**tampered.events[1].__dict__, "result": 99})
+    assert EventHistory.verify_checkpoint(checkpoint, tampered, pub) is False
+
+    unsigned = EventHistory()
+    unsigned.append("ActivityScheduled", "a")
+    assert unsigned.verify_chain(pub) is False  # trusted key requires signatures
 
 
 def test_history_roundtrip_and_unknown_activity():

@@ -1,0 +1,87 @@
+"""Check or rewrite core/lab module counts in the docs from the manifest.
+
+The manifest in ``aetheris_microbrains/core/packaging_manifest.py`` is the
+single source of truth. This script regenerates every documented count form so
+drift like ``126 vs 131`` cannot survive a review.
+
+Usage:
+    python scripts/sync_docs_counts.py           # check (exit 1 when stale)
+    python scripts/sync_docs_counts.py --write   # rewrite README.md/WHITEPAPER.md
+"""
+
+from __future__ import annotations
+
+import argparse
+import re
+import sys
+from pathlib import Path
+from typing import List, Pattern, Tuple
+
+from aetheris_microbrains.core.packaging_manifest import CORE_SECURITY_MODULES, LAB_RESEARCH_MODULES
+
+DOCS = ("README.md", "WHITEPAPER.md")
+
+
+def _patterns(core: int, lab: int) -> List[Tuple[Pattern[str], str]]:
+    return [
+        (re.compile(r"`\d+` core / `\d+` lab"), f"`{core}` core / `{lab}` lab"),
+        (re.compile(r"`\d+` modules, `\d+` isolated lab modules"), f"`{core}` modules, `{lab}` isolated lab modules"),
+        (re.compile(r"\b\d+ core / \d+ lab\b"), f"{core} core / {lab} lab"),
+        (re.compile(r"core_modules=\d+"), f"core_modules={core}"),
+        (re.compile(r"lab_modules=\d+"), f"lab_modules={lab}"),
+        (re.compile(r"\b\d+ core security modules\b"), f"{core} core security modules"),
+        (re.compile(r"\b\d+ security core modules\b"), f"{core} security core modules"),
+        (re.compile(r"\b\d+ Core Security Modules\b"), f"{core} Core Security Modules"),
+        (re.compile(r"\b\d+ security modules\b"), f"{core} security modules"),
+        (re.compile(r"\b\d+ Stdlib Core Modules\b"), f"{core} Stdlib Core Modules"),
+        (re.compile(r"\b\d+ core modules\b"), f"{core} core modules"),
+        (re.compile(r"\(Layers 0, 1, 3\s*[-\u2013\u2014]\s*\d+ modules\)"), f"(Layers 0, 1, 3 - {core} modules)"),
+        (re.compile(r"\b\d+ Lab/Research Modules\b"), f"{lab} Lab/Research Modules"),
+        (re.compile(r"\b\d+ isolated lab modules\b"), f"{lab} isolated lab modules"),
+        (re.compile(r"\b\d+ lab modules\b"), f"{lab} lab modules"),
+        (re.compile(r"\b\d+-module\b"), f"{core}-module"),
+        (re.compile(r"\b\d+-mod\b"), f"{core}-mod"),
+    ]
+
+
+def sync_text(text: str, patterns: List[Tuple[Pattern[str], str]]) -> Tuple[str, List[str]]:
+    changes: List[str] = []
+    for pattern, replacement in patterns:
+        def _sub(match: re.Match[str]) -> str:
+            if match.group(0) != replacement:
+                changes.append(f"{match.group(0)!r} -> {replacement!r}")
+            return replacement
+        text = pattern.sub(_sub, text)
+    return text, changes
+
+
+def main(argv: Optional[List[str]] = None) -> int:
+    ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
+    ap.add_argument("--write", action="store_true", help="Rewrite the documents instead of checking")
+    args = ap.parse_args(argv)
+    core, lab = len(CORE_SECURITY_MODULES), len(LAB_RESEARCH_MODULES)
+    patterns = _patterns(core, lab)
+    repo = Path(__file__).resolve().parents[1]
+    stale = False
+    for name in DOCS:
+        path = repo / name
+        if not path.is_file():
+            continue
+        original = path.read_text(encoding="utf-8")
+        updated, changes = sync_text(original, patterns)
+        if changes:
+            stale = True
+            print(f"{name}: {len(changes)} stale count reference(s)")
+            for change in changes[:20]:
+                print(f"  {change}")
+            if args.write:
+                path.write_text(updated, encoding="utf-8")
+                print(f"  rewritten {name}")
+    if not stale:
+        print(f"docs counts are in sync ({core} core / {lab} lab)")
+        return 0
+    return 0 if args.write else 1
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())
