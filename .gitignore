@@ -108,3 +108,5 @@ aetheris_microbrains/memory/store/neuro_brains/_versions/
 
 # scratch/ directory used by Antigravity for one-off scripts and data
 scratch/
+
+spec/states/
