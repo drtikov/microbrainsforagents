@@ -1,4 +1,4 @@
-"""Fleet node attestation contract (hardware evidence verified, not collected).
+"""Fleet node attestation contract (envelope verified; hardware root asserted, not independently verified).
 
 Collecting TPM 2.0 quotes or Secure Enclave attestations needs a hardware
 agent; this module verifies the resulting evidence envelope and enforces the

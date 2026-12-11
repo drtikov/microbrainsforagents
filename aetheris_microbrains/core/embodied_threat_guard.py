@@ -5,7 +5,7 @@ Provides:
   and encoder/IMU vs. visual/SLAM/GPS kinematic innovation gating with automatic
   ``SimplexBackupController`` quarantine recommendation on spoof/teleport detection.
 - ``SignedMissionEnvelope``: Immutable HMAC-SHA256 signed mission intent contract
-  with constant-time signature verification (``mint_mission_envelope``,
+  with constant-time HMAC comparison (Ed25519 verification is constant-time only with the native backend) (``mint_mission_envelope``,
   ``verify_mission_envelope``).
 - ``VisualPromptInjectionGuard``: Scene OCR / VLM caption / QR adversarial override
   scanner (including hidden Unicode/homoglyph smuggling) combined with
@@ -975,7 +975,7 @@ def verify_mission_envelope(
     verify_key: Optional[Union[bytes, str]] = None,
     trusted_verify_keys: Optional[Mapping[str, Union[bytes, str]]] = None,
 ) -> Dict[str, Any]:
-    """Verify ``SignedMissionEnvelope`` authenticity (HMAC-SHA256 or Ed25519) and freshness in constant time."""
+    """Verify ``SignedMissionEnvelope`` authenticity (HMAC-SHA256 or Ed25519) and freshness; HMAC comparison is constant-time, Ed25519 depends on the native backend."""
     if isinstance(envelope, Mapping):
         try:
             env = SignedMissionEnvelope.from_dict(envelope)

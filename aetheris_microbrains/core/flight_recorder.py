@@ -5,7 +5,7 @@ Provides:
   SHA-256 hash-chained 1 kHz telemetry frames in RAM with zero disk I/O during
   ``record(...)`` and atomic JSONL dumps via ``trigger_dump(...)``.
 - ``verify_flight_log``: Constant-structure verification of dumped JSONL flight
-  logs to detect tampering, missing frames, or modified values.
+  logs to detect corruption, missing frames, or modified values (an unkeyed chain: pair with a signed checkpoint for adversarial tamper-evidence).
 - ``CounterfactualPhysicsGate``: Deterministic pure-stdlib forward kinematic and
   point-mass rollout pre-check over candidate waypoint plans against sphere and
   box obstacles before execution.

@@ -188,7 +188,7 @@ def build_certificate(
 
 
 def verify_certificate_file(path: Any) -> Tuple[bool, Optional[Dict[str, Any]]]:
-    """Load a JSON certificate and verify its self-hash (tamper detection)."""
+    """Load a JSON certificate and verify its self-hash (corruption detection; the hash is unkeyed)."""
     try:
         payload = json.loads(Path(path).read_text(encoding="utf-8"))
     except (OSError, json.JSONDecodeError):

@@ -400,18 +400,20 @@ class AgentHypervisor:
             child = attenuate_capability(parent_tok, sub_caveat)
         else:
             # Fail-closed default when no parent capability token is attached:
-            # never mint an unrestricted wildcard root token from an unauthenticated spawn.
-            fallback_tools = allowed_tools if allowed_tools is not None else (
-                "read_file",
-                "list_dir",
-                "grep_search",
-                "glob",
-            )
+            # an unauthenticated spawn can never mint a wildcard or shell-capable
+            # token, even when the agent-controlled tool_input asks for one.
+            _readonly_defaults: Tuple[str, ...] = ("read_file", "list_dir", "grep_search", "glob")
+            requested = set(allowed_tools or ())
+            if requested and "*" not in requested and requested <= set(_readonly_defaults):
+                fallback_tools: Tuple[str, ...] = tuple(sorted(requested))
+            else:
+                fallback_tools = _readonly_defaults
             fallback_write_globs: Tuple[str, ...] = ()
             sub_caveat = CapabilityCaveat(
                 allowed_tools=fallback_tools,
                 read_globs=read_globs,
                 write_globs=fallback_write_globs,
+                allow_shell=False,
                 subagent_id=sub_id,
                 depth_remaining=1,
                 expires_at=time.time() + 1800.0,
@@ -424,6 +426,7 @@ class AgentHypervisor:
                     allowed_tools=fallback_tools,
                     read_globs=read_globs,
                     write_globs=fallback_write_globs,
+                    allow_shell=False,
                     depth_remaining=2,
                     expires_at=time.time() + 3600.0,
                     sealed_taints=sealed_taints_tuple,

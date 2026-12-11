@@ -50,6 +50,9 @@ _APPROVE_ONCE_INELIGIBLE_PREFIXES = (
     "layer0_secret",
     "layer0_irreversible",
     "layer1_ifc_taint",
+    # Real IFC/trifecta reason codes (not only the legacy layer1_ifc_taint_* form).
+    "ifc_",
+    "layer0_session_taint",
     "layer1_ast_dev_escalate",
     # Protected-path shell reads (layer1_protected_path_shell_read[_escalate])
     # must surface as a real ask, never a silent auto-approval: reading a

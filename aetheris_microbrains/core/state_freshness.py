@@ -136,6 +136,18 @@ class StateFreshnessContract:
                 source_mode=self.source_mode,
             )
 
+        if self.observed_sha256 is not None and current_sha256 is None:
+            # A caller that expected a specific file state must not pass when
+            # the file vanished or became unreadable.
+            return FreshnessVerdict(
+                fresh=False,
+                action="escalate",
+                reason="state_missing",
+                age_ms=age_ms,
+                subject_id=self.subject_id,
+                source_mode=self.source_mode,
+            )
+
         if (
             self.observed_sha256 is not None
             and current_sha256 is not None

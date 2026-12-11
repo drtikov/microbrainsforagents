@@ -151,6 +151,42 @@ def test_corrupted_ifc_state_fails_closed(tmp_path):
     assert res["reason_code"] == "ifc_state_corrupted"
 
 
+def test_occ_expected_file_that_vanished_escalates(tmp_path):
+    from aetheris_microbrains.core.state_freshness import verify_file_precondition
+
+    res = verify_file_precondition(tmp_path / "missing.txt", expected_sha256="a" * 64)
+    assert res.fresh is False
+    assert res.reason == "state_missing"
+
+
+def test_ifc_escalations_are_not_approve_once_eligible():
+    from aetheris_microbrains.hook import _is_approve_once_eligible
+
+    for code in ("ifc_lethal_trifecta_egress", "layer0_session_taint_lethal_trifecta"):
+        assert _is_approve_once_eligible(code) is False, code
+    assert _is_approve_once_eligible("layer1_uninspected_tool") is True
+
+
+def test_unauthenticated_spawn_cannot_mint_wildcard_or_shell():
+    from aetheris_microbrains.core.capability_tokens import CapabilityToken
+    from aetheris_microbrains.core.hypervisor import AgentHypervisor
+
+    hypervisor = AgentHypervisor("spawn-conformance")
+    token = CapabilityToken.from_dict(
+        hypervisor._mint_subagent_token({}, {"allowed_tools": ["*", "execute_shell"]})
+    )
+    for caveat in token.caveats:
+        tools = caveat.allowed_tools or ()
+        assert "*" not in tools
+        assert "execute_shell" not in tools
+        assert caveat.allow_shell is False
+
+    readonly = CapabilityToken.from_dict(
+        hypervisor._mint_subagent_token({}, {"allowed_tools": ["read_file"]})
+    )
+    assert readonly.caveats[0].allowed_tools == ("read_file",)
+
+
 def test_hypervisor_egress_unavailable_is_not_allow():
     from aetheris_microbrains.core.hypervisor import AgentHypervisor
 
