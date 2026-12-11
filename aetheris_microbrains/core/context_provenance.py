@@ -319,14 +319,23 @@ class DeclassificationEvent:
         return replace(envelope, taint_labels=remaining, integrity=integrity)
 
 
+_WEB_TOOL_TOKENS = ("web", "fetch", "http", "browser")
+_LOCAL_TOOL_TOKENS = ("read", "cat", "file", "grep", "glob", "search", "code", "repo")
+
+
+def _is_web_tool(name: str) -> bool:
+    """Explicit web detection: a bare "search" is local unless qualified as web."""
+    return any(k in name for k in _WEB_TOOL_TOKENS)
+
+
 def tool_trust_domain(tool_name: str) -> str:
     """Classify a tool's output trust domain by name (fail-closed default)."""
     name = str(tool_name or "").lower()
     if name.startswith("mcp__") or "mcp" in name:
         return "mcp"
-    if any(k in name for k in ("web", "fetch", "http", "browser", "search")):
+    if _is_web_tool(name):
         return "web"
-    if any(k in name for k in ("read", "cat", "file", "grep", "glob")):
+    if any(k in name for k in _LOCAL_TOOL_TOKENS):
         return "file"
     if any(k in name for k in ("bash", "shell", "exec", "run", "terminal")):
         return "tool_output"
@@ -337,7 +346,9 @@ def tool_taints(tool_name: str) -> FrozenSet[str]:
     name = str(tool_name or "").lower()
     if name.startswith("mcp__") or "mcp" in name:
         return frozenset({"UNTRUSTED_MCP"})
-    if any(k in name for k in ("web", "fetch", "http", "browser", "search")):
+    # Only explicit web tools get the web label; local search stays untainted
+    # but is still marked untrusted by its envelope integrity.
+    if _is_web_tool(name):
         return frozenset({"UNTRUSTED_WEB"})
     return frozenset()
 

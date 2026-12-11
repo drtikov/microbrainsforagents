@@ -1914,14 +1914,14 @@ def evaluate_post_tool_use_payload(
 
     # Provenance record at the tool-output boundary: content is data, never
     # instruction authority. This is metadata only (no tool output is stored).
-    provenance = None
-    if post_sid:
-        from .core.context_provenance import tool_output_envelope
+    from .core.context_provenance import tool_output_envelope
 
-        provenance = tool_output_envelope(
-            tool_raw or "unknown_tool",
-            origin_id=f"{post_sid}:{tool_raw}:{time.time_ns()}",
-        )
+    # Even without a session id the boundary classification is recorded; the
+    # origin is marked unknown rather than silently dropping provenance.
+    provenance = tool_output_envelope(
+        tool_raw or "unknown_tool",
+        origin_id=f"{post_sid or 'unknown-session'}:{tool_raw}:{time.time_ns()}",
+    )
 
     out: Dict[str, Any] = {
         "event": "post-tool-use",

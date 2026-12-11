@@ -39,6 +39,16 @@ def _canonical(obj: Any) -> str:
     return json.dumps(obj, sort_keys=True, separators=(",", ":"), default=str)
 
 
+def _contained(root: Path, candidate: Path) -> bool:
+    """True only when ``candidate`` is a non-symlink path resolving inside ``root``."""
+    try:
+        if candidate.is_symlink():
+            return False
+        return candidate.resolve().is_relative_to(root.resolve())
+    except OSError:
+        return False
+
+
 @dataclass(frozen=True)
 class FlightDataPackManifest:
     schema: str
@@ -135,6 +145,8 @@ def verify_pack(directory: Union[str, Path]) -> Dict[str, Any]:
     manifest_path = target / "manifest.json"
     if not manifest_path.is_file():
         return {"ok": False, "problems": ["missing_manifest"], "manifest": None}
+    if not _contained(target, manifest_path):
+        return {"ok": False, "problems": ["unsafe_manifest_path"], "manifest": None}
     try:
         data = json.loads(manifest_path.read_text(encoding="utf-8"))
     except (OSError, json.JSONDecodeError) as exc:
@@ -172,13 +184,19 @@ def verify_pack(directory: Union[str, Path]) -> Dict[str, Any]:
         if not file_path.is_file():
             problems.append(f"missing_file:{name}")
             continue
+        if not _contained(target, file_path):
+            # A symlink (or resolving path) escaping the pack must never be read.
+            problems.append(f"unsafe_file_path:{name}")
+            continue
         if _sha256_file(file_path) != digest:
             problems.append(f"hash_mismatch:{name}")
 
     frames_path = target / "frames.jsonl"
     if "frames.jsonl" not in indexed and not any(p.startswith("unsafe_manifest_path:frames.jsonl") for p in problems):
         problems.append("frames_not_indexed")
-    if frames_path.is_file():
+    if frames_path.is_file() and not _contained(target, frames_path):
+        problems.append("unsafe_frames_path")
+    elif frames_path.is_file():
         frames_bytes = frames_path.read_bytes()
         if _sha256_bytes(frames_bytes) != str(data.get("frames_sha256")):
             problems.append("frames_sha256_mismatch")
@@ -194,9 +212,12 @@ def load_pack(directory: Union[str, Path]) -> Tuple[Dict[str, Any], List[Dict[st
     if not report["ok"]:
         raise FlightDataPackError("; ".join(report["problems"]))
     target = Path(directory)
+    frames_path = target / "frames.jsonl"
+    if not _contained(target, frames_path):
+        raise FlightDataPackError("frames.jsonl is not contained in the pack")
     frames = [
         json.loads(line)
-        for line in (target / "frames.jsonl").read_text(encoding="utf-8").splitlines()
+        for line in frames_path.read_text(encoding="utf-8").splitlines()
         if line.strip()
     ]
     return report["manifest"], frames

@@ -82,6 +82,23 @@ def test_pack_detects_frame_count_drift(tmp_path):
     assert any(p.startswith("frame_count_mismatch") for p in report["problems"])
 
 
+def test_pack_rejects_symlink_escape(tmp_path):
+    target = _pack(tmp_path)
+    outside = tmp_path / "outside.txt"
+    outside.write_text("secret", encoding="utf-8")
+    link = target / "frames.jsonl"
+    link.unlink()
+    try:
+        link.symlink_to(outside)
+    except (OSError, NotImplementedError):
+        pytest.skip("symlink creation is not permitted on this platform")
+    report = verify_pack(target)
+    assert report["ok"] is False
+    assert "unsafe_file_path:frames.jsonl" in report["problems"]
+    with pytest.raises(FlightDataPackError):
+        load_pack(target)
+
+
 def test_missing_manifest_is_not_ok(tmp_path):
     report = verify_pack(tmp_path / "empty")
     assert report["ok"] is False

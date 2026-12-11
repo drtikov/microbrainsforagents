@@ -178,6 +178,13 @@ def test_tool_output_envelope_classification():
     shell = tool_output_envelope("Bash", origin_id="s1:bash:1")
     assert shell.trust_domain == "tool_output"
 
+    # A bare "search" is local; only explicitly web-qualified tools are web.
+    for local in ("code_search", "file_search", "search_files", "grep_search"):
+        assert tool_output_envelope(local, origin_id=f"s1:{local}").trust_domain == "file", local
+    web_search = tool_output_envelope("web_search", origin_id="s1:websearch")
+    assert web_search.trust_domain == "web"
+    assert "UNTRUSTED_WEB" in web_search.taint_labels
+
     parent = _env(taint_labels=frozenset({"PII_READ"}))
     child = tool_output_envelope("mcp__x", origin_id="s1:x", parent=parent)
     assert child.taint_labels >= parent.taint_labels
@@ -202,6 +209,14 @@ def test_hook_post_tool_records_provenance(tmp_path):
         session_state_path=state,
     )
     assert read_verdict["provenance"]["trust_domain"] == "file"
+
+    # No session id: provenance is still classified (origin marked unknown),
+    # not silently dropped.
+    anonymous = evaluate_post_tool_use_payload(
+        {"tool_name": "Bash", "tool_input": {"command": "ls"}, "tool_response": "out"},
+    )
+    assert anonymous["provenance"]["trust_domain"] == "tool_output"
+    assert anonymous["provenance"]["origin_id"].startswith("unknown-session:")
 
 
 def test_provenance_graph_handoff_preserves_ancestry():
