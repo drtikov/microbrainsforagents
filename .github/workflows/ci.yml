@@ -96,9 +96,11 @@ jobs:
           java-version: "21"
       - name: Download TLA+ tools
         run: curl -fsSL -o /tmp/tla2tools.jar https://github.com/tlaplus/tlaplus/releases/latest/download/tla2tools.jar
-      - name: Model-check the safety arbiter
+      - name: Model-check the safety arbiter and delegation attenuation
         working-directory: spec
-        run: java -cp /tmp/tla2tools.jar tlc2.TLC -workers 1 -config SafetyArbiter.cfg SafetyArbiter.tla
+        run: |
+          java -cp /tmp/tla2tools.jar tlc2.TLC -workers 1 -config SafetyArbiter.cfg SafetyArbiter.tla
+          java -cp /tmp/tla2tools.jar tlc2.TLC -workers 1 -config DelegationAttenuation.cfg DelegationAttenuation.tla
 
   test-macos:
     # macOS arm64 hosted runners are capacity-limited (jobs can be cancelled

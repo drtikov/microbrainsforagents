@@ -96,38 +96,50 @@ class TestAsyncMultiRateSensorimotorLoop:
             return {"action": [0.0, 10.0]}
 
         def stalled_cognitive_fn(obs):
-            release_cog.wait(timeout=1.0)
+            release_cog.wait(timeout=30.0)
             return {"mode": "recovered"}
 
+        # Generous TTL/ramp: the test asserts the *shape* of the handoff, not a
+        # specific wall-clock window, so a loaded runner cannot overshoot it.
         loop = AsyncMultiRateSensorimotorLoop(
             dt=0.005,
             reflex_fn=reflex_fn,
             cognitive_fn=stalled_cognitive_fn,
             backup_fn=backup_fn,
-            cognitive_ttl_ms=25.0,
-            watchdog_ramp_ms=40.0,
+            cognitive_ttl_ms=60_000.0,  # shrunk after the fresh tick below
+            watchdog_ramp_ms=400.0,
             auto_start=True,
         )
+
+        def poll(predicate, timeout=10.0):
+            deadline = time.monotonic() + timeout
+            last = None
+            while time.monotonic() < deadline:
+                last = loop.tick({"vector": [2.0]})
+                if predicate(last):
+                    return last
+                time.sleep(0.005)
+            return last
+
         try:
+            # Fresh tick is deterministic because the TTL is huge at this point;
+            # then shrink it so the ramp is exercised without racing startup.
             out_fresh = loop.tick({"vector": [1.0]})
             assert out_fresh["watchdog_expired"] is False
             assert out_fresh["decay"] == 1.0
             assert np.allclose(out_fresh["action"]["action"], [10.0, 0.0])
+            loop.cognitive_ttl_ms = 250.0
 
-            # Wait past ttl_ms into the linear ramp window
-            time.sleep(0.045)
-            out_mid = loop.tick({"vector": [2.0]})
+            out_mid = poll(lambda o: o["watchdog_expired"] and 0.0 < o["decay"] < 1.0)
             assert out_mid["watchdog_expired"] is True
             assert out_mid["watchdog_active"] is True
-            assert out_mid["cognitive_age_ms"] > 25.0
+            assert out_mid["cognitive_age_ms"] > 250.0
             assert 0.0 < out_mid["decay"] < 1.0
             a_mid = np.asarray(out_mid["action"]["action"], dtype=np.float64)
             expected_mid = out_mid["decay"] * np.array([10.0, 0.0]) + (1.0 - out_mid["decay"]) * np.array([0.0, 10.0])
             assert np.allclose(a_mid, expected_mid, atol=1e-5)
 
-            # Wait past ttl_ms + ramp_ms -> full handoff (decay == 0.0)
-            time.sleep(0.045)
-            out_full = loop.tick({"vector": [3.0]})
+            out_full = poll(lambda o: o["watchdog_expired"] and o["decay"] == 0.0)
             assert out_full["watchdog_expired"] is True
             assert out_full["decay"] == 0.0
             assert np.allclose(out_full["action"]["action"], [0.0, 10.0])

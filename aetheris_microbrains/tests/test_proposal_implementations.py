@@ -712,8 +712,16 @@ def test_daemon_state_dir_post_host_and_editish_fixes(tmp_path):
             break
         _time.sleep(0.05)
     assert state_file.exists(), "daemon --state-dir did not write hook_daemon.json"
-    v = query_daemon({"event": "pre", "payload": dict(_SAFE_DAEMON_PAYLOAD), "flags": {}}, state_path=state_file)
-    assert isinstance(v, dict) and v.get("decision") == "allow"
+    # The state file can appear before the listener accepts connections on a
+    # loaded CI runner, so poll briefly instead of racing a single query.
+    deadline = _time.time() + 10.0
+    v = None
+    while _time.time() < deadline:
+        v = query_daemon({"event": "pre", "payload": dict(_SAFE_DAEMON_PAYLOAD), "flags": {}}, state_path=state_file)
+        if isinstance(v, dict) and v.get("decision") == "allow":
+            break
+        _time.sleep(0.05)
+    assert isinstance(v, dict) and v.get("decision") == "allow", v
     worker.join(timeout=10)
     assert not worker.is_alive()
 

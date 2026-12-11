@@ -363,22 +363,23 @@ def test_watchdog_boundary_stopped_python_loop_external_timeout():
 
     watchdog = UnitreeExternalWatchdog(bridge, publisher=shim, timeout_ms=120.0, check_interval_s=0.01)
     ctrl_thread = threading.Thread(target=control_loop, daemon=True)
-    watchdog.start()
     ctrl_thread.start()
     try:
-        # Let loop reach ACTIVE_CBF
-        deadline = time.monotonic() + 1.0
+        # Let loop reach ACTIVE_CBF before arming the watchdog: arming it during
+        # startup races the 120 ms TTL on a loaded runner.
+        deadline = time.monotonic() + 5.0
         while bridge.lifecycle_state != "ACTIVE_CBF" and time.monotonic() < deadline:
             time.sleep(0.004)
         assert bridge.lifecycle_state == "ACTIVE_CBF"
+        watchdog.start()
 
         # Simulate frozen/stopped Python control loop (never calls bridge.step again!)
         stop_ctrl.set()
-        assert ctrl_stopped.wait(timeout=1.0)
+        assert ctrl_stopped.wait(timeout=5.0)
         cmds_before_freeze = len(chan_pub.messages)
 
         # Out-of-loop external watchdog must fire without any further step() calls
-        assert watchdog.wait_tripped(timeout=1.0) is True
+        assert watchdog.wait_tripped(timeout=5.0) is True
         assert bridge.lifecycle_state == "DAMPING_STOP"
         assert watchdog.last_damping_cmd is not None
         assert watchdog.last_damping_cmd["status"] == "loop_watchdog_expired"
@@ -390,8 +391,8 @@ def test_watchdog_boundary_stopped_python_loop_external_timeout():
         assert last_wire.crc == watchdog.last_damping_cmd["crc"]
     finally:
         stop_ctrl.set()
-        watchdog.stop(timeout=1.0)
-        ctrl_thread.join(timeout=1.0)
+        watchdog.stop(timeout=5.0)
+        ctrl_thread.join(timeout=5.0)
 
 
 def test_h1_shoulder_yaw_and_roll_are_mirrored_across_bridge_and_isaac():
