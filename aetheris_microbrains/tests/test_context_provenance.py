@@ -118,6 +118,51 @@ def test_declassification_requires_valid_signature_and_origin():
         event.apply(_env(source="mcp", origin_id="origin:mcp"), PUB)
 
 
+def test_tool_output_envelope_classification():
+    from aetheris_microbrains.core.context_provenance import tool_output_envelope
+
+    mcp = tool_output_envelope("mcp__db__query", origin_id="s1:mcp:1")
+    assert mcp.trust_domain == "mcp"
+    assert "UNTRUSTED_MCP" in mcp.taint_labels
+    assert mcp.trusted is False
+    assert "instruction" not in mcp.allowed_uses
+
+    web = tool_output_envelope("WebFetch", origin_id="s1:web:1")
+    assert web.trust_domain == "web"
+    assert "UNTRUSTED_WEB" in web.taint_labels
+
+    read = tool_output_envelope("Read", origin_id="s1:read:1")
+    assert read.trust_domain == "file"
+
+    shell = tool_output_envelope("Bash", origin_id="s1:bash:1")
+    assert shell.trust_domain == "tool_output"
+
+    parent = _env(taint_labels=frozenset({"PII_READ"}))
+    child = tool_output_envelope("mcp__x", origin_id="s1:x", parent=parent)
+    assert child.taint_labels >= parent.taint_labels
+    assert child.parents == (parent.digest(),)
+
+
+def test_hook_post_tool_records_provenance(tmp_path):
+    from aetheris_microbrains.hook import evaluate_post_tool_use_payload
+
+    state = str(tmp_path / "session.json")
+    verdict = evaluate_post_tool_use_payload(
+        {"tool_name": "mcp__db__query", "tool_input": {}, "tool_response": "rows", "session_id": "s1"},
+        session_state_path=state,
+    )
+    prov = verdict["provenance"]
+    assert prov["trust_domain"] == "mcp"
+    assert "UNTRUSTED_MCP" in prov["taint_labels"]
+    assert prov["integrity"] == "untrusted"
+
+    read_verdict = evaluate_post_tool_use_payload(
+        {"tool_name": "Read", "tool_input": {"file_path": "README.md"}, "tool_response": "text", "session_id": "s1"},
+        session_state_path=state,
+    )
+    assert read_verdict["provenance"]["trust_domain"] == "file"
+
+
 def test_provenance_graph_handoff_preserves_ancestry():
     graph = ProvenanceGraph()
     root = _env()

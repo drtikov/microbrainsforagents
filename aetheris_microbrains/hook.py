@@ -1912,6 +1912,17 @@ def evaluate_post_tool_use_payload(
             raw_output,
         )
 
+    # Provenance record at the tool-output boundary: content is data, never
+    # instruction authority. This is metadata only (no tool output is stored).
+    provenance = None
+    if post_sid:
+        from .core.context_provenance import tool_output_envelope
+
+        provenance = tool_output_envelope(
+            tool_raw or "unknown_tool",
+            origin_id=f"{post_sid}:{tool_raw}:{time.time_ns()}",
+        )
+
     out: Dict[str, Any] = {
         "event": "post-tool-use",
         "tool": tool_raw,
@@ -1936,6 +1947,8 @@ def evaluate_post_tool_use_payload(
         out["semantic_guard_errors"] = semantic_errors
     if hv_post is not None:
         out["hypervisor"] = hv_post
+    if provenance is not None:
+        out["provenance"] = provenance.to_dict()
 
     explicit_journal = str(journal_path or os.getenv("AETHERIS_JOURNAL_PATH") or "").strip()
     target_jpath = _resolve_journal_path(explicit_journal) if explicit_journal else None
@@ -1967,6 +1980,8 @@ def evaluate_post_tool_use_payload(
             "host": resolved_host,
             "label": lbl,
         }
+        if provenance is not None:
+            entry["provenance"] = provenance.to_dict()
         if post_sid:
             entry["session_id"] = post_sid
         if isinstance(hv_post, dict):

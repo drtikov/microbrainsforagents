@@ -268,6 +268,48 @@ class DeclassificationEvent:
         return replace(envelope, taint_labels=remaining, integrity=integrity)
 
 
+def tool_trust_domain(tool_name: str) -> str:
+    """Classify a tool's output trust domain by name (fail-closed default)."""
+    name = str(tool_name or "").lower()
+    if name.startswith("mcp__") or "mcp" in name:
+        return "mcp"
+    if any(k in name for k in ("web", "fetch", "http", "browser", "search")):
+        return "web"
+    if any(k in name for k in ("read", "cat", "file", "grep", "glob")):
+        return "file"
+    if any(k in name for k in ("bash", "shell", "exec", "run", "terminal")):
+        return "tool_output"
+    return "tool_output"
+
+
+def tool_taints(tool_name: str) -> FrozenSet[str]:
+    name = str(tool_name or "").lower()
+    if name.startswith("mcp__") or "mcp" in name:
+        return frozenset({"UNTRUSTED_MCP"})
+    if any(k in name for k in ("web", "fetch", "http", "browser", "search")):
+        return frozenset({"UNTRUSTED_WEB"})
+    return frozenset()
+
+
+def tool_output_envelope(
+    tool_name: str,
+    *,
+    origin_id: str,
+    parent: Optional[DataEnvelope] = None,
+) -> DataEnvelope:
+    """Provenance envelope for one tool output (data-only, never instruction)."""
+    return DataEnvelope(
+        source=f"tool:{tool_name}",
+        trust_domain=tool_trust_domain(tool_name),
+        origin_id=str(origin_id),
+        taint_labels=tool_taints(tool_name) | (parent.taint_labels if parent is not None else frozenset()),
+        allowed_uses=frozenset({"data", "tool_arg"}),
+        integrity="untrusted",
+        confidentiality=parent.confidentiality if parent is not None else "public",
+        parents=(parent.digest(),) if parent is not None else (),
+    )
+
+
 @dataclass(frozen=True)
 class ContextSegment:
     segment_id: str

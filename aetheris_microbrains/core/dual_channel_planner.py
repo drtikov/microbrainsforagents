@@ -21,7 +21,13 @@ import re
 from dataclasses import dataclass
 from typing import Any, Callable, Dict, FrozenSet, List, Mapping, Optional, Tuple, Union
 
-from .context_provenance import DataEnvelope, ProvenanceViolation, join
+from .context_provenance import (
+    DataEnvelope,
+    ProvenanceViolation,
+    join,
+    tool_taints,
+    tool_trust_domain,
+)
 
 
 class PlanViolation(PermissionError):
@@ -234,28 +240,6 @@ class PlanResult:
         }
 
 
-def _tool_trust_domain(tool: str) -> str:
-    name = str(tool).lower()
-    if name.startswith("mcp__") or "mcp" in name:
-        return "mcp"
-    if any(k in name for k in ("web", "fetch", "http", "browser", "search")):
-        return "web"
-    if any(k in name for k in ("read", "cat", "file", "grep", "glob")):
-        return "file"
-    if any(k in name for k in ("bash", "shell", "exec", "run", "terminal")):
-        return "tool_output"
-    return "tool_output"
-
-
-def _tool_taints(tool: str) -> FrozenSet[str]:
-    name = str(tool).lower()
-    if name.startswith("mcp__") or "mcp" in name:
-        return frozenset({"UNTRUSTED_MCP"})
-    if any(k in name for k in ("web", "fetch", "http", "browser", "search")):
-        return frozenset({"UNTRUSTED_WEB"})
-    return frozenset()
-
-
 class DualChannelInterpreter:
     """Execute a frozen plan; untrusted data can never steer it."""
 
@@ -327,9 +311,9 @@ class DualChannelInterpreter:
                     result = self.tools[step.tool](**resolved)
                     out_env = DataEnvelope(
                         source=f"tool:{step.tool}",
-                        trust_domain=_tool_trust_domain(step.tool),
+                        trust_domain=tool_trust_domain(step.tool),
                         origin_id=f"tool:{step.tool}:{len(tool_calls)}",
-                        taint_labels=merged.taint_labels | _tool_taints(step.tool),
+                        taint_labels=merged.taint_labels | tool_taints(step.tool),
                         allowed_uses=frozenset({"data", "tool_arg"}),
                         integrity="untrusted",
                         confidentiality=merged.confidentiality,
