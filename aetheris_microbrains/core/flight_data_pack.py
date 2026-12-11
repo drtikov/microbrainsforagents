@@ -1,0 +1,202 @@
+"""Versioned flight-data packs for reproducible robot replay.
+
+A pack is a directory with a canonical ``manifest.json``, a ``frames.jsonl``
+recording and an optional ``policy.lock.json`` that pins the Policy IR digest.
+``verify_pack`` fails closed on missing files, hash mismatches, frame-count
+drift and unsafe manifest paths (absolute or ``..``), so a pack can be shared
+as regression evidence without trusting its contents.
+
+Packs are plain JSON: they can be replayed by ``aetheris robo-replay`` or read
+by any downstream tool.
+"""
+
+from __future__ import annotations
+
+import hashlib
+import json
+import math
+import time
+from dataclasses import dataclass
+from pathlib import Path
+from typing import Any, Dict, List, Mapping, Optional, Sequence, Tuple, Union
+
+PACK_SCHEMA = "aetheris-flight-data-pack/v1"
+
+
+class FlightDataPackError(ValueError):
+    """A pack is malformed, incomplete or has been tampered with."""
+
+
+def _sha256_bytes(data: bytes) -> str:
+    return hashlib.sha256(data).hexdigest()
+
+
+def _sha256_file(path: Path) -> str:
+    return _sha256_bytes(path.read_bytes())
+
+
+def _canonical(obj: Any) -> str:
+    return json.dumps(obj, sort_keys=True, separators=(",", ":"), default=str)
+
+
+@dataclass(frozen=True)
+class FlightDataPackManifest:
+    schema: str
+    robot: str
+    policy_version: str
+    created_at_s: float
+    frame_count: int
+    frames_sha256: str
+    files: Tuple[Tuple[str, str], ...] = ()
+    notes: str = ""
+
+    def to_dict(self) -> Dict[str, Any]:
+        return {
+            "schema": self.schema,
+            "robot": self.robot,
+            "policy_version": self.policy_version,
+            "created_at_s": self.created_at_s,
+            "frame_count": self.frame_count,
+            "frames_sha256": self.frames_sha256,
+            "files": [{"name": name, "sha256": digest} for name, digest in self.files],
+            "notes": self.notes,
+        }
+
+    @classmethod
+    def from_dict(cls, data: Mapping[str, Any]) -> "FlightDataPackManifest":
+        return cls(
+            schema=str(data.get("schema", "")),
+            robot=str(data.get("robot", "")),
+            policy_version=str(data.get("policy_version", "")),
+            created_at_s=float(data.get("created_at_s", 0.0)),
+            frame_count=int(data.get("frame_count", -1)),
+            frames_sha256=str(data.get("frames_sha256", "")),
+            files=tuple(
+                (str(entry.get("name", "")), str(entry.get("sha256", "")))
+                for entry in (data.get("files") or [])
+                if isinstance(entry, Mapping)
+            ),
+            notes=str(data.get("notes", "")),
+        )
+
+
+def create_pack(
+    directory: Union[str, Path],
+    frames: Sequence[Mapping[str, Any]],
+    *,
+    robot: str,
+    policy_version: str,
+    notes: str = "",
+    created_at_s: Optional[float] = None,
+    policy_digest: Optional[str] = None,
+) -> FlightDataPackManifest:
+    """Write a pack and return its manifest (idempotent directory creation)."""
+    if not str(robot).strip():
+        raise FlightDataPackError("robot must be non-empty")
+    if not str(policy_version).strip():
+        raise FlightDataPackError("policy_version must be non-empty")
+    target = Path(directory)
+    target.mkdir(parents=True, exist_ok=True)
+
+    lines = [_canonical(dict(frame)) for frame in frames]
+    frames_text = "\n".join(lines) + ("\n" if lines else "")
+    frames_bytes = frames_text.encode("utf-8")
+    (target / "frames.jsonl").write_bytes(frames_bytes)
+    files: List[Tuple[str, str]] = [("frames.jsonl", _sha256_bytes(frames_bytes))]
+
+    if policy_digest:
+        lock = {
+            "policy_version": str(policy_version),
+            "policy_ir_sha256": str(policy_digest),
+        }
+        lock_bytes = json.dumps(lock, indent=2, sort_keys=True).encode("utf-8")
+        (target / "policy.lock.json").write_bytes(lock_bytes)
+        files.append(("policy.lock.json", _sha256_bytes(lock_bytes)))
+
+    manifest = FlightDataPackManifest(
+        schema=PACK_SCHEMA,
+        robot=str(robot),
+        policy_version=str(policy_version),
+        created_at_s=float(time.time() if created_at_s is None else created_at_s),
+        frame_count=len(lines),
+        frames_sha256=_sha256_bytes(frames_bytes),
+        files=tuple(files),
+        notes=str(notes),
+    )
+    (target / "manifest.json").write_text(
+        json.dumps(manifest.to_dict(), indent=2, sort_keys=True), encoding="utf-8",
+    )
+    return manifest
+
+
+def verify_pack(directory: Union[str, Path]) -> Dict[str, Any]:
+    """Fail-closed integrity check; returns ``{ok, problems, manifest}``."""
+    target = Path(directory)
+    manifest_path = target / "manifest.json"
+    if not manifest_path.is_file():
+        return {"ok": False, "problems": ["missing_manifest"], "manifest": None}
+    try:
+        data = json.loads(manifest_path.read_text(encoding="utf-8"))
+    except (OSError, json.JSONDecodeError) as exc:
+        return {"ok": False, "problems": [f"unreadable_manifest:{exc}"], "manifest": None}
+    if not isinstance(data, Mapping):
+        return {"ok": False, "problems": ["manifest_not_an_object"], "manifest": None}
+    problems: List[str] = []
+    if data.get("schema") != PACK_SCHEMA:
+        problems.append(f"unsupported_schema:{data.get('schema')!r}")
+    for key in ("robot", "policy_version", "frames_sha256"):
+        if not str(data.get(key) or "").strip():
+            problems.append(f"missing_field:{key}")
+    if not isinstance(data.get("frame_count"), int) or int(data["frame_count"]) < 0:
+        problems.append("invalid_frame_count")
+    if not (isinstance(data.get("created_at_s"), (int, float)) and math.isfinite(float(data["created_at_s"]))):
+        problems.append("invalid_created_at_s")
+
+    files = data.get("files") or []
+    if not isinstance(files, list) or not files:
+        problems.append("missing_files_index")
+        files = []
+    indexed = set()
+    for entry in files:
+        if not isinstance(entry, Mapping):
+            problems.append("invalid_files_entry")
+            continue
+        name = str(entry.get("name") or "")
+        digest = str(entry.get("sha256") or "")
+        indexed.add(name)
+        rel = Path(name)
+        if not name or rel.is_absolute() or ".." in rel.parts:
+            problems.append(f"unsafe_manifest_path:{name}")
+            continue
+        file_path = target / rel
+        if not file_path.is_file():
+            problems.append(f"missing_file:{name}")
+            continue
+        if _sha256_file(file_path) != digest:
+            problems.append(f"hash_mismatch:{name}")
+
+    frames_path = target / "frames.jsonl"
+    if "frames.jsonl" not in indexed and not any(p.startswith("unsafe_manifest_path:frames.jsonl") for p in problems):
+        problems.append("frames_not_indexed")
+    if frames_path.is_file():
+        frames_bytes = frames_path.read_bytes()
+        if _sha256_bytes(frames_bytes) != str(data.get("frames_sha256")):
+            problems.append("frames_sha256_mismatch")
+        count = len([line for line in frames_bytes.decode("utf-8", errors="replace").splitlines() if line.strip()])
+        if count != data.get("frame_count"):
+            problems.append(f"frame_count_mismatch:{count}!={data.get('frame_count')}")
+    return {"ok": not problems, "problems": problems, "manifest": dict(data)}
+
+
+def load_pack(directory: Union[str, Path]) -> Tuple[Dict[str, Any], List[Dict[str, Any]]]:
+    """Verify, then return ``(manifest, frames)``; raises on any problem."""
+    report = verify_pack(directory)
+    if not report["ok"]:
+        raise FlightDataPackError("; ".join(report["problems"]))
+    target = Path(directory)
+    frames = [
+        json.loads(line)
+        for line in (target / "frames.jsonl").read_text(encoding="utf-8").splitlines()
+        if line.strip()
+    ]
+    return report["manifest"], frames

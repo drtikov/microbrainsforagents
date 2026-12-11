@@ -1127,6 +1127,7 @@ def main(argv: Optional[List[str]] = None) -> int:
     p_rd.add_argument("--robot", default="go2", help="Unitree robot profile")
     p_rd.add_argument("--steps", type=int, default=20, help="Control ticks")
     p_rd.add_argument("--human-distance-m", type=float, default=10.0, help="Human separation for the ISO/TS 15066 clamp")
+    p_rd.add_argument("--pack-dir", default=None, help="Write a verifiable flight-data pack of the run to this directory")
     p_rd.add_argument("--json", action="store_true", help="Output the full report as JSON")
 
     p_pc = sub.add_parser("plasticity-cycle", help="Report stale microbrains or run a plasticity cycle (dry-run by default)")
@@ -1567,6 +1568,31 @@ def main(argv: Optional[List[str]] = None) -> int:
             "mode": reports[-1].mode,
             "last": reports[-1].to_dict(),
         }
+        if known.pack_dir:
+            from . import __version__
+            from .core.flight_data_pack import create_pack, verify_pack
+            from .core.policy_ir import load_policy_ir
+            from .core.policy_ir_schema import PolicyIRSchema
+
+            frames = [
+                {
+                    "tick": i,
+                    "admitted": r.admitted,
+                    "stop_reason": r.stop_reason,
+                    "action": r.action,
+                    "velocity": r.velocity,
+                    "stages": [s.to_dict() for s in r.stages],
+                }
+                for i, r in enumerate(reports)
+            ]
+            manifest = create_pack(
+                known.pack_dir, frames,
+                robot=spec.name,
+                policy_version=__version__,
+                notes="robo-demo synthetic run",
+                policy_digest=PolicyIRSchema.from_dict(load_policy_ir()).digest(),
+            )
+            summary["pack"] = {"manifest": manifest.to_dict(), "verify": verify_pack(known.pack_dir)}
         if known.json:
             print(json.dumps(summary, indent=2, ensure_ascii=False, default=str))
         else:
