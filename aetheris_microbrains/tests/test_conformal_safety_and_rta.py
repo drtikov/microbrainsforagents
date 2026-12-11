@@ -10,6 +10,8 @@ from aetheris_microbrains.core.conformal_safety import (
     BettingEProcess,
     ConformalPerceptionCalibrator,
     ConformalRiskController,
+    CostAwareDeferralGate,
+    DeferralCosts,
     KSWindowMonitor,
     PageHinkleyDriftDetector,
     TrustedInferenceRegion,
@@ -87,6 +89,35 @@ def test_trusted_inference_region_calibration_and_certification():
         region.certify([1.0], [True, False])
     with pytest.raises(RuntimeError):
         TrustedInferenceRegion().is_trusted(1.0)
+
+
+def test_cost_aware_deferral():
+    gate = CostAwareDeferralGate(alpha=0.1)
+    assert gate.decide(0.001).action == "allow"
+    assert gate.decide(0.99).action == "deny"
+    middle = gate.decide(0.2)
+    assert middle.action in ("ask", "deny", "allow")
+    assert middle.alternatives["ask"] == gate.costs.ask
+
+    # Costs change the decision: when allowing an unsafe action is cheap,
+    # a moderate risk is allowed.
+    cheap_allow = CostAwareDeferralGate(costs=DeferralCosts(allow_unsafe=1.0, deny_safe=100.0, ask=5.0))
+    assert cheap_allow.decide(0.5).action == "allow"
+
+    # A singleton conformal set is authoritative.
+    assert gate.decide(0.99, prediction_set=["safe"]).action == "allow"
+    assert gate.decide(0.01, prediction_set=["unsafe"]).action == "deny"
+
+    # Invalid guarantee defers instead of allowing.
+    assert gate.decide(0.01, conformal_valid=False).action == "ask"
+
+    for bad in (float("nan"), float("inf"), -0.1, 1.5, None):
+        with pytest.raises(ValueError):
+            gate.decide(bad)
+    with pytest.raises(ValueError):
+        DeferralCosts(ask=float("nan"))
+    with pytest.raises(ValueError):
+        CostAwareDeferralGate(alpha=0.0)
 
 
 def test_page_hinkley_detects_mean_shift():

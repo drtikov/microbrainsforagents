@@ -419,6 +419,86 @@ class BettingEProcess:
 
 
 # ---------------------------------------------------------------------------
+# Cost-aware deferral
+# ---------------------------------------------------------------------------
+
+@dataclass(frozen=True)
+class DeferralCosts:
+    """Relative costs of the three outcomes (must be finite and non-negative)."""
+
+    allow_unsafe: float = 100.0
+    deny_safe: float = 1.0
+    ask: float = 5.0
+
+    def __post_init__(self) -> None:
+        for name in ("allow_unsafe", "deny_safe", "ask"):
+            value = getattr(self, name)
+            if not (math.isfinite(value) and value >= 0.0):
+                raise ValueError(f"{name} must be finite and non-negative")
+
+
+@dataclass(frozen=True)
+class DeferralDecision:
+    action: str  # "allow" | "deny" | "ask"
+    expected_cost: float
+    alternatives: Dict[str, float]
+    reason: str
+
+    def to_dict(self) -> Dict[str, Any]:
+        return {
+            "action": self.action,
+            "expected_cost": round(self.expected_cost, 6),
+            "alternatives": {k: round(v, 6) for k, v in self.alternatives.items()},
+            "reason": self.reason,
+        }
+
+
+class CostAwareDeferralGate:
+    """Choose allow/deny/ask by expected cost under a conformal guarantee.
+
+    ``p_unsafe`` must be a calibrated probability.  When ``prediction_set`` is
+    supplied it is authoritative if it is a singleton: a conformal set
+    ``{"safe"}`` allows and ``{"unsafe"}`` denies.  Any invalid or unverified
+    input defers to a human instead of allowing.
+    """
+
+    def __init__(self, alpha: float = 0.1, costs: Optional[DeferralCosts] = None):
+        if not 0.0 < alpha < 1.0:
+            raise ValueError("alpha must be in (0, 1)")
+        self.alpha = float(alpha)
+        self.costs = costs or DeferralCosts()
+
+    def decide(
+        self,
+        p_unsafe: float,
+        *,
+        prediction_set: Optional[Sequence[str]] = None,
+        conformal_valid: bool = True,
+    ) -> DeferralDecision:
+        try:
+            p = float(p_unsafe)
+        except (TypeError, ValueError, OverflowError):
+            raise ValueError("p_unsafe must be numeric") from None
+        if not math.isfinite(p) or not 0.0 <= p <= 1.0:
+            raise ValueError("p_unsafe must be finite and in [0, 1]")
+        if not conformal_valid:
+            return DeferralDecision("ask", self.costs.ask, {}, "conformal_guarantee_invalid")
+        if prediction_set is not None:
+            labels = {str(label).strip().lower() for label in prediction_set}
+            if labels == {"safe"}:
+                return DeferralDecision("allow", 0.0, {}, "singleton_conformal_set_safe")
+            if labels == {"unsafe"}:
+                return DeferralDecision("deny", 0.0, {}, "singleton_conformal_set_unsafe")
+        alternatives = {
+            "allow": p * self.costs.allow_unsafe,
+            "deny": (1.0 - p) * self.costs.deny_safe,
+            "ask": self.costs.ask,
+        }
+        action = min(alternatives, key=lambda key: (alternatives[key], key))
+        return DeferralDecision(action, alternatives[action], alternatives, "min_expected_cost")
+
+
+# ---------------------------------------------------------------------------
 # Trusted inference region + exact certification
 # ---------------------------------------------------------------------------
 
