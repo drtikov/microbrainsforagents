@@ -406,6 +406,8 @@ class DualChannelInterpreter:
         trusted_approvers: Optional[Mapping[str, bytes]] = None,
         require_approval: bool = True,
         approval_max_age_s: float = 300.0,
+        trusted_authorities: Optional[Mapping[str, bytes]] = None,
+        used_approval_nonces: Optional[set] = None,
     ):
         self.tools = dict(tools)
         self.policies = dict(policies)
@@ -417,7 +419,9 @@ class DualChannelInterpreter:
         self.trusted_approvers = dict(trusted_approvers or {})
         self.require_approval = bool(require_approval)
         self.approval_max_age_s = float(approval_max_age_s)
-        self.used_approval_nonces: set = set()
+        self.trusted_authorities = dict(trusted_authorities or {})
+        # Injectable so a distributed deployment can share a durable nonce store.
+        self.used_approval_nonces: set = used_approval_nonces if used_approval_nonces is not None else set()
 
     def run(
         self,
@@ -430,6 +434,9 @@ class DualChannelInterpreter:
         if self.require_approval:
             if not isinstance(plan, ApprovedPlan):
                 raise PlanViolation("plan is not approved")
+            if task_id is None or capability_scope is None:
+                # Without both bindings the approval cannot be tied to this run.
+                raise PlanViolation("approved plans require task_id and capability_scope")
             approval = plan.verify(
                 self.trusted_approvers,
                 task_id=task_id,
@@ -484,6 +491,10 @@ class DualChannelInterpreter:
                             )
                             if not ok:
                                 raise PlanViolation(f"{step.tool}.{arg_name}:{reason}")
+                            # The envelope's own use restriction applies regardless
+                            # of what the tool policy says.
+                            if not value.envelope.allows("tool_arg"):
+                                raise PlanViolation(f"{step.tool}.{arg_name}:use_not_permitted:tool_arg")
                             resolved[arg_name] = value.payload
                             envelopes.append(value.envelope)
                         else:
@@ -528,6 +539,8 @@ class DualChannelInterpreter:
                         raise PlanViolation(f"unknown_variable:{step.var}")
                     if not value.envelope.trusted:
                         raise PlanViolation(f"branch_on_untrusted:{step.var}")
+                    if not value.envelope.verify_trust(self.trusted_authorities):
+                        raise PlanViolation(f"branch_on_unverified_trust:{step.var}")
                     taken = step.if_true if value.payload == step.equals else step.if_false
                     journal.append(PlanStepRecord(
                         pc, "branch", "allow", step.var, (value.envelope.digest(),),

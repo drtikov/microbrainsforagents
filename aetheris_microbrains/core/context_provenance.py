@@ -57,6 +57,89 @@ def _frozenset_str(values: Iterable[Any]) -> FrozenSet[str]:
 
 
 @dataclass(frozen=True)
+class TrustGrant:
+    """Signed statement that a trust authority vouches for one envelope."""
+
+    origin_id: str
+    trust_domain: str
+    authority_id: str
+    issued_at_s: float
+    public_key: bytes
+    signature: bytes = b""
+
+    def __post_init__(self) -> None:
+        if not str(self.origin_id).strip() or not str(self.authority_id).strip():
+            raise ValueError("origin_id and authority_id must be non-empty")
+        if str(self.trust_domain) not in TRUST_DOMAINS:
+            raise ValueError(f"unknown trust_domain {self.trust_domain!r}")
+        if len(bytes(self.public_key)) != 32:
+            raise ValueError("public_key must be 32 bytes")
+        if not math.isfinite(float(self.issued_at_s)):
+            raise ValueError("issued_at_s must be finite")
+
+    def canonical_payload(self) -> bytes:
+        return _canonical({
+            "origin_id": self.origin_id,
+            "trust_domain": self.trust_domain,
+            "authority_id": self.authority_id,
+            "issued_at_s": float(self.issued_at_s),
+        })
+
+    def to_dict(self) -> Dict[str, Any]:
+        return {
+            **json.loads(self.canonical_payload()),
+            "public_key": bytes(self.public_key).hex(),
+            "signature": bytes(self.signature).hex(),
+        }
+
+    @classmethod
+    def from_dict(cls, data: Mapping[str, Any]) -> "TrustGrant":
+        return cls(
+            origin_id=str(data["origin_id"]),
+            trust_domain=str(data["trust_domain"]),
+            authority_id=str(data["authority_id"]),
+            issued_at_s=float(data["issued_at_s"]),
+            public_key=bytes.fromhex(str(data.get("public_key", ""))),
+            signature=bytes.fromhex(str(data.get("signature", ""))),
+        )
+
+    def verify(self, trusted_key: bytes) -> bool:
+        if not self.signature:
+            return False
+        return bytes(trusted_key) == bytes(self.public_key) and ed25519_verify(
+            trusted_key, self.canonical_payload(), self.signature,
+        )
+
+
+@dataclass
+class TrustAuthority:
+    """The only component that can issue trusted status (Ed25519-backed)."""
+
+    authority_id: str
+    seed32: bytes
+
+    def __post_init__(self) -> None:
+        if not str(self.authority_id).strip():
+            raise ValueError("authority_id must be non-empty")
+        if len(bytes(self.seed32)) != 32:
+            raise ValueError("seed32 must be 32 bytes")
+
+    @property
+    def public_key(self) -> bytes:
+        return ed25519_public_key_from_seed(self.seed32)
+
+    def issue(self, origin_id: str, trust_domain: str, *, now_s: Optional[float] = None) -> TrustGrant:
+        grant = TrustGrant(
+            origin_id=str(origin_id),
+            trust_domain=str(trust_domain),
+            authority_id=str(self.authority_id),
+            issued_at_s=float(time.time() if now_s is None else now_s),
+            public_key=self.public_key,
+        )
+        return replace(grant, signature=ed25519_sign(self.seed32, grant.canonical_payload()))
+
+
+@dataclass(frozen=True)
 class DataEnvelope:
     """Immutable descriptor of one piece of content and its provenance."""
 
@@ -68,6 +151,7 @@ class DataEnvelope:
     integrity: str = "untrusted"  # "trusted" | "untrusted"
     confidentiality: str = "public"
     parents: Tuple[str, ...] = ()
+    trust_grant: Optional[TrustGrant] = None
 
     def __post_init__(self) -> None:
         if not str(self.source).strip():
@@ -90,13 +174,31 @@ class DataEnvelope:
 
     @property
     def trusted(self) -> bool:
+        """The *claim*; use :meth:`verify_trust` before relying on it."""
         return self.integrity == "trusted"
+
+    def verify_trust(self, authorities: Mapping[str, bytes]) -> bool:
+        """Cryptographically verify a trusted claim against configured authorities.
+
+        Untrusted envelopes verify trivially (there is no claim to check).
+        """
+        if not self.trusted:
+            return True
+        grant = self.trust_grant
+        if grant is None:
+            return False
+        key = authorities.get(grant.authority_id)
+        if key is None:
+            return False
+        if grant.origin_id != self.origin_id or grant.trust_domain != self.trust_domain:
+            return False
+        return grant.verify(key)
 
     def allows(self, use: str) -> bool:
         return str(use) in self.allowed_uses
 
     def to_dict(self) -> Dict[str, Any]:
-        return {
+        data: Dict[str, Any] = {
             "source": self.source,
             "trust_domain": self.trust_domain,
             "origin_id": self.origin_id,
@@ -106,6 +208,9 @@ class DataEnvelope:
             "confidentiality": self.confidentiality,
             "parents": list(self.parents),
         }
+        if self.trust_grant is not None:
+            data["trust_grant"] = self.trust_grant.to_dict()
+        return data
 
     @classmethod
     def from_dict(cls, data: Mapping[str, Any]) -> "DataEnvelope":
@@ -118,6 +223,11 @@ class DataEnvelope:
             integrity=str(data.get("integrity", "untrusted")),
             confidentiality=str(data.get("confidentiality", "public")),
             parents=tuple(str(p) for p in (data.get("parents") or ())),
+            trust_grant=(
+                TrustGrant.from_dict(data["trust_grant"])
+                if isinstance(data.get("trust_grant"), Mapping)
+                else None
+            ),
         )
 
     def digest(self) -> str:
@@ -133,7 +243,17 @@ class DataEnvelope:
         uses: Optional[Iterable[str]] = None,
         trust_domain: Optional[str] = None,
     ) -> "DataEnvelope":
-        """Provenance-preserving transform: taint can only grow, uses only shrink."""
+        """Provenance-preserving transform: taint can only grow, uses only shrink.
+
+        A trust domain may only move to an equal or *less* trusted domain; raising
+        it requires a separate grant from a trust authority.
+        """
+        if trust_domain is not None:
+            new_domain = str(trust_domain)
+            if _TRUST_RANK.get(new_domain, 0) > _TRUST_RANK.get(self.trust_domain, 0):
+                raise ProvenanceViolation(
+                    f"derive cannot raise the trust domain {self.trust_domain!r} -> {new_domain!r}"
+                )
         new_uses = self.allowed_uses if uses is None else self.allowed_uses & _frozenset_str(uses)
         return replace(
             self,
@@ -181,7 +301,6 @@ class DeclassificationEvent:
     envelope_digest: str = ""
     nonce: str = ""
     approver_capability: str = ""
-    promote_integrity: bool = False
     public_key: bytes = b""
     signature: bytes = b""
 
@@ -216,7 +335,6 @@ class DeclassificationEvent:
             "envelope_digest": self.envelope_digest,
             "nonce": self.nonce,
             "approver_capability": self.approver_capability,
-            "promote_integrity": bool(self.promote_integrity),
         })
 
     def to_dict(self) -> Dict[str, Any]:
@@ -238,7 +356,6 @@ class DeclassificationEvent:
             envelope_digest=str(data.get("envelope_digest", "")),
             nonce=str(data.get("nonce", "")),
             approver_capability=str(data.get("approver_capability", "")),
-            promote_integrity=bool(data.get("promote_integrity", False)),
             public_key=bytes.fromhex(str(data.get("public_key", ""))),
             signature=bytes.fromhex(str(data.get("signature", ""))),
         )
@@ -255,7 +372,6 @@ class DeclassificationEvent:
         policy_version: str,
         seed32: bytes,
         now_s: Optional[float] = None,
-        promote_integrity: bool = False,
         nonce: Optional[str] = None,
     ) -> "DeclassificationEvent":
         event = cls(
@@ -268,7 +384,6 @@ class DeclassificationEvent:
             envelope_digest=envelope.digest(),
             nonce=str(nonce or f"declass-{time.time_ns()}"),
             approver_capability=str(approver_capability),
-            promote_integrity=bool(promote_integrity),
             public_key=ed25519_public_key_from_seed(seed32),
         )
         return replace(event, signature=ed25519_sign(seed32, event.canonical_payload()))
@@ -313,10 +428,8 @@ class DeclassificationEvent:
                 raise ProvenanceViolation("declassification nonce replay")
             used_nonces.add(self.nonce)
         remaining = envelope.taint_labels - self.labels
-        integrity = envelope.integrity
-        if self.promote_integrity and not remaining:
-            integrity = "trusted"
-        return replace(envelope, taint_labels=remaining, integrity=integrity)
+        # Declassification removes labels only; it never raises integrity.
+        return replace(envelope, taint_labels=remaining)
 
 
 _WEB_TOOL_TOKENS = ("web", "fetch", "http", "browser")
@@ -416,6 +529,7 @@ class ContextAssembler:
 
     allow_untrusted_instructions: bool = False
     segments: List[ContextSegment] = field(default_factory=list)
+    trusted_authorities: Mapping[str, bytes] = field(default_factory=dict)
     _nonce: str = field(default_factory=lambda: secrets.token_hex(8), init=False, repr=False)
 
     def __post_init__(self) -> None:
@@ -437,6 +551,10 @@ class ContextAssembler:
             if not envelope.trusted and not self.allow_untrusted_instructions:
                 raise ProvenanceViolation(
                     f"untrusted segment {sid} ({envelope.trust_domain}) cannot occupy an instruction slot"
+                )
+            if envelope.trusted and not envelope.verify_trust(self.trusted_authorities):
+                raise ProvenanceViolation(
+                    f"segment {sid} claims trust that no configured authority vouches for"
                 )
             if not envelope.allows("instruction"):
                 raise ProvenanceViolation(f"segment {sid} is not allowed to carry instructions")

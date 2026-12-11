@@ -15,6 +15,8 @@ from __future__ import annotations
 import hashlib
 import json
 import math
+import os
+import stat
 import time
 from dataclasses import dataclass
 from pathlib import Path
@@ -53,6 +55,29 @@ def _contained(root: Path, candidate: Path) -> bool:
         return candidate.resolve().is_relative_to(root.resolve())
     except OSError:
         return False
+
+
+def _read_bytes_checked(root: Path, candidate: Path) -> bytes:
+    """Re-validate containment, then read, refusing symlinks where the OS allows.
+
+    ``O_NOFOLLOW`` closes the check/open race on POSIX. On Windows the flag is
+    unavailable, so the containment check plus the post-open fstat narrow (but
+    do not eliminate) the TOCTOU window - documented residual risk.
+    """
+    if not _contained(root, candidate):
+        raise FlightDataPackError(f"path not contained in pack: {candidate}")
+    flags = os.O_RDONLY | getattr(os, "O_BINARY", 0) | getattr(os, "O_NOFOLLOW", 0)
+    try:
+        fd = os.open(str(candidate), flags)
+    except OSError as exc:
+        raise FlightDataPackError(f"cannot open {candidate.name}: {exc}") from exc
+    try:
+        if not stat.S_ISREG(os.fstat(fd).st_mode):
+            raise FlightDataPackError(f"not a regular file: {candidate.name}")
+        with os.fdopen(fd, "rb", closefd=False) as handle:
+            return handle.read()
+    finally:
+        os.close(fd)
 
 
 @dataclass(frozen=True)
@@ -179,8 +204,8 @@ def verify_pack(
     if not _contained(target, manifest_path):
         return {"ok": False, "problems": ["unsafe_manifest_path"], "manifest": None}
     try:
-        data = json.loads(manifest_path.read_text(encoding="utf-8"))
-    except (OSError, json.JSONDecodeError) as exc:
+        data = json.loads(_read_bytes_checked(target, manifest_path))
+    except (OSError, FlightDataPackError, json.JSONDecodeError) as exc:
         return {"ok": False, "problems": [f"unreadable_manifest:{exc}"], "manifest": None}
     if not isinstance(data, Mapping):
         return {"ok": False, "problems": ["manifest_not_an_object"], "manifest": None}
@@ -240,11 +265,13 @@ def verify_pack(
         if not file_path.is_file():
             problems.append(f"missing_file:{name}")
             continue
-        if not _contained(target, file_path):
+        try:
+            raw = _read_bytes_checked(target, file_path)
+        except (OSError, FlightDataPackError):
             # A symlink (or resolving path) escaping the pack must never be read.
             problems.append(f"unsafe_file_path:{name}")
             continue
-        if _sha256_file(file_path) != digest:
+        if _sha256_bytes(raw) != digest:
             problems.append(f"hash_mismatch:{name}")
 
     frames_path = target / "frames.jsonl"
@@ -253,7 +280,11 @@ def verify_pack(
     if frames_path.is_file() and not _contained(target, frames_path):
         problems.append("unsafe_frames_path")
     elif frames_path.is_file():
-        frames_bytes = frames_path.read_bytes()
+        try:
+            frames_bytes = _read_bytes_checked(target, frames_path)
+        except (OSError, FlightDataPackError):
+            frames_bytes = b""
+            problems.append("unsafe_frames_path")
         if _sha256_bytes(frames_bytes) != str(data.get("frames_sha256")):
             problems.append("frames_sha256_mismatch")
         count = len([line for line in frames_bytes.decode("utf-8", errors="replace").splitlines() if line.strip()])
@@ -280,11 +311,6 @@ def load_pack(
         raise FlightDataPackError("; ".join(report["problems"]))
     target = Path(directory)
     frames_path = target / "frames.jsonl"
-    if not _contained(target, frames_path):
-        raise FlightDataPackError("frames.jsonl is not contained in the pack")
-    frames = [
-        json.loads(line)
-        for line in frames_path.read_text(encoding="utf-8").splitlines()
-        if line.strip()
-    ]
+    raw = _read_bytes_checked(target, frames_path)
+    frames = [json.loads(line) for line in raw.decode("utf-8").splitlines() if line.strip()]
     return report["manifest"], frames

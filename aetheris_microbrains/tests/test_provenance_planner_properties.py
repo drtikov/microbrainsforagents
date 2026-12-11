@@ -8,7 +8,7 @@ from __future__ import annotations
 
 import json
 import re
-from dataclasses import FrozenInstanceError
+from dataclasses import FrozenInstanceError, replace
 
 import pytest
 
@@ -24,6 +24,7 @@ from aetheris_microbrains.core.context_provenance import (
     ContextSegment,
     DataEnvelope,
     ProvenanceViolation,
+    TrustAuthority,
     join,
     tool_taints,
     tool_trust_domain,
@@ -49,6 +50,17 @@ _NONBLANK = st.text(min_size=1, max_size=24).map(lambda s: s if s.strip() else "
 
 _LABEL_POOL = ("UNTRUSTED_WEB", "UNTRUSTED_MCP", "PII_READ", "SECRET_READ", "MODEL_OUTPUT")
 
+_AUTHORITY = TrustAuthority("test-authority", b"\x05" * 32)
+_TRUSTED_KEYS = {_AUTHORITY.authority_id: _AUTHORITY.public_key}
+
+
+def _attach_grant(env: DataEnvelope) -> DataEnvelope:
+    """Give trusted envelopes a verifiable grant (trust is not self-declared)."""
+    if env.integrity == "trusted":
+        return replace(env, trust_grant=_AUTHORITY.issue(env.origin_id, env.trust_domain))
+    return env
+
+
 _ENVELOPES = st.builds(
     DataEnvelope,
     source=_NONBLANK,
@@ -59,12 +71,12 @@ _ENVELOPES = st.builds(
     integrity=st.sampled_from(("trusted", "untrusted")),
     confidentiality=st.sampled_from(("public", "internal", "secret")),
     parents=st.lists(st.text(max_size=8), max_size=2).map(tuple),
-)
+).map(_attach_grant)
 
 
 def _trusted_policy_envelope() -> DataEnvelope:
-    return DataEnvelope(
-        "policy", "policy", "policy:1", integrity="trusted", allowed_uses=USES,
+    return _attach_grant(
+        DataEnvelope("policy", "policy", "policy:1", integrity="trusted", allowed_uses=USES)
     )
 
 
@@ -197,7 +209,7 @@ def test_data_slot_accepts_untrusted_and_is_flagged(envelope, content):
     content=_CONTENT_WITH_TAGS,
 )
 def test_prompt_text_escapes_injected_segment_tags(role, content):
-    assembler = ContextAssembler()
+    assembler = ContextAssembler(trusted_authorities=_TRUSTED_KEYS)
     assembler.add(role, _trusted_policy_envelope(), content)
     text = assembler.prompt_text()
     # Only the wrapper's own opening and closing delimiter may stay raw.
@@ -311,9 +323,11 @@ def test_tool_never_receives_undeclared_untrusted_argument(case):
         if not isinstance(raw, VarRef):
             continue
         value = initial[raw.name]
-        if value.envelope.trusted:
+        if "tool_arg" not in value.envelope.allowed_uses:
+            rejected = True
+        elif value.envelope.trusted:
             continue
-        if arg not in capable:
+        elif arg not in capable:
             rejected = True
         elif max_labels is not None and not set(value.envelope.taint_labels) <= set(max_labels):
             rejected = True
@@ -344,7 +358,9 @@ def _branch_cases(draw):
 def test_branch_never_reads_untrusted_value(case):
     var, value, equals = case
     plan = FrozenPlan((BranchOnTrustedStep(var, equals, 1, 1), ReturnStep(var)))
-    result = DualChannelInterpreter({}, {}, require_approval=False).run(plan, {var: value})
+    result = DualChannelInterpreter(
+        {}, {}, require_approval=False, trusted_authorities=_TRUSTED_KEYS,
+    ).run(plan, {var: value})
     if value.envelope.trusted:
         assert result.halted is False
     else:

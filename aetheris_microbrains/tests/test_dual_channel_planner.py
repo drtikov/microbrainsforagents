@@ -302,3 +302,54 @@ def test_plan_requires_valid_approval():
 
     # Explicit opt-out for non-safety call sites.
     assert DualChannelInterpreter(tools, POLICIES, require_approval=False).run(plan, initial).halted is False
+
+
+def test_tool_argument_requires_tool_arg_use():
+    tools, calls = _tools()
+    plan = FrozenPlan((CallToolStep("fetch_url", {"url": VarRef("v")}, "r"), ReturnStep("r")))
+
+    data_only = DataEnvelope(
+        "user", "user", "u:1", integrity="trusted", allowed_uses=frozenset({"data", "instruction"}),
+    )
+    denied = _run(plan, {"v": PlanValue("https://example.com", data_only)}, tools=tools)
+    assert denied.halted is True
+    assert "use_not_permitted:tool_arg" in denied.reason
+    assert calls == []
+
+    tool_arg_ok = DataEnvelope(
+        "user", "user", "u:2", integrity="trusted", allowed_uses=frozenset({"data", "tool_arg"}),
+    )
+    allowed = _run(plan, {"v": PlanValue("https://example.com", tool_arg_ok)}, tools=tools)
+    assert allowed.halted is False
+    assert calls == [("fetch_url", "https://example.com")]
+
+
+def test_approved_plan_requires_task_and_scope_context():
+    tools, _calls = _tools()
+    plan = FrozenPlan((ExtractStep("doc", "url", "u", "url"), ReturnStep("u")))
+    initial = {"doc": _untrusted('{"url":"https://example.com/x"}')}
+    interpreter = DualChannelInterpreter(
+        tools, POLICIES, trusted_approvers={APPROVER_ID: APPROVER_PUB},
+    )
+    approved = _approved(plan)
+    with pytest.raises(PlanViolation, match="task_id and capability_scope"):
+        interpreter.run(approved, initial)
+    with pytest.raises(PlanViolation, match="task_id and capability_scope"):
+        interpreter.run(approved, initial, task_id=TASK_ID)
+
+
+def test_nonce_store_can_be_shared_across_interpreters():
+    tools, _calls = _tools()
+    plan = FrozenPlan((ExtractStep("doc", "url", "u", "url"), ReturnStep("u")))
+    initial = {"doc": _untrusted('{"url":"https://example.com/x"}')}
+    shared: set = set()
+    first = DualChannelInterpreter(
+        tools, POLICIES, trusted_approvers={APPROVER_ID: APPROVER_PUB}, used_approval_nonces=shared,
+    )
+    approved = _approved(plan)
+    assert first.run(approved, initial, task_id=TASK_ID, capability_scope=SCOPE).halted is False
+    second = DualChannelInterpreter(
+        tools, POLICIES, trusted_approvers={APPROVER_ID: APPROVER_PUB}, used_approval_nonces=shared,
+    )
+    with pytest.raises(PlanViolation, match="approval_nonce_reused"):
+        second.run(approved, initial, task_id=TASK_ID, capability_scope=SCOPE)
