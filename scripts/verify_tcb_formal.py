@@ -62,7 +62,7 @@ HARNESS_PROOF_CATALOG: Dict[str, Dict[str, str]] = {
     "proof_ifc_lethal_trifecta_and_propagation": {
         "property_proven": (
             "Observing untrusted input + sensitive data sets lethal_trifecta_egress and blocks egress; "
-            "declassifying removes only the authorized taint bit and propagates labels monotonically."
+            "merged taint labels propagate monotonically (no laundering)."
         ),
         "proof_boundaries": "Fixed-width u32 bitset lattice (TAINT_* constants) over single-step transitions.",
         "not_proven": "Implicit timing/side-channel flows outside explicit tool/IPC IFC observations.",
@@ -88,7 +88,7 @@ HARNESS_PROOF_CATALOG: Dict[str, Dict[str, str]] = {
             "Revoking a token marks it deterministically revoked; capacity eviction prefers expired entries before "
             "FIFO eviction and never un-revokes the newly inserted token."
         ),
-        "proof_boundaries": "Fixed-capacity RevocationRing<4> with symbolic timestamps and TTL ordering.",
+        "proof_boundaries": "Fixed-capacity RevocationRing<2> with TTL ordering over concrete timestamps.",
         "not_proven": "Disk WAL compaction durability across OS power-loss events.",
     },
     "proof_scheduler_rt0_non_starvation": {
@@ -128,7 +128,7 @@ HARNESS_PROOF_CATALOG: Dict[str, Dict[str, str]] = {
             "Strict RFC 8032 Ed25519 verifier deterministically rejects non-canonical scalars (S >= L) "
             "and non-canonical y-coordinates (y >= p) on either pubkey or signature commitment R without panicking."
         ),
-        "proof_boundaries": "Symbolic [u8; 32] pubkey, [u8; 64] signature, and bounded [u8; 4] message inputs.",
+        "proof_boundaries": "Symbolic [u8; 32] pubkey and [u8; 64] signature; canonicality precheck only (full verification is covered by RFC 8032 vectors).",
         "not_proven": "Cryptographic discrete-logarithm hardness or SHA-512 collision resistance.",
     },
     "proof_best_sample_index_is_minimal": {
@@ -147,6 +147,7 @@ def build_proof_evidence(
     *,
     kani_executed: bool,
     kani_passed: bool,
+    not_selected: bool = False,
 ) -> List[Dict[str, Any]]:
     """Build per-harness proof inventory separating harness presence from Kani proof execution."""
     evidence: List[Dict[str, Any]] = []
@@ -157,6 +158,8 @@ def build_proof_evidence(
             exec_status = "proven_by_kani"
         elif kani_executed:
             exec_status = "kani_failed"
+        elif not_selected:
+            exec_status = "not_selected_in_ci"
         else:
             exec_status = "not_run_kani_absent"
         evidence.append({

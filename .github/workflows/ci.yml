@@ -280,7 +280,14 @@ jobs:
           for h in audit["kani_harnesses"]:
               short = h.split("::", 1)[-1]
               executed = short in ci_harnesses
-              evidence.extend(build_proof_evidence([h], kani_executed=executed, kani_passed=executed))
+              # Kani IS installed in this job and the step fails on any harness
+              # failure, so selected == executed == passed is a justified inference;
+              # unselected harnesses are "not selected", not "kani absent".
+              evidence.extend(
+                  build_proof_evidence(
+                      [h], kani_executed=executed, kani_passed=executed, not_selected=not executed,
+                  )
+              )
           payload = {
               "commit": os.environ.get("GITHUB_SHA", ""),
               "ref": os.environ.get("GITHUB_REF", ""),
