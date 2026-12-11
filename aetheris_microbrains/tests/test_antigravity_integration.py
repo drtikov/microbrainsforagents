@@ -165,7 +165,8 @@ def test_antigravity_pre_and_post_hook_contract_and_cli(monkeypatch, capsys):
     )
     assert shadow_res["exit_code"] == 0
     assert shadow_res["host_action"] == "shadow_observe"
-    assert shadow_res["hookSpecificOutput"] == {"decision": "ask"}
+    # Shadow mode is passive: it must not inject an ask that could hold execution.
+    assert shadow_res["hookSpecificOutput"] == {}
 
     # CLI safe call emits {"decision": "ask"} unless --auto-allow is set
     monkeypatch.setattr(

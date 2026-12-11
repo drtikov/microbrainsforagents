@@ -664,6 +664,12 @@ class AgentHypervisor:
             return out
 
         if gate_decision != "allow":
+            if gate_decision == "escalate" and checkpoint_edits and is_write and target_path:
+                # A human may approve this edit later; snapshot it now or the
+                # post-tool rollback has nothing to restore.
+                resolved_target = _resolve_target_file(target_path, cwd)
+                if resolved_target is not None:
+                    out["checkpoint"] = self._capture_checkpoint(resolved_target)
             return out
 
         # 4) Subagent capability attenuation on agent spawn

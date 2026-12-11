@@ -1070,10 +1070,11 @@ def evaluate_hook_payload(
     perm: Optional[str]
     if shadow_mode:
         if resolved_host == "antigravity":
-            perm = "ask"
+            # Shadow mode is passive: never inject an ask that could hold execution.
+            perm = None
             exit_code = 0
             host_action = "shadow_observe"
-            hook_specific = {"decision": "ask"}
+            hook_specific = {}
         elif resolved_host in (PLUGIN_BLOCK_HOSTS | {"openclaw"}):
             perm = None
             exit_code = 0
@@ -1454,6 +1455,7 @@ def evaluate_post_tool_use_payload(
     replace_tool_output: bool = False,
     semantic_guard: bool = False,
     context_guard: bool = False,
+    economics_ledger_path: Optional[str] = None,
     hygiene_ledger_path: Optional[str] = None,
     approve_once: bool = False,
     approvals_path: Optional[str] = None,
@@ -1732,7 +1734,8 @@ def evaluate_post_tool_use_payload(
 
         hv_sess = _extract_session_id(payload) or "default"
         cwd_post = str(payload["cwd"]) if isinstance(payload, dict) and payload.get("cwd") else None
-        hv_post = AgentHypervisor(hv_sess, ledger_path=hygiene_ledger_path).post_tool(
+        # Post-tool outcomes feed the same economics ledger as pre-tool routing.
+        hv_post = AgentHypervisor(hv_sess, ledger_path=economics_ledger_path).post_tool(
             payload=payload if isinstance(payload, dict) else {},
             tool_raw=tool_raw,
             target_path=target_path_str or None,

@@ -166,7 +166,7 @@ def test_hypervisor_loop_circuit_breaker_and_auto_rollback_with_meta_router(tmp_
         },
         host="claude",
         log_decisions=False,
-        hygiene_ledger_path=str(ledger),
+        economics_ledger_path=str(ledger),
         hypervisor=True,
     )
     assert post_edit["hypervisor"]["tx_rolled_back"] is True
