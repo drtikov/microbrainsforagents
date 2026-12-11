@@ -20,6 +20,12 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Any, Dict, List, Mapping, Optional, Sequence, Tuple, Union
 
+from .ed25519_and_uri_guard import (
+    ed25519_public_key_from_seed,
+    ed25519_sign,
+    ed25519_verify,
+)
+
 PACK_SCHEMA = "aetheris-flight-data-pack/v1"
 
 
@@ -99,8 +105,14 @@ def create_pack(
     notes: str = "",
     created_at_s: Optional[float] = None,
     policy_digest: Optional[str] = None,
+    signing_seed: Optional[bytes] = None,
+    signer_id: str = "operator",
 ) -> FlightDataPackManifest:
-    """Write a pack and return its manifest (idempotent directory creation)."""
+    """Write a pack and return its manifest (idempotent directory creation).
+
+    When ``signing_seed`` is given, the manifest is signed with Ed25519 so a
+    consumer can establish *authorship*, not just file integrity.
+    """
     if not str(robot).strip():
         raise FlightDataPackError("robot must be non-empty")
     if not str(policy_version).strip():
@@ -133,14 +145,33 @@ def create_pack(
         files=tuple(files),
         notes=str(notes),
     )
+    payload = manifest.to_dict()
+    if signing_seed is not None:
+        public_key = ed25519_public_key_from_seed(signing_seed)
+        signature = ed25519_sign(signing_seed, _canonical(payload).encode("utf-8"))
+        payload["signature"] = {
+            "algorithm": "ed25519",
+            "signer_id": str(signer_id),
+            "public_key": bytes(public_key).hex(),
+            "signature": bytes(signature).hex(),
+        }
     (target / "manifest.json").write_text(
-        json.dumps(manifest.to_dict(), indent=2, sort_keys=True), encoding="utf-8",
+        json.dumps(payload, indent=2, sort_keys=True), encoding="utf-8",
     )
     return manifest
 
 
-def verify_pack(directory: Union[str, Path]) -> Dict[str, Any]:
-    """Fail-closed integrity check; returns ``{ok, problems, manifest}``."""
+def verify_pack(
+    directory: Union[str, Path],
+    *,
+    trusted_keys: Optional[Mapping[str, bytes]] = None,
+    require_signature: bool = False,
+) -> Dict[str, Any]:
+    """Fail-closed integrity check; returns ``{ok, problems, manifest, signed, signature_trusted}``.
+
+    A manifest signature proves authorship only when ``trusted_keys`` maps the
+    signer id to a key; an embedded key alone proves integrity, not identity.
+    """
     target = Path(directory)
     manifest_path = target / "manifest.json"
     if not manifest_path.is_file():
@@ -154,6 +185,31 @@ def verify_pack(directory: Union[str, Path]) -> Dict[str, Any]:
     if not isinstance(data, Mapping):
         return {"ok": False, "problems": ["manifest_not_an_object"], "manifest": None}
     problems: List[str] = []
+    data = dict(data)
+    signature_block = data.pop("signature", None)
+    signature_trusted = False
+    if signature_block is not None:
+        try:
+            signer_id = str(signature_block["signer_id"])
+            embedded_key = bytes.fromhex(str(signature_block["public_key"]))
+            signature = bytes.fromhex(str(signature_block["signature"]))
+        except (KeyError, TypeError, ValueError):
+            problems.append("malformed_manifest_signature")
+        else:
+            if signature_block.get("algorithm") != "ed25519":
+                problems.append("unsupported_manifest_signature_algorithm")
+            elif not ed25519_verify(embedded_key, _canonical(data).encode("utf-8"), signature):
+                problems.append("manifest_signature_invalid")
+            elif trusted_keys is not None:
+                trusted = trusted_keys.get(signer_id)
+                if trusted is None:
+                    problems.append("manifest_signer_untrusted")
+                elif bytes(trusted) != embedded_key:
+                    problems.append("manifest_key_mismatch")
+                else:
+                    signature_trusted = True
+    elif require_signature:
+        problems.append("unsigned_pack")
     if data.get("schema") != PACK_SCHEMA:
         problems.append(f"unsupported_schema:{data.get('schema')!r}")
     for key in ("robot", "policy_version", "frames_sha256"):
@@ -203,12 +259,23 @@ def verify_pack(directory: Union[str, Path]) -> Dict[str, Any]:
         count = len([line for line in frames_bytes.decode("utf-8", errors="replace").splitlines() if line.strip()])
         if count != data.get("frame_count"):
             problems.append(f"frame_count_mismatch:{count}!={data.get('frame_count')}")
-    return {"ok": not problems, "problems": problems, "manifest": dict(data)}
+    return {
+        "ok": not problems,
+        "problems": problems,
+        "manifest": dict(data),
+        "signed": signature_block is not None,
+        "signature_trusted": signature_trusted,
+    }
 
 
-def load_pack(directory: Union[str, Path]) -> Tuple[Dict[str, Any], List[Dict[str, Any]]]:
+def load_pack(
+    directory: Union[str, Path],
+    *,
+    trusted_keys: Optional[Mapping[str, bytes]] = None,
+    require_signature: bool = False,
+) -> Tuple[Dict[str, Any], List[Dict[str, Any]]]:
     """Verify, then return ``(manifest, frames)``; raises on any problem."""
-    report = verify_pack(directory)
+    report = verify_pack(directory, trusted_keys=trusted_keys, require_signature=require_signature)
     if not report["ok"]:
         raise FlightDataPackError("; ".join(report["problems"]))
     target = Path(directory)

@@ -105,6 +105,52 @@ def test_missing_manifest_is_not_ok(tmp_path):
     assert report["problems"] == ["missing_manifest"]
 
 
+def test_signed_manifest_proves_authorship(tmp_path):
+    from aetheris_microbrains.core.ed25519_and_uri_guard import ed25519_public_key_from_seed
+
+    seed = b"\x0b" * 32
+    pub = ed25519_public_key_from_seed(seed)
+    target = tmp_path / "signed"
+    create_pack(target, FRAMES, robot="go2", policy_version="v1", signing_seed=seed, signer_id="ops")
+
+    trusted = verify_pack(target, trusted_keys={"ops": pub})
+    assert trusted["ok"] is True, trusted["problems"]
+    assert trusted["signed"] is True
+    assert trusted["signature_trusted"] is True
+
+    wrong = verify_pack(target, trusted_keys={"ops": ed25519_public_key_from_seed(b"\x0c" * 32)})
+    assert wrong["ok"] is False
+    assert "manifest_key_mismatch" in wrong["problems"]
+
+    untrusted = verify_pack(target, trusted_keys={})
+    assert untrusted["ok"] is False
+    assert "manifest_signer_untrusted" in untrusted["problems"]
+
+    # Integrity-only check remains possible without a trusted key.
+    assert verify_pack(target)["ok"] is True
+
+
+def test_unsigned_pack_fails_when_signature_is_required(tmp_path):
+    target = _pack(tmp_path)
+    report = verify_pack(target, require_signature=True)
+    assert report["ok"] is False
+    assert "unsigned_pack" in report["problems"]
+    with pytest.raises(FlightDataPackError):
+        load_pack(target, require_signature=True)
+
+
+def test_manifest_tampering_breaks_signature(tmp_path):
+    seed = b"\x0b" * 32
+    target = tmp_path / "signed"
+    create_pack(target, FRAMES, robot="go2", policy_version="v1", signing_seed=seed, signer_id="ops")
+    manifest = json.loads((target / "manifest.json").read_text(encoding="utf-8"))
+    manifest["notes"] = "tampered"
+    (target / "manifest.json").write_text(json.dumps(manifest), encoding="utf-8")
+    report = verify_pack(target)
+    assert report["ok"] is False
+    assert "manifest_signature_invalid" in report["problems"]
+
+
 def test_create_pack_validates_metadata(tmp_path):
     with pytest.raises(FlightDataPackError):
         create_pack(tmp_path / "p", FRAMES, robot="", policy_version="v")

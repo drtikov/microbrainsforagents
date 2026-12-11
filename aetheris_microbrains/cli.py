@@ -1128,6 +1128,8 @@ def main(argv: Optional[List[str]] = None) -> int:
     p_rd.add_argument("--steps", type=int, default=20, help="Control ticks")
     p_rd.add_argument("--human-distance-m", type=float, default=10.0, help="Human separation for the ISO/TS 15066 clamp")
     p_rd.add_argument("--pack-dir", default=None, help="Write a verifiable flight-data pack of the run to this directory")
+    p_rd.add_argument("--pack-sign-env", default=None, help="Env var holding a hex Ed25519 seed used to sign the pack manifest")
+    p_rd.add_argument("--pack-require-signature", action="store_true", help="Fail unless the pack manifest is signed and trusted")
     p_rd.add_argument("--json", action="store_true", help="Output the full report as JSON")
 
     p_pc = sub.add_parser("plasticity-cycle", help="Report stale microbrains or run a plasticity cycle (dry-run by default)")
@@ -1568,12 +1570,16 @@ def main(argv: Optional[List[str]] = None) -> int:
             "mode": reports[-1].mode,
             "last": reports[-1].to_dict(),
         }
+        pack_ok = True
         if known.pack_dir:
             from . import __version__
+            from .core.ed25519_and_uri_guard import ed25519_public_key_from_seed
             from .core.flight_data_pack import create_pack, verify_pack
             from .core.policy_ir import load_policy_ir
             from .core.policy_ir_schema import PolicyIRSchema
 
+            seed_hex = str(os.environ.get(known.pack_sign_env) or "").strip() if known.pack_sign_env else ""
+            signing_seed = bytes.fromhex(seed_hex) if seed_hex else None
             frames = [
                 {
                     "tick": i,
@@ -1591,13 +1597,20 @@ def main(argv: Optional[List[str]] = None) -> int:
                 policy_version=__version__,
                 notes="robo-demo synthetic run",
                 policy_digest=PolicyIRSchema.from_dict(load_policy_ir()).digest(),
+                signing_seed=signing_seed,
+                signer_id="robo-demo",
             )
-            summary["pack"] = {"manifest": manifest.to_dict(), "verify": verify_pack(known.pack_dir)}
+            trusted = {"robo-demo": ed25519_public_key_from_seed(signing_seed)} if signing_seed else None
+            pack_report = verify_pack(
+                known.pack_dir, trusted_keys=trusted, require_signature=bool(known.pack_require_signature),
+            )
+            pack_ok = bool(pack_report["ok"])
+            summary["pack"] = {"manifest": manifest.to_dict(), "verify": pack_report}
         if known.json:
             print(json.dumps(summary, indent=2, ensure_ascii=False, default=str))
         else:
-            print(f"robo_demo_ok={admitted == len(reports)} | robot={spec.name} | admitted={admitted}/{len(reports)} | mode={summary['mode']} | stops={stops}")
-        return 0 if admitted == len(reports) else 2
+            print(f"robo_demo_ok={admitted == len(reports)} | robot={spec.name} | admitted={admitted}/{len(reports)} | mode={summary['mode']} | stops={stops} | pack_ok={pack_ok}")
+        return 0 if (admitted == len(reports) and pack_ok) else 2
 
     if known.command == "plasticity-cycle":
         from .core.plasticity_cycle import get_plasticity_scheduler
