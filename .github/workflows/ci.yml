@@ -86,6 +86,20 @@ jobs:
             sbom.json
           retention-days: 30
 
+  tla-model-check:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v6
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: "21"
+      - name: Download TLA+ tools
+        run: curl -fsSL -o /tmp/tla2tools.jar https://github.com/tlaplus/tlaplus/releases/latest/download/tla2tools.jar
+      - name: Model-check the safety arbiter
+        working-directory: spec
+        run: java -cp /tmp/tla2tools.jar tlc2.TLC -workers 1 -config SafetyArbiter.cfg SafetyArbiter.tla
+
   test-macos:
     # macOS arm64 hosted runners are capacity-limited (jobs can be cancelled
     # before a runner is acquired). Run on demand or with a PR label instead of
