@@ -15,11 +15,13 @@ that justified it.
 
 from __future__ import annotations
 
+import hashlib
 import json
 import math
 import re
+import time
 from dataclasses import dataclass
-from typing import Any, Callable, Dict, FrozenSet, List, Mapping, Optional, Tuple, Union
+from typing import Any, Callable, Dict, FrozenSet, Iterable, List, Mapping, Optional, Tuple, Union
 
 from .context_provenance import (
     DataEnvelope,
@@ -181,6 +183,151 @@ class FrozenPlan:
             raise ValueError("plan must contain a ReturnStep")
 
 
+def _step_to_dict(step: Step) -> Dict[str, Any]:
+    if isinstance(step, ExtractStep):
+        return {"kind": "extract", "source": step.source, "field": step.field,
+                "target": step.target, "expected_type": step.expected_type}
+    if isinstance(step, CallToolStep):
+        args = {
+            key: ({"var": value.name} if isinstance(value, VarRef) else value)
+            for key, value in step.args.items()
+        }
+        return {"kind": "call_tool", "tool": step.tool, "args": args, "target": step.target}
+    if isinstance(step, BranchOnTrustedStep):
+        return {"kind": "branch", "var": step.var, "equals": step.equals,
+                "if_true": step.if_true, "if_false": step.if_false}
+    if isinstance(step, ReturnStep):
+        return {"kind": "return", "var": step.var}
+    raise TypeError(f"unknown step type: {type(step).__name__}")
+
+
+@dataclass(frozen=True)
+class ApprovedPlan:
+    """A FrozenPlan approved by a named authority for a task and scope.
+
+    Approval is a signed commitment over the plan digest, task id, capability
+    scope, approver identity, timestamp and a unique nonce - so a plan cannot
+    be re-targeted or replayed after approval.
+    """
+
+    plan: FrozenPlan
+    task_id: str
+    capability_scope: FrozenSet[str]
+    approver_id: str
+    approved_at_s: float
+    nonce: str
+    public_key: bytes
+    signature: bytes = b""
+
+    def __post_init__(self) -> None:
+        if not str(self.task_id).strip():
+            raise ValueError("task_id must be non-empty")
+        if not str(self.approver_id).strip():
+            raise ValueError("approver_id must be non-empty")
+        if not str(self.nonce).strip():
+            raise ValueError("nonce must be non-empty")
+        if not math.isfinite(float(self.approved_at_s)):
+            raise ValueError("approved_at_s must be finite")
+        object.__setattr__(self, "capability_scope", frozenset(str(s) for s in self.capability_scope))
+
+    def plan_digest(self) -> str:
+        canonical = json.dumps([_step_to_dict(s) for s in self.plan.steps],
+                               sort_keys=True, separators=(",", ":"), default=str)
+        return hashlib.sha256(canonical.encode("utf-8")).hexdigest()
+
+    def canonical_payload(self) -> bytes:
+        body = {
+            "plan_digest": self.plan_digest(),
+            "task_id": self.task_id,
+            "capability_scope": sorted(self.capability_scope),
+            "approver_id": self.approver_id,
+            "approved_at_s": float(self.approved_at_s),
+            "nonce": self.nonce,
+        }
+        return json.dumps(body, sort_keys=True, separators=(",", ":")).encode("utf-8")
+
+    def to_dict(self) -> Dict[str, Any]:
+        return {
+            "plan": [_step_to_dict(s) for s in self.plan.steps],
+            "task_id": self.task_id,
+            "capability_scope": sorted(self.capability_scope),
+            "approver_id": self.approver_id,
+            "approved_at_s": self.approved_at_s,
+            "nonce": self.nonce,
+            "public_key": bytes(self.public_key).hex(),
+            "signature": bytes(self.signature).hex(),
+        }
+
+    @classmethod
+    def approve(
+        cls,
+        plan: FrozenPlan,
+        seed32: bytes,
+        *,
+        task_id: str,
+        capability_scope: Iterable[str],
+        approver_id: str = "operator",
+        now_s: Optional[float] = None,
+        nonce: Optional[str] = None,
+    ) -> "ApprovedPlan":
+        from .ed25519_and_uri_guard import ed25519_public_key_from_seed, ed25519_sign
+
+        approved = cls(
+            plan=plan,
+            task_id=str(task_id),
+            capability_scope=frozenset(str(s) for s in capability_scope),
+            approver_id=str(approver_id),
+            approved_at_s=float(time.time() if now_s is None else now_s),
+            nonce=str(nonce or f"approval-{time.time_ns()}"),
+            public_key=ed25519_public_key_from_seed(seed32),
+        )
+        return ApprovedPlan(**{**approved.__dict__,
+                               "signature": ed25519_sign(seed32, approved.canonical_payload())})
+
+    def verify(
+        self,
+        trusted_approvers: Mapping[str, bytes],
+        *,
+        task_id: Optional[str] = None,
+        capability_scope: Optional[Iterable[str]] = None,
+        now_s: Optional[float] = None,
+        max_age_s: float = 300.0,
+        used_nonces: Optional[set] = None,
+    ) -> Dict[str, Any]:
+        from .ed25519_and_uri_guard import ed25519_verify
+
+        reasons: List[str] = []
+        now = float(time.time() if now_s is None else now_s)
+        key = trusted_approvers.get(self.approver_id)
+        if key is None:
+            reasons.append("untrusted_approver")
+        else:
+            if bytes(key) != bytes(self.public_key):
+                reasons.append("approver_key_mismatch")
+            if not ed25519_verify(key, self.canonical_payload(), self.signature):
+                reasons.append("invalid_approval_signature")
+        if task_id is not None and str(task_id) != self.task_id:
+            reasons.append("task_mismatch")
+        if capability_scope is not None:
+            requested = {str(s) for s in capability_scope}
+            if not requested <= set(self.capability_scope):
+                reasons.append("capability_scope_exceeds_approval")
+        age = now - float(self.approved_at_s)
+        if not math.isfinite(age):
+            reasons.append("invalid_approval_time")
+        elif age < -1e-6:
+            reasons.append("approval_from_future")
+        elif age > float(max_age_s):
+            reasons.append("approval_expired")
+        if used_nonces is not None and self.nonce in used_nonces:
+            reasons.append("approval_nonce_reused")
+        ok = not reasons
+        if ok and used_nonces is not None:
+            used_nonces.add(self.nonce)
+        return {"ok": ok, "reasons": reasons, "approver_id": self.approver_id,
+                "task_id": self.task_id, "plan_digest": self.plan_digest()}
+
+
 @dataclass(frozen=True)
 class ToolDataPolicy:
     """What untrusted data a tool argument may carry."""
@@ -189,8 +336,14 @@ class ToolDataPolicy:
     untrusted_arg_names: FrozenSet[str] = frozenset()
     max_labels: Optional[FrozenSet[str]] = None
 
-    def accepts(self, arg_name: str, labels: FrozenSet[str]) -> Tuple[bool, str]:
-        if not labels:
+    def accepts(self, arg_name: str, labels: FrozenSet[str], *, trusted: bool = True) -> Tuple[bool, str]:
+        """Check integrity *and* labels: absence of a label is not trust.
+
+        Trusted values are always accepted.  Untrusted values (even with an
+        empty label set) require the argument to be explicitly declared
+        untrusted-capable, and their labels must fit ``max_labels``.
+        """
+        if trusted:
             return True, ""
         if str(arg_name) not in self.untrusted_arg_names:
             return False, f"arg_not_untrusted_capable:{arg_name}"
@@ -250,6 +403,9 @@ class DualChannelInterpreter:
         *,
         extractor: Optional[QuarantineExtractor] = None,
         max_steps: int = 64,
+        trusted_approvers: Optional[Mapping[str, bytes]] = None,
+        require_approval: bool = True,
+        approval_max_age_s: float = 300.0,
     ):
         self.tools = dict(tools)
         self.policies = dict(policies)
@@ -258,8 +414,37 @@ class DualChannelInterpreter:
                 raise ValueError(f"tool {name!r} has no ToolDataPolicy (fail closed)")
         self.extractor = extractor or QuarantineExtractor()
         self.max_steps = int(max_steps)
+        self.trusted_approvers = dict(trusted_approvers or {})
+        self.require_approval = bool(require_approval)
+        self.approval_max_age_s = float(approval_max_age_s)
+        self.used_approval_nonces: set = set()
 
-    def run(self, plan: FrozenPlan, initial: Mapping[str, PlanValue]) -> PlanResult:
+    def run(
+        self,
+        plan: Union[FrozenPlan, ApprovedPlan],
+        initial: Mapping[str, PlanValue],
+        *,
+        task_id: Optional[str] = None,
+        capability_scope: Optional[Iterable[str]] = None,
+    ) -> PlanResult:
+        if self.require_approval:
+            if not isinstance(plan, ApprovedPlan):
+                raise PlanViolation("plan is not approved")
+            approval = plan.verify(
+                self.trusted_approvers,
+                task_id=task_id,
+                capability_scope=capability_scope,
+                max_age_s=self.approval_max_age_s,
+                used_nonces=self.used_approval_nonces,
+            )
+            if not approval["ok"]:
+                raise PlanViolation("plan approval invalid: " + ",".join(approval["reasons"]))
+            frozen = plan.plan
+        else:
+            frozen = plan.plan if isinstance(plan, ApprovedPlan) else plan
+        return self._execute(frozen, initial)
+
+    def _execute(self, plan: FrozenPlan, initial: Mapping[str, PlanValue]) -> PlanResult:
         variables: Dict[str, PlanValue] = dict(initial)
         journal: List[PlanStepRecord] = []
         tool_calls: List[str] = []
@@ -294,7 +479,9 @@ class DualChannelInterpreter:
                             value = variables.get(raw.name)
                             if value is None:
                                 raise PlanViolation(f"unknown_variable:{raw.name}")
-                            ok, reason = policy.accepts(arg_name, value.envelope.taint_labels)
+                            ok, reason = policy.accepts(
+                                arg_name, value.envelope.taint_labels, trusted=value.envelope.trusted,
+                            )
                             if not ok:
                                 raise PlanViolation(f"{step.tool}.{arg_name}:{reason}")
                             resolved[arg_name] = value.payload
@@ -305,9 +492,17 @@ class DualChannelInterpreter:
                                 source="literal", trust_domain="system", origin_id=f"literal:{pc}:{arg_name}",
                                 integrity="trusted", allowed_uses=frozenset({"data", "tool_arg"}),
                             ))
-                    merged = envelopes[0]
-                    for env in envelopes[1:]:
-                        merged = join(merged, env)
+                    if envelopes:
+                        merged = envelopes[0]
+                        for env in envelopes[1:]:
+                            merged = join(merged, env)
+                    else:
+                        # Zero-argument call: an explicit trusted "no arguments"
+                        # envelope instead of indexing an empty list.
+                        merged = DataEnvelope(
+                            source="no_args", trust_domain="system", origin_id=f"noargs:{pc}",
+                            integrity="trusted", allowed_uses=frozenset({"data", "tool_arg"}),
+                        )
                     result = self.tools[step.tool](**resolved)
                     out_env = DataEnvelope(
                         source=f"tool:{step.tool}",

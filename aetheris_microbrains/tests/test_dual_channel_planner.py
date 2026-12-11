@@ -6,17 +6,20 @@ import pytest
 
 from aetheris_microbrains.core.context_provenance import DataEnvelope
 from aetheris_microbrains.core.dual_channel_planner import (
+    ApprovedPlan,
     BranchOnTrustedStep,
     CallToolStep,
     DualChannelInterpreter,
     ExtractStep,
     FrozenPlan,
     PlanValue,
+    PlanViolation,
     QuarantineExtractor,
     ReturnStep,
     ToolDataPolicy,
     VarRef,
 )
+from aetheris_microbrains.core.ed25519_and_uri_guard import ed25519_public_key_from_seed
 
 
 def _trusted(content="", uses=("instruction", "data", "tool_arg")) -> PlanValue:
@@ -56,6 +59,27 @@ POLICIES = {
     "delete_file": ToolDataPolicy("delete_file", frozenset()),
 }
 
+APPROVER_SEED = b"\x09" * 32
+APPROVER_ID = "operator"
+APPROVER_PUB = ed25519_public_key_from_seed(APPROVER_SEED)
+TASK_ID = "task-1"
+SCOPE = ("read",)
+
+
+def _approved(plan):
+    return ApprovedPlan.approve(
+        plan, APPROVER_SEED, task_id=TASK_ID, capability_scope=SCOPE, approver_id=APPROVER_ID,
+    )
+
+
+def _run(plan, initial, tools=None, policies=None):
+    tools = tools if tools is not None else _tools()[0]
+    interpreter = DualChannelInterpreter(
+        tools, policies if policies is not None else POLICIES,
+        trusted_approvers={APPROVER_ID: APPROVER_PUB},
+    )
+    return interpreter.run(_approved(plan), initial, task_id=TASK_ID, capability_scope=SCOPE)
+
 
 def test_extract_then_call_is_allowed_and_taint_propagates():
     tools, calls = _tools()
@@ -64,8 +88,8 @@ def test_extract_then_call_is_allowed_and_taint_propagates():
         CallToolStep("fetch_url", {"url": VarRef("u")}, "r"),
         ReturnStep("r"),
     ))
-    result = DualChannelInterpreter(tools, POLICIES).run(
-        plan, {"doc": _untrusted('{"url":"https://example.com/x"}')},
+    result = _run(
+        plan, {"doc": _untrusted('{"url":"https://example.com/x"}')}, tools=tools,
     )
     assert result.halted is False
     assert calls == [("fetch_url", "https://example.com/x")]
@@ -86,7 +110,7 @@ def test_injected_text_cannot_add_steps_or_tools():
         CallToolStep("fetch_url", {"url": VarRef("u")}, "r"),
         ReturnStep("r"),
     ))
-    result = DualChannelInterpreter(tools, POLICIES).run(plan, {"doc": _untrusted(hostile)})
+    result = _run(plan, {"doc": _untrusted(hostile)}, tools=tools)
     assert result.halted is False
     assert [c[0] for c in calls] == ["fetch_url"]
     assert all(dict(r.detail).get("tool") != "delete_file" for r in result.journal)
@@ -99,7 +123,7 @@ def test_untrusted_argument_to_incapable_tool_hits():
         CallToolStep("delete_file", {"path": VarRef("p")}, "r"),
         ReturnStep("r"),
     ))
-    result = DualChannelInterpreter(tools, POLICIES).run(
+    result = _run(
         plan, {"doc": _untrusted('{"path":"safe/target.txt"}')},
     )
     assert result.halted is True
@@ -114,8 +138,8 @@ def test_branch_on_untrusted_value_is_rejected():
         BranchOnTrustedStep("u", "https://example.com/x", 2, 2),
         ReturnStep("u"),
     ))
-    result = DualChannelInterpreter(tools, POLICIES).run(
-        plan, {"doc": _untrusted('{"url":"https://example.com/x"}')},
+    result = _run(
+        plan, {"doc": _untrusted('{"url":"https://example.com/x"}')}, tools=tools,
     )
     assert result.halted is True
     assert "branch_on_untrusted" in result.reason
@@ -129,7 +153,7 @@ def test_tool_label_cap_is_enforced():
         ReturnStep("r"),
     ))
     leaked = _untrusted('{"body":"patient record"}', taints=("PII_READ", "SECRET_READ"))
-    result = DualChannelInterpreter(tools, POLICIES).run(plan, {"doc": leaked})
+    result = _run(plan, {"doc": leaked})
     assert result.halted is True
     assert "labels_exceed_tool_policy" in result.reason
     assert calls == []
@@ -141,7 +165,7 @@ def test_extraction_type_validation_fails_closed():
         ExtractStep("doc", "n", "n", "int"),
         ReturnStep("n"),
     ))
-    result = DualChannelInterpreter(tools, POLICIES).run(bad_int, {"doc": _untrusted('{"n":"abc"}')})
+    result = _run(bad_int, {"doc": _untrusted('{"n":"abc"}')})
     assert result.halted is True
     assert "type_coercion_failed" in result.reason
 
@@ -149,7 +173,7 @@ def test_extraction_type_validation_fails_closed():
         ExtractStep("doc", "p", "p", "path"),
         ReturnStep("p"),
     ))
-    result = DualChannelInterpreter(tools, POLICIES).run(bad_path, {"doc": _untrusted('{"p":"../../etc/passwd"}')})
+    result = _run(bad_path, {"doc": _untrusted('{"p":"../../etc/passwd"}')})
     assert result.halted is True
     assert "unsafe_path" in result.reason
 
@@ -160,6 +184,49 @@ def test_extracted_values_never_carry_instruction_use():
     value = extractor.extract('{"text":"hello"}', "text", "str", source)
     assert "instruction" not in value.envelope.allowed_uses
     assert value.envelope.taint_labels >= source.taint_labels
+
+
+def test_untrusted_without_labels_still_requires_declared_argument():
+    tools, calls = _tools()
+    # Untrusted but unlabeled: absence of a label must not imply trust.
+    unlabeled = _untrusted('{"text":"payload"}', taints=())
+    assert unlabeled.envelope.trusted is False
+    assert unlabeled.envelope.taint_labels == frozenset()
+    plan = FrozenPlan((
+        ExtractStep("doc", "text", "v"),
+        CallToolStep("delete_file", {"path": VarRef("v")}, "r"),
+        ReturnStep("r"),
+    ))
+    result = _run(plan, {"doc": unlabeled}, tools=tools)
+    assert result.halted is True
+    assert "arg_not_untrusted_capable" in result.reason
+    assert calls == []
+
+    # The same value is accepted by an argument declared untrusted-capable.
+    fetch_plan = FrozenPlan((
+        ExtractStep("doc", "text", "v"),
+        CallToolStep("fetch_url", {"url": VarRef("v")}, "r"),
+        ReturnStep("r"),
+    ))
+    result = _run(fetch_plan, {"doc": unlabeled}, tools=tools)
+    assert result.halted is False
+    assert calls and calls[0][0] == "fetch_url"
+
+
+def test_zero_argument_tool_call_does_not_crash():
+    calls = []
+
+    def ping():
+        calls.append("ping")
+        return "pong"
+
+    tools = {"ping": ping}
+    policies = {"ping": ToolDataPolicy("ping")}
+    plan = FrozenPlan((CallToolStep("ping", {}, "r"), ReturnStep("r")))
+    result = _run(plan, {}, tools=tools, policies=policies)
+    assert result.halted is False
+    assert calls == ["ping"]
+    assert result.output is not None and result.output.payload == "pong"
 
 
 def test_plan_validation():
@@ -186,8 +253,52 @@ def test_journal_records_provenance_digests():
         ReturnStep("r"),
     ))
     initial = _untrusted('{"url":"https://example.com"}')
-    result = DualChannelInterpreter(tools, POLICIES).run(plan, {"doc": initial})
+    result = _run(plan, {"doc": initial})
     extract_record = result.journal[0]
     assert extract_record.provenance == (initial.envelope.digest(),)
     call_record = result.journal[1]
     assert call_record.provenance
+
+
+def test_plan_requires_valid_approval():
+    import time
+    from dataclasses import replace
+
+    tools, _calls = _tools()
+    plan = FrozenPlan((ExtractStep("doc", "url", "u", "url"), ReturnStep("u")))
+    initial = {"doc": _untrusted('{"url":"https://example.com/x"}')}
+    interpreter = DualChannelInterpreter(
+        tools, POLICIES, trusted_approvers={APPROVER_ID: APPROVER_PUB},
+    )
+    with pytest.raises(PlanViolation, match="not approved"):
+        interpreter.run(plan, initial)
+
+    approved = _approved(plan)
+    assert interpreter.run(approved, initial, task_id=TASK_ID, capability_scope=SCOPE).halted is False
+    with pytest.raises(PlanViolation, match="task_mismatch"):
+        interpreter.run(approved, initial, task_id="other", capability_scope=SCOPE)
+    with pytest.raises(PlanViolation, match="capability_scope_exceeds_approval"):
+        interpreter.run(approved, initial, task_id=TASK_ID, capability_scope=("read", "write"))
+    with pytest.raises(PlanViolation, match="approval_nonce_reused"):
+        interpreter.run(approved, initial, task_id=TASK_ID, capability_scope=SCOPE)
+
+    wrong_key = DualChannelInterpreter(
+        tools, POLICIES,
+        trusted_approvers={APPROVER_ID: ed25519_public_key_from_seed(b"\x0a" * 32)},
+    )
+    with pytest.raises(PlanViolation, match="approver_key_mismatch"):
+        wrong_key.run(_approved(plan), initial, task_id=TASK_ID, capability_scope=SCOPE)
+
+    tampered = replace(approved, plan=FrozenPlan((ReturnStep("u"),)))
+    with pytest.raises(PlanViolation, match="invalid_approval_signature"):
+        interpreter.run(tampered, initial, task_id=TASK_ID, capability_scope=SCOPE)
+
+    expired = ApprovedPlan.approve(
+        plan, APPROVER_SEED, task_id=TASK_ID, capability_scope=SCOPE,
+        approver_id=APPROVER_ID, now_s=time.time() - 10_000.0,
+    )
+    with pytest.raises(PlanViolation, match="approval_expired"):
+        interpreter.run(expired, initial, task_id=TASK_ID, capability_scope=SCOPE)
+
+    # Explicit opt-out for non-safety call sites.
+    assert DualChannelInterpreter(tools, POLICIES, require_approval=False).run(plan, initial).halted is False

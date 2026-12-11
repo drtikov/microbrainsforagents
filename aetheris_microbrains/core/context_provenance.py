@@ -18,6 +18,9 @@ from __future__ import annotations
 import hashlib
 import json
 import math
+import os
+import re
+import secrets
 import time
 from dataclasses import dataclass, field, replace
 from typing import Any, Dict, FrozenSet, Iterable, List, Mapping, Optional, Set, Tuple
@@ -175,6 +178,9 @@ class DeclassificationEvent:
     approver: str
     policy_version: str
     issued_at_s: float
+    envelope_digest: str = ""
+    nonce: str = ""
+    approver_capability: str = ""
     promote_integrity: bool = False
     public_key: bytes = b""
     signature: bytes = b""
@@ -188,6 +194,12 @@ class DeclassificationEvent:
             raise ValueError("policy_version must be non-empty")
         if not math.isfinite(float(self.issued_at_s)):
             raise ValueError("issued_at_s must be finite")
+        if not re.fullmatch(r"[0-9a-f]{64}", str(self.envelope_digest)):
+            raise ValueError("envelope_digest must be a 64-char lowercase sha256 hex")
+        if not str(self.nonce).strip():
+            raise ValueError("nonce must be non-empty")
+        if not str(self.approver_capability).strip():
+            raise ValueError("approver_capability must be non-empty")
         labels = _frozenset_str(self.labels)
         if not labels:
             raise ValueError("at least one label must be declassified")
@@ -201,6 +213,9 @@ class DeclassificationEvent:
             "approver": self.approver,
             "policy_version": self.policy_version,
             "issued_at_s": float(self.issued_at_s),
+            "envelope_digest": self.envelope_digest,
+            "nonce": self.nonce,
+            "approver_capability": self.approver_capability,
             "promote_integrity": bool(self.promote_integrity),
         })
 
@@ -220,6 +235,9 @@ class DeclassificationEvent:
             approver=str(data.get("approver", "")),
             policy_version=str(data.get("policy_version", "")),
             issued_at_s=float(data["issued_at_s"]),
+            envelope_digest=str(data.get("envelope_digest", "")),
+            nonce=str(data.get("nonce", "")),
+            approver_capability=str(data.get("approver_capability", "")),
             promote_integrity=bool(data.get("promote_integrity", False)),
             public_key=bytes.fromhex(str(data.get("public_key", ""))),
             signature=bytes.fromhex(str(data.get("signature", ""))),
@@ -228,23 +246,28 @@ class DeclassificationEvent:
     @classmethod
     def create(
         cls,
-        origin_id: str,
+        envelope: DataEnvelope,
         labels: Iterable[str],
         *,
         justification: str,
         approver: str,
+        approver_capability: str,
         policy_version: str,
         seed32: bytes,
         now_s: Optional[float] = None,
         promote_integrity: bool = False,
+        nonce: Optional[str] = None,
     ) -> "DeclassificationEvent":
         event = cls(
-            origin_id=str(origin_id),
+            origin_id=envelope.origin_id,
             labels=_frozenset_str(labels),
             justification=str(justification),
             approver=str(approver),
             policy_version=str(policy_version),
             issued_at_s=float(time.time() if now_s is None else now_s),
+            envelope_digest=envelope.digest(),
+            nonce=str(nonce or f"declass-{time.time_ns()}"),
+            approver_capability=str(approver_capability),
             promote_integrity=bool(promote_integrity),
             public_key=ed25519_public_key_from_seed(seed32),
         )
@@ -255,12 +278,40 @@ class DeclassificationEvent:
             return False
         return ed25519_verify(trusted_key, self.canonical_payload(), self.signature)
 
-    def apply(self, envelope: DataEnvelope, trusted_key: bytes) -> DataEnvelope:
-        """Remove only the authorized labels; integrity is raised only if requested."""
+    def apply(
+        self,
+        envelope: DataEnvelope,
+        trusted_key: bytes,
+        *,
+        now_s: Optional[float] = None,
+        max_age_s: Optional[float] = None,
+        used_nonces: Optional[Set[str]] = None,
+    ) -> DataEnvelope:
+        """Remove only the authorized labels; integrity is raised only if requested.
+
+        Bound to the exact envelope digest, the exact label set, the approver
+        capability and a single-use nonce, so a re-used origin ID or a stale
+        event cannot declassify another object.
+        """
         if not self.verify(trusted_key):
             raise ProvenanceViolation("invalid declassification signature")
         if envelope.origin_id != self.origin_id:
             raise ProvenanceViolation("declassification origin does not match the envelope")
+        if envelope.digest() != self.envelope_digest:
+            raise ProvenanceViolation("declassification is bound to a different envelope digest")
+        if not set(self.labels) <= set(envelope.taint_labels):
+            raise ProvenanceViolation("declassification labels are not present on the envelope")
+        now = float(time.time() if now_s is None else now_s)
+        if max_age_s is not None:
+            age = now - float(self.issued_at_s)
+            if age < -1e-6:
+                raise ProvenanceViolation("declassification timestamp is in the future")
+            if age > float(max_age_s):
+                raise ProvenanceViolation("declassification event expired")
+        if used_nonces is not None:
+            if self.nonce in used_nonces:
+                raise ProvenanceViolation("declassification nonce replay")
+            used_nonces.add(self.nonce)
         remaining = envelope.taint_labels - self.labels
         integrity = envelope.integrity
         if self.promote_integrity and not remaining:
@@ -310,6 +361,17 @@ def tool_output_envelope(
     )
 
 
+_SEGMENT_TAG_RE = re.compile(r"<\s*/?\s*(instruction|data|tool_result|policy)\b", re.IGNORECASE)
+
+
+def _escape_content(text: str, nonce: str) -> str:
+    """Neutralize delimiter-like text so content cannot close or open a segment."""
+    out = str(text)
+    if nonce:
+        out = out.replace(nonce, "[nonce]")
+    return _SEGMENT_TAG_RE.sub(lambda m: "&lt;" + m.group(1).lower(), out)
+
+
 @dataclass(frozen=True)
 class ContextSegment:
     segment_id: str
@@ -332,10 +394,24 @@ class ContextSegment:
 
 @dataclass
 class ContextAssembler:
-    """Builds a context manifest and refuses untrusted instruction slots."""
+    """Builds a context manifest and refuses untrusted instruction slots.
+
+    ``prompt_text`` is only a rendering: delimiters are nonce-tagged and
+    escaped, and the manifest (not the prompt) is authoritative.  Untrusted
+    instruction slots require the administrative
+    ``AETHERIS_ALLOW_UNTRUSTED_INSTRUCTIONS=1`` opt-in.  Execution authority
+    always remains outside the model (capabilities + interpreter).
+    """
 
     allow_untrusted_instructions: bool = False
     segments: List[ContextSegment] = field(default_factory=list)
+    _nonce: str = field(default_factory=lambda: secrets.token_hex(8), init=False, repr=False)
+
+    def __post_init__(self) -> None:
+        if self.allow_untrusted_instructions and os.getenv("AETHERIS_ALLOW_UNTRUSTED_INSTRUCTIONS") != "1":
+            raise ProvenanceViolation(
+                "untrusted instruction slots require AETHERIS_ALLOW_UNTRUSTED_INSTRUCTIONS=1 (administrative opt-in)"
+            )
 
     def add(
         self,
@@ -363,11 +439,30 @@ class ContextAssembler:
             "ok": True,
             "instruction_ids": [s.segment_id for s in self.segments if s.role == "instruction"],
             "untrusted_ids": [s.segment_id for s in self.segments if not s.envelope.trusted],
+            "delimiter_nonce": self._nonce,
+            "allow_untrusted_instructions": bool(self.allow_untrusted_instructions),
+            "authority": "advisory: execution authority lives in capabilities and the interpreter",
             "segments": [s.to_dict() for s in self.segments],
         }
 
     def prompt_text(self) -> str:
-        return "\n".join(f"<{s.role} id={s.segment_id}>\n{s.content}\n</{s.role}>" for s in self.segments)
+        blocks = []
+        for segment in self.segments:
+            content = _escape_content(segment.content, self._nonce)
+            blocks.append(
+                f'<{segment.role} id="{segment.segment_id}" nonce="{self._nonce}">\n'
+                f"{content}\n</{segment.role}>"
+            )
+        return "\n".join(blocks)
+
+    def channels(self) -> Dict[str, str]:
+        """Split into system (instruction/policy) and user (data/tool) channels."""
+        system_parts: List[str] = []
+        user_parts: List[str] = []
+        for segment in self.segments:
+            rendered = f"[{segment.role}:{segment.segment_id}] {_escape_content(segment.content, self._nonce)}"
+            (system_parts if segment.role in ("instruction", "policy") else user_parts).append(rendered)
+        return {"system": "\n".join(system_parts), "user": "\n".join(user_parts)}
 
 
 @dataclass
