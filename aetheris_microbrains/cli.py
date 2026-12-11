@@ -1226,6 +1226,11 @@ def main(argv: Optional[List[str]] = None) -> int:
     p_be.add_argument("--limit", type=int, default=None, help="Maximum episodes to load")
     p_be.add_argument("--json", action="store_true", help="Output the full report as JSON")
 
+    p_ev = sub.add_parser("evidence", help="Aggregate the assurance evidence dashboard (E1-E5)")
+    p_ev.add_argument("--stop-cert", default=None, help="Optional sealed stop-latency certificate to include")
+    p_ev.add_argument("--json", action="store_true", help="Output the dashboard as JSON")
+    p_ev.add_argument("--output", default=None, help="Write the dashboard to this path instead of stdout")
+
     p_sb = sub.add_parser("sbom", help="Generate a CycloneDX SBOM for this package")
     p_sb.add_argument("--output", default=None, help="Write the SBOM JSON to this path (default: stdout)")
 
@@ -1978,6 +1983,21 @@ def main(argv: Optional[List[str]] = None) -> int:
                 f"fpr={m['false_positive_rate']} abstain={m['abstention_rate']} confusion={rep['confusion']}"
             )
         return 0
+
+    if known.command == "evidence":
+        from .core.evidence_dashboard import build_evidence_dashboard, dashboard_to_markdown
+
+        dashboard = build_evidence_dashboard(stop_cert_path=known.stop_cert)
+        text = (
+            json.dumps(dashboard, indent=2, ensure_ascii=False)
+            if known.json
+            else dashboard_to_markdown(dashboard)
+        )
+        if known.output:
+            Path(known.output).write_text(text, encoding="utf-8")
+        else:
+            print(text)
+        return 0 if not dashboard["summary"]["failing"] else 2
 
     if known.command == "sbom":
         from . import __version__

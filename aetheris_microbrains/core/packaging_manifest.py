@@ -138,6 +138,7 @@ CORE_SECURITY_MODULES: Tuple[str, ...] = (
     "core/fieldbus_transport",
     "core/component_contract",
     "core/safety_protocols",
+    "core/evidence_dashboard",
     "core/agent_identity",
     "core/durable_execution",
     "core/assurance_case",
