@@ -49,7 +49,12 @@ def _module_name(path: Path, root: Path) -> str:
 def _package_parts(path: Path, root: Path) -> List[str]:
     rel = path.relative_to(root).with_suffix("")
     parts = list(rel.parts)
-    if parts and parts[-1] != "__init__":
+    # For an __init__.py the package is the containing directory (a root
+    # __init__.py maps to the package itself, not to a submodule named
+    # "__init__"); for a normal module it is the parent directory.
+    if parts and parts[-1] == "__init__":
+        parts = parts[:-1]
+    else:
         parts = parts[:-1]
     return [PACKAGE] + parts
 

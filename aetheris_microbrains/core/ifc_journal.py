@@ -184,14 +184,27 @@ class IFCTaintLattice:
                     merged["history"] = []
                 return merged
         except (OSError, json.JSONDecodeError, ValueError, TypeError) as exc:
-            _LOG.warning("Failed to load IFC taint state from %s (%s); resetting default state.", target, exc)
+            # Fail closed: an unreadable taint state is NOT a clean session.
+            # Assume maximal taint so egress stays blocked until an operator
+            # explicitly declassifies, and keep the corruption visible.
+            _LOG.warning(
+                "Failed to load IFC taint state from %s (%s); assuming maximal taint (fail closed).", target, exc,
+            )
+            state = self._default_state(session_id)
+            state["taints"] = sorted(VALID_TAINT_LABELS)
+            state["corrupted"] = True
+            return state
         return self._default_state(session_id)
+
+    def get_state(self, session_id: str) -> Dict[str, Any]:
+        """Return the persisted state (including the ``corrupted`` flag)."""
+        target = self.session_path(session_id)
+        with file_lock(target):
+            return self._load_unlocked(target, session_id)
 
     def get_taints(self, session_id: str) -> List[str]:
         """Return sorted/ordered active taint labels for `session_id`."""
-        target = self.session_path(session_id)
-        with file_lock(target):
-            return list(self._load_unlocked(target, session_id)["taints"])
+        return list(self.get_state(session_id)["taints"])
 
     def add_taint(
         self,
@@ -337,7 +350,16 @@ class IFCTaintLattice:
         tool_input: Any = None,
     ) -> Dict[str, Any]:
         """Check whether `tool_name` + `tool_input` triggers lethal-trifecta exfiltration."""
-        taints = self.get_taints(session_id)
+        state = self.get_state(session_id)
+        taints = list(state["taints"])
+        if state.get("corrupted"):
+            # Unreadable state is not a clean session: escalate explicitly.
+            return {
+                "decision": "escalate",
+                "reason_code": "ifc_state_corrupted",
+                "taints": taints,
+                "declassifiable": True,
+            }
         taint_set = set(taints)
         has_untrusted = bool(taint_set & UNTRUSTED_INPUT_TAINTS)
         has_sensitive = bool(taint_set & SENSITIVE_DATA_TAINTS)

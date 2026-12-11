@@ -976,7 +976,9 @@ class AgentHypervisor:
     ) -> Dict[str, Any]:
         """Verify outbound URL against ``aetheris-kernel`` SSRF/domain/IFC policy."""
         if self._kernel_client is None:
-            return {"ok": False, "allowed": True, "reason": "kernel_unavailable"}
+            # Unavailable enforcement is never an allow (matches the other
+            # kernel-dependent methods, which return allowed=False).
+            return {"ok": False, "allowed": False, "reason": "kernel_unavailable"}
         return self._kernel_client.egress_check(
             self.session_id,
             url,

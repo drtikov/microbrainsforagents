@@ -124,6 +124,42 @@ def test_revocation_policy_freshness(monkeypatch):
         ct.RevocationPolicy(mode=ct.RevocationMode.BOUNDED_DELAY, max_delay_s=0.0)
 
 
+def test_ifc_barrier_is_live_in_hook(tmp_path, monkeypatch):
+    from aetheris_microbrains.core.ifc_journal import IFCTaintLattice
+    from aetheris_microbrains.hook import evaluate_hook_payload
+
+    monkeypatch.setenv("AETHERIS_STATE_DIR", str(tmp_path))
+    sid = "ifc-live"
+    IFCTaintLattice().add_taint(sid, ["UNTRUSTED_WEB", "SECRET_READ"])
+    verdict = evaluate_hook_payload(
+        {"tool_name": "WebFetch", "tool_input": {"url": "https://example.com/data"}, "session_id": sid},
+        host="claude", profile="dev", log_decisions=False,
+    )
+    assert verdict["decision"] == "escalate"
+    assert verdict["reason_code"] == "ifc_lethal_trifecta_egress"
+
+
+def test_corrupted_ifc_state_fails_closed(tmp_path):
+    from aetheris_microbrains.core.ifc_journal import IFCTaintLattice, VALID_TAINT_LABELS
+
+    path = tmp_path / "session.json"
+    path.write_text("{not json", encoding="utf-8")
+    lattice = IFCTaintLattice(path=path)
+    assert set(lattice.get_taints("s")) == set(VALID_TAINT_LABELS)
+    res = lattice.check_pre_tool("s", "http_post", {"url": "https://example.com"})
+    assert res["decision"] == "escalate"
+    assert res["reason_code"] == "ifc_state_corrupted"
+
+
+def test_hypervisor_egress_unavailable_is_not_allow():
+    from aetheris_microbrains.core.hypervisor import AgentHypervisor
+
+    hypervisor = AgentHypervisor("egress-conformance")
+    res = hypervisor.egress_check("https://example.com")
+    assert res["allowed"] is False
+    assert res["reason"] == "kernel_unavailable"
+
+
 def test_decision_record_is_deterministic():
     first = record_golden()
     second = record_golden()

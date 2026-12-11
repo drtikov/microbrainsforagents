@@ -69,7 +69,8 @@ _ALLOWED: Dict[DriveState, Dict[str, int]] = {
     DriveState.OPERATION_ENABLED: {"disable_operation": CONTROL_DISABLE_OPERATION, "shutdown": CONTROL_SHUTDOWN, "quick_stop": CONTROL_QUICK_STOP},
     DriveState.QUICK_STOP: {"shutdown": CONTROL_SHUTDOWN, "fault_reset": CONTROL_FAULT_RESET},
     DriveState.FAULT: {"fault_reset": CONTROL_FAULT_RESET},
-    DriveState.FAULT_REACTION_ACTIVE: {},
+    # CiA 402 permits a fault reset from fault-reaction-active.
+    DriveState.FAULT_REACTION_ACTIVE: {"fault_reset": CONTROL_FAULT_RESET},
     DriveState.NOT_READY_TO_SWITCH_ON: {},
     DriveState.UNKNOWN: {},
 }
@@ -177,8 +178,10 @@ def encode_sdo_download(index: int, subindex: int, value: int, size: int = 4) ->
         raise ValueError("expedited SDO supports 1, 2 or 4 byte values")
     # CiA 301: command 0x23 for 4 bytes, 0x27 for 3, 0x2B for 2, 0x2F for 1.
     cmd = 0x23 | ((4 - size) << 2)
-    payload = struct.pack("<HH", index & 0xFFFF, subindex & 0xFF) + int(value).to_bytes(size, "little", signed=False)
-    return CanFrame(can_id=0x600, data=bytes([cmd]) + payload)
+    # index is 16-bit, subindex is one byte (CiA 301); unused bytes are zero-padded.
+    payload = struct.pack("<HB", index & 0xFFFF, subindex & 0xFF) + int(value).to_bytes(size, "little", signed=False)
+    data = bytes([cmd]) + payload
+    return CanFrame(can_id=0x600, data=data + b"\x00" * (8 - len(data)))
 
 
 def encode_sdo_upload(index: int, subindex: int) -> CanFrame:

@@ -5,8 +5,3 @@ aetheris_microbrains.experimental.concentric_spiral_dag
 aetheris_microbrains.experimental.neural_decompiler
 aetheris_microbrains.experimental.wsp_liquid_router
 aetheris_microbrains.experimental.wsp_sleep_consolidation
-aetheris_microbrains.tools.conformal_collector
-aetheris_microbrains.tools.microbrain_lab
-aetheris_microbrains.tools.neuro_brain_incubator
-aetheris_microbrains.tools.neuro_route
-aetheris_microbrains.tools.wsp_tensor_surgeon

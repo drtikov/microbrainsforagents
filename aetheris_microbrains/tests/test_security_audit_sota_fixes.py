@@ -607,6 +607,9 @@ def test_semantic_guard_errors_counted_not_swallowed(monkeypatch):
         semantic_guard=True,
     )
     assert out.get("semantic_guard_errors", 0) >= 1
+    # A crashed guard is surfaced as a finding, not treated as "clean".
+    assert "semantic_guard_error" in (out.get("injection_findings") or [])
+    assert out.get("prompt_injection_detected") is True
 
 
 def test_gc_session_states_removes_only_stale(tmp_path):

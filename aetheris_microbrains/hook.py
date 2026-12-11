@@ -995,8 +995,11 @@ def evaluate_hook_payload(
             t_raw_ifc or str(norm.get("tool") or ""),
             r_inp_ifc if isinstance(r_inp_ifc, dict) else {},
         )
-        if not ifc_check.get("allowed", True) and dec == "allow":
-            dec = str(ifc_check.get("decision") or "escalate")
+        # check_pre_tool returns a "decision", never "allowed": reading the
+        # wrong key made this lethal-trifecta barrier dead code.
+        ifc_decision = str(ifc_check.get("decision") or "allow").strip().lower()
+        if ifc_decision in ("deny", "escalate") and dec == "allow":
+            dec = ifc_decision
             verdict["decision"] = dec
             verdict["reason_code"] = str(ifc_check.get("reason_code") or "ifc_lethal_trifecta_egress")
             verdict["label"] = (
@@ -1588,7 +1591,11 @@ def evaluate_post_tool_use_payload(
                         injection_findings.append("semantic_prompt_injection")
                     _promote_severity(str(sem.get("severity") or "medium"))
             except Exception:
-                semantic_errors += 1  # fail-observed: a guard error must not read as "no injection"
+                semantic_errors += 1
+                # A crashed guard must not read as "no injection": surface it.
+                if "semantic_guard_error" not in injection_findings:
+                    injection_findings.append("semantic_guard_error")
+                _promote_severity("medium")
 
     kclient = None
     if os.environ.get("AETHERIS_KERNEL_ENABLE") == "1" or os.environ.get("AETHERIS_KERNEL_AUTOSPAWN") == "1":
