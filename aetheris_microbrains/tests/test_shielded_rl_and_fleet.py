@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+import math
+
 import numpy as np
 import pytest
 
@@ -411,6 +413,60 @@ def test_fleet_invariant_violation_is_not_reported_safe():
         FleetCoordinator([FleetRobot("a", (0.0, 0.0))], invariant_violation_policy="ignore")
     with pytest.raises(ValueError):
         FleetCoordinator([FleetRobot("a", (0.0, 0.0))], max_neighbor_age_s=0.0)
+
+
+def test_local_conformal_quantile_and_consensus():
+    from aetheris_microbrains.hosts.fleet_coordinator import (
+        ConsensusConformal,
+        LocalConformalState,
+        conformal_quantile,
+    )
+
+    assert conformal_quantile([], 0.1) == math.inf
+    assert conformal_quantile([1.0, 2.0, 3.0], 0.1) == 3.0
+    assert conformal_quantile(list(range(1, 10)), 0.1) == 9.0  # rank = ceil(10 * 0.9) = 9
+    with pytest.raises(ValueError):
+        conformal_quantile([1.0], 0.0)
+
+    a = LocalConformalState("a")
+    b = LocalConformalState("b")
+    for score in (0.1, 0.2, 0.3):
+        a.add(score)
+    for score in (0.5, 0.6):
+        b.add(score)
+    assert a.local_quantile() == 0.3
+    assert a.add(float("nan")) == math.inf  # fail closed
+    report = ConsensusConformal(alpha=0.1).consensus({"a": a, "b": b})
+    assert report["converged"] is True
+    assert report["n_scores"] == 6
+    assert report["conservative_by_robot"]["a"] >= report["per_robot_local"]["a"]
+    assert report["conservative_by_robot"]["b"] >= report["per_robot_local"]["b"]
+    with pytest.raises(ValueError):
+        ConsensusConformal(alpha=0.1).consensus({})
+    with pytest.raises(ValueError):
+        ConsensusConformal(alpha=0.2).consensus({"a": a})
+
+
+def test_fleet_conformal_exchange_and_gating():
+    from aetheris_microbrains.hosts.fleet_coordinator import FleetCoordinator, FleetRobot
+
+    coord = FleetCoordinator(
+        [FleetRobot("a", (0.0, 0.0)), FleetRobot("b", (5.0, 0.0))], conformal_alpha=0.1,
+    )
+    for score in (0.1, 0.2, 0.3, 0.4):
+        coord.observe_nonconformity("a", score)
+    for score in (0.1, 0.2, 0.3):
+        coord.observe_nonconformity("b", score)
+    report = coord.conformal_consensus()
+    limit = report["conservative_by_robot"]["a"]
+    assert coord.conformal_allows("a", limit) is True
+    assert coord.conformal_allows("a", limit + 1.0) is False
+    assert coord.conformal_allows("a", float("nan")) is False
+    with pytest.raises(KeyError):
+        coord.observe_nonconformity("ghost", 1.0)
+
+    cert = coord.certify("a", neighbor_velocities={"b": (0.0, 0.0)})
+    assert "conformal" in cert
 
 
 def test_fleet_delay_buffer_tracks_age():

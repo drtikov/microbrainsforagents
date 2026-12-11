@@ -375,6 +375,129 @@ class FleetRobot:
         )
 
 
+def conformal_quantile(scores: Sequence[float], alpha: float) -> float:
+    """Finite-sample split-conformal quantile (``+inf`` when empty)."""
+    if not 0.0 < float(alpha) < 1.0:
+        raise ValueError("alpha must be in (0, 1)")
+    values = sorted(float(s) for s in scores)
+    n = len(values)
+    if n == 0:
+        return math.inf
+    rank = min(n, int(math.ceil((n + 1) * (1.0 - float(alpha)))))
+    return values[rank - 1]
+
+
+@dataclass
+class LocalConformalState:
+    """One robot's local nonconformity scores and quantile."""
+
+    robot: str
+    alpha: float = 0.1
+    window: int = 100
+    scores: List[float] = field(default_factory=list)
+
+    def __post_init__(self) -> None:
+        if not 0.0 < float(self.alpha) < 1.0:
+            raise ValueError("alpha must be in (0, 1)")
+        if int(self.window) < 1:
+            raise ValueError("window must be >= 1")
+
+    def add(self, score: float) -> float:
+        """Record a score; non-finite values are kept as +inf (fail closed)."""
+        value = float(score)
+        if not math.isfinite(value):
+            value = math.inf
+        self.scores.append(value)
+        if len(self.scores) > int(self.window):
+            del self.scores[0]
+        return value
+
+    def local_quantile(self) -> float:
+        return conformal_quantile(self.scores, self.alpha)
+
+    def exchange_payload(self) -> Dict[str, Any]:
+        """What this robot shares with its neighbours."""
+        return {"robot": self.robot, "alpha": self.alpha, "scores": list(self.scores)}
+
+
+@dataclass
+class ConsensusConformal:
+    """Neighbour-to-neighbour consensus quantile for distributed calibration.
+
+    Robots iteratively exchange their local quantiles and adopt the median.
+    The *conservative* per-robot quantile is ``max(local, consensus)`` so
+    consensus can never make a robot more permissive than its own calibration.
+    """
+
+    alpha: float = 0.1
+    max_rounds: int = 5
+    tol: float = 1e-9
+
+    def __post_init__(self) -> None:
+        if not 0.0 < float(self.alpha) < 1.0:
+            raise ValueError("alpha must be in (0, 1)")
+        if int(self.max_rounds) < 1:
+            raise ValueError("max_rounds must be >= 1")
+
+    def consensus(self, states: Mapping[str, LocalConformalState]) -> Dict[str, Any]:
+        if not states:
+            raise ValueError("at least one local state is required")
+        for state in states.values():
+            if abs(float(state.alpha) - float(self.alpha)) > 1e-12:
+                raise ValueError("all robots must use the same alpha")
+        local = {name: state.local_quantile() for name, state in states.items()}
+        n_scores = sum(len(state.scores) for state in states.values())
+        if n_scores == 0:
+            return {
+                "consensus_quantile": math.inf,
+                "conservative_by_robot": {name: math.inf for name in states},
+                "per_robot_local": local,
+                "converged": True,
+                "rounds": 0,
+                "n_scores": 0,
+            }
+        quantiles = dict(local)
+        rounds = 0
+        converged = False
+        while rounds < int(self.max_rounds):
+            rounds += 1
+            median = float(np_median(list(quantiles.values())))
+            updated = {name: median for name in quantiles}
+
+            def _delta(old: float, new: float) -> float:
+                if old == new:
+                    return 0.0
+                if not (math.isfinite(old) and math.isfinite(new)):
+                    return math.inf  # inf - inf would be NaN
+                return abs(new - old)
+
+            delta = max(_delta(quantiles[name], updated[name]) for name in quantiles)
+            quantiles = updated
+            if delta <= self.tol:
+                converged = True
+                break
+        consensus = float(np_median(list(quantiles.values())))
+        conservative = {name: max(local[name], consensus) for name in states}
+        return {
+            "consensus_quantile": consensus,
+            "conservative_by_robot": conservative,
+            "per_robot_local": local,
+            "converged": converged,
+            "rounds": rounds,
+            "n_scores": n_scores,
+        }
+
+
+def np_median(values: Sequence[float]) -> float:
+    """Median without importing numpy (keeps this module stdlib-only)."""
+    ordered = sorted(float(v) for v in values)
+    n = len(ordered)
+    if n == 0:
+        raise ValueError("median of empty sequence")
+    mid = n // 2
+    return ordered[mid] if n % 2 else 0.5 * (ordered[mid - 1] + ordered[mid])
+
+
 @dataclass
 class FleetControlResult:
     """Per-robot control decision with an explicit status and stop mode."""
@@ -417,6 +540,7 @@ class FleetCoordinator:
         max_neighbor_age_s: float = 0.5,
         clock: Callable[[], float] = time.monotonic,
         invariant_violation_policy: str = "stop",
+        conformal_alpha: float = 0.1,
     ):
         self.robots: Dict[str, FleetRobot] = {r.name: r for r in robots}
         if not self.robots:
@@ -442,6 +566,28 @@ class FleetCoordinator:
         self.stop_fn = stop_fn
         self.stop_validated = bool(stop_validated)
         self.brake_dt = float(brake_dt)
+        self.conformal = {
+            name: LocalConformalState(name, alpha=conformal_alpha) for name in self.robots
+        }
+        self.consensus_conformal = ConsensusConformal(alpha=conformal_alpha)
+
+    def observe_nonconformity(self, name: str, score: float) -> float:
+        """Record a local nonconformity score for one robot."""
+        if name not in self.conformal:
+            raise KeyError(f"unknown robot {name!r}")
+        return self.conformal[name].add(score)
+
+    def conformal_consensus(self) -> Dict[str, Any]:
+        """Exchange local quantiles and return the consensus calibration."""
+        return self.consensus_conformal.consensus(self.conformal)
+
+    def conformal_allows(self, name: str, score: float) -> bool:
+        """True when ``score`` is covered by the conservative consensus quantile."""
+        if name not in self.conformal:
+            raise KeyError(f"unknown robot {name!r}")
+        report = self.conformal_consensus()
+        limit = float(report["conservative_by_robot"][name])
+        return math.isfinite(float(score)) and float(score) <= limit + 1e-12
 
     def _clip(self, u: Sequence[float]) -> List[float]:
         return [
@@ -799,7 +945,7 @@ class FleetCoordinator:
             u_nom,
             neighbor_uncertainty=uncertainty,
         )
-        return {
+        report = {
             "robot": name,
             "min_barrier": None if not math.isfinite(res.min_barrier) else round(res.min_barrier, 6),
             "min_hdot": None if not math.isfinite(res.min_hdot) else round(res.min_hdot, 6),
@@ -811,6 +957,9 @@ class FleetCoordinator:
             "neighbor_age_s": round(age, 6),
             "reason": res.reason or ("invariant_violated" if not res.invariant_ok else "ok"),
         }
+        if any(state.scores for state in self.conformal.values()):
+            report["conformal"] = self.conformal_consensus()
+        return report
 
     def heuristic_control(self, name: str, u_nominal: Sequence[float], *, gain: float = 2.0) -> List[float]:
         """Nominal control plus pairwise repulsion from delayed neighbour states.
