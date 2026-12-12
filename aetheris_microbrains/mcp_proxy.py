@@ -799,6 +799,20 @@ class MCPProxyGateway:
                 "label": f"Tool {srv}:{tname} is quarantined (rug pull or poisoning)",
                 "layer": 0,
             }
+        # Call-time binding to the verified manifest: a registered server may
+        # only invoke tools it actually advertised (shadow-tool smuggling).
+        advertised = self._servers.get(srv)
+        if advertised is not None:
+            advertised_names = {
+                str(t.get("name")) for t in advertised if isinstance(t, dict) and t.get("name")
+            }
+            if tname not in advertised_names:
+                return {
+                    "decision": "deny",
+                    "reason_code": "mcp_proxy_unadvertised_tool",
+                    "label": f"Tool {tname} was not advertised by {srv} (shadow tool)",
+                    "layer": 0,
+                }
 
         hdr_res = validate_mcp_headers(headers)
         if not hdr_res["safe"]:
