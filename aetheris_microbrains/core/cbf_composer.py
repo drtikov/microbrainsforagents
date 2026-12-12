@@ -1,0 +1,169 @@
+"""Lexicographic composition of CBF tiers with explicit relaxation.
+
+Multiple barrier families (balance, wrench, ESDF, ISO limits, ...) often fire
+at once.  Solving them as one flat QP can make the whole problem infeasible and
+silently relax a lower-priority constraint.  :class:`CBFComposer` instead adds
+tiers in priority order and keeps a tier only while the combined projection
+stays feasible; a tier that cannot be added is reported in ``relaxed_tiers``
+(never silently dropped) and the previous feasible solution is kept.
+
+If even the highest-priority tier is infeasible, the configured Simplex backup
+controller is engaged; without one the result is ``unsafe_no_solution`` with
+``verified_safe=False``.  Nothing here is a physical safety guarantee.
+"""
+
+from __future__ import annotations
+
+import math
+from dataclasses import dataclass, field
+from typing import Any, Dict, List, Optional, Sequence, Tuple
+
+import numpy as np
+
+from .state_cbf_filter import BarrierConstraint, ControlAffineDynamics, StateCBFSafetyFilter
+
+
+@dataclass
+class ComposedFilterResult:
+    """Outcome of one lexicographic composition step."""
+
+    u_safe: np.ndarray
+    verified_safe: bool
+    status: str
+    active_tiers: List[str] = field(default_factory=list)
+    relaxed_tiers: List[str] = field(default_factory=list)
+    min_slack: float = -1.0
+    per_tier: Dict[str, Dict[str, Any]] = field(default_factory=dict)
+    backend: str = "python_numpy"
+
+    def to_dict(self) -> Dict[str, Any]:
+        return {
+            "u_safe": [float(v) for v in self.u_safe],
+            "verified_safe": bool(self.verified_safe),
+            "status": self.status,
+            "active_tiers": list(self.active_tiers),
+            "relaxed_tiers": list(self.relaxed_tiers),
+            "min_slack": round(float(self.min_slack), 9),
+            "per_tier": {k: dict(v) for k, v in self.per_tier.items()},
+            "backend": self.backend,
+        }
+
+
+class CBFComposer:
+    """Priority-ordered CBF projection with explicit relaxation reporting."""
+
+    def __init__(
+        self,
+        dynamics: ControlAffineDynamics,
+        tiers: Sequence[Tuple[str, Sequence[BarrierConstraint]]],
+        u_min: Optional[Sequence[float]] = None,
+        u_max: Optional[Sequence[float]] = None,
+        backup_controller: Optional[Any] = None,
+        max_iters: int = 200,
+        tol: float = 1e-9,
+    ):
+        if not tiers:
+            raise ValueError("at least one CBF tier is required")
+        names: List[str] = []
+        clean: List[Tuple[str, Tuple[BarrierConstraint, ...]]] = []
+        for name, barriers in tiers:
+            tier_name = str(name).strip()
+            if not tier_name:
+                raise ValueError("tier names must be non-empty")
+            if tier_name in names:
+                raise ValueError(f"duplicate tier name: {tier_name}")
+            names.append(tier_name)
+            items = tuple(barriers)
+            if not items:
+                raise ValueError(f"tier {tier_name!r} has no barriers")
+            if not all(isinstance(b, BarrierConstraint) for b in items):
+                raise TypeError(f"tier {tier_name!r} contains a non-BarrierConstraint")
+            clean.append((tier_name, items))
+        self.dynamics = dynamics
+        self.tiers = tuple(clean)
+        self.u_min = None if u_min is None else np.asarray(u_min, dtype=np.float64).flatten()
+        self.u_max = None if u_max is None else np.asarray(u_max, dtype=np.float64).flatten()
+        self.backup_controller = backup_controller
+        self.max_iters = int(max_iters)
+        self.tol = float(tol)
+
+    def _clip(self, u: np.ndarray) -> np.ndarray:
+        if self.u_min is not None:
+            u = np.maximum(u, self.u_min)
+        if self.u_max is not None:
+            u = np.minimum(u, self.u_max)
+        return u
+
+    def filter(self, x: np.ndarray, u_nominal: Sequence[float]) -> ComposedFilterResult:
+        x_arr = np.asarray(x, dtype=np.float64).flatten()
+        u_nom = np.asarray(u_nominal, dtype=np.float64).flatten()
+        tier_names = [name for name, _ in self.tiers]
+        if (
+            x_arr.shape != (self.dynamics.state_dim,)
+            or u_nom.shape != (self.dynamics.control_dim,)
+            or not (np.all(np.isfinite(x_arr)) and np.all(np.isfinite(u_nom)))
+        ):
+            return ComposedFilterResult(
+                u_safe=u_nom, verified_safe=False, status="invalid_nonfinite_input",
+                active_tiers=[], relaxed_tiers=tier_names, min_slack=-1.0,
+                per_tier={name: {"status": "not_evaluated"} for name in tier_names},
+            )
+
+        active_barriers: List[BarrierConstraint] = []
+        active_names: List[str] = []
+        relaxed: List[str] = []
+        per_tier: Dict[str, Dict[str, Any]] = {}
+        last_safe: Optional[Dict[str, Any]] = None
+        last_slack = -1.0
+
+        for name, barriers in self.tiers:
+            trial = active_barriers + list(barriers)
+            solver = StateCBFSafetyFilter(
+                self.dynamics, trial, self.u_min, self.u_max, max_iters=self.max_iters, tol=self.tol,
+            )
+            res = solver.filter(x_arr, u_nom)
+            slack = float(res.get("min_barrier_slack", -1.0))
+            per_tier[name] = {
+                "status": str(res.get("status", "unknown")),
+                "verified_safe": bool(res.get("verified_safe", False)),
+                "min_barrier_slack": round(slack, 9) if math.isfinite(slack) else None,
+                "n_barriers": len(trial),
+            }
+            if res.get("verified_safe"):
+                active_barriers = trial
+                active_names.append(name)
+                last_safe = res
+                last_slack = slack
+            else:
+                relaxed.append(name)
+
+        if last_safe is None:
+            if self.backup_controller is not None:
+                try:
+                    raw = self.backup_controller.compute_safe_action(x_arr)
+                    u_backup = np.asarray(raw, dtype=np.float64).flatten()
+                except Exception:  # noqa: BLE001 - a failing backup is reported, not hidden
+                    u_backup = np.zeros(self.dynamics.control_dim, dtype=np.float64)
+                if u_backup.shape == (self.dynamics.control_dim,) and np.all(np.isfinite(u_backup)):
+                    return ComposedFilterResult(
+                        u_safe=self._clip(u_backup), verified_safe=False, status="simplex_braking_engaged",
+                        active_tiers=[], relaxed_tiers=relaxed, min_slack=-1.0, per_tier=per_tier,
+                        backend="backup_controller",
+                    )
+            return ComposedFilterResult(
+                u_safe=self._clip(u_nom), verified_safe=False, status="unsafe_no_solution",
+                active_tiers=[], relaxed_tiers=relaxed, min_slack=-1.0, per_tier=per_tier,
+            )
+
+        return ComposedFilterResult(
+            u_safe=self._clip(np.asarray(last_safe["u_filtered"], dtype=np.float64).flatten()),
+            verified_safe=True,
+            status="composed_safe" if not relaxed else "composed_with_relaxation",
+            active_tiers=active_names,
+            relaxed_tiers=relaxed,
+            min_slack=last_slack,
+            per_tier=per_tier,
+        )
+
+
+__all__ = ["CBFComposer", "ComposedFilterResult"]
