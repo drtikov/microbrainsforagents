@@ -449,9 +449,15 @@ class DualChannelInterpreter:
             frozen = plan.plan
         else:
             frozen = plan.plan if isinstance(plan, ApprovedPlan) else plan
-        return self._execute(frozen, initial)
+        scope = frozenset(str(s) for s in capability_scope) if capability_scope is not None else None
+        return self._execute(frozen, initial, scope)
 
-    def _execute(self, plan: FrozenPlan, initial: Mapping[str, PlanValue]) -> PlanResult:
+    def _execute(
+        self,
+        plan: FrozenPlan,
+        initial: Mapping[str, PlanValue],
+        capability_scope: Optional[FrozenSet[str]] = None,
+    ) -> PlanResult:
         variables: Dict[str, PlanValue] = dict(initial)
         journal: List[PlanStepRecord] = []
         tool_calls: List[str] = []
@@ -476,6 +482,8 @@ class DualChannelInterpreter:
                     ))
                     pc += 1
                 elif isinstance(step, CallToolStep):
+                    if capability_scope is not None and step.tool not in capability_scope:
+                        raise PlanViolation(f"tool_not_in_capability_scope:{step.tool}")
                     if step.tool not in self.tools:
                         raise PlanViolation(f"unknown_tool:{step.tool}")
                     policy = self.policies[step.tool]
@@ -486,8 +494,13 @@ class DualChannelInterpreter:
                             value = variables.get(raw.name)
                             if value is None:
                                 raise PlanViolation(f"unknown_variable:{raw.name}")
+                            # `trusted` is only a claim: an unverifiable claim must
+                            # not bypass the untrusted-argument policy.
+                            verified_trust = value.envelope.trusted and value.envelope.verify_trust(
+                                self.trusted_authorities
+                            )
                             ok, reason = policy.accepts(
-                                arg_name, value.envelope.taint_labels, trusted=value.envelope.trusted,
+                                arg_name, value.envelope.taint_labels, trusted=verified_trust,
                             )
                             if not ok:
                                 raise PlanViolation(f"{step.tool}.{arg_name}:{reason}")

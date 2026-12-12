@@ -255,13 +255,19 @@ class DataEnvelope:
                     f"derive cannot raise the trust domain {self.trust_domain!r} -> {new_domain!r}"
                 )
         new_uses = self.allowed_uses if uses is None else self.allowed_uses & _frozenset_str(uses)
+        new_origin = str(origin_id) if origin_id else f"{self.origin_id}:{transform}"
+        new_domain = str(trust_domain) if trust_domain else self.trust_domain
+        # Trust is bound to the exact origin/domain: a transform cannot inherit it.
+        keep_trust = self.trusted and new_origin == self.origin_id and new_domain == self.trust_domain
         return replace(
             self,
             source=str(source),
-            origin_id=str(origin_id) if origin_id else f"{self.origin_id}:{transform}",
-            trust_domain=str(trust_domain) if trust_domain else self.trust_domain,
+            origin_id=new_origin,
+            trust_domain=new_domain,
             taint_labels=self.taint_labels | _frozenset_str(extra_taints),
             allowed_uses=new_uses,
+            integrity="trusted" if keep_trust else "untrusted",
+            trust_grant=self.trust_grant if keep_trust else None,
             parents=tuple(sorted(set(self.parents) | {self.digest()})),
         )
 
@@ -274,7 +280,6 @@ def join(a: DataEnvelope, b: DataEnvelope) -> DataEnvelope:
     if a.trust_domain != b.trust_domain:
         trust_domain = min((a.trust_domain, b.trust_domain), key=lambda d: (_TRUST_RANK.get(d, 0), d))
     confidentiality = max((a.confidentiality, b.confidentiality), key=lambda c: _CONFIDENTIALITY_RANK.get(c, 0))
-    integrity = "trusted" if (a.trusted and b.trusted) else "untrusted"
     parents = tuple(sorted(set(a.parents) | set(b.parents) | {a.digest(), b.digest()}))
     return DataEnvelope(
         source=f"join:{a.source}+{b.source}",
@@ -282,7 +287,9 @@ def join(a: DataEnvelope, b: DataEnvelope) -> DataEnvelope:
         origin_id="join:" + _digest(sorted([a.origin_id, b.origin_id]))[:16],
         taint_labels=a.taint_labels | b.taint_labels,
         allowed_uses=a.allowed_uses & b.allowed_uses,
-        integrity=integrity,
+        # The merged origin is a new claim: it cannot inherit either parent's
+        # grant, so it starts untrusted until an authority issues a new one.
+        integrity="untrusted",
         confidentiality=confidentiality,
         parents=parents,
     )

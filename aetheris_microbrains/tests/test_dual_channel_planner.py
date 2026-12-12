@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import pytest
+from dataclasses import replace
 
 from aetheris_microbrains.core.context_provenance import DataEnvelope
 from aetheris_microbrains.core.dual_channel_planner import (
@@ -63,7 +64,7 @@ APPROVER_SEED = b"\x09" * 32
 APPROVER_ID = "operator"
 APPROVER_PUB = ed25519_public_key_from_seed(APPROVER_SEED)
 TASK_ID = "task-1"
-SCOPE = ("read",)
+SCOPE = ("read", "fetch_url", "send_email", "delete_file", "ping")
 
 
 def _approved(plan):
@@ -262,8 +263,6 @@ def test_journal_records_provenance_digests():
 
 def test_plan_requires_valid_approval():
     import time
-    from dataclasses import replace
-
     tools, _calls = _tools()
     plan = FrozenPlan((ExtractStep("doc", "url", "u", "url"), ReturnStep("u")))
     initial = {"doc": _untrusted('{"url":"https://example.com/x"}')}
@@ -353,3 +352,55 @@ def test_nonce_store_can_be_shared_across_interpreters():
     )
     with pytest.raises(PlanViolation, match="approval_nonce_reused"):
         second.run(approved, initial, task_id=TASK_ID, capability_scope=SCOPE)
+
+
+def test_unverifiable_trust_cannot_bypass_argument_policy():
+    from aetheris_microbrains.core.context_provenance import TrustAuthority
+
+    tools, _calls = _tools()
+    authority = TrustAuthority("test-authority", b"\x06" * 32)
+    trusted_keys = {authority.authority_id: authority.public_key}
+
+    def env_with_grant(granted: bool):
+        env = DataEnvelope(
+            "user", "user", "u:trust", integrity="trusted", allowed_uses=frozenset({"data", "tool_arg"}),
+        )
+        if granted:
+            env = replace(env, trust_grant=authority.issue(env.origin_id, env.trust_domain))
+        return env
+
+    plan = FrozenPlan((CallToolStep("delete_file", {"path": VarRef("p")}, "r"), ReturnStep("r")))
+    interpreter = DualChannelInterpreter(
+        tools, POLICIES, trusted_approvers={APPROVER_ID: APPROVER_PUB},
+        trusted_authorities=trusted_keys,
+    )
+    unverifiable = interpreter.run(
+        _approved(plan), {"p": PlanValue("x.txt", env_with_grant(False))},
+        task_id=TASK_ID, capability_scope=SCOPE,
+    )
+    assert unverifiable.halted is True
+    assert "arg_not_untrusted_capable" in unverifiable.reason
+
+    verified = DualChannelInterpreter(
+        tools, POLICIES, trusted_approvers={APPROVER_ID: APPROVER_PUB},
+        trusted_authorities=trusted_keys,
+    ).run(
+        _approved(plan), {"p": PlanValue("x.txt", env_with_grant(True))},
+        task_id=TASK_ID, capability_scope=SCOPE,
+    )
+    assert verified.halted is False
+
+
+def test_tool_must_be_within_capability_scope():
+    tools, calls = _tools()
+    plan = FrozenPlan((CallToolStep("delete_file", {"path": "x"}, "r"), ReturnStep("r")))
+    approved = ApprovedPlan.approve(
+        plan, APPROVER_SEED, task_id=TASK_ID, capability_scope=("fetch_url",), approver_id=APPROVER_ID,
+    )
+    interpreter = DualChannelInterpreter(
+        tools, POLICIES, trusted_approvers={APPROVER_ID: APPROVER_PUB},
+    )
+    result = interpreter.run(approved, {}, task_id=TASK_ID, capability_scope=("fetch_url",))
+    assert result.halted is True
+    assert "tool_not_in_capability_scope" in result.reason
+    assert calls == []

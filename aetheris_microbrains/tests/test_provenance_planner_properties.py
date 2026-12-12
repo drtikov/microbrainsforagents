@@ -130,10 +130,10 @@ def test_join_is_monotone(a, b):
     # Allowed uses only shrink.
     assert merged.allowed_uses <= a.allowed_uses
     assert merged.allowed_uses <= b.allowed_uses
-    # Trust degrades and never improves.
-    assert merged.trusted == (a.trusted and b.trusted)
-    if not (a.trusted and b.trusted):
-        assert merged.integrity == "untrusted"
+    # Trust never improves; a merged origin cannot inherit a grant.
+    if merged.trusted:
+        assert a.trusted and b.trusted
+        assert merged.verify_trust(_TRUSTED_KEYS)
 
 
 @settings(max_examples=30, deadline=None)
@@ -149,8 +149,9 @@ def test_derive_only_narrows(envelope, extra, uses, source):
     assert child.taint_labels >= envelope.taint_labels | extra
     assert child.allowed_uses <= envelope.allowed_uses
     assert child.allowed_uses <= uses
-    assert child.integrity == envelope.integrity
-    assert child.trusted == envelope.trusted
+    assert not (child.trusted and not envelope.trusted)
+    if child.trusted:
+        assert child.verify_trust(_TRUSTED_KEYS)
     assert child.trust_domain == envelope.trust_domain
     assert envelope.digest() in child.parents
 
@@ -260,7 +261,7 @@ def test_explicit_web_tool_is_labeled_untrusted_web(suffix):
 )
 def test_extraction_preserves_provenance(source_env, field, payload):
     value = QuarantineExtractor().extract(f"{field}: {payload}", field, "str", source_env)
-    assert value.envelope.trusted == source_env.trusted
+    assert not (value.envelope.trusted and not source_env.trusted)
     assert value.envelope.taint_labels >= source_env.taint_labels
     assert value.envelope.allowed_uses <= source_env.allowed_uses
     assert "instruction" not in value.envelope.allowed_uses
@@ -315,6 +316,7 @@ def test_tool_never_receives_undeclared_untrusted_argument(case):
     policy = ToolDataPolicy(tool, capable, max_labels)
     interpreter = DualChannelInterpreter(
         {tool: tools[tool]}, {tool: policy}, require_approval=False,
+        trusted_authorities=_TRUSTED_KEYS,
     )
     result = interpreter.run(plan, initial)
 
@@ -323,9 +325,10 @@ def test_tool_never_receives_undeclared_untrusted_argument(case):
         if not isinstance(raw, VarRef):
             continue
         value = initial[raw.name]
+        verified_trust = value.envelope.trusted and value.envelope.verify_trust(_TRUSTED_KEYS)
         if "tool_arg" not in value.envelope.allowed_uses:
             rejected = True
-        elif value.envelope.trusted:
+        elif verified_trust:
             continue
         elif arg not in capable:
             rejected = True
@@ -433,6 +436,7 @@ def test_extracted_untrusted_value_cannot_reach_undeclared_argument(case):
     policy = ToolDataPolicy(tool, capable, max_labels)
     interpreter = DualChannelInterpreter(
         {tool: tools[tool]}, {tool: policy}, require_approval=False,
+        trusted_authorities=_TRUSTED_KEYS,
     )
     result = interpreter.run(plan, {"src": PlanValue("raw", source_env, content)})
     if not calls:
