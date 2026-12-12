@@ -601,7 +601,13 @@ def inflate_safe_polytope(
 
 
 class TopologicalHomotopyGuide:
-    """Free-space visibility roadmap + Betti-1 homotopy guidance for U-trap rescue."""
+    """Free-space visibility roadmap + Betti-1 homotopy guidance for U-trap rescue.
+
+    Planning-grade, not real-time: the roadmap build is a Python loop over edges
+    with per-edge ESDF queries (seconds on a small grid).  It belongs in the
+    planner/recovery path; the 1 kHz control loop must use the Rust ``rt_cbf``
+    projector instead.
+    """
 
     def __init__(
         self,

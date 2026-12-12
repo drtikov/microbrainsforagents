@@ -100,7 +100,7 @@ def _parse_xml(path: Path) -> ET.Element:
         raise EnclaveError(f"cannot read {path}: {exc}") from exc
     _reject_dtd(text, str(path))
     try:
-        return ET.fromstring(text)  # nosec B314 - DOCTYPE/ENTITY rejected above
+        return ET.fromstring(text)  # noqa: S314  # nosec B314 - DOCTYPE/ENTITY rejected above
     except ET.ParseError as exc:
         raise EnclaveError(f"{path}: invalid XML: {exc}") from exc
 

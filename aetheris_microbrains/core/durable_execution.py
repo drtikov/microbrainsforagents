@@ -251,12 +251,12 @@ class DurableEngine:
             # Replay/permission problems must never trigger side-effecting
             # compensations based on a history we do not trust.
             raise
-        except BaseException:
+        except BaseException as exc:
             compensation = self.compensate()
             if compensation["failed"]:
                 raise CompensationError(
                     f"compensation failed for {compensation['failed']}; system may be partially undone"
-                )
+                ) from exc
             raise
 
     def _next_scheduled(self) -> Optional[Tuple[int, Event]]:

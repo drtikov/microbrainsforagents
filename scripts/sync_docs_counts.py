@@ -55,7 +55,7 @@ def _patterns(core: int, lab: int) -> List[Tuple[Pattern[str], str]]:
 def sync_text(text: str, patterns: List[Tuple[Pattern[str], str]]) -> Tuple[str, List[str]]:
     changes: List[str] = []
     for pattern, replacement in patterns:
-        def _sub(match: re.Match[str]) -> str:
+        def _sub(match: re.Match[str], replacement: str = replacement) -> str:
             if match.group(0) != replacement:
                 changes.append(f"{match.group(0)!r} -> {replacement!r}")
             return replacement

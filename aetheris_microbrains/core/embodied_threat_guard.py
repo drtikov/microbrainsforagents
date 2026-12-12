@@ -607,7 +607,7 @@ class CrossModalSensorVerifier:
                 if anchor_ts is not None:
                     break
 
-            for label, (canon, ts_val) in candidates.items():
+            for label, (_canon, ts_val) in candidates.items():
                 if anchor_ts is not None and abs(ts_val - anchor_ts) > self.max_skew_s:
                     drop_reasons[label] = "skewed"
                     dropped_labels.append(label)

@@ -1146,7 +1146,7 @@ class _SecurityASTVisitor(ast.NodeVisitor):
         "import_module", "run_path", "run_module", "execl", "execle", "execlp", "execlpe", "execv", "execve",
         "execvp", "execvpe", "spawnl", "spawnle", "spawnlp", "spawnlpe", "spawnv",
         "spawnve", "spawnvp", "spawnvpe", "posix_spawn", "posix_spawnp", "fork",
-        "cdll", "pydll", "oledll", "windll", "libraryloader", "run_path", "run_module", "attrgetter",
+        "cdll", "pydll", "oledll", "windll", "libraryloader", "attrgetter",
     }
 
     def visit_ImportFrom(self, node: ast.ImportFrom) -> None:
