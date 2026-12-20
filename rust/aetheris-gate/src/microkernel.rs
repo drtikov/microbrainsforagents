@@ -1858,7 +1858,7 @@ impl MicrokernelState {
 
         #[cfg(windows)]
         let job_guard = if sandbox || max_mem_mb.is_some() || max_cpu_pct.is_some() {
-            crate::sandbox::win_job::JobGuard::create(max_mem_mb, max_cpu_pct).ok()
+            crate::sandbox::win_job::JobGuard::create(max_mem_mb, max_cpu_pct, false).ok()
         } else {
             None
         };

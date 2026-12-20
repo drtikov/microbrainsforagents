@@ -114,4 +114,15 @@ int main() {
   std::printf("p50 %.3f us, p99 %.3f us, residual effort %.3f Nm after stop request\n",
               times[999],times[1979],out[0]);
   std::printf("2000 simulated ticks, peak %.3f rad/s, misses %u, zero tracked allocations\n",peak,misses);
+
+  // Smooth joint-damping stop fallback dissipates kinetic energy instead of coasting.
+  cfg.stop_damping = 3.0;
+  dq[0] = 2.0;
+  dq[1] = -1.0;
+  gate.reset(500);
+  assert(tick(501,1,501,2.)==Status::recovering);
+  assert(tick(502,2,502,2.)==Status::tracking);
+  assert(tick(503,3,503,0.)==Status::stop && out[0]==-6.0 && out[1]==3.0);
+  cfg.stop_damping = -1.0;
+  assert(tick(504,4,504,2.)==Status::invalid && out[0]==0.0 && out[1]==0.0);
 }

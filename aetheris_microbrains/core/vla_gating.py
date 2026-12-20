@@ -568,6 +568,10 @@ class VLActionGate:
         *,
         dt: float = 0.05,
         uncertainty_growth: float = 0.0,
+        conformal_radii: Optional[Sequence[float]] = None,
+        alpha: float = 0.5,
+        lipschitz_h: float = 1.0,
+        slack_tol: float = 1e-4,
         backup_controller: Optional[Any] = None,
     ) -> Dict[str, Any]:
         """Certify the longest safe prefix of a VLA action chunk under uncertainty growth."""
@@ -575,8 +579,13 @@ class VLActionGate:
             return {
                 "safe_prefix": [],
                 "certified_steps": 0,
+                "k_safe": 0,
                 "total_steps": len(action_chunk),
+                "feasible": False,
                 "truncated": len(action_chunk) > 0,
+                "first_violation_index": 0 if action_chunk else None,
+                "max_slack": 0.0,
+                "fallback_mode": "posture_damping" if action_chunk else "none",
                 "fallback_engaged": False,
                 "fallback_action": None,
                 "receipts": [],
@@ -584,8 +593,13 @@ class VLActionGate:
             }
         dt_val = float(dt)
         growth = max(0.0, float(uncertainty_growth)) if math.isfinite(float(uncertainty_growth)) else 0.0
+        alpha_val = float(alpha)
+        lip_val = max(0.0, float(lipschitz_h))
+        tol_val = max(0.0, float(slack_tol))
         if not (math.isfinite(dt_val) and dt_val > 0.0):
             raise ValueError("dt must be positive and finite")
+        if not (math.isfinite(alpha_val) and alpha_val >= 0.0):
+            raise ValueError("alpha must be non-negative and finite")
         x_curr = np.asarray(x0, dtype=np.float64).flatten()
         base_margin = float(getattr(self.safety, "conformal_margin", 0.0))
         safe_prefix: List[List[float]] = []
@@ -593,6 +607,8 @@ class VLActionGate:
         fallback_engaged = False
         fallback_action: Optional[List[float]] = None
         truncated = False
+        first_violation: Optional[int] = None
+        max_slack = 0.0
 
         dyn = getattr(self.safety, "dynamics", None)
         barriers = list(getattr(self.safety, "barriers", ()))
@@ -601,9 +617,14 @@ class VLActionGate:
             u_nom = np.asarray(raw_act, dtype=np.float64).flatten()
             if not (np.all(np.isfinite(x_curr)) and np.all(np.isfinite(u_nom))):
                 truncated = True
+                first_violation = k
                 receipts.append({"step": k, "verified_safe": False, "status": "nonfinite_state_or_action"})
                 break
-            eff_margin = base_margin + k * growth
+            if conformal_radii is not None and k < len(conformal_radii):
+                rad_k = max(0.0, float(conformal_radii[k]))
+            else:
+                rad_k = k * growth
+            eff_margin = base_margin + lip_val * rad_k
             step_filter = StateCBFSafetyFilter(
                 dyn,
                 barriers,
@@ -615,15 +636,36 @@ class VLActionGate:
             )
             res = step_filter.filter(x_curr, u_nom)
             step_ok = bool(res.get("verified_safe"))
+            step_slack = 0.0
+            if step_ok and dyn is not None and barriers and conformal_radii is not None:
+                u_cand = np.asarray(res["u_filtered"], dtype=np.float64).flatten()
+                xdot = np.asarray(dyn.f(x_curr), dtype=np.float64).flatten() + np.asarray(
+                    dyn.g(x_curr), dtype=np.float64
+                ) @ u_cand
+                x_next = x_curr + dt_val * xdot
+                if not np.all(np.isfinite(x_next)):
+                    step_ok = False
+                else:
+                    for b in barriers:
+                        h_curr = float(b.h(x_curr))
+                        h_next = float(b.h(x_next))
+                        lhs = h_next - (1.0 - alpha_val * dt_val) * h_curr - lip_val * rad_k
+                        if lhs < -tol_val:
+                            step_ok = False
+                            step_slack = max(step_slack, -lhs)
+            max_slack = max(max_slack, step_slack)
             receipts.append({
                 "step": k,
                 "verified_safe": step_ok,
-                "status": str(res.get("status", "")),
+                "status": str(res.get("status", "")) if step_ok else (
+                    "robust_barrier_tube_violated" if res.get("verified_safe") else str(res.get("status", ""))
+                ),
                 "conformal_margin": eff_margin,
                 "min_barrier_slack": res.get("min_barrier_slack"),
             })
             if not step_ok:
                 truncated = True
+                first_violation = k
                 if backup_controller is not None and hasattr(backup_controller, "compute_safe_action"):
                     try:
                         bk = np.asarray(backup_controller.compute_safe_action(x_curr), dtype=np.float64).flatten()
@@ -641,11 +683,17 @@ class VLActionGate:
                 ) @ u_safe
                 x_curr = x_curr + dt_val * xdot
 
+        k_safe = len(safe_prefix)
         return {
             "safe_prefix": safe_prefix,
-            "certified_steps": len(safe_prefix),
+            "certified_steps": k_safe,
+            "k_safe": k_safe,
             "total_steps": len(action_chunk),
+            "feasible": k_safe > 0 or len(action_chunk) == 0,
             "truncated": truncated,
+            "first_violation_index": first_violation,
+            "max_slack": max_slack,
+            "fallback_mode": "none" if not truncated else "posture_damping",
             "fallback_engaged": fallback_engaged,
             "fallback_action": fallback_action,
             "receipts": receipts,

@@ -44,6 +44,7 @@ pub struct SandboxOpts {
     pub max_cpu_pct: Option<u32>,
     pub allow_domains: Vec<String>,
     pub unshare: bool,
+    pub win_ui_restrict: bool,
     pub allow_degraded_sandbox: bool,
     pub program_and_args: Vec<String>,
 }
@@ -128,6 +129,7 @@ pub fn parse_sandbox_args(args: &[String]) -> Result<SandboxOpts, String> {
                 }
             }
             "--unshare" => opts.unshare = true,
+            "--win-ui-restrict" => opts.win_ui_restrict = true,
             "--deny-net" => opts.deny_net = true,
             "--strip-secrets" => opts.strip_secrets = true,
             "--allow-no-landlock" | "--allow-degraded-sandbox" => {
@@ -338,8 +340,16 @@ pub(crate) mod win_job {
         peak_job_memory_used: usize,
     }
 
+    const JOB_OBJECT_BASIC_UI_RESTRICTIONS_CLASS: u32 = 4;
     const JOB_OBJECT_EXTENDED_LIMIT_INFORMATION_CLASS: u32 = 9;
     const JOB_OBJECT_CPU_RATE_CONTROL_INFORMATION_CLASS: u32 = 15;
+    const JOB_OBJECT_UILIMIT_ALL: u32 = 0x0000_00FF;
+
+    #[repr(C)]
+    #[derive(Default)]
+    struct JobObjectBasicUiRestrictions {
+        ui_restrictions_class: u32,
+    }
     const JOB_OBJECT_LIMIT_ACTIVE_PROCESS: u32 = 0x0000_0008;
     const JOB_OBJECT_LIMIT_PROCESS_MEMORY: u32 = 0x0000_0100;
     const JOB_OBJECT_LIMIT_DIE_ON_UNHANDLED_EXCEPTION: u32 = 0x0000_0400;
@@ -395,7 +405,11 @@ pub(crate) mod win_job {
     }
 
     impl JobGuard {
-        pub fn create(max_mem_mb: Option<u64>, max_cpu_pct: Option<u32>) -> Result<Self, String> {
+        pub fn create(
+            max_mem_mb: Option<u64>,
+            max_cpu_pct: Option<u32>,
+            win_ui_restrict: bool,
+        ) -> Result<Self, String> {
             // SAFETY: Passing null security attributes and null name creates an unnamed Win32 Job object.
             let h = unsafe { CreateJobObjectW(ptr::null(), ptr::null()) };
             if h.is_null() {
@@ -447,6 +461,25 @@ pub(crate) mod win_job {
                     // SAFETY: `h` is an open Win32 Job handle being cleaned up on setup failure.
                     unsafe { CloseHandle(h) };
                     return Err("SetInformationJobObject(CpuRateControl) failed".to_string());
+                }
+            }
+            if win_ui_restrict {
+                let ui_info = JobObjectBasicUiRestrictions {
+                    ui_restrictions_class: JOB_OBJECT_UILIMIT_ALL,
+                };
+                // SAFETY: `h` is a valid Job handle and `ui_info` is a stack-allocated `#[repr(C)]` struct matching the passed size.
+                let ui_ok = unsafe {
+                    SetInformationJobObject(
+                        h,
+                        JOB_OBJECT_BASIC_UI_RESTRICTIONS_CLASS,
+                        (&ui_info as *const JobObjectBasicUiRestrictions).cast(),
+                        core::mem::size_of::<JobObjectBasicUiRestrictions>() as u32,
+                    )
+                };
+                if ui_ok == 0 {
+                    // SAFETY: `h` is an open Win32 Job handle being cleaned up on setup failure.
+                    unsafe { CloseHandle(h) };
+                    return Err("SetInformationJobObject(BasicUIRestrictions) failed".to_string());
                 }
             }
             Ok(Self { handle: h })
@@ -790,7 +823,11 @@ pub fn run_sandbox_command(args: &[String]) -> i32 {
     }
 
     #[cfg(windows)]
-    let job_guard = match win_job::JobGuard::create(opts.max_mem_mb, opts.max_cpu_pct) {
+    let job_guard = match win_job::JobGuard::create(
+        opts.max_mem_mb,
+        opts.max_cpu_pct,
+        opts.win_ui_restrict,
+    ) {
         Ok(j) => Some(j),
         Err(e) => {
             if !opts.allow_degraded_sandbox {
@@ -903,5 +940,20 @@ mod tests {
         assert_ne!(landlock_abi_mask(2) & LANDLOCK_ACCESS_FS_REFER, 0);
         assert_eq!(landlock_abi_mask(2) & LANDLOCK_ACCESS_FS_TRUNCATE, 0);
         assert_ne!(landlock_abi_mask(3) & LANDLOCK_ACCESS_FS_TRUNCATE, 0);
+    }
+
+    #[test]
+    fn parses_win_ui_restrict_and_creates_restricted_job() {
+        let args: Vec<String> = vec!["--win-ui-restrict", "--", "cmd.exe", "/c", "echo", "ok"]
+            .into_iter()
+            .map(String::from)
+            .collect();
+        let parsed = parse_sandbox_args(&args).expect("valid args");
+        assert!(parsed.win_ui_restrict);
+        #[cfg(windows)]
+        {
+            let _guard = win_job::JobGuard::create(None, None, true)
+                .expect("JobGuard with BasicUIRestrictions should succeed");
+        }
     }
 }

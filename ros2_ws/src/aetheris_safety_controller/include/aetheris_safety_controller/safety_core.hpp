@@ -38,9 +38,10 @@ inline double blend(std::uint32_t step, std::uint32_t count) noexcept {
 struct Config {
   double ttl_ms, ramp_ms, human_mps, reaction_s, stop_s, brake_mps2, damping;
   std::uint32_t fade_steps;
+  double stop_damping = 0.0;
 
   bool valid() const noexcept {
-    for (double v : {ttl_ms, ramp_ms, human_mps, reaction_s, stop_s, brake_mps2, damping})
+    for (double v : {ttl_ms, ramp_ms, human_mps, reaction_s, stop_s, brake_mps2, damping, stop_damping})
       if (!std::isfinite(v) || v < 0) return false;
     return brake_mps2 > 0 && std::isfinite(ttl_ms + ramp_ms);
   }
@@ -127,7 +128,21 @@ public:
     if (!std::isfinite(limit) || !std::isfinite(scale) || !std::isfinite(weight) ||
         scale < 0 || scale > 1 || weight < 0 || weight > 1) return zero(Status::invalid);
     // Stop requests bypass crossfade. No Cartesian speed guarantee from effort-only feedback.
-    if (limit <= 1e-6) return zero(Status::stop);
+    if (limit <= 1e-6) {
+      if (cfg.stop_damping > 0.0) {
+        inhibit();
+        std::array<double, Max> damp{};
+        for (std::size_t i = 0; i < n; ++i) {
+          damp[i] = -cfg.stop_damping * velocity[i];
+          if (!std::isfinite(damp[i])) return zero(Status::invalid);
+        }
+        Status st = Status::stop;
+        for (std::size_t i = 0; i < n; ++i)
+          if (!write(i, damp[i])) st = Status::write_failed;
+        return st;
+      }
+      return zero(Status::stop);
+    }
     if (dwell_ < 2) {
       if (age > cfg.ttl_ms) return zero(Status::expired);
       for (std::size_t i=0; i<n; ++i)

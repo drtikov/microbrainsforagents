@@ -486,3 +486,81 @@ def _streams():
                 )
             )
     return result
+
+
+VACCINE_VERSION = 1
+_ALLOWED_VACCINE_ACTIONS = ("deny", "escalate")
+
+
+def compile_guardrail_vaccine(root, key, *, out_path=None, action="escalate"):
+    """Compile a confirmed incident into a monotonic (deny|escalate) guardrail vaccine."""
+    import json
+    import os
+    import tempfile
+
+    check(action in _ALLOWED_VACCINE_ACTIONS)
+    fixture = case(root, key).model_dump()
+    fields = dict(
+        version=VACCINE_VERSION,
+        incident=fixture["incident"],
+        rule=fixture["rule"],
+        reason=fixture["reason"],
+        severity=fixture["severity"],
+        action=action,
+        target=fixture["target"],
+        features=fixture["bad"],
+        case_digest=fixture["digest"],
+    )
+    vaccine = dict(fields, digest=digest(fields))
+    if out_path is not None:
+        target = Path(out_path)
+        target.parent.mkdir(parents=True, exist_ok=True)
+        existing = []
+        if target.is_file():
+            existing = load_active_vaccines(root, path=target)
+        merged = [v for v in existing if v.get("incident") != vaccine["incident"]]
+        merged.append(vaccine)
+        payload = json.dumps(
+            {"version": VACCINE_VERSION, "vaccines": merged},
+            allow_nan=False,
+            sort_keys=True,
+        ).encode("utf-8")
+        with tempfile.NamedTemporaryFile(dir=target.parent, delete=False) as fh:
+            fh.write(payload)
+            fh.flush()
+            os.fsync(fh.fileno())
+        tmp = Path(fh.name)
+        try:
+            tmp.replace(target)
+        finally:
+            tmp.unlink(missing_ok=True)
+    return vaccine
+
+
+def load_active_vaccines(root, path=None):
+    """Load and integrity-verify active guardrail vaccines (strictly monotonic)."""
+    import json
+
+    target = (
+        Path(path)
+        if path is not None
+        else Path(root).resolve() / ".aetheris" / "incidents" / "active_vaccines.json"
+    )
+    if not target.is_file():
+        return []
+    data = json.loads(target.read_bytes())
+    raw_items = data.get("vaccines") if isinstance(data, dict) else data
+    if not isinstance(raw_items, list):
+        raise ValueError("invalid vaccines manifest")
+    verified = []
+    for entry in raw_items:
+        if not isinstance(entry, dict):
+            raise ValueError("invalid vaccine entry")
+        action = entry.get("action")
+        if action not in _ALLOWED_VACCINE_ACTIONS:
+            raise ValueError(f"vaccine action must be deny or escalate, got {action!r}")
+        fields = {k: v for k, v in entry.items() if k != "digest"}
+        if entry.get("digest") != digest(fields):
+            raise ValueError("vaccine digest mismatch")
+        verified.append(entry)
+    return verified

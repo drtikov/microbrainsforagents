@@ -376,3 +376,115 @@ def maintain(workspace_path, *, apply=False):
             return inspect(db)
     with connection(path, identity) as db:
         return inspect(db)
+
+
+def filter_contradicted_items(items, contradicted_runs=()):
+    """Invalidate recall items whose source run is contradicted via KnowledgeStore."""
+    bad_runs = {str(r) for r in (contradicted_runs or ()) if str(r)}
+    if not bad_runs or not items:
+        return list(items), 0
+    from ..core.epistemic_lifecycle import (
+        EpistemicState,
+        KnowledgeObject,
+        KnowledgeStore,
+    )
+
+    store = KnowledgeStore()
+    seen_runs = set()
+    item_nodes = []
+    for idx, item in enumerate(items):
+        run_ref = str(
+            item.get("run")
+            or item.get("source")
+            or item.get("run_id")
+            or item.get("head")
+            or f"unknown-run-{idx}"
+        )
+        run_node = f"run:{run_ref}"
+        if run_node not in seen_runs:
+            seen_runs.add(run_node)
+            store.add(
+                KnowledgeObject(
+                    object_id=run_node,
+                    statement=f"Source run {run_ref}",
+                    state=EpistemicState.EVIDENCE,
+                    evidence_refs=(str(item.get("head") or run_ref),),
+                )
+            )
+        item_node = f"item:{idx}:{item.get('id', idx)}"
+        store.add(
+            KnowledgeObject(
+                object_id=item_node,
+                statement=str(item.get("id") or idx),
+                state=EpistemicState.CLAIM,
+                depends_on=frozenset({run_node}),
+            )
+        )
+        item_nodes.append((item_node, run_ref, item))
+
+    for run_ref in sorted(bad_runs):
+        run_node = f"run:{run_ref}"
+        if run_node in seen_runs:
+            store.contradict(run_node)
+
+    stale_ids = set(store.pending_reevaluation())
+    kept = []
+    excluded = 0
+    for item_node, run_ref, item in item_nodes:
+        item_keys = {
+            str(item.get(k))
+            for k in ("run", "run_id", "source", "head")
+            if item.get(k)
+        }
+        if item_node in stale_ids or (item_keys & bad_runs) or run_ref in bad_runs:
+            excluded += 1
+        else:
+            kept.append(item)
+    return kept, excluded
+
+
+def advisory_failure_recall(
+    workspace_path,
+    query,
+    *,
+    tokens=180,
+    limit=3,
+    contradicted_runs=(),
+):
+    """Approved-only, token-capped, epistemically filtered, framed advisory recall."""
+    from ..core.context_provenance import frame_tool_text
+
+    tok_cap = max(1, min(int(tokens), 180))
+    lim_cap = max(1, min(int(limit), 5))
+    expanded_bad = {str(r) for r in (contradicted_runs or ()) if str(r)}
+    if expanded_bad:
+        _, path, identity = workspace(workspace_path)
+        with connection(path, identity) as db:
+            for row in db.execute("SELECT path, run, head FROM sources"):
+                if row["path"] in expanded_bad or row["run"] in expanded_bad or row["head"] in expanded_bad:
+                    expanded_bad.update((row["path"], row["run"], row["head"]))
+    res = search(
+        workspace_path,
+        query,
+        approved=True,
+        tokens=tok_cap,
+        limit=lim_cap,
+    )
+    raw_hits = list(res.get("hits") or [])
+    hits, stale_excluded = filter_contradicted_items(raw_hits, expanded_bad)
+    lines = []
+    for item in hits:
+        body = str(item.get("body") or "").strip().replace("\n", " ")[:180]
+        src = str(item.get("source") or item.get("run") or "")
+        ev_id = str(item.get("id") or "")
+        lines.append(f"[{src}:{ev_id}] {body}")
+    raw_text = "\n".join(lines)
+    advisory_text = frame_tool_text(raw_text) if raw_text else ""
+    return {
+        "hits": hits,
+        "count": len(hits),
+        "stale_excluded": stale_excluded,
+        "advisory_text": advisory_text,
+        "trusted": False,
+        "max_tokens": tok_cap,
+    }

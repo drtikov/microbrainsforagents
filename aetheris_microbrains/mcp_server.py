@@ -446,6 +446,33 @@ def build_mcp_server(
                 rep = evaluate_evolution_run(target)
                 return _json_dumps(rep.model_dump(mode="json"))
 
+            @server.tool()
+            def microbrain_incident_summary(details: bool = False) -> str:
+                """Read-only summary of verified offline incidents in the confined workspace."""
+                from .blackbox.incident_store import summary as incident_summary
+
+                effective_root = confined_root if confined_root is not None else Path(os.getcwd()).resolve()
+                return _json_dumps(incident_summary(effective_root, details=bool(details)))
+
+        @server.tool()
+        def microbrain_recall_assist(
+            query: str,
+            max_tokens: int = 180,
+            limit: int = 3,
+        ) -> str:
+            """Approved-only, token-capped advisory Recall lookup framed as untrusted data."""
+            from .recall.store import advisory_failure_recall
+
+            effective_root = confined_root if confined_root is not None else Path(os.getcwd()).resolve()
+            return _json_dumps(
+                advisory_failure_recall(
+                    effective_root,
+                    query,
+                    tokens=min(int(max_tokens), 180),
+                    limit=max(1, min(int(limit), 5)),
+                )
+            )
+
     if hasattr(server, "custom_route"):
         @server.custom_route("/health", methods=["GET"])
         async def _http_health(_request: Any) -> Any:

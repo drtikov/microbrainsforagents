@@ -20,7 +20,7 @@ import socketserver
 import sys
 import threading
 from pathlib import Path
-from typing import Dict, FrozenSet, Optional, Sequence, Tuple
+from typing import Callable, Dict, FrozenSet, List, Optional, Sequence, Tuple
 from urllib.parse import urlsplit
 
 _BLOCKED_LITERAL_HOSTS = frozenset({
@@ -152,9 +152,15 @@ class _AllowlistProxyServer(socketserver.ThreadingMixIn, socketserver.TCPServer)
     allow_reuse_address = True
     daemon_threads = True
 
-    def __init__(self, allowed_domains: Sequence[str], connect_timeout: float = 5.0) -> None:
+    def __init__(
+        self,
+        allowed_domains: Sequence[str],
+        connect_timeout: float = 5.0,
+        header_injector: Optional[Callable[[str, Dict[str, str]], Dict[str, str]]] = None,
+    ) -> None:
         self.allowed_domains = tuple(str(d).strip().lower() for d in allowed_domains if str(d).strip())
         self.connect_timeout = float(connect_timeout)
+        self.header_injector = header_injector
         super().__init__(("127.0.0.1", 0), _AllowlistProxyHandler)
 
 
@@ -216,9 +222,23 @@ class _AllowlistProxyHandler(socketserver.StreamRequestHandler):
                         sp = urlsplit(req_target)
                         req_target = (sp.path or "/") + (f"?{sp.query}" if sp.query else "")
                     ver = parts[2] if len(parts) > 2 else "HTTP/1.1"
-                    fwd_head = f"{method} {req_target} {ver}\r\n" + "".join(
-                        ln for ln in header_lines if not ln.lower().startswith("proxy-connection:")
-                    ) + "\r\n"
+                    if server.header_injector is not None:
+                        injected = server.header_injector(host, dict(headers))
+                        if isinstance(injected, dict):
+                            fwd_headers = [
+                                f"{k}: {v}\r\n"
+                                for k, v in injected.items()
+                                if str(k).lower() != "proxy-connection"
+                            ]
+                        else:
+                            fwd_headers = [
+                                ln for ln in header_lines if not ln.lower().startswith("proxy-connection:")
+                            ]
+                    else:
+                        fwd_headers = [
+                            ln for ln in header_lines if not ln.lower().startswith("proxy-connection:")
+                        ]
+                    fwd_head = f"{method} {req_target} {ver}\r\n" + "".join(fwd_headers) + "\r\n"
                     upstream.sendall(fwd_head.encode("latin-1"))
                 _relay_bidirectional(self.connection, upstream)
         except Exception:
@@ -232,9 +252,16 @@ class _AllowlistProxyHandler(socketserver.StreamRequestHandler):
 class DomainAllowlistProxy:
     """Loopback HTTP/CONNECT egress proxy restricting outbound traffic to `allowed_domains`."""
 
-    def __init__(self, allowed_domains: Sequence[str], *, connect_timeout: float = 5.0) -> None:
+    def __init__(
+        self,
+        allowed_domains: Sequence[str],
+        *,
+        connect_timeout: float = 5.0,
+        header_injector: Optional[Callable[[str, Dict[str, str]], Dict[str, str]]] = None,
+    ) -> None:
         self.allowed_domains = tuple(str(d).strip().lower() for d in allowed_domains if str(d).strip())
         self.connect_timeout = float(connect_timeout)
+        self.header_injector = header_injector
         self._srv: Optional[_AllowlistProxyServer] = None
         self._thread: Optional[threading.Thread] = None
 
@@ -254,7 +281,11 @@ class DomainAllowlistProxy:
 
     def start(self) -> "DomainAllowlistProxy":
         if self._srv is None:
-            self._srv = _AllowlistProxyServer(self.allowed_domains, connect_timeout=self.connect_timeout)
+            self._srv = _AllowlistProxyServer(
+                self.allowed_domains,
+                connect_timeout=self.connect_timeout,
+                header_injector=self.header_injector,
+            )
             self._thread = threading.Thread(target=self._srv.serve_forever, daemon=True)
             self._thread.start()
         return self
@@ -540,3 +571,54 @@ def build_os_sandbox_command(
         q_parts = [shlex.quote(resolved_gate), "sandbox", *(shlex.quote(f) for f in flags), "--", "/bin/sh", "-c", quoted_cmd]
         return " ".join(q_parts)
     return None
+
+
+def build_bridged_egress_command(
+    command: Sequence[str],
+    *,
+    workspace_dir: str,
+    proxy_socket_path: str,
+    deny_direct_net: bool = True,
+    extra_ro_paths: Sequence[str] = (),
+    platform: Optional[str] = None,
+) -> Optional[List[str]]:
+    """Build a Linux `bwrap --unshare-net` command bridging only `proxy_socket_path`.
+
+    Returns ``None`` (fail-closed) when running on a non-Linux platform or when
+    ``bwrap`` is unavailable.
+    """
+    plat = str(platform or sys.platform).strip().lower()
+    if not plat.startswith("linux") or not shutil.which("bwrap"):
+        return None
+    if not command or not proxy_socket_path:
+        return None
+    ws = str(Path(workspace_dir).resolve())
+    sock = str(Path(proxy_socket_path).resolve())
+    argv: List[str] = [
+        "bwrap",
+        "--ro-bind", "/", "/",
+        "--dev", "/dev",
+        "--proc", "/proc",
+        "--tmpfs", "/tmp",
+        "--bind", ws, ws,
+        "--chdir", ws,
+    ]
+    for ro in extra_ro_paths:
+        ro_p = str(Path(ro).resolve())
+        argv.extend(["--ro-bind", ro_p, ro_p])
+    argv.extend([
+        "--bind", sock, "/run/aetheris-egress.sock",
+        "--setenv", "AETHERIS_EGRESS_UDS", "/run/aetheris-egress.sock",
+        "--unshare-pid",
+        "--unshare-ipc",
+        "--unshare-uts",
+    ])
+    if deny_direct_net:
+        argv.append("--unshare-net")
+    argv.extend([
+        "--die-with-parent",
+        "--new-session",
+        "--",
+        *[str(tok) for tok in command],
+    ])
+    return argv

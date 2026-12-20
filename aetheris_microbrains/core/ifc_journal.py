@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+import base64
+import hashlib
 import json
 import logging
 import os
@@ -167,6 +169,7 @@ class IFCTaintLattice:
         return {
             "session_id": str(session_id or "default").strip() or "default",
             "taints": [],
+            "sensitive_digests": [],
             "history": [],
             "updated_at": 0.0,
         }
@@ -180,6 +183,12 @@ class IFCTaintLattice:
                 merged = self._default_state(session_id)
                 merged.update(raw)
                 merged["taints"] = _normalize_labels(merged.get("taints") or [])
+                digs = merged.get("sensitive_digests")
+                merged["sensitive_digests"] = (
+                    [str(d) for d in digs if isinstance(d, str) and d][:64]
+                    if isinstance(digs, list)
+                    else []
+                )
                 if not isinstance(merged.get("history"), list):
                     merged["history"] = []
                 return merged
@@ -336,6 +345,36 @@ class IFCTaintLattice:
             source=src,
             reason="post_tool_observation",
         )
+        if (TAINT_SECRET_READ in detected or TAINT_PII_READ in detected) and out_text:
+            tokens: List[str] = []
+            for raw_line in out_text.splitlines():
+                tok = raw_line.strip()
+                if len(tok) >= 12:
+                    tokens.append(tok)
+                    if "=" in tok:
+                        rhs = tok.split("=", 1)[1].strip().strip("\"'")
+                        if len(rhs) >= 12:
+                            tokens.append(rhs)
+            if tokens:
+                new_digs = list(
+                    dict.fromkeys(
+                        hashlib.sha256(tok.encode("utf-8", errors="ignore")).hexdigest()[:16]
+                        for tok in tokens[:64]
+                    )
+                )
+                target = self.session_path(session_id)
+                with file_lock(target):
+                    state = self._load_unlocked(target, session_id)
+                    existing = list(state.get("sensitive_digests") or [])
+                    changed = False
+                    for d in new_digs:
+                        if d not in existing:
+                            existing.append(d)
+                            changed = True
+                    if changed:
+                        state["sensitive_digests"] = existing[-64:]
+                        state["updated_at"] = round(time.time(), 3)
+                        _atomic_write_json(target, state)
         return {
             "session_id": res["session_id"],
             "detected": _normalize_labels(detected),
@@ -404,6 +443,169 @@ class IFCTaintLattice:
             "reason_code": "ifc_no_egress_sink",
             "taints": taints,
             "declassifiable": True,
+        }
+
+    def check_argument_provenance(
+        self,
+        session_id: str,
+        tool_name: str,
+        tool_input: Any = None,
+        *,
+        tool_policy: Any = None,
+        trusted_destinations: Sequence[str] = (),
+    ) -> Dict[str, Any]:
+        """Argument-level provenance check combining ToolDataPolicy and secret-digest egress."""
+        from .context_provenance import DataEnvelope
+        from .dual_channel_planner import ToolDataPolicy
+
+        state = self.get_state(session_id)
+        taints = list(state["taints"])
+        if state.get("corrupted"):
+            return {
+                "decision": "escalate",
+                "reason_code": "ifc_state_corrupted",
+                "taints": taints,
+                "declassifiable": True,
+            }
+        digests = set(state.get("sensitive_digests") or [])
+        args_map = tool_input if isinstance(tool_input, dict) else {}
+
+        # 1. Check whether any argument value carries a recorded sensitive digest (raw or base64).
+        if digests and tool_input is not None:
+            candidates: List[str] = []
+            def _collect(val: Any) -> None:
+                if isinstance(val, str):
+                    s = val.strip()
+                    if s:
+                        candidates.append(s)
+                        for part in re.split(r"[\s,;&|'\"=]+", s):
+                            if len(part) >= 12:
+                                candidates.append(part)
+                elif isinstance(val, dict):
+                    for v in val.values():
+                        _collect(v)
+                elif isinstance(val, (list, tuple)):
+                    for v in val:
+                        _collect(v)
+
+            _collect(tool_input)
+            for cand in candidates:
+                h_raw = hashlib.sha256(cand.encode("utf-8", errors="ignore")).hexdigest()[:16]
+                if h_raw in digests:
+                    return {
+                        "decision": "deny",
+                        "reason_code": "ifc_sensitive_digest_egress",
+                        "taints": taints,
+                        "declassifiable": False,
+                    }
+                if len(cand) >= 16:
+                    try:
+                        decoded = base64.b64decode(cand.encode("ascii"), validate=True)
+                        h_b64 = hashlib.sha256(decoded).hexdigest()[:16]
+                        if h_b64 in digests:
+                            return {
+                                "decision": "deny",
+                                "reason_code": "ifc_sensitive_digest_egress",
+                                "taints": taints,
+                                "declassifiable": False,
+                            }
+                    except (ValueError, UnicodeEncodeError):
+                        pass
+
+        # 2. Enforce ToolDataPolicy when supplied.
+        has_untrusted = bool(set(taints) & UNTRUSTED_INPUT_TAINTS)
+        env = DataEnvelope(
+            source=f"session:{session_id}",
+            trust_domain="web" if has_untrusted else "user",
+            origin_id=str(session_id),
+            taint_labels=frozenset(taints),
+            integrity="untrusted" if has_untrusted else "trusted",
+        )
+        if tool_policy is not None and isinstance(tool_policy, ToolDataPolicy):
+            for arg_name in args_map:
+                ok, reason = tool_policy.accepts(
+                    str(arg_name), env.taint_labels, trusted=env.trusted
+                )
+                if not ok:
+                    return {
+                        "decision": "deny",
+                        "reason_code": "ifc_argument_policy_violation",
+                        "reason": reason,
+                        "argument": str(arg_name),
+                        "taints": taints,
+                        "declassifiable": True,
+                    }
+
+        # 3. Allow pre-pinned trusted destinations when no sensitive digest leaked and policy passed.
+        if trusted_destinations:
+            dest_text = _to_text(
+                args_map.get("url")
+                or args_map.get("destination")
+                or args_map.get("remote")
+                or args_map.get("host")
+                or tool_input
+            ).lower()
+            if any(str(d).strip().lower() and str(d).strip().lower() in dest_text for d in trusted_destinations):
+                return {
+                    "decision": "allow",
+                    "reason_code": "ifc_trusted_destination_clean",
+                    "taints": taints,
+                    "declassifiable": False,
+                }
+
+        return self.check_pre_tool(session_id, tool_name, tool_input)
+
+    def delegate_to_child(
+        self,
+        parent_session_id: str,
+        child_session_id: str,
+        *,
+        delegation_chain: Any = None,
+        trusted_keys: Optional[Dict[str, bytes]] = None,
+        now_s: Optional[float] = None,
+    ) -> Dict[str, Any]:
+        """Verify optional Ed25519 DelegationChain and propagate parent taint state to child."""
+        from .agent_identity import DelegationChain, DelegationError
+
+        chain_verdict: Optional[Dict[str, Any]] = None
+        if delegation_chain is not None:
+            if not isinstance(delegation_chain, DelegationChain) or not trusted_keys:
+                raise DelegationError("delegation_chain requires trusted_keys mapping")
+            chain_verdict = delegation_chain.verify(trusted_keys, now_s=now_s)
+            if not chain_verdict.get("ok"):
+                raise DelegationError(
+                    "invalid delegation chain: " + ",".join(chain_verdict.get("reasons") or ())
+                )
+
+        parent_state = self.get_state(parent_session_id)
+        p_taints = list(parent_state.get("taints") or [])
+        p_digests = list(parent_state.get("sensitive_digests") or [])
+        child_target = self.session_path(child_session_id)
+        with file_lock(child_target):
+            child_state = self._load_unlocked(child_target, child_session_id)
+            merged_taints = list(dict.fromkeys(list(child_state["taints"]) + p_taints))
+            merged_digests = list(
+                dict.fromkeys(list(child_state.get("sensitive_digests") or []) + p_digests)
+            )[-64:]
+            child_state["taints"] = merged_taints
+            child_state["sensitive_digests"] = merged_digests
+            child_state["updated_at"] = round(time.time(), 3)
+            hist = list(child_state.get("history") or [])
+            hist.append({
+                "ts": child_state["updated_at"],
+                "action": "inherit_from_parent",
+                "parent": str(parent_session_id),
+                "labels": p_taints,
+            })
+            child_state["history"] = hist[-100:]
+            _atomic_write_json(child_target, child_state)
+
+        return {
+            "parent_session_id": str(parent_session_id),
+            "child_session_id": str(child_session_id),
+            "taints": merged_taints,
+            "sensitive_digest_count": len(merged_digests),
+            "delegation": chain_verdict,
         }
 
 

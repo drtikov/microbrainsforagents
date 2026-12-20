@@ -1067,7 +1067,48 @@ def calibrate_thresholds_from_journal(
     }
 
 
+def attach_advisory_recall(
+    hint: Mapping[str, Any],
+    *,
+    workspace_path: Optional[str] = None,
+    query: Optional[str] = None,
+    max_tokens: int = 180,
+) -> Dict[str, Any]:
+    """Lazily attach strictly advisory, approved-only Recall hits when available.
+
+    Pure-stdlib safe: returns a shallow copy unchanged if ``workspace_path`` lacks
+    a Recall database or if optional Recall dependencies are unavailable. Never
+    mutates ``decision`` or grants execution authority.
+    """
+    from pathlib import Path
+
+    out = dict(hint)
+    if not workspace_path:
+        return out
+    q = str(query or out.get("message") or out.get("reason") or "").strip()
+    if not q:
+        return out
+    try:
+        recall_db = Path(workspace_path) / ".aetheris" / "recall" / "recall.db"
+        if not recall_db.is_file():
+            return out
+        from ..recall.store import advisory_failure_recall
+
+        rec = advisory_failure_recall(
+            workspace_path,
+            q,
+            tokens=min(int(max_tokens), 180),
+            limit=3,
+        )
+        if rec.get("count", 0) > 0:
+            out["advisory_recall"] = rec
+    except Exception:
+        return out
+    return out
+
+
 __all__ = [
+    "attach_advisory_recall",
     "calibrate_thresholds_from_journal",
     "clopper_pearson_upper_bound",
     "generate_repair_hint",
