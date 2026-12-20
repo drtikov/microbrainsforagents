@@ -9,7 +9,6 @@ import threading
 import time
 import urllib.request
 
-import numpy as np
 import pytest
 
 
@@ -35,6 +34,7 @@ def test_recall_filter_contradicted_items_epistemic_invalidation():
 
 
 def test_advisory_failure_recall_approved_only_and_framed(tmp_path):
+    pytest.importorskip("pydantic")
     from aetheris_microbrains.blackbox.events import EventKind
     from aetheris_microbrains.blackbox.recorder import Recorder
     from aetheris_microbrains.recall import store as recall_store
@@ -75,6 +75,7 @@ def test_advisory_failure_recall_approved_only_and_framed(tmp_path):
 
 
 def test_guardrail_vaccine_compile_load_and_monotonic_enforcement(tmp_path):
+    pytest.importorskip("pydantic")
     from aetheris_microbrains.blackbox import incident_cases as cases
     from aetheris_microbrains.blackbox import incident_store as db
     from aetheris_microbrains.blackbox.events import EventKind
@@ -113,14 +114,16 @@ def test_guardrail_vaccine_compile_load_and_monotonic_enforcement(tmp_path):
 
 
 def test_attach_advisory_recall_pure_stdlib_noop_and_attach(tmp_path):
-    from aetheris_microbrains.blackbox.events import EventKind
-    from aetheris_microbrains.blackbox.recorder import Recorder
     from aetheris_microbrains.core.repair_hints import attach_advisory_recall
-    from aetheris_microbrains.recall import store as recall_store
 
     base_hint = {"decision": "deny", "reason": "syntax error"}
     assert attach_advisory_recall(base_hint, workspace_path=None) == base_hint
     assert attach_advisory_recall(base_hint, workspace_path=str(tmp_path)) == base_hint
+
+    pytest.importorskip("pydantic")
+    from aetheris_microbrains.blackbox.events import EventKind
+    from aetheris_microbrains.blackbox.recorder import Recorder
+    from aetheris_microbrains.recall import store as recall_store
 
     with Recorder.open(tmp_path / "runs" / "r1") as rec:
         rec.record(EventKind.FAILURE, {"summary": "widget parse failure alpha"})
@@ -278,7 +281,10 @@ def test_domain_allowlist_proxy_header_injector_and_bridged_cmd(monkeypatch):
     orig_connect = os_sandbox._connect_pinned_upstream
     received_req = {}
 
-    def fake_upstream(host, port, timeout):
+    def fake_resolve(host, port):
+        return [(socket.AF_INET, socket.SOCK_STREAM, 6, "", ("93.184.216.34", port))]
+
+    def fake_upstream(host, port, timeout, *, pinned_addrs=None):
         client_end, server_end = socket.socketpair()
 
         def serve():
@@ -294,6 +300,7 @@ def test_domain_allowlist_proxy_header_injector_and_bridged_cmd(monkeypatch):
         threading.Thread(target=serve, daemon=True).start()
         return client_end
 
+    monkeypatch.setattr(os_sandbox, "_resolve_and_pin_public_addrs", fake_resolve)
     monkeypatch.setattr(os_sandbox, "_connect_pinned_upstream", fake_upstream)
 
     def inject(host, hdrs):
@@ -329,6 +336,7 @@ def test_domain_allowlist_proxy_header_injector_and_bridged_cmd(monkeypatch):
 
 
 def test_vla_certify_action_chunk_prefix_conformal_radii():
+    np = pytest.importorskip("numpy")
     from aetheris_microbrains.core.state_cbf_filter import (
         HalfPlaneBarrier,
         LinearDynamics,
