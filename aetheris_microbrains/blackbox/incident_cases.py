@@ -492,7 +492,14 @@ VACCINE_VERSION = 1
 _ALLOWED_VACCINE_ACTIONS = ("deny", "escalate")
 
 
-def compile_guardrail_vaccine(root, key, *, out_path=None, action="escalate"):
+def compile_guardrail_vaccine(
+    root,
+    key,
+    *,
+    out_path=None,
+    action="escalate",
+    match_target=None,
+):
     """Compile a confirmed incident into a monotonic (deny|escalate) guardrail vaccine."""
     import json
     import os
@@ -511,6 +518,8 @@ def compile_guardrail_vaccine(root, key, *, out_path=None, action="escalate"):
         features=fixture["bad"],
         case_digest=fixture["digest"],
     )
+    if match_target is not None:
+        fields["match_target"] = scanner.text(str(match_target))
     vaccine = dict(fields, digest=digest(fields))
     if out_path is not None:
         target = Path(out_path)

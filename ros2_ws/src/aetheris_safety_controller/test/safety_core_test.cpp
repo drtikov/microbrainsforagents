@@ -125,4 +125,25 @@ int main() {
   assert(tick(503,3,503,0.)==Status::stop && out[0]==-6.0 && out[1]==3.0);
   cfg.stop_damping = -1.0;
   assert(tick(504,4,504,2.)==Status::invalid && out[0]==0.0 && out[1]==0.0);
+
+  // Proportional ISO/TS 15066 SSM speed scaling + over-speed back-EMF braking.
+  cfg.stop_damping = 0.0;
+  cfg.nominal_speed_mps = 10.0;
+  cfg.max_link_radius_m = 0.5;
+  cfg.over_speed_gain = 4.0;
+  const double lim_mid = separation_speed(1.0, cfg.human_mps, cfg.reaction_s, cfg.stop_s, cfg.brake_mps2);
+  assert(lim_mid > 0.0 && lim_mid < cfg.nominal_speed_mps);
+  u[0] = 10.0;
+  u[1] = 0.0;
+  dq[0] = 0.0;
+  dq[1] = 0.0;
+  gate.reset(600);
+  assert(tick(601,1,601,1.0)==Status::recovering);
+  assert(tick(602,2,602,1.0)==Status::tracking);
+  const double expected_ssm = (lim_mid / cfg.nominal_speed_mps) * 10.0;
+  assert(std::abs(out[0] - expected_ssm) < 1e-9);
+  const double dq_cap = lim_mid / cfg.max_link_radius_m;
+  dq[0] = dq_cap + 1.5;
+  assert(tick(603,3,603,1.0)==Status::tracking);
+  assert(out[0] < expected_ssm - 5.0);
 }

@@ -490,9 +490,184 @@ class SupervisorHeartbeatWriter:
         self.close()
 
 
+_APFX_MAGIC = b"APFX"
+_APFX_VERSION = 1
+_APFX_META_STRUCT = struct.Struct("<4sIQQQddII")
+
+
+class CertifiedPrefixSlot:
+    """Lock-free Seqlock shared-memory slot for a certified VLA action-chunk prefix.
+
+    Bridges 20-50 Hz Python VLA prefix certification to a 1 kHz real-time consumer:
+    if ``now_ns`` exceeds ``t_issued_ns + k_safe * step_dt_ns``, ``sample_at``
+    immediately transitions to smooth posture damping ``-fallback_kd * dq``.
+    """
+
+    def __init__(
+        self,
+        name: Optional[str] = None,
+        *,
+        max_steps: int = 16,
+        control_dim: int = 12,
+        create: bool = True,
+        unlink_on_exit: bool = False,
+    ) -> None:
+        self._closed = False
+        self._unlinked = False
+        self._created = bool(create)
+        self._unlink_on_exit = bool(unlink_on_exit)
+        self.max_steps = max(1, int(max_steps))
+        self.control_dim = max(1, int(control_dim))
+        self._vec_count = self.max_steps * self.control_dim
+        self._payload_struct = struct.Struct(f"<4sIQQQddII{self._vec_count}d")
+        self.total_bytes = _SLOT_SEQ_STRUCT.size + self._payload_struct.size
+        if create:
+            self._shm = SharedMemory(name=name, create=True, size=self.total_bytes)
+            buf = self._shm.buf
+            buf[: self.total_bytes] = b"\x00" * self.total_bytes
+        else:
+            self._shm = SharedMemory(name=name, create=False)
+        self.name = self._shm.name
+
+    def write_prefix(
+        self,
+        waypoints: Sequence[Sequence[float]],
+        *,
+        t_issued_ns: int,
+        step_dt_ns: int,
+        min_barrier_slack: float = 0.0,
+        fallback_kd: float = 2.0,
+    ) -> int:
+        if self._closed:
+            raise RuntimeError("CertifiedPrefixSlot is closed")
+        k_safe = len(waypoints)
+        if k_safe > self.max_steps:
+            raise ValueError(f"k_safe={k_safe} exceeds max_steps={self.max_steps}")
+        t_ns = int(t_issued_ns)
+        dt_ns = int(step_dt_ns)
+        if t_ns < 0 or dt_ns <= 0:
+            raise ValueError("t_issued_ns must be >= 0 and step_dt_ns > 0")
+        slack = _validate_finite_scalar(min_barrier_slack, "min_barrier_slack")
+        kd = _validate_finite_scalar(fallback_kd, "fallback_kd")
+        if kd < 0.0:
+            raise ValueError("fallback_kd must be >= 0")
+
+        flat = [0.0] * self._vec_count
+        for i, wp in enumerate(waypoints):
+            vec = _validate_finite_vector(wp, self.control_dim, f"waypoint[{i}]")
+            base = i * self.control_dim
+            flat[base : base + self.control_dim] = vec
+
+        buf = self._shm.buf
+        cur_seq = _SLOT_SEQ_STRUCT.unpack_from(buf, 0)[0]
+        odd_seq = (cur_seq + 1) | 1
+        even_seq = odd_seq + 1
+        _SLOT_SEQ_STRUCT.pack_into(buf, 0, odd_seq)
+        self._payload_struct.pack_into(
+            buf,
+            _SLOT_SEQ_STRUCT.size,
+            _APFX_MAGIC,
+            _APFX_VERSION,
+            t_ns,
+            dt_ns,
+            k_safe,
+            slack,
+            kd,
+            self.max_steps,
+            self.control_dim,
+            *flat,
+        )
+        _SLOT_SEQ_STRUCT.pack_into(buf, 0, even_seq)
+        return even_seq
+
+    def read_prefix(self, *, max_retries: int = 8) -> Optional[Dict[str, Any]]:
+        if self._closed:
+            raise RuntimeError("CertifiedPrefixSlot is closed")
+        buf = self._shm.buf
+        for _ in range(max(1, int(max_retries))):
+            s1 = _SLOT_SEQ_STRUCT.unpack_from(buf, 0)[0]
+            if s1 == 0 or (s1 & 1):
+                continue
+            raw = self._payload_struct.unpack_from(buf, _SLOT_SEQ_STRUCT.size)
+            s2 = _SLOT_SEQ_STRUCT.unpack_from(buf, 0)[0]
+            if s1 != s2:
+                continue
+            magic, version, t_ns, dt_ns, k_safe, slack, kd, max_s, c_dim = raw[:9]
+            if magic != _APFX_MAGIC or version != _APFX_VERSION:
+                return None
+            if c_dim != self.control_dim or max_s != self.max_steps:
+                return None
+            flat = raw[9:]
+            wps = [
+                list(flat[i * c_dim : (i + 1) * c_dim])
+                for i in range(int(k_safe))
+            ]
+            return {
+                "seq": int(s2),
+                "t_issued_ns": int(t_ns),
+                "step_dt_ns": int(dt_ns),
+                "k_safe": int(k_safe),
+                "min_barrier_slack": float(slack),
+                "fallback_kd": float(kd),
+                "waypoints": wps,
+            }
+        return None
+
+    def sample_at(self, now_ns: int, current_dq: Sequence[float]) -> Dict[str, Any]:
+        dq = [float(v) for v in current_dq]
+        snap = self.read_prefix()
+        if snap is None or snap["k_safe"] <= 0 or snap["step_dt_ns"] <= 0:
+            kd = snap["fallback_kd"] if snap is not None else 2.0
+            return {
+                "mode": "posture_damping",
+                "step_index": None,
+                "action": [-kd * v for v in dq],
+                "min_barrier_slack": snap["min_barrier_slack"] if snap else None,
+                "reason": "stale_or_uninitialized",
+            }
+        elapsed = int(now_ns) - snap["t_issued_ns"]
+        horizon = snap["k_safe"] * snap["step_dt_ns"]
+        if 0 <= elapsed < horizon:
+            idx = elapsed // snap["step_dt_ns"]
+            return {
+                "mode": "certified_prefix",
+                "step_index": int(idx),
+                "action": list(snap["waypoints"][idx]),
+                "min_barrier_slack": snap["min_barrier_slack"],
+                "reason": "ok",
+            }
+        kd = snap["fallback_kd"]
+        return {
+            "mode": "posture_damping",
+            "step_index": None,
+            "action": [-kd * v for v in dq],
+            "min_barrier_slack": snap["min_barrier_slack"],
+            "reason": "prefix_exhausted" if elapsed >= horizon else "clock_before_issue",
+        }
+
+    def close(self, *, unlink: Optional[bool] = None) -> None:
+        if not self._closed:
+            self._shm.close()
+            self._closed = True
+        should_unlink = self._unlink_on_exit if unlink is None else bool(unlink)
+        if should_unlink and not self._unlinked:
+            try:
+                self._shm.unlink()
+            except FileNotFoundError:
+                pass
+            self._unlinked = True
+
+    def __enter__(self) -> "CertifiedPrefixSlot":
+        return self
+
+    def __exit__(self, exc_type: Any, exc: Any, tb: Any) -> None:
+        self.close()
+
+
 __all__ = [
     "ASUP_FRAME_BYTES",
     "ASUP_MAGIC",
+    "CertifiedPrefixSlot",
     "SharedMemorySensorimotorBus",
     "SupervisorHeartbeatWriter",
     "decode_asup_frame",

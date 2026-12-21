@@ -39,9 +39,13 @@ struct Config {
   double ttl_ms, ramp_ms, human_mps, reaction_s, stop_s, brake_mps2, damping;
   std::uint32_t fade_steps;
   double stop_damping = 0.0;
+  double nominal_speed_mps = 0.0;
+  double max_link_radius_m = 0.0;
+  double over_speed_gain = 0.0;
 
   bool valid() const noexcept {
-    for (double v : {ttl_ms, ramp_ms, human_mps, reaction_s, stop_s, brake_mps2, damping, stop_damping})
+    for (double v : {ttl_ms, ramp_ms, human_mps, reaction_s, stop_s, brake_mps2, damping,
+                     stop_damping, nominal_speed_mps, max_link_radius_m, over_speed_gain})
       if (!std::isfinite(v) || v < 0) return false;
     return brake_mps2 > 0 && std::isfinite(ttl_ms + ramp_ms);
   }
@@ -149,10 +153,19 @@ public:
         if (!write(i, 0.0)) return zero(Status::write_failed);
       return Status::recovering;
     }
+    const double ssm_scale =
+        (cfg.nominal_speed_mps > 0.0) ? std::clamp(limit / cfg.nominal_speed_mps, 0.0, 1.0) : 1.0;
+    const double eff_scale = scale * ssm_scale;
     std::array<double, Max> output{};
     for (std::size_t i = 0; i < n; ++i) {
       const double tracking = previous_[i]*(1-weight) + held_[i]*weight;
-      output[i] = scale*tracking - (1-scale)*cfg.damping*velocity[i];
+      double val = eff_scale*tracking - (1-eff_scale)*cfg.damping*velocity[i];
+      if (cfg.max_link_radius_m > 0.0 && cfg.over_speed_gain > 0.0) {
+        const double dq_cap = limit / cfg.max_link_radius_m;
+        const double excess = velocity[i] - std::clamp(velocity[i], -dq_cap, dq_cap);
+        val -= cfg.over_speed_gain * excess;
+      }
+      output[i] = val;
       if (!std::isfinite(output[i])) return zero(Status::invalid);
     }
     for (std::size_t i = 0; i < n; ++i)

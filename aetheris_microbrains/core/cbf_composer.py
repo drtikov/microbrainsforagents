@@ -194,6 +194,9 @@ class MonotonicRiskModulator:
         "slippery_surface": (0.12, 0.75),
         "fragile_payload": (0.08, 0.85),
         "high_clutter": (0.05, 0.90),
+        "cbf_infeasible": (0.20, 0.60),
+        "passivity_depleted": (0.12, 0.70),
+        "sim2real_divergence": (0.15, 0.75),
     }
 
     def __init__(

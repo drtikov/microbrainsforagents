@@ -572,3 +572,99 @@ def scan(workspace, run, *, memory=(), limits=None, markers=(), window=300, now=
         exit_code=2 if not complete else int(bool(findings)),
         authority=False,
     )
+
+
+_EMBODIED_RISK_MAP = {
+    "embodied.cbf_infeasibility_episode": "cbf_infeasible",
+    "embodied.passivity_tank_depletion": "passivity_depleted",
+    "embodied.sim2real_divergence": "sim2real_divergence",
+}
+
+
+def scan_embodied_frames(
+    frames,
+    *,
+    stall_intervention_ratio: float = 0.35,
+    min_tank_energy: float = 0.01,
+):
+    """Deterministically detect embodied safety incidents in flight/stack frames."""
+    items = list(frames or ())
+    if not items:
+        return []
+    findings = []
+    cbf_ticks = []
+    tank_ticks = []
+    div_ticks = []
+    intervened = 0
+    for idx, frame in enumerate(items):
+        if not isinstance(frame, dict):
+            continue
+        tick = frame.get("tick", idx + 1)
+        slack = frame.get("min_barrier_slack")
+        status = str(frame.get("status") or "").lower()
+        tank = frame.get("tank_energy")
+        exec_info = frame.get("execution") if isinstance(frame.get("execution"), dict) else {}
+        if (
+            (isinstance(slack, (int, float)) and not isinstance(slack, bool) and slack < 0.0)
+            or any(tok in status for tok in ("infeasible", "unsafe_no_solution", "safe_halt"))
+        ):
+            cbf_ticks.append(tick)
+        if isinstance(tank, (int, float)) and not isinstance(tank, bool) and tank < min_tank_energy:
+            tank_ticks.append(tick)
+        if frame.get("diverged") is True or exec_info.get("diverged") is True:
+            div_ticks.append(tick)
+        if exec_info.get("intervened") is True or frame.get("intervened") is True:
+            intervened += 1
+
+    if cbf_ticks:
+        findings.append(
+            dict(
+                rule="embodied.cbf_infeasibility_episode",
+                severity="critical",
+                ticks=cbf_ticks,
+                count=len(cbf_ticks),
+                recommendation="review_risk_vaccine",
+            )
+        )
+    if tank_ticks:
+        findings.append(
+            dict(
+                rule="embodied.passivity_tank_depletion",
+                severity="warn",
+                ticks=tank_ticks,
+                count=len(tank_ticks),
+                recommendation="review_risk_vaccine",
+            )
+        )
+    if div_ticks:
+        findings.append(
+            dict(
+                rule="embodied.sim2real_divergence",
+                severity="warn",
+                ticks=div_ticks,
+                count=len(div_ticks),
+                recommendation="review_risk_vaccine",
+            )
+        )
+    ratio = intervened / float(len(items))
+    if len(items) >= 5 and ratio >= stall_intervention_ratio and not cbf_ticks:
+        findings.append(
+            dict(
+                rule="embodied.excessive_inhibition_stall",
+                severity="info",
+                ratio=round(ratio, 4),
+                count=intervened,
+                recommendation="review_tuning",
+            )
+        )
+    return findings
+
+
+def compile_embodied_risk_tags(findings):
+    """Map embodied incident findings to monotonic risk tags (never relaxes safety)."""
+    tags = []
+    for f in findings or ():
+        tag = _EMBODIED_RISK_MAP.get(str(f.get("rule") or ""))
+        if tag and tag not in tags:
+            tags.append(tag)
+    return tags

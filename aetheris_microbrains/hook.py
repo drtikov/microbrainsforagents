@@ -1075,15 +1075,36 @@ def evaluate_hook_payload(
         from .core.ifc_journal import IFCTaintLattice
 
         t_raw_ifc, r_inp_ifc = _extract_tool_and_input(payload if isinstance(payload, dict) else {})
-        ifc_check = IFCTaintLattice().check_pre_tool(
-            raw_sid,
-            t_raw_ifc or str(norm.get("tool") or ""),
-            r_inp_ifc if isinstance(r_inp_ifc, dict) else {},
+        ifc_args = r_inp_ifc if isinstance(r_inp_ifc, dict) else {}
+        ifc_tool = t_raw_ifc or str(norm.get("tool") or "")
+        raw_trusted_dests = str(os.getenv("AETHERIS_IFC_TRUSTED_DESTINATIONS") or "").strip()
+        use_arg_prov = (
+            os.getenv("AETHERIS_IFC_ARGUMENT_PROVENANCE") == "1"
+            or bool(raw_trusted_dests)
         )
+        if use_arg_prov:
+            trusted_dests = tuple(
+                d.strip() for d in raw_trusted_dests.split(",") if d.strip()
+            )
+            ifc_check = IFCTaintLattice().check_argument_provenance(
+                raw_sid,
+                ifc_tool,
+                ifc_args,
+                trusted_destinations=trusted_dests,
+            )
+        else:
+            ifc_check = IFCTaintLattice().check_pre_tool(
+                raw_sid,
+                ifc_tool,
+                ifc_args,
+            )
         # check_pre_tool returns a "decision", never "allowed": reading the
         # wrong key made this lethal-trifecta barrier dead code.
         ifc_decision = str(ifc_check.get("decision") or "allow").strip().lower()
-        if ifc_decision in ("deny", "escalate") and dec == "allow":
+        if (
+            (ifc_decision == "deny" and dec in ("allow", "escalate"))
+            or (ifc_decision == "escalate" and dec == "allow")
+        ):
             dec = ifc_decision
             verdict["decision"] = dec
             verdict["reason_code"] = str(ifc_check.get("reason_code") or "ifc_lethal_trifecta_egress")
@@ -1092,6 +1113,50 @@ def evaluate_hook_payload(
                 "requires explicit declassification before outbound egress."
             )
             verdict["layer"] = 1
+
+    vac_proj = ctx.get("project_dir") or (payload.get("cwd") if isinstance(payload, dict) else None)
+    if (
+        dec in ("allow", "escalate")
+        and not shadow_mode
+        and os.getenv("AETHERIS_ACTIVE_VACCINES") == "1"
+        and vac_proj
+    ):
+        try:
+            proj_root = Path(str(vac_proj))
+            if (proj_root / ".aetheris" / "incidents" / "active_vaccines.json").is_file():
+                from .blackbox.incident_cases import load_active_vaccines
+
+                t_raw_vac, _ = _extract_tool_and_input(payload if isinstance(payload, dict) else {})
+                haystack = " ".join(
+                    str(x)
+                    for x in (
+                        t_raw_vac or norm.get("tool") or "",
+                        norm.get("path") or "",
+                        norm.get("cmd") or "",
+                    )
+                    if x
+                )
+                for vac in load_active_vaccines(proj_root):
+                    action = str(vac.get("action") or "")
+                    target = str(vac.get("match_target") or vac.get("target") or "").strip()
+                    if (
+                        target
+                        and target in haystack
+                        and (
+                            (action == "deny" and dec in ("allow", "escalate"))
+                            or (action == "escalate" and dec == "allow")
+                        )
+                    ):
+                        dec = action
+                        verdict["decision"] = dec
+                        verdict["reason_code"] = f"incident_vaccine_{vac.get('rule') or 'guard'}"
+                        verdict["label"] = (
+                            f"Active incident guardrail vaccine triggered for target '{target}'."
+                        )
+                        verdict["layer"] = 0
+                        break
+        except Exception as exc:
+            _LOG.warning("Failed to evaluate active incident vaccines: %s", exc)
 
     # Advisory tool-routing recommendations must never become execution authorization
     if verdict.get("decision_kind") == "routing_recommendation" and dec == "allow":
@@ -2146,6 +2211,25 @@ def evaluate_post_tool_use_payload(
         out["hypervisor"] = hv_post
     if provenance is not None:
         out["provenance"] = provenance.to_dict()
+
+    if not shadow_mode and os.getenv("AETHERIS_POST_RECALL") == "1" and isinstance(payload, dict):
+        is_failure = bool(
+            payload.get("is_error")
+            or payload.get("hook_event_name") == "PostToolUseFailure"
+            or (payload.get("exit_code") not in (0, None))
+        )
+        ws_dir = str(payload.get("cwd") or "").strip()
+        q_text = str(raw_output or "")[:240].strip()
+        if is_failure and ws_dir and q_text:
+            from .core.repair_hints import attach_advisory_recall
+
+            enriched = attach_advisory_recall(
+                {"decision": "allow", "reason": q_text},
+                workspace_path=ws_dir,
+                query=q_text,
+            )
+            if "advisory_recall" in enriched:
+                out["advisory_recall"] = enriched["advisory_recall"]
 
     explicit_journal = str(journal_path or os.getenv("AETHERIS_JOURNAL_PATH") or "").strip()
     target_jpath = _resolve_journal_path(explicit_journal) if explicit_journal else None

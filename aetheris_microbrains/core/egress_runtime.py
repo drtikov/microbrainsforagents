@@ -20,7 +20,7 @@ import subprocess
 import sys
 import tempfile
 import threading
-from collections.abc import Iterable, Sequence
+from collections.abc import Callable, Iterable, Mapping, Sequence
 from pathlib import Path
 from typing import cast
 
@@ -238,6 +238,61 @@ def _run_bridge(socket_path: str, raw_cmd: str) -> int:
         server_thread.join(timeout=1.0)
 
 
+def build_domain_secret_injector(
+    domain_secrets: Mapping[str, Mapping[str, str]],
+    *,
+    secret_resolver: Callable[[str], str | None] | None = None,
+) -> Callable[[str, dict[str, str]], dict[str, str]]:
+    """Return a host-side ``header_injector`` binding ``$SECRET:<NAME>`` headers to exact domains.
+
+    Only injects headers configured for the exact normalized request host (never cross-domain).
+    If a referenced secret cannot be resolved, that header is omitted (fail closed; never
+    forwards the literal ``$SECRET:...`` placeholder).
+    """
+    normalized: dict[str, dict[str, str]] = {}
+    for raw_dom, hdr_map in domain_secrets.items():
+        dom = str(raw_dom or "").strip().lower().rstrip(".")
+        if dom and isinstance(hdr_map, Mapping):
+            normalized[dom] = {str(k): str(v) for k, v in hdr_map.items() if str(k).strip()}
+
+    resolver = secret_resolver if secret_resolver is not None else os.environ.get
+
+    def _inject(host: str, headers: dict[str, str]) -> dict[str, str]:
+        out = dict(headers)
+        dom = str(host or "").strip().lower().rstrip(".")
+        entries = normalized.get(dom)
+        if not entries:
+            return out
+        for hdr_name, template in entries.items():
+            if "$SECRET:" not in template:
+                out[hdr_name] = template
+                continue
+            resolved_val = template
+            missing = False
+            parts = template.split("$SECRET:")
+            rebuilt = [parts[0]]
+            for tail in parts[1:]:
+                token = []
+                idx = 0
+                while idx < len(tail) and (tail[idx].isalnum() or tail[idx] == "_"):
+                    token.append(tail[idx])
+                    idx += 1
+                name = "".join(token)
+                rest = tail[idx:]
+                val = resolver(name) if name else None
+                if not name or val is None:
+                    missing = True
+                    break
+                rebuilt.append(str(val))
+                rebuilt.append(rest)
+            if not missing:
+                resolved_val = "".join(rebuilt)
+                out[hdr_name] = resolved_val
+        return out
+
+    return _inject
+
+
 def run_domain_scoped_subprocess(
     raw_cmd: str,
     allowed_domains: Sequence[str],
@@ -245,6 +300,8 @@ def run_domain_scoped_subprocess(
     *,
     token_id: str | None = None,
     journal_path: str | None = None,
+    domain_secrets: Mapping[str, Mapping[str, str]] | None = None,
+    secret_resolver: Callable[[str], str | None] | None = None,
 ) -> int:
     """Run ``raw_cmd`` with egress permitted only through the domain proxy.
 
@@ -260,11 +317,17 @@ def run_domain_scoped_subprocess(
         return 126
 
     project = str(Path(project_dir or os.getcwd()).resolve())
+    header_injector = (
+        build_domain_secret_injector(domain_secrets, secret_resolver=secret_resolver)
+        if domain_secrets
+        else None
+    )
     try:
         with tempfile.TemporaryDirectory(prefix="ae-") as proxy_dir:
             host_socket = str(Path(proxy_dir) / "proxy.sock")
             proxy = DomainAllowlistProxy(
                 domains,
+                header_injector=header_injector,
                 unix_socket_path=host_socket,
                 audit_callback=lambda event: _record_journal_event(event, journal_path),
                 token_id=token_id,
