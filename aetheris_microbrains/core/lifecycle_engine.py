@@ -593,6 +593,10 @@ def evaluate_post_tool_failure(
             f"Repeated identical failure detected ({identical_count}x, category={info['category']}). Change approach instead of retrying unchanged command."
         )
     cwd_dir = str(payload.get("cwd") or "").strip()
+    if os.getenv("AETHERIS_ORGANIC_EPISODES") == "1" and cwd_dir and Path(cwd_dir).is_dir():
+        from .organic_episodes import record_session_failure
+
+        record_session_failure(cwd_dir, sid, info)
     sbfl_summary = ""
     if cwd_dir and 'File "' in err_raw and ", line " in err_raw and Path(cwd_dir).is_dir():
         from .repo_context import slice_traceback_context
@@ -680,12 +684,25 @@ def evaluate_post_tool_batch(
 
     store.clear_batch_failures()
     if batch_fail_count >= max(1, int(cascade_threshold)):
+        auto_tx_rb = None
+        cwd_dir = str(payload.get("cwd") or "").strip()
+        if os.getenv("AETHERIS_AUTO_TX") == "1" and cwd_dir and Path(cwd_dir).is_dir():
+            from .workspace_tx import clear_active_tx, get_active_tx
+
+            sub_id = str(payload.get("subagent_id") or "").strip()
+            tx = get_active_tx(cwd_dir, sid, subagent_id=sub_id)
+            if tx is not None:
+                if os.getenv("AETHERIS_AUTO_TX_ROLLBACK", "1") != "0":
+                    auto_tx_rb = tx.quarantine_and_rollback(reason="post_tool_batch_cascade")
+                    clear_active_tx(cwd_dir, sid, subagent_id=sub_id)
+                else:
+                    auto_tx_rb = tx.quarantine_dirty_files(reason="post_tool_batch_cascade")
         reason = (
             f"Cascade failure threshold reached in tool batch ({batch_fail_count} failures >= {cascade_threshold}). "
             "Pause parallel tool execution and diagnose root cause before continuing."
         )
         hook_out, exit_code = _format_block_output(reason, host=host)
-        return {
+        res_batch: Dict[str, Any] = {
             "event": "post-tool-batch",
             "decision": "block",
             "exit_code": exit_code,
@@ -693,6 +710,9 @@ def evaluate_post_tool_batch(
             "reason": reason,
             "hookSpecificOutput": hook_out,
         }
+        if auto_tx_rb is not None:
+            res_batch["auto_tx"] = auto_tx_rb
+        return res_batch
 
     return {
         "event": "post-tool-batch",
@@ -846,23 +866,47 @@ def evaluate_stop_or_subagent_stop(
             taints_propagated = list(prop_res.get("taints") or [])
 
         if inj["injection_detected"]:
+            extra_inj: Dict[str, Any] = {
+                "quarantine_warning": "; ".join(quarantine_warnings),
+                "taints_propagated": taints_propagated,
+                "injection_detected": True,
+            }
+            cwd_sub = str(payload.get("cwd") or "").strip()
+            if os.getenv("AETHERIS_AUTO_TX") == "1" and cwd_sub and Path(cwd_sub).is_dir():
+                from .workspace_tx import clear_active_tx, get_active_tx
+
+                tx = get_active_tx(cwd_sub, parent_sid, subagent_id=subagent_id)
+                if tx is not None:
+                    if os.getenv("AETHERIS_AUTO_TX_ROLLBACK", "1") != "0":
+                        extra_inj["auto_tx"] = tx.quarantine_and_rollback(reason="subagent_prompt_injection")
+                        clear_active_tx(cwd_sub, parent_sid, subagent_id=subagent_id)
+                    else:
+                        extra_inj["auto_tx"] = tx.quarantine_dirty_files(reason="subagent_prompt_injection")
             return _maybe_block(
                 "Subagent output quarantined due to prompt injection: " + ", ".join(inj["findings"]),
                 env_res=env_res,
-                extra={
-                    "quarantine_warning": "; ".join(quarantine_warnings),
-                    "taints_propagated": taints_propagated,
-                    "injection_detected": True,
-                },
+                extra=extra_inj,
             )
         if env_res is not None and not env_res["valid"]:
+            extra_env: Dict[str, Any] = {
+                "quarantine_warning": "; ".join(quarantine_warnings),
+                "taints_propagated": taints_propagated,
+            }
+            cwd_sub = str(payload.get("cwd") or "").strip()
+            if os.getenv("AETHERIS_AUTO_TX") == "1" and cwd_sub and Path(cwd_sub).is_dir():
+                from .workspace_tx import clear_active_tx, get_active_tx
+
+                tx = get_active_tx(cwd_sub, parent_sid, subagent_id=subagent_id)
+                if tx is not None:
+                    if os.getenv("AETHERIS_AUTO_TX_ROLLBACK", "1") != "0":
+                        extra_env["auto_tx"] = tx.quarantine_and_rollback(reason="subagent_invalid_envelope")
+                        clear_active_tx(cwd_sub, parent_sid, subagent_id=subagent_id)
+                    else:
+                        extra_env["auto_tx"] = tx.quarantine_dirty_files(reason="subagent_invalid_envelope")
             return _maybe_block(
                 "Handback envelope validation failed: " + "; ".join(env_res["errors"]),
                 env_res=env_res,
-                extra={
-                    "quarantine_warning": "; ".join(quarantine_warnings),
-                    "taints_propagated": taints_propagated,
-                },
+                extra=extra_env,
             )
     elif msg.strip() and (has_env or require_envelope):
         env_res = validate_handback_envelope(msg, require_verification=True)
@@ -897,6 +941,24 @@ def evaluate_stop_or_subagent_stop(
         out_ok["taints_propagated"] = taints_propagated
         if quarantine_warnings:
             out_ok["quarantine_warning"] = "; ".join(quarantine_warnings)
+        cwd_sub = str(payload.get("cwd") or "").strip()
+        if os.getenv("AETHERIS_AUTO_TX") == "1" and cwd_sub and Path(cwd_sub).is_dir():
+            from .workspace_tx import clear_active_tx, get_active_tx
+
+            parent_sid_c = str(payload.get("parent_session_id") or payload.get("parent_session") or sid).strip() or sid
+            sub_id_c = str(
+                payload.get("subagent_id") or payload.get("agent_id") or payload.get("agent_name") or "subagent"
+            ).strip() or "subagent"
+            tx = get_active_tx(cwd_sub, parent_sid_c, subagent_id=sub_id_c)
+            if tx is not None:
+                if "secrets_detected_in_subagent_output" in quarantine_warnings:
+                    if os.getenv("AETHERIS_AUTO_TX_ROLLBACK", "1") != "0":
+                        out_ok["auto_tx"] = tx.quarantine_and_rollback(reason="subagent_secret_leak")
+                    else:
+                        out_ok["auto_tx"] = tx.quarantine_dirty_files(reason="subagent_secret_leak")
+                else:
+                    out_ok["auto_tx"] = tx.commit()
+                clear_active_tx(cwd_sub, parent_sid_c, subagent_id=sub_id_c)
     return out_ok
 
 
@@ -943,7 +1005,18 @@ def evaluate_subagent_start(
     delegation = None
     if parent_sid and child_sid and parent_sid != child_sid:
         delegation = IFCTaintLattice(state_dir=base).delegate_to_child(parent_sid, child_sid)
-    return {
+    auto_tx_id = None
+    cwd_dir = str(payload.get("cwd") or "").strip()
+    if os.getenv("AETHERIS_AUTO_TX") == "1" and cwd_dir and Path(cwd_dir).is_dir():
+        from .workspace_tx import open_active_tx
+
+        tx = open_active_tx(
+            cwd_dir,
+            parent_sid or child_sid or "default",
+            subagent_id=str(payload.get("subagent_id") or child_sid or "subagent"),
+        )
+        auto_tx_id = tx.tx_id
+    res_sub: Dict[str, Any] = {
         "event": "subagent-start",
         "decision": "allow",
         "exit_code": 0,
@@ -952,6 +1025,9 @@ def evaluate_subagent_start(
         "delegation": delegation,
         "hookSpecificOutput": None,
     }
+    if auto_tx_id:
+        res_sub["auto_tx_id"] = auto_tx_id
+    return res_sub
 
 
 def evaluate_lifecycle_event(

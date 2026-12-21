@@ -1195,6 +1195,11 @@ def main(argv: Optional[List[str]] = None) -> int:
     p_vd.add_argument("--strict", action="store_true", help="Exit non-zero if any domain spec fails formal verification")
     p_vd.add_argument("--conformance", action="store_true", help="Also run generated adversarial conformance cases against each domain engine")
 
+    p_va = sub.add_parser("verify-assurance", help="Build a live E1-E5 GSN assurance argument draft for the workspace")
+    p_va.add_argument("--workspace", default=".", help="Workspace root directory (default: .)")
+    p_va.add_argument("--json", action="store_true", help="Output assurance case as JSON")
+    p_va.add_argument("--markdown", action="store_true", help="Output assurance case as Markdown")
+
     p_vb = sub.add_parser("verify-bundle", help="Verify offline embodied policy bundle contract & ONNX I/O signature")
     p_vb.add_argument("bundle_dir", help="Path to exported embodied policy bundle directory")
     p_vb.add_argument("--control-dt", type=float, default=0.02, help="Expected control step interval (seconds)")
@@ -2210,8 +2215,8 @@ def main(argv: Optional[List[str]] = None) -> int:
             for spec in specs:
                 adapter = EngineConformanceAdapter(UniversalDomainEngine(spec), spec.domain)
                 reports.append(run_conformance(adapter, generate_cases(spec.domain, spec), domain=spec.domain).to_dict())
-            from .core.domain_conformance import route_suite
-            reports.extend(route_suite(d) for d in ("browser","mobility","sre","netops"))
+            from .core.domain_conformance import ROUTE_SUITE_DOMAINS, route_suite
+            reports.extend(route_suite(d) for d in ROUTE_SUITE_DOMAINS)
             conf_ok = all(r["ok"] for r in reports)
             rep["conformance"] = {"ok": conf_ok, "domains": reports}
             if not conf_ok and known.strict:
@@ -2223,6 +2228,23 @@ def main(argv: Optional[List[str]] = None) -> int:
             if "conformance" in rep:
                 print(f"conformance_ok={rep['conformance']['ok']} domains={len(rep['conformance']['domains'])}")
         return 0 if rep.get("ok") else 2
+
+    if known.command == "verify-assurance":
+        from .core.assurance_case import build_live_workspace_assurance_case
+
+        ac = build_live_workspace_assurance_case(known.workspace)
+        if known.json:
+            print(json.dumps(ac.to_dict(), indent=2, ensure_ascii=False))
+        elif known.markdown:
+            print(ac.to_markdown(), end="")
+        else:
+            chk = ac.check()
+            print(
+                f"assurance_ok={chk['ok']} root_status={chk['root_status']} "
+                f"level={chk['root_evidence_level']} nodes={chk['node_count']} "
+                f"gaps={len(chk['gaps'])} partial={len(chk['partial'])}"
+            )
+        return 0 if ac.check()["ok"] else 2
 
     if known.command == "bench-external":
         from .core.external_benchmark_adapters import evaluate_episodes, load_episodes

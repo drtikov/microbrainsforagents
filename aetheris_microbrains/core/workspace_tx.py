@@ -10,6 +10,7 @@ from __future__ import annotations
 import base64
 import json
 import os
+import shutil
 import stat
 import tempfile
 from dataclasses import dataclass
@@ -611,6 +612,49 @@ class PersistentWorkspaceTx:
             "deleted_created_files": deleted,
         }
 
+    def quarantine_dirty_files(self, *, reason: str = "aborted") -> Dict[str, Any]:
+        """Copy dirty touched files into `.aetheris/tx/quarantine/<tx_id>/` without rolling back."""
+        data = self._load()
+        qdir = self.workspace_root / ".aetheris" / "tx" / "quarantine" / self.tx_id
+        quarantined: List[str] = []
+        for rel, entry in sorted(data["files"].items()):
+            target = self._resolve_within_root(rel)
+            if not target.is_file():
+                continue
+            is_dirty = not entry.get("existed")
+            if not is_dirty and not entry.get("skipped_oversize") and entry.get("content_b64") is not None:
+                try:
+                    is_dirty = target.read_bytes() != base64.b64decode(entry["content_b64"].encode("ascii"))
+                except OSError:
+                    is_dirty = False
+            if is_dirty:
+                dst = qdir / rel
+                dst.parent.mkdir(parents=True, exist_ok=True)
+                shutil.copy2(target, dst)
+                quarantined.append(rel)
+        if quarantined:
+            self._write_atomic(
+                qdir / "quarantine.json",
+                json.dumps(
+                    {"tx_id": self.tx_id, "reason": str(reason), "files": quarantined},
+                    sort_keys=True,
+                ).encode("utf-8"),
+            )
+        return {
+            "quarantined": bool(quarantined),
+            "quarantine_dir": str(qdir) if quarantined else "",
+            "quarantined_files": quarantined,
+            "reason": str(reason),
+        }
+
+    def quarantine_and_rollback(self, *, reason: str = "aborted") -> Dict[str, Any]:
+        """Preserve dirty edits in quarantine, then atomically restore clean pre-images."""
+        q_res = self.quarantine_dirty_files(reason=reason)
+        rb = self.rollback(reason=reason)
+        rb["quarantine_dir"] = q_res["quarantine_dir"]
+        rb["quarantined_files"] = q_res["quarantined_files"]
+        return rb
+
     def commit(self, *, rollback_on_secret: bool = True) -> Dict[str, Any]:
         """Verify touched files contain no leaked secrets, then discard transaction manifest."""
         data = self._load()
@@ -643,11 +687,75 @@ class PersistentWorkspaceTx:
         }
 
 
+def _active_tx_pointer(workspace_root: Path | str, session_id: str, subagent_id: str = "") -> Path:
+    ws = Path(workspace_root).resolve()
+    key = f"{session_id}_{subagent_id}" if subagent_id else str(session_id or "default")
+    clean = "".join(ch for ch in key if ch.isalnum() or ch in ("-", "_", "."))[:80] or "default"
+    return ws / ".aetheris" / "tx" / f"active_{clean}.json"
+
+
+def open_active_tx(
+    workspace_root: Path | str,
+    session_id: str,
+    *,
+    subagent_id: str = "",
+    tx_id: Optional[str] = None,
+) -> PersistentWorkspaceTx:
+    """Create or activate a disk-persisted transaction pointer for a session/subagent."""
+    clean_sid = "".join(ch for ch in str(session_id or "default") if ch.isalnum() or ch in ("-", "_"))[:40] or "default"
+    clean_sub = "".join(ch for ch in str(subagent_id or "") if ch.isalnum() or ch in ("-", "_"))[:32]
+    eff_tx_id = tx_id or (f"{clean_sid}_{clean_sub}" if clean_sub else clean_sid)
+    tx = PersistentWorkspaceTx(workspace_root, eff_tx_id)
+    if not tx.manifest_path.is_file():
+        tx._save({"tx_id": tx.tx_id, "files": {}})
+    ptr = _active_tx_pointer(workspace_root, session_id, subagent_id)
+    tx._write_atomic(
+        ptr,
+        json.dumps({"tx_id": tx.tx_id, "session_id": str(session_id), "subagent_id": str(subagent_id)}, sort_keys=True).encode("utf-8"),
+    )
+    return tx
+
+
+def get_active_tx(
+    workspace_root: Path | str,
+    session_id: str,
+    *,
+    subagent_id: str = "",
+) -> Optional[PersistentWorkspaceTx]:
+    """Return the active `PersistentWorkspaceTx` for a session/subagent if one is open."""
+    ptr = _active_tx_pointer(workspace_root, session_id, subagent_id)
+    if not ptr.is_file() and subagent_id:
+        ptr = _active_tx_pointer(workspace_root, session_id, "")
+    if not ptr.is_file():
+        return None
+    try:
+        meta = json.loads(ptr.read_text(encoding="utf-8"))
+        tx_id = str(meta.get("tx_id") or "")
+        if not tx_id:
+            return None
+        return PersistentWorkspaceTx(workspace_root, tx_id)
+    except (OSError, ValueError, WorkspaceTransactionError):
+        return None
+
+
+def clear_active_tx(workspace_root: Path | str, session_id: str, *, subagent_id: str = "") -> None:
+    """Remove the active transaction pointer file."""
+    ptr = _active_tx_pointer(workspace_root, session_id, subagent_id)
+    try:
+        if ptr.is_file():
+            ptr.unlink()
+    except OSError:
+        pass
+
+
 __all__ = [
     "DEFAULT_SKIP_DIRS",
     "PersistentWorkspaceTx",
     "TransactionRecord",
     "WorkspaceTransactionError",
     "WorkspaceTransactionManager",
+    "clear_active_tx",
+    "get_active_tx",
+    "open_active_tx",
     "run_speculative_transaction",
 ]

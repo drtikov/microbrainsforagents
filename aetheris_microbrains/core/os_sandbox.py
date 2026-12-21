@@ -524,6 +524,19 @@ def resolve_sandbox_backend(
     return None
 
 
+def windows_appcontainer_supported() -> bool:
+    """Honest runtime probe for Windows userenv.dll AppContainer support."""
+    if sys.platform != "win32":
+        return False
+    try:
+        import ctypes
+
+        userenv = ctypes.WinDLL("userenv.dll")
+        return hasattr(userenv, "CreateAppContainerProfile")
+    except OSError:
+        return False
+
+
 def sandbox_capabilities(
     backend: Optional[str],
     *,
@@ -531,6 +544,7 @@ def sandbox_capabilities(
     seccomp_profile: Optional[str] = None,
     unshare: bool = False,
     limits_applied: bool = False,
+    win_appcontainer: bool = False,
     platform: Optional[str] = None,
 ) -> FrozenSet[str]:
     """Single source of truth for OS sandbox capabilities enforced by `backend`."""
@@ -564,10 +578,15 @@ def sandbox_capabilities(
                 caps.add("user_namespace")
             return frozenset(caps)
         if plat == "win32":
-            # rust/aetheris-gate/src/sandbox.rs on Windows enforces only a Job Object
-            # (kill-on-close, active process limit, optional memory/CPU caps). It has
-            # no AppContainer, restricted token, filesystem containment, or WFP/firewall.
-            return frozenset({"job_object", "process_restriction"})
+            # rust/aetheris-gate/src/sandbox.rs on Windows enforces a Job Object by default
+            # (kill-on-close, active process limit, optional memory/CPU caps). LowBox AppContainer
+            # token isolation is only declared when explicitly requested and verified available.
+            caps = {"job_object", "process_restriction"}
+            if win_appcontainer and windows_appcontainer_supported():
+                caps.add("appcontainer_probe_ok")
+                if deny_net:
+                    caps.add("appcontainer_net_cap_omitted")
+            return frozenset(caps)
         return frozenset()
     return frozenset()
 

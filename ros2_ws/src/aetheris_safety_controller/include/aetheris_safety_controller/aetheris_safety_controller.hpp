@@ -39,6 +39,8 @@ protected:
 
 private:
   std::vector<std::string> joint_names_;
+  std::string command_contract_{"sequenced_stop_v2"};
+  std::string apfx_shm_path_;
   safety::Config config_{};
   safety::Controller<kMaxJoints> safety_;
   bool chained_{false};

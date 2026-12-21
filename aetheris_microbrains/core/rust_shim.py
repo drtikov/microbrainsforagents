@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import ctypes
+import math
 import os
 import shutil
 import sys
@@ -309,6 +310,30 @@ def _configure_cdll_signatures(lib: ctypes.CDLL) -> ctypes.CDLL:
         _USIZE_PTR,
     ]
     lib.aetheris_rt_cbf_project.restype = ctypes.c_int32
+
+    if hasattr(lib, "aetheris_rt_motor_pd_step"):
+        lib.aetheris_rt_motor_pd_step.argtypes = [
+            _F64_PTR,
+            _F64_PTR,
+            _F64_PTR,
+            _F64_PTR,
+            _F64_PTR,
+            _F64_PTR,
+            _F64_PTR,
+            _F64_PTR,
+            _F64_PTR,
+            _F64_PTR,
+            _F64_PTR,
+            ctypes.c_size_t,
+            ctypes.c_size_t,
+            ctypes.c_size_t,
+            ctypes.c_double,
+            _F64_PTR,
+            _F64_PTR,
+            _F64_PTR,
+            _I32_PTR,
+        ]
+        lib.aetheris_rt_motor_pd_step.restype = ctypes.c_int32
 
     lib.aetheris_rt_cbf_filter_or_brake.argtypes = [
         _F64_PTR,
@@ -713,6 +738,73 @@ class NativeRTGateLib:
         return hasattr(self._lib, "aetheris_rt_asmb_atomic_write") and hasattr(
             self._lib, "aetheris_rt_asmb_atomic_read"
         )
+
+    def motor_pd_step(
+        self,
+        q: Sequence[float],
+        dq: Sequence[float],
+        q_des: Sequence[float],
+        dq_des: Sequence[float],
+        kp: Sequence[float],
+        kd: Sequence[float],
+        tau_ff: Sequence[float],
+        dq_err_max: Sequence[float],
+        tau_max: Sequence[float],
+        *,
+        a_flat: Sequence[float] = (),
+        b_vec: Sequence[float] = (),
+        max_iters: int = 64,
+        tol: float = 1e-6,
+    ) -> Dict[str, Any]:
+        """Call native `#![no_std]` `aetheris_rt_motor_pd_step` with pure-Python fail-closed fallback."""
+        dim = len(q)
+        m = len(b_vec)
+        if not hasattr(self._lib, "aetheris_rt_motor_pd_step"):
+            raise RuntimeError("Native library does not export aetheris_rt_motor_pd_step")
+        if dim == 0 or any(len(seq) != dim for seq in (dq, q_des, dq_des, kp, kd, tau_ff, dq_err_max, tau_max)):
+            return {"status_code": -2, "tau_out": [0.0] * max(dim, 0), "min_barrier_slack": math.nan, "brownout_scale": 0.0, "brownout_intervened": False}
+        if m > 0 and len(a_flat) < m * dim:
+            return {"status_code": -2, "tau_out": [0.0] * dim, "min_barrier_slack": math.nan, "brownout_scale": 0.0, "brownout_intervened": False}
+
+        def _arr(vals: Sequence[float]):
+            return (ctypes.c_double * len(vals))(*[float(v) for v in vals])
+
+        c_tau_out = (ctypes.c_double * dim)()
+        c_slack = ctypes.c_double(0.0)
+        c_scale = ctypes.c_double(1.0)
+        c_intv = ctypes.c_int32(0)
+        c_a = _arr(a_flat) if m > 0 else None
+        c_b = _arr(b_vec) if m > 0 else None
+        rc = int(
+            self._lib.aetheris_rt_motor_pd_step(
+                _arr(q),
+                _arr(dq),
+                _arr(q_des),
+                _arr(dq_des),
+                _arr(kp),
+                _arr(kd),
+                _arr(tau_ff),
+                _arr(dq_err_max),
+                _arr(tau_max),
+                c_a,
+                c_b,
+                ctypes.c_size_t(m),
+                ctypes.c_size_t(dim),
+                ctypes.c_size_t(max(1, int(max_iters))),
+                ctypes.c_double(float(tol)),
+                c_tau_out,
+                ctypes.byref(c_slack),
+                ctypes.byref(c_scale),
+                ctypes.byref(c_intv),
+            )
+        )
+        return {
+            "status_code": rc,
+            "tau_out": [float(c_tau_out[i]) for i in range(dim)],
+            "min_barrier_slack": float(c_slack.value),
+            "brownout_scale": float(c_scale.value),
+            "brownout_intervened": bool(c_intv.value),
+        }
 
     def cbf_project(
         self,

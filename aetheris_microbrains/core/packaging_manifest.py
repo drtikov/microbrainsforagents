@@ -97,6 +97,7 @@ CORE_SECURITY_MODULES: Tuple[str, ...] = (
     "core/trajectory_engine",
     "core/workspace_fs",
     "core/workspace_tx",
+    "core/organic_episodes",
     "core/workspace_vfs",
     "core/capability_enforcer",
     "core/hook_checkpoints",

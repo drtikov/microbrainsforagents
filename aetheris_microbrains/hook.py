@@ -1653,6 +1653,27 @@ def evaluate_hook_payload(
         "exit_code": exit_code,
         "sandbox": sandbox_info,
     }
+    if dec == "allow" and not shadow_mode and os.getenv("AETHERIS_AUTO_TX") == "1":
+        tx_tool = str(payload.get("tool_name") or payload.get("tool") or norm.get("tool") or "")
+        tx_cwd = str(payload.get("cwd") or "").strip()
+        if tx_tool in ("Edit", "MultiEdit", "Write", "NotebookEdit", "apply_patch", "write_to_file", "replace_file_content") and tx_cwd and Path(tx_cwd).is_dir():
+            tx_inp = payload.get("tool_input") if isinstance(payload.get("tool_input"), dict) else {}
+            tx_target = str(
+                tx_inp.get("file_path") or tx_inp.get("path") or tx_inp.get("TargetFile") or ""
+            ).strip()
+            if tx_target:
+                try:
+                    from .core.workspace_tx import WorkspaceTransactionError, get_active_tx
+
+                    tx_sid = str(payload.get("parent_session_id") or payload.get("session_id") or "default")
+                    tx_sub = str(payload.get("subagent_id") or payload.get("agent_id") or "")
+                    tx = get_active_tx(tx_cwd, tx_sid, subagent_id=tx_sub)
+                    if tx is not None:
+                        recorded = tx.record_preimage(tx_target)
+                        out["auto_tx_preimage"] = {"tx_id": tx.tx_id, "path": tx_target, "recorded": recorded}
+                except (OSError, ValueError, WorkspaceTransactionError):
+                    pass
+
     if "escalation_contract" in verdict:
         out["escalation_contract"] = verdict["escalation_contract"]
     if "journal_written" in verdict:
@@ -2301,6 +2322,30 @@ def evaluate_post_tool_use_payload(
         out["hypervisor"] = hv_post
     if provenance is not None:
         out["provenance"] = provenance.to_dict()
+
+    if not shadow_mode and os.getenv("AETHERIS_ORGANIC_EPISODES") == "1" and isinstance(payload, dict):
+        oe_cwd = str(payload.get("cwd") or "").strip()
+        oe_sid = str(payload.get("session_id") or "default").strip() or "default"
+        oe_tool = str(payload.get("tool_name") or payload.get("tool") or "").strip()
+        oe_inp = payload.get("tool_input") if isinstance(payload.get("tool_input"), dict) else {}
+        if oe_cwd and Path(oe_cwd).is_dir():
+            try:
+                from .core.organic_episodes import compile_organic_episode_on_validation_pass, record_session_edit
+
+                if oe_tool in ("Edit", "MultiEdit", "Write", "NotebookEdit", "apply_patch", "write_to_file", "replace_file_content"):
+                    oe_target = str(oe_inp.get("file_path") or oe_inp.get("path") or oe_inp.get("TargetFile") or "").strip()
+                    if oe_target:
+                        record_session_edit(oe_cwd, oe_sid, oe_target, tool_name=oe_tool)
+                else:
+                    oe_cmd = str(oe_inp.get("command") or oe_inp.get("cmd") or "").strip()
+                    oe_exit = payload.get("exit_code")
+                    is_err = bool(payload.get("is_error") or payload.get("hook_event_name") == "PostToolUseFailure")
+                    if oe_cmd and not is_err and (oe_exit in (0, None)):
+                        ep = compile_organic_episode_on_validation_pass(oe_cwd, oe_sid, oe_cmd, exit_code=0)
+                        if ep is not None:
+                            out["organic_episode"] = ep
+            except (OSError, ValueError):
+                pass
 
     if not shadow_mode and os.getenv("AETHERIS_POST_RECALL") == "1" and isinstance(payload, dict):
         is_failure = bool(

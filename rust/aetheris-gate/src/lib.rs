@@ -312,6 +312,101 @@ pub unsafe extern "C" fn aetheris_wasm_check_trajectory(
     write_output_buf(&res, out_len)
 }
 
+/// Zero-alloc Motor-PD impedance clamp + Dykstra CBF-QP projection (`v0.12`).
+///
+/// # Safety
+/// All non-null input pointers must reference aligned readable `f64` arrays matching `dim`
+/// and `m_barriers`; `tau_out_ptr` must be writable for `dim` elements and optional scalar
+/// out pointers must be null or writable.
+#[no_mangle]
+#[allow(clippy::too_many_arguments)]
+pub unsafe extern "C" fn aetheris_rt_motor_pd_step(
+    q_ptr: *const f64,
+    dq_ptr: *const f64,
+    q_des_ptr: *const f64,
+    dq_des_ptr: *const f64,
+    kp_ptr: *const f64,
+    kd_ptr: *const f64,
+    tau_ff_ptr: *const f64,
+    dq_err_max_ptr: *const f64,
+    tau_max_ptr: *const f64,
+    a_flat_ptr: *const f64,
+    b_ptr: *const f64,
+    m_barriers: usize,
+    dim: usize,
+    max_iters: usize,
+    tol: f64,
+    tau_out_ptr: *mut f64,
+    out_min_slack: *mut f64,
+    out_brownout_scale: *mut f64,
+    out_brownout_intervened: *mut i32,
+) -> i32 {
+    if q_ptr.is_null()
+        || dq_ptr.is_null()
+        || q_des_ptr.is_null()
+        || dq_des_ptr.is_null()
+        || kp_ptr.is_null()
+        || kd_ptr.is_null()
+        || tau_ff_ptr.is_null()
+        || dq_err_max_ptr.is_null()
+        || tau_max_ptr.is_null()
+        || tau_out_ptr.is_null()
+    {
+        return rt_cbf::CBF_STATUS_INVALID_INPUT;
+    }
+    if m_barriers > 0 && (a_flat_ptr.is_null() || b_ptr.is_null()) {
+        return rt_cbf::CBF_STATUS_INVALID_INPUT;
+    }
+    if dim == 0 || dim > rt_cbf::MAX_DIM || m_barriers > rt_cbf::MAX_BARRIERS {
+        return rt_cbf::CBF_STATUS_DIM_MISMATCH;
+    }
+    // SAFETY: Non-null checks and bounded dimensions verified above.
+    let res = unsafe {
+        aetheris_rt_core::motor_pd::motor_pd_cbf_brownout_step(
+            &aetheris_rt_core::motor_pd::MotorPdStepInput {
+                q: core::slice::from_raw_parts(q_ptr, dim),
+                dq: core::slice::from_raw_parts(dq_ptr, dim),
+                q_des: core::slice::from_raw_parts(q_des_ptr, dim),
+                dq_des: core::slice::from_raw_parts(dq_des_ptr, dim),
+                kp: core::slice::from_raw_parts(kp_ptr, dim),
+                kd: core::slice::from_raw_parts(kd_ptr, dim),
+                tau_ff: core::slice::from_raw_parts(tau_ff_ptr, dim),
+                dq_err_max: core::slice::from_raw_parts(dq_err_max_ptr, dim),
+                tau_max: core::slice::from_raw_parts(tau_max_ptr, dim),
+                a_flat: if m_barriers == 0 {
+                    &[]
+                } else {
+                    core::slice::from_raw_parts(a_flat_ptr, m_barriers * dim)
+                },
+                b_vec: if m_barriers == 0 {
+                    &[]
+                } else {
+                    core::slice::from_raw_parts(b_ptr, m_barriers)
+                },
+                m_barriers,
+                max_iters,
+                tol,
+            },
+            None,
+            None,
+        )
+    };
+    // SAFETY: `tau_out_ptr` is non-null and writable for `dim` elements.
+    unsafe {
+        core::slice::from_raw_parts_mut(tau_out_ptr, dim).copy_from_slice(&res.tau_out[..dim]);
+        if !out_min_slack.is_null() {
+            *out_min_slack = res.min_barrier_slack;
+        }
+        if !out_brownout_scale.is_null() {
+            *out_brownout_scale = res.brownout_scale;
+        }
+        if !out_brownout_intervened.is_null() {
+            *out_brownout_intervened = if res.brownout_intervened { 1 } else { 0 };
+        }
+    }
+    res.status_code
+}
+
 /// WASM/C-ABI zero-alloc Dykstra CBF-QP projection onto `{ A u >= b } ∩ [u_min, u_max]`.
 ///
 /// Status return codes:

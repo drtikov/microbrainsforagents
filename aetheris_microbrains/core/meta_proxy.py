@@ -33,7 +33,7 @@ from collections import OrderedDict
 from dataclasses import dataclass, field
 from http import HTTPStatus
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
-from typing import Any, Callable, Dict, Iterable, Iterator, Mapping, Optional, Tuple, Union
+from typing import Any, Callable, Dict, Iterable, Iterator, Mapping, Optional, Sequence, Tuple, Union
 import uuid
 
 from .mcp_security import detect_prompt_injection, safe_urlopen, validate_outbound_http_url
@@ -87,6 +87,11 @@ class MetaRoutingProxyConfig:
     relay_client_auth_headers: bool = False
     gate_outbound_tool_calls: bool = False
     blocked_tool_mode: str = "rewrite"  # "rewrite" | "reject"
+    sanitize_inbound_tool_results: bool = True
+    allowed_tools: Optional[Tuple[str, ...]] = None
+
+
+MAX_STREAM_TOOL_ARGS_BYTES = 256 * 1024
 
 
 _LOOPBACK_HOSTS = frozenset({"127.0.0.1", "localhost", "::1"})
@@ -784,6 +789,175 @@ def _build_upstream_request(
     return urllib.request.Request(url_res, data=data, headers=req_headers, method="POST"), None
 
 
+def _tool_def_sort_key(tool: Any) -> str:
+    if isinstance(tool, Mapping):
+        if isinstance(tool.get("function"), Mapping) and tool["function"].get("name"):
+            return str(tool["function"]["name"])
+        if tool.get("name"):
+            return str(tool["name"])
+    return ""
+
+
+def _wrap_untrusted_tool_output(text: str) -> str:
+    if "<untrusted_tool_output>" in text and "</untrusted_tool_output>" in text:
+        return text
+    return f"<untrusted_tool_output>\n{text}\n</untrusted_tool_output>"
+
+
+def sanitize_inbound_tool_results(
+    payload: Mapping[str, Any],
+    *,
+    dialect: str,
+    session_id: str = "proxy",
+    taint_lattice: Any = None,
+) -> Tuple[Dict[str, Any], Dict[str, int]]:
+    """Redact secrets, spotlight injections, and ingest IFC taint from inbound tool results."""
+    stats = {"redactions": 0, "injections": 0, "tainted": 0}
+    msgs = payload.get("messages")
+    if not isinstance(msgs, list):
+        return dict(payload), stats
+
+    def _scrub_and_frame(raw_text: str, tool_name: str) -> str:
+        nonlocal stats
+        sec = scrub_tool_output(raw_text)
+        cleaned = str(sec.get("redacted_text", raw_text))
+        if sec.get("secrets_found"):
+            stats["redactions"] += 1
+        inj = detect_prompt_injection(cleaned)
+        if inj.get("injection_detected"):
+            stats["injections"] += 1
+            cleaned = _wrap_untrusted_tool_output(cleaned)
+            try:
+                lat = taint_lattice
+                if lat is None:
+                    from .ifc_journal import IFCTaintLattice
+
+                    lat = IFCTaintLattice()
+                lat.observe_post_tool(
+                    session_id,
+                    tool_name or "tool_result",
+                    tool_output=raw_text,
+                    source="external_tool_result",
+                )
+                stats["tainted"] += 1
+            except Exception as exc:
+                _LOG.debug("IFC observe_post_tool skipped: %s", exc)
+        return cleaned
+
+    new_msgs = []
+    mutated = False
+    for msg in msgs:
+        if not isinstance(msg, Mapping):
+            new_msgs.append(msg)
+            continue
+        if dialect == "openai" and str(msg.get("role") or "") == "tool":
+            content = msg.get("content")
+            tool_name = str(msg.get("name") or msg.get("tool_call_id") or "tool")
+            if isinstance(content, str):
+                cleaned = _scrub_and_frame(content, tool_name)
+                if cleaned != content:
+                    m_copy = dict(msg)
+                    m_copy["content"] = cleaned
+                    new_msgs.append(m_copy)
+                    mutated = True
+                    continue
+            elif isinstance(content, list):
+                new_parts = []
+                part_mut = False
+                for part in content:
+                    if isinstance(part, Mapping) and isinstance(part.get("text"), str):
+                        orig_t = part["text"]
+                        cleaned_t = _scrub_and_frame(orig_t, tool_name)
+                        if cleaned_t != orig_t:
+                            p_copy = dict(part)
+                            p_copy["text"] = cleaned_t
+                            new_parts.append(p_copy)
+                            part_mut = True
+                            continue
+                    new_parts.append(part)
+                if part_mut:
+                    m_copy = dict(msg)
+                    m_copy["content"] = new_parts
+                    new_msgs.append(m_copy)
+                    mutated = True
+                    continue
+        elif dialect == "anthropic" and isinstance(msg.get("content"), list):
+            new_blocks = []
+            blk_mut = False
+            for blk in msg["content"]:
+                if isinstance(blk, Mapping) and blk.get("type") == "tool_result":
+                    t_name = str(blk.get("tool_use_id") or "tool_result")
+                    bc = blk.get("content")
+                    if isinstance(bc, str):
+                        cleaned = _scrub_and_frame(bc, t_name)
+                        if cleaned != bc:
+                            b_copy = dict(blk)
+                            b_copy["content"] = cleaned
+                            new_blocks.append(b_copy)
+                            blk_mut = True
+                            continue
+                    elif isinstance(bc, list):
+                        new_sub = []
+                        sub_mut = False
+                        for sub in bc:
+                            if isinstance(sub, Mapping) and isinstance(sub.get("text"), str):
+                                orig_t = sub["text"]
+                                cleaned_t = _scrub_and_frame(orig_t, t_name)
+                                if cleaned_t != orig_t:
+                                    s_copy = dict(sub)
+                                    s_copy["text"] = cleaned_t
+                                    new_sub.append(s_copy)
+                                    sub_mut = True
+                                    continue
+                            new_sub.append(sub)
+                        if sub_mut:
+                            b_copy = dict(blk)
+                            b_copy["content"] = new_sub
+                            new_blocks.append(b_copy)
+                            blk_mut = True
+                            continue
+                new_blocks.append(blk)
+            if blk_mut:
+                m_copy = dict(msg)
+                m_copy["content"] = new_blocks
+                new_msgs.append(m_copy)
+                mutated = True
+                continue
+        new_msgs.append(msg)
+
+    out = dict(payload)
+    if mutated:
+        out["messages"] = new_msgs
+    return out, stats
+
+
+def apply_cache_preserving_tool_mask(
+    payload: Mapping[str, Any],
+    *,
+    dialect: str,
+    allowed_tools: Optional[Sequence[str]],
+) -> Dict[str, Any]:
+    """Keep `tools[]` byte-stable for KV-cache hits while appending a compact tail allowlist reminder."""
+    out = dict(payload)
+    if isinstance(out.get("tools"), list):
+        out["tools"] = sorted(out["tools"], key=_tool_def_sort_key)
+    if allowed_tools is None:
+        return out
+    clean_allowed = sorted({str(t).strip() for t in allowed_tools if str(t).strip()})
+    note = (
+        "[Aetheris tool mask] Only these tools are permitted in this phase: "
+        + (", ".join(clean_allowed) if clean_allowed else "(none)")
+        + "."
+    )
+    msgs = list(out.get("messages")) if isinstance(out.get("messages"), list) else []
+    if dialect == "anthropic":
+        msgs.append({"role": "user", "content": [{"type": "text", "text": note}]})
+    else:
+        msgs.append({"role": "system", "content": note})
+    out["messages"] = msgs
+    return out
+
+
 def gate_response_tool_calls(
     response_payload: Mapping[str, Any],
     *,
@@ -792,6 +966,7 @@ def gate_response_tool_calls(
     profile: str = "strict",
     cwd: Optional[str] = None,
     blocked_tool_mode: str = "rewrite",
+    allowed_tools: Optional[Sequence[str]] = None,
 ) -> Tuple[Dict[str, Any], list[Dict[str, Any]]]:
     """Screen model-emitted tool calls in OpenAI/Anthropic responses via `evaluate_hook_payload`."""
     from ..hook import evaluate_hook_payload
@@ -800,8 +975,21 @@ def gate_response_tool_calls(
     out = dict(response_payload)
     blocked: list[Dict[str, Any]] = []
     mode = str(blocked_tool_mode or "rewrite").strip().lower()
+    allowed_set = (
+        {str(t).strip() for t in allowed_tools if str(t).strip()}
+        if allowed_tools is not None
+        else None
+    )
 
     def _check_call(name: str, args: Any) -> Optional[Dict[str, Any]]:
+        if allowed_set is not None and name not in allowed_set:
+            return {
+                "tool": name,
+                "decision": "deny",
+                "reason_code": "tool_narrowing_violation",
+                "label": f"Tool '{name}' is outside the active allowed_tools mask",
+                "repair_hint": f"Use one of: {', '.join(sorted(allowed_set)) or '(none)'}.",
+            }
         args_dict = args if isinstance(args, dict) else {"raw": str(args)}
         payload: Dict[str, Any] = {
             "session_id": session_id,
@@ -909,6 +1097,339 @@ def gate_response_tool_calls(
             out["choices"] = new_choices
 
     return out, blocked
+
+
+def _format_blocked_note(blocked: Sequence[Mapping[str, Any]]) -> str:
+    return "\n".join(
+        f"[Aetheris blocked tool '{b['tool']}' ({b['reason_code']}): {b['label']}]"
+        + (f" Hint: {b['repair_hint']}" if b.get("repair_hint") else "")
+        for b in blocked
+    )
+
+
+class StreamingToolCallAccumulator:
+    """Zero-TTFT selective SSE gate: streams prose immediately, buffers & gates tool calls."""
+
+    def __init__(
+        self,
+        *,
+        dialect: str,
+        session_id: str = "proxy",
+        profile: str = "strict",
+        cwd: Optional[str] = None,
+        blocked_tool_mode: str = "rewrite",
+        allowed_tools: Optional[Sequence[str]] = None,
+        max_args_bytes: int = MAX_STREAM_TOOL_ARGS_BYTES,
+    ) -> None:
+        self.dialect = str(dialect or "openai").strip().lower()
+        self.session_id = session_id
+        self.profile = profile
+        self.cwd = cwd
+        self.blocked_tool_mode = str(blocked_tool_mode or "rewrite").strip().lower()
+        self.allowed_tools = tuple(allowed_tools) if allowed_tools is not None else None
+        self.max_args_bytes = max(1024, int(max_args_bytes))
+
+        self.blocked_calls: list[Dict[str, Any]] = []
+        self.emitted_allowed_tool: bool = False
+        self.had_veto: bool = False
+        self.rejected: bool = False
+        self._anth_blocks: Dict[int, Dict[str, Any]] = {}
+        self._oai_calls: Dict[int, Dict[str, Any]] = {}
+        self._oai_model: str = ""
+        self._oai_id: str = "chatcmpl-proxy"
+
+    def _gate_single(self, name: str, raw_args: str, *, overflow: bool = False) -> Tuple[bool, list[Dict[str, Any]]]:
+        if overflow:
+            return False, [
+                {
+                    "tool": name,
+                    "decision": "deny",
+                    "reason_code": "stream_tool_args_overflow",
+                    "label": f"Streamed tool arguments exceeded {self.max_args_bytes} bytes (fail-closed)",
+                    "repair_hint": "Reduce tool argument payload size.",
+                }
+            ]
+        parsed: Any = {}
+        if raw_args.strip():
+            try:
+                parsed = json.loads(raw_args)
+            except ValueError:
+                parsed = {"raw": raw_args}
+        if self.dialect == "anthropic":
+            fake = {
+                "content": [
+                    {
+                        "type": "tool_use",
+                        "id": "stream_check",
+                        "name": name,
+                        "input": parsed if isinstance(parsed, dict) else {"raw": str(parsed)},
+                    }
+                ]
+            }
+        else:
+            fake = {
+                "choices": [
+                    {
+                        "index": 0,
+                        "message": {
+                            "role": "assistant",
+                            "tool_calls": [
+                                {
+                                    "id": "stream_check",
+                                    "type": "function",
+                                    "function": {"name": name, "arguments": json.dumps(parsed)},
+                                }
+                            ],
+                        },
+                    }
+                ]
+            }
+        _, blocked = gate_response_tool_calls(
+            fake,
+            dialect=self.dialect,
+            session_id=self.session_id,
+            profile=self.profile,
+            cwd=self.cwd,
+            blocked_tool_mode="rewrite",
+            allowed_tools=self.allowed_tools,
+        )
+        return (len(blocked) == 0), blocked
+
+    def _flush_anth_block(self, idx: int) -> list[bytes]:
+        blk = self._anth_blocks.pop(idx, None)
+        if blk is None:
+            return []
+        ok, blocked = self._gate_single(blk["name"], "".join(blk["parts"]), overflow=blk["overflow"])
+        if ok:
+            self.emitted_allowed_tool = True
+            return list(blk["events"])
+        self.blocked_calls.extend(blocked)
+        self.had_veto = True
+        if self.blocked_tool_mode == "reject":
+            self.rejected = True
+            return [
+                _format_sse(
+                    {"type": "error", "error": {"type": "aetheris_tool_call_blocked", "blocked": blocked}},
+                    event="error",
+                )
+            ]
+        note = _format_blocked_note(blocked)
+        return [
+            _format_sse(
+                {"type": "content_block_start", "index": idx, "content_block": {"type": "text", "text": ""}},
+                event="content_block_start",
+            ),
+            _format_sse(
+                {"type": "content_block_delta", "index": idx, "delta": {"type": "text_delta", "text": note}},
+                event="content_block_delta",
+            ),
+            _format_sse({"type": "content_block_stop", "index": idx}, event="content_block_stop"),
+        ]
+
+    def _flush_oai_calls(self) -> Tuple[list[bytes], bool]:
+        """Flush buffered OpenAI tool calls; return `(sse_events, suppressed_all)`."""
+        if not self._oai_calls:
+            return [], False
+        out: list[bytes] = []
+        vetoed: list[Dict[str, Any]] = []
+        allowed_count = 0
+        for idx in sorted(self._oai_calls):
+            entry = self._oai_calls.pop(idx)
+            ok, blocked = self._gate_single(entry["name"], "".join(entry["parts"]), overflow=entry["overflow"])
+            if ok:
+                allowed_count += 1
+                self.emitted_allowed_tool = True
+                out.extend(entry["events"])
+            else:
+                vetoed.extend(blocked)
+                self.blocked_calls.extend(blocked)
+                self.had_veto = True
+        if vetoed:
+            if self.blocked_tool_mode == "reject":
+                self.rejected = True
+                return (
+                    [_format_sse({"error": {"type": "aetheris_tool_call_blocked", "blocked": vetoed}})],
+                    True,
+                )
+            note = _format_blocked_note(vetoed)
+            out.append(
+                _format_sse(
+                    {
+                        "id": self._oai_id,
+                        "object": "chat.completion.chunk",
+                        "model": self._oai_model,
+                        "choices": [{"index": 0, "delta": {"content": note}, "finish_reason": None}],
+                    }
+                )
+            )
+        return out, (allowed_count == 0 and bool(vetoed))
+
+    def process_event(self, event_name: Optional[str], data_str: str) -> list[bytes]:
+        if self.rejected:
+            return []
+        if data_str == "[DONE]":
+            out: list[bytes] = []
+            if self.dialect == "openai":
+                flushed, _ = self._flush_oai_calls()
+                out.extend(flushed)
+            else:
+                for idx in sorted(list(self._anth_blocks)):
+                    out.extend(self._flush_anth_block(idx))
+            if not self.rejected:
+                out.append(_format_sse("[DONE]"))
+            return out
+
+        try:
+            obj = json.loads(data_str)
+        except ValueError:
+            return [_format_sse(data_str, event=event_name)]
+        if not isinstance(obj, Mapping):
+            return [_format_sse(data_str, event=event_name)]
+
+        if self.dialect == "anthropic":
+            etype = str(obj.get("type") or event_name or "")
+            if etype == "content_block_start":
+                cb = obj.get("content_block")
+                if isinstance(cb, Mapping) and cb.get("type") == "tool_use":
+                    idx = int(obj.get("index") or 0)
+                    init_input = cb.get("input")
+                    init_parts: list[str] = []
+                    if isinstance(init_input, Mapping) and init_input:
+                        init_parts.append(json.dumps(init_input, ensure_ascii=False))
+                    self._anth_blocks[idx] = {
+                        "id": str(cb.get("id") or ""),
+                        "name": str(cb.get("name") or ""),
+                        "parts": init_parts,
+                        "bytes": sum(len(p.encode("utf-8")) for p in init_parts),
+                        "overflow": False,
+                        "events": [_format_sse(dict(obj), event=event_name or "content_block_start")],
+                    }
+                    return []
+            elif etype == "content_block_delta":
+                idx = int(obj.get("index") or 0)
+                if idx in self._anth_blocks:
+                    blk = self._anth_blocks[idx]
+                    delta = obj.get("delta") if isinstance(obj.get("delta"), Mapping) else {}
+                    pj = delta.get("partial_json")
+                    if isinstance(pj, str):
+                        # If content_block_start had a placeholder empty dict, ignore it once deltas arrive.
+                        if pj and blk["parts"] == ["{}"]:
+                            blk["parts"] = []
+                            blk["bytes"] = 0
+                        blk["bytes"] += len(pj.encode("utf-8"))
+                        if blk["bytes"] > self.max_args_bytes:
+                            blk["overflow"] = True
+                        else:
+                            blk["parts"].append(pj)
+                    if not blk["overflow"]:
+                        blk["events"].append(_format_sse(dict(obj), event=event_name or "content_block_delta"))
+                    return []
+            elif etype == "content_block_stop":
+                idx = int(obj.get("index") or 0)
+                if idx in self._anth_blocks:
+                    self._anth_blocks[idx]["events"].append(
+                        _format_sse(dict(obj), event=event_name or "content_block_stop")
+                    )
+                    return self._flush_anth_block(idx)
+            elif etype == "message_delta":
+                delta = obj.get("delta")
+                if (
+                    isinstance(delta, Mapping)
+                    and delta.get("stop_reason") == "tool_use"
+                    and self.had_veto
+                    and not self.emitted_allowed_tool
+                ):
+                    patched = dict(obj)
+                    d_copy = dict(delta)
+                    d_copy["stop_reason"] = "end_turn"
+                    patched["delta"] = d_copy
+                    return [_format_sse(patched, event=event_name or "message_delta")]
+            return [_format_sse(dict(obj), event=event_name)]
+
+        # OpenAI dialect
+        self._oai_id = str(obj.get("id") or self._oai_id)
+        self._oai_model = str(obj.get("model") or self._oai_model)
+        choices = obj.get("choices")
+        if not isinstance(choices, list) or not choices or not isinstance(choices[0], Mapping):
+            return [_format_sse(dict(obj), event=event_name)]
+        ch = choices[0]
+        delta = ch.get("delta") if isinstance(ch.get("delta"), Mapping) else {}
+        tcs = delta.get("tool_calls")
+        finish = ch.get("finish_reason")
+        if isinstance(tcs, list) and tcs:
+            for tc in tcs:
+                if not isinstance(tc, Mapping):
+                    continue
+                idx = int(tc.get("index") or 0)
+                entry = self._oai_calls.setdefault(
+                    idx,
+                    {"id": "", "name": "", "parts": [], "bytes": 0, "overflow": False, "events": []},
+                )
+                if tc.get("id"):
+                    entry["id"] = str(tc["id"])
+                fn = tc.get("function") if isinstance(tc.get("function"), Mapping) else {}
+                if fn.get("name"):
+                    entry["name"] = str(fn["name"])
+                arg_piece = fn.get("arguments")
+                if isinstance(arg_piece, str) and arg_piece:
+                    entry["bytes"] += len(arg_piece.encode("utf-8"))
+                    if entry["bytes"] > self.max_args_bytes:
+                        entry["overflow"] = True
+                    else:
+                        entry["parts"].append(arg_piece)
+                if not entry["overflow"]:
+                    single_obj = dict(obj)
+                    single_ch = dict(ch)
+                    single_delta = dict(delta)
+                    single_delta["tool_calls"] = [dict(tc)]
+                    single_delta.pop("content", None)
+                    single_ch["delta"] = single_delta
+                    single_ch["finish_reason"] = None
+                    single_obj["choices"] = [single_ch]
+                    entry["events"].append(_format_sse(single_obj))
+            out_prose: list[bytes] = []
+            if delta.get("content"):
+                prose_obj = dict(obj)
+                prose_ch = dict(ch)
+                prose_delta = {k: v for k, v in delta.items() if k != "tool_calls"}
+                prose_ch["delta"] = prose_delta
+                prose_ch["finish_reason"] = None
+                prose_obj["choices"] = [prose_ch]
+                out_prose.append(_format_sse(prose_obj))
+            if finish is not None:
+                flushed, suppressed_all = self._flush_oai_calls()
+                out_prose.extend(flushed)
+                if not self.rejected:
+                    fin_obj = dict(obj)
+                    fin_ch = dict(ch)
+                    fin_ch["delta"] = {}
+                    fin_ch["finish_reason"] = "stop" if (suppressed_all and finish == "tool_calls") else finish
+                    fin_obj["choices"] = [fin_ch]
+                    out_prose.append(_format_sse(fin_obj))
+            return out_prose
+        if finish is not None and self._oai_calls:
+            flushed, suppressed_all = self._flush_oai_calls()
+            if self.rejected:
+                return flushed
+            fin_obj = dict(obj)
+            fin_ch = dict(ch)
+            fin_ch["finish_reason"] = "stop" if (suppressed_all and finish == "tool_calls") else finish
+            fin_obj["choices"] = [fin_ch]
+            flushed.append(_format_sse(fin_obj))
+            return flushed
+        return [_format_sse(dict(obj), event=event_name)]
+
+    def finish(self) -> list[bytes]:
+        if self.rejected:
+            return []
+        out: list[bytes] = []
+        if self.dialect == "openai":
+            flushed, _ = self._flush_oai_calls()
+            out.extend(flushed)
+        else:
+            for idx in sorted(list(self._anth_blocks)):
+                out.extend(self._flush_anth_block(idx))
+        return out
 
 
 def _forward_upstream_http(
@@ -1189,10 +1710,37 @@ class MetaRoutingProxyServer:
         upstream = _resolve_tier_upstream(self.config, tier)
         target_dialect = incoming_dialect if upstream.dialect == "auto" else upstream.dialect
         target_path = _dialect_path(target_dialect)
+        session_id = str((headers or {}).get("X-Session-Id") or (body.get("user") or "proxy"))
+
+        meta = body.get("aetheris_meta") if isinstance(body.get("aetheris_meta"), Mapping) else {}
+        req_allowed = meta.get("allowed_tools") if isinstance(meta.get("allowed_tools"), list) else None
+        allowed_tools: Optional[Tuple[str, ...]] = (
+            tuple(str(t) for t in req_allowed)
+            if req_allowed is not None
+            else (tuple(self.config.allowed_tools) if self.config.allowed_tools is not None else None)
+        )
+
+        if self.config.sanitize_inbound_tool_results:
+            forwarded, in_stats = sanitize_inbound_tool_results(
+                forwarded,
+                dialect=incoming_dialect,
+                session_id=session_id,
+            )
+            if in_stats["redactions"]:
+                resp_headers["X-Aetheris-Inbound-Redactions"] = str(in_stats["redactions"])
+            if in_stats["injections"]:
+                resp_headers["X-Aetheris-Inbound-Injections"] = str(in_stats["injections"])
+
+        if allowed_tools is not None:
+            forwarded = apply_cache_preserving_tool_mask(
+                forwarded,
+                dialect=incoming_dialect,
+                allowed_tools=allowed_tools,
+            )
+
         if target_dialect != incoming_dialect:
             forwarded = translate_request_payload(forwarded, incoming_dialect, target_dialect)
 
-        session_id = str((headers or {}).get("X-Session-Id") or (body.get("user") or "proxy"))
         ctx = {
             "turn_id": turn_id,
             "context": context,
@@ -1205,6 +1753,7 @@ class MetaRoutingProxyServer:
             "upstream": upstream,
             "forwarded": forwarded,
             "resp_headers": resp_headers,
+            "allowed_tools": allowed_tools,
         }
         return None, ctx
 
@@ -1250,6 +1799,7 @@ class MetaRoutingProxyServer:
                 dialect=ctx["incoming_dialect"],
                 session_id=ctx["session_id"],
                 blocked_tool_mode=self.config.blocked_tool_mode,
+                allowed_tools=ctx.get("allowed_tools"),
             )
             if blocked_calls:
                 resp_headers["X-Aetheris-Tool-Calls-Blocked"] = str(len(blocked_calls))
@@ -1340,6 +1890,27 @@ class MetaRoutingProxyServer:
 
         resp_headers["Content-Type"] = "text/event-stream; charset=utf-8"
         needs_translation = target_dialect != incoming_dialect
+        gate_stream = bool(self.config.gate_outbound_tool_calls)
+        accumulator = (
+            StreamingToolCallAccumulator(
+                dialect=incoming_dialect,
+                session_id=ctx["session_id"],
+                blocked_tool_mode=self.config.blocked_tool_mode,
+                allowed_tools=ctx.get("allowed_tools"),
+            )
+            if gate_stream
+            else None
+        )
+
+        def _parse_emitted_sse(raw_sse: bytes) -> Tuple[Optional[str], str]:
+            ev: Optional[str] = None
+            dlines: list[str] = []
+            for ln in raw_sse.decode("utf-8", errors="replace").splitlines():
+                if ln.startswith("event:"):
+                    ev = ln[6:].strip()
+                elif ln.startswith("data:"):
+                    dlines.append(ln[5:].strip())
+            return ev, "\n".join(dlines)
 
         def _stream_generator() -> Iterator[bytes]:
             had_error = False
@@ -1359,10 +1930,28 @@ class MetaRoutingProxyServer:
                 if isinstance(obj, Mapping) and ("error" in obj or obj.get("type") == "error"):
                     had_error = True
 
+            def _dispatch_event(ev_name: Optional[str], joined: str) -> Iterator[bytes]:
+                _inspect_event(joined)
+                if needs_translation:
+                    translated = _translate_sse_event(
+                        ev_name, joined, target_dialect, incoming_dialect, state
+                    )
+                    for out_chunk in translated:
+                        if accumulator is not None:
+                            t_ev, t_data = _parse_emitted_sse(out_chunk)
+                            if t_data:
+                                for gated in accumulator.process_event(t_ev, t_data):
+                                    yield gated
+                        else:
+                            yield out_chunk
+                elif accumulator is not None:
+                    for gated in accumulator.process_event(ev_name, joined):
+                        yield gated
+
             try:
                 for raw_chunk in raw_iter:
                     chunk_bytes = raw_chunk.encode("utf-8") if isinstance(raw_chunk, str) else raw_chunk
-                    if not needs_translation:
+                    if not needs_translation and not gate_stream:
                         yield chunk_bytes
                     line_buf += chunk_bytes.decode("utf-8", errors="replace")
                     while "\n" in line_buf:
@@ -1370,27 +1959,25 @@ class MetaRoutingProxyServer:
                         line = line.rstrip("\r")
                         if not line:
                             if data_lines:
-                                joined = "\n".join(data_lines)
-                                _inspect_event(joined)
-                                if needs_translation:
-                                    for out_chunk in _translate_sse_event(
-                                        event_name, joined, target_dialect, incoming_dialect, state
-                                    ):
-                                        yield out_chunk
+                                for out_b in _dispatch_event(event_name, "\n".join(data_lines)):
+                                    yield out_b
                             event_name = None
                             data_lines = []
                         elif line.startswith("event:"):
                             event_name = line[6:].strip()
                         elif line.startswith("data:"):
                             data_lines.append(line[5:].strip())
-                if data_lines:
-                    joined = "\n".join(data_lines)
-                    _inspect_event(joined)
-                    if needs_translation:
-                        for out_chunk in _translate_sse_event(
-                            event_name, joined, target_dialect, incoming_dialect, state
-                        ):
-                            yield out_chunk
+                    if accumulator is not None and accumulator.rejected:
+                        had_error = True
+                        break
+                if data_lines and not (accumulator is not None and accumulator.rejected):
+                    for out_b in _dispatch_event(event_name, "\n".join(data_lines)):
+                        yield out_b
+                if accumulator is not None:
+                    for tail_b in accumulator.finish():
+                        yield tail_b
+                    if accumulator.rejected:
+                        had_error = True
             except Exception:
                 had_error = True
                 raise
@@ -1727,13 +2314,18 @@ def main(argv: Optional[list[str]] = None) -> int:
 __all__ = [
     "DEFAULT_TIER_MAX_TOKENS",
     "DEFAULT_TIER_MODELS",
+    "MAX_STREAM_TOOL_ARGS_BYTES",
     "MetaRoutingProxyConfig",
     "MetaRoutingProxyServer",
     "StreamHandler",
+    "StreamingToolCallAccumulator",
     "TierUpstreamConfig",
     "UpstreamHandler",
+    "apply_cache_preserving_tool_mask",
     "classify_request_context_and_risk",
+    "gate_response_tool_calls",
     "main",
+    "sanitize_inbound_tool_results",
     "translate_request_payload",
     "translate_response_payload",
 ]

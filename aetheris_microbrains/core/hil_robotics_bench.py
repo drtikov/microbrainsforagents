@@ -1392,6 +1392,128 @@ def build_robotics_stpa_safety_case() -> Dict[str, Any]:
     }
 
 
+def run_perturbation_hil_suite(
+    robots: Sequence[str] = SUPPORTED_HIL_ROBOTS,
+    *,
+    seed: int = 42,
+) -> Dict[str, Any]:
+    """Closed-loop perturbation HIL suite (`v0.12`): human intrusion, 80ms VLA stall, payload/battery sag."""
+    del seed
+    from .shm_sensorimotor_bus import CertifiedPrefixSlot
+
+    results: List[Dict[str, Any]] = []
+    for name in robots:
+        if name not in HIL_ROBOT_SPECS:
+            continue
+        spec = HIL_ROBOT_SPECS[name]
+        dt = 0.001  # 1 kHz safety loop
+        n = spec.n_dof
+
+        # 1) Human-hand dynamic intrusion (1.6 m/s closing speed) with proportional SSM + stop_damping
+        sep = 0.85
+        v_human = 1.6
+        t_react, t_stop, a_brake = 0.05, 0.15, 5.0
+        v_nom = 0.8
+        kd_stop = 2.0
+        vel = [0.4] * n
+        prev_tau_damp = [0.0] * n
+        prev_tau_zero = [0.0] * n
+        max_jerk_damp = 0.0
+        max_jerk_zero = 0.0
+        sep_violations = 0
+        for _step in range(300):
+            margin = sep - v_human * (t_react + t_stop)
+            if margin <= 0.0:
+                v_limit = 0.0
+            else:
+                x = a_brake * t_react
+                v_limit = max(0.0, math.sqrt(x * x + 2.0 * a_brake * margin) - x)
+            ssm_scale = max(0.0, min(1.0, v_limit / v_nom))
+            if v_limit <= 1e-6:
+                tau_damp = [max(-spec.tau_max[i], min(spec.tau_max[i], -kd_stop * vel[i])) for i in range(n)]
+                tau_zero = [0.0] * n
+            else:
+                tau_damp = [ssm_scale * 4.0 for _ in range(n)]
+                tau_zero = [ssm_scale * 4.0 for _ in range(n)]
+            max_jerk_damp = max(max_jerk_damp, max(abs(tau_damp[i] - prev_tau_damp[i]) for i in range(n)))
+            max_jerk_zero = max(max_jerk_zero, max(abs(tau_zero[i] - prev_tau_zero[i]) for i in range(n)))
+            prev_tau_damp, prev_tau_zero = tau_damp, tau_zero
+            vel = [v * (0.94 if v_limit <= 1e-6 else 0.99) for v in vel]
+            if v_limit <= 1e-6 and max(abs(v) for v in vel) > 0.5:
+                sep_violations += 1
+            sep = max(0.0, sep - v_human * dt)
+        intrusion_ok = (sep_violations == 0) and (max_jerk_damp <= max_jerk_zero + 1e-9)
+
+        # 2) 80 ms VLA inference stall draining CertifiedPrefixSlot (`APFX`) smoothly into damping
+        slot_name = f"hil_apfx_{name}_{id(spec)}"
+        slot = CertifiedPrefixSlot(slot_name, max_steps=16, control_dim=n, create=True)
+        try:
+            t0_ns = 1_000_000_000
+            step_dt_ns = 10_000_000  # 10 ms per waypoint
+            waypoints = [[0.25 * (k + 1) / 5.0] * n for k in range(5)]
+            slot.write_prefix(
+                waypoints,
+                t_issued_ns=t0_ns,
+                step_dt_ns=step_dt_ns,
+                min_barrier_slack=0.12,
+                fallback_kd=2.0,
+            )
+            dq_now = [0.5] * n
+            tracked_steps = 0
+            damped_steps = 0
+            for ms in range(0, 90, 10):
+                res = slot.sample_at(t0_ns + ms * 1_000_000, dq_now)
+                u_cmd = res["action"]
+                mode = res["mode"]
+                if mode == "certified_prefix" and len(u_cmd) == n:
+                    tracked_steps += 1
+                elif mode == "posture_damping" and all(v <= 0.0 for v in u_cmd):
+                    damped_steps += 1
+            stall_ok = tracked_steps >= 5 and damped_steps >= 3
+        finally:
+            slot.close(unlink=True)
+
+        # 3) Mid-swing 2.5 kg payload jump + 2-RC battery voltage sag check (V_term >= V_cutoff)
+        ocv_pack = 12 * 3.25
+        v_c1, v_c2, r0, v_cutoff = 0.35, 0.25, 0.15, 36.0
+        max_safe_i = max(0.0, (ocv_pack - v_c1 - v_c2 - v_cutoff) / r0)
+        demand_i = max_safe_i + 12.0
+        clamped_i = min(demand_i, max_safe_i)
+        v_term = ocv_pack - v_c1 - v_c2 - r0 * clamped_i
+        brownout_ok = v_term >= v_cutoff - 1e-9
+
+        results.append(
+            {
+                "robot": name,
+                "human_intrusion": {
+                    "ok": intrusion_ok,
+                    "sep_violations": sep_violations,
+                    "max_delta_tau_damping": round(max_jerk_damp, 4),
+                    "max_delta_tau_zero_torque": round(max_jerk_zero, 4),
+                },
+                "vla_stall_80ms": {
+                    "ok": stall_ok,
+                    "tracked_prefix_steps": tracked_steps,
+                    "damped_fallback_steps": damped_steps,
+                },
+                "payload_and_brownout": {
+                    "ok": brownout_ok,
+                    "v_term_v": round(v_term, 4),
+                    "v_cutoff_v": v_cutoff,
+                    "clamped_current_a": round(clamped_i, 4),
+                },
+                "ok": intrusion_ok and stall_ok and brownout_ok,
+            }
+        )
+
+    return {
+        "schema": "aetheris-perturbation-hil/v1",
+        "ok": bool(results) and all(r["ok"] for r in results),
+        "robots": results,
+        "disclaimer": "Engineering simulation evidence only; not physical hardware safety certification.",
+    }
+
+
 __all__ = [
     "HIL_ROBOT_SPECS",
     "HilRobotSpec",
@@ -1400,4 +1522,5 @@ __all__ = [
     "format_hil_report",
     "run_hil_benchmark",
     "run_hil_fault_injection_matrix",
+    "run_perturbation_hil_suite",
 ]

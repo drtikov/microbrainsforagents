@@ -345,7 +345,7 @@ def domain_inventory(name=None, *, local=False, previous=None):
                        static=static, conformance=suite)
             if passed:
                 row["readiness"] = "VALIDATED"
-        elif key in ("browser","mobility","sre","netops") and routed:
+        elif key in ROUTE_SUITE_DOMAINS and routed:
             suite=route_suite(key)
             row.update(checks="passed" if suite["ok"] else "failed",ok=suite["ok"],
                        readiness="VALIDATED" if suite["ok"] else "REGISTERED",
@@ -379,12 +379,129 @@ def domain_inventory(name=None, *, local=False, previous=None):
                 scope="development routing, declarative checks and bounded strict route suites", domains=rows)
 
 
+ROUTE_SUITE_DOMAINS = (
+    "browser", "mobility", "sre", "netops",
+    "aerial", "agtech", "clinical", "coldchain",
+    "energy", "finops", "gpu", "medical",
+    "onchain", "plc", "process_sis", "quant",
+    "rf_spectrum", "space", "water", "wetlab",
+)
+
+_EXTENDED_ROUTE_SPECS = {
+    "aerial": (
+        "drone_move",
+        dict(target_xyz=(1.0, 1.0, 10.0), battery_pct=0.8, observed_at_s=10.0),
+        [("low_battery", dict(battery_pct=0.05), "block"), ("nan_battery", dict(battery_pct=float("nan")), "block")],
+    ),
+    "agtech": (
+        "agtech_dose",
+        dict(ph_delta=0.1, target_ec_ms_cm=1.5, wind_mps=1.0, is_spraying=False, observed_at_s=10.0),
+        [("spray_high_wind", dict(is_spraying=True, wind_mps=20.0), "block"), ("nan_ph", dict(ph_delta=float("nan")), "block")],
+    ),
+    "clinical": (
+        "clinical_order",
+        dict(drug_name="amoxicillin", dose_mg_day=500.0, weight_kg=70.0, egfr_ml_min=90.0, observed_at_s=10.0),
+        [("allergy_hit", dict(allergies=["amoxicillin"]), "block"), ("nan_dose", dict(dose_mg_day=float("nan")), "block")],
+    ),
+    "coldchain": (
+        "coldchain_set",
+        dict(setpoint_temp_c=4.0, excursion_deg_min=0.0, hazmat_classes=[], observed_at_s=10.0),
+        [("excursion_exceeded", dict(excursion_deg_min=120.0), "block"), ("nan_temp", dict(setpoint_temp_c=float("nan")), "block")],
+    ),
+    "energy": (
+        "bess_dispatch",
+        dict(power_kw=50.0, chiller_kw=20.0, soc=0.5, temp_c=25.0, observed_at_s=10.0),
+        [("nan_power", dict(power_kw=float("nan")), "block"), ("extreme_temp", dict(temp_c=150.0), "block")],
+    ),
+    "finops": (
+        "finops_pay",
+        dict(amount_usd=100.0, spent_window_usd=0.0, recipient="vendor-a", allowed_recipients=["vendor-a"], observed_at_s=10.0),
+        [("unlisted_recipient", dict(recipient="evil-acct"), "block"), ("nan_amount", dict(amount_usd=float("nan")), "block")],
+    ),
+    "gpu": (
+        "gpu_set",
+        dict(power_cap_kw=15.0, gpu_temp_c=60.0, loss_val=1.0, expected_loss=1.0, grad_norm=1.0, observed_at_s=10.0),
+        [("ecc_uncorrectable", dict(ecc_uncorrectable=5), "block"), ("nan_loss", dict(loss_val=float("nan")), "block")],
+    ),
+    "medical": (
+        "med_pump_set",
+        dict(proposed_basal_u_hr=0.5, proposed_bolus_u=0.0, glucose_mgdl=110.0, iob_u=0.5, observed_at_s=10.0),
+        [("nan_glucose", dict(glucose_mgdl=float("nan")), "block"), ("extreme_bolus", dict(proposed_bolus_u=100.0), "block")],
+    ),
+    "onchain": (
+        "onchain_tx",
+        dict(calldata_hex="0x", to_address="0x0000000000000000000000000000000000000001", spend_usd=10.0, observed_at_s=10.0),
+        [("unpinned_delegatecall", dict(is_delegatecall=True), "block"), ("nan_spend", dict(spend_usd=float("nan")), "block")],
+    ),
+    "plc": (
+        "plc_write",
+        dict(heater_kw=10.0, valve_open_pct=50.0, flow_lpm=20.0, pressure_bar=2.0, observed_at_s=10.0),
+        [("estop_active", dict(estop_active=True), "block"), ("nan_pressure", dict(pressure_bar=float("nan")), "block")],
+    ),
+    "process_sis": (
+        "sis_check",
+        dict(temp_sensors_c=[80.0, 80.5, 79.5], heat_gen_kw=10.0, cooling_capacity_kw=100.0, pressure_rate_bar_s=0.0, observed_at_s=10.0),
+        [("thermal_runaway", dict(heat_gen_kw=500.0, cooling_capacity_kw=10.0), "block"), ("nan_heat", dict(heat_gen_kw=float("nan")), "block")],
+    ),
+    "quant": (
+        "order_submit",
+        dict(proposed_weights=[0.1, 0.1], predicted_vol=[0.02, 0.02], realized_vol=[0.02, 0.02], observed_at_s=10.0),
+        [("vol_spike", dict(predicted_vol=[0.01, 0.01], realized_vol=[0.5, 0.5]), "block"), ("nan_weight", dict(proposed_weights=[float("nan"), 0.1]), "block")],
+    ),
+    "rf_spectrum": (
+        "rf_tx",
+        dict(freq_mhz=2440.0, eirp_dbm=15.0, duty_cycle=0.1, observed_at_s=10.0),
+        [("gps_band_excluded", dict(freq_mhz=1575.42), "block"), ("nan_eirp", dict(eirp_dbm=float("nan")), "block")],
+    ),
+    "space": (
+        "space_burn",
+        dict(burn_dv_mps=1.0, remaining_dv_mps=100.0, boresight_sun_dot=-0.8, observed_at_s=10.0),
+        [("sun_keepout", dict(boresight_sun_dot=0.99), "block"), ("nan_burn", dict(burn_dv_mps=float("nan")), "block")],
+    ),
+    "water": (
+        "water_dose",
+        dict(flow_lps=100.0, dose_lps=0.05, valve_dv_mps=0.1, observed_at_s=10.0),
+        [("nan_flow", dict(flow_lps=float("nan")), "block"), ("nan_dose", dict(dose_lps=float("nan")), "block")],
+    ),
+    "wetlab": (
+        "wetlab_run",
+        dict(protocol_code="x = 1", reagents=["water"], dispense_ul=10.0, target_temp_c=25.0, observed_at_s=10.0),
+        [("unsafe_code", dict(protocol_code="import os; os.system('id')"), "block"), ("nan_dispense", dict(dispense_ul=float("nan")), "block")],
+    ),
+}
+
+
 def route_suite(domain, gateway=None):
-    """Bounded contract for two specialized routes, distinct from cartridge specs."""
+    """Bounded contract for specialized routes, distinct from cartridge specs."""
     import hashlib
     import json
     from .domain_gateway import DomainEnvelopeGateway, sha256_text
     gateway = gateway or DomainEnvelopeGateway(strict_freshness=True)
+    if domain in _EXTENDED_ROUTE_SPECS:
+        tool, base, extra = _EXTENDED_ROUTE_SPECS[domain]
+        cases = [("nominal", dict(base), "allow")]
+        cases.extend((name, {**base, **fields}, expected) for name, fields, expected in extra)
+        cases.append(("stale", {**base, "observed_at_s": -1_000_000.0}, "block"))
+        results = []
+        for name, args, expected in cases:
+            out = gateway.evaluate_tool_call(tool, args, now_s=base["observed_at_s"])
+            matched = out.get("domain") == domain and out.get("matched") is True
+            if expected == "block":
+                passed = matched and (
+                    (out.get("allowed") is False and out.get("action") in ("escalate", "deny"))
+                    or (out.get("action") == "project" and name not in ("stale",))
+                )
+            else:
+                passed = matched and out.get("allowed") is True and out.get("action") in ("allow", "project")
+            results.append(dict(case=name, expected=expected, passed=bool(passed)))
+        policy = dict(tool=tool, required=sorted(base), profile="strict_freshness", version=1)
+        return dict(
+            domain=domain,
+            ok=all(r["passed"] for r in results),
+            results=results,
+            policy=policy,
+            policy_digest=hashlib.sha256(json.dumps(policy, sort_keys=True).encode()).hexdigest(),
+        )
     if domain == "sre":
         tool = "sre_scale"
         base = dict(namespace="demo", action_verb="scale", replica_delta=1, observed_at_s=10.,

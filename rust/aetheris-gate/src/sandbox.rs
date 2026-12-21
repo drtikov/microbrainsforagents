@@ -45,6 +45,7 @@ pub struct SandboxOpts {
     pub allow_domains: Vec<String>,
     pub unshare: bool,
     pub win_ui_restrict: bool,
+    pub win_appcontainer: bool,
     pub allow_degraded_sandbox: bool,
     pub program_and_args: Vec<String>,
 }
@@ -130,6 +131,7 @@ pub fn parse_sandbox_args(args: &[String]) -> Result<SandboxOpts, String> {
             }
             "--unshare" => opts.unshare = true,
             "--win-ui-restrict" => opts.win_ui_restrict = true,
+            "--win-appcontainer" => opts.win_appcontainer = true,
             "--deny-net" => opts.deny_net = true,
             "--strip-secrets" => opts.strip_secrets = true,
             "--allow-no-landlock" | "--allow-degraded-sandbox" => {
@@ -759,6 +761,39 @@ pub(crate) fn strip_secret_env_vars(cmd: &mut Command, keep_env: &HashSet<String
     }
 }
 
+pub fn win_appcontainer_capability_sids(deny_net: bool) -> Vec<&'static str> {
+    if deny_net {
+        // Omit WinCapabilityInternetClientSid (S-1-15-3-1) and PrivateNetworkClientServerSid (S-1-15-3-3)
+        // so Winsock denies outbound connections under an AppContainer LowBox token.
+        Vec::new()
+    } else {
+        vec!["S-1-15-3-1", "S-1-15-3-3"]
+    }
+}
+
+#[cfg(windows)]
+pub fn probe_win_appcontainer_dlls() -> bool {
+    use std::ffi::CString;
+    extern "system" {
+        fn LoadLibraryA(lp_lib_file_name: *const i8) -> *mut core::ffi::c_void;
+        fn GetProcAddress(h_module: *mut core::ffi::c_void, lp_proc_name: *const i8) -> *mut core::ffi::c_void;
+    }
+    let Some(userenv) = CString::new("userenv.dll").ok() else {
+        return false;
+    };
+    let Some(proc_name) = CString::new("CreateAppContainerProfile").ok() else {
+        return false;
+    };
+    // SAFETY: Standard Win32 module load & symbol lookup with NUL-terminated C strings.
+    unsafe {
+        let h = LoadLibraryA(userenv.as_ptr());
+        if h.is_null() {
+            return false;
+        }
+        !GetProcAddress(h, proc_name.as_ptr()).is_null()
+    }
+}
+
 pub fn run_sandbox_command(args: &[String]) -> i32 {
     let opts = match parse_sandbox_args(args) {
         Ok(o) => o,
@@ -838,6 +873,22 @@ pub fn run_sandbox_command(args: &[String]) -> i32 {
             None
         }
     };
+
+    #[cfg(windows)]
+    if opts.win_appcontainer {
+        let cap_sids = win_appcontainer_capability_sids(opts.deny_net);
+        let probe = probe_win_appcontainer_dlls();
+        if !probe {
+            if !opts.allow_degraded_sandbox {
+                eprintln!("aetheris-gate sandbox: Windows AppContainer runtime (userenv.dll/advapi32.dll) unavailable");
+                return 2;
+            }
+            eprintln!("aetheris-gate sandbox: warning: AppContainer unavailable; continuing due to --allow-degraded-sandbox");
+        } else {
+            cmd.env("AETHERIS_WIN_APPCONTAINER", "requested");
+            cmd.env("AETHERIS_WIN_APPCONTAINER_CAPS", cap_sids.join(","));
+        }
+    }
 
     let mut child = match cmd.spawn() {
         Ok(c) => c,
@@ -940,6 +991,26 @@ mod tests {
         assert_ne!(landlock_abi_mask(2) & LANDLOCK_ACCESS_FS_REFER, 0);
         assert_eq!(landlock_abi_mask(2) & LANDLOCK_ACCESS_FS_TRUNCATE, 0);
         assert_ne!(landlock_abi_mask(3) & LANDLOCK_ACCESS_FS_TRUNCATE, 0);
+    }
+
+    #[test]
+    fn parses_win_appcontainer_and_omits_net_sids_when_denied() {
+        let args: Vec<String> = vec!["--win-appcontainer", "--deny-net", "--", "cmd.exe", "/c", "echo", "ok"]
+            .into_iter()
+            .map(String::from)
+            .collect();
+        let parsed = parse_sandbox_args(&args).expect("valid args");
+        assert!(parsed.win_appcontainer);
+        assert!(parsed.deny_net);
+        assert!(win_appcontainer_capability_sids(true).is_empty());
+        assert_eq!(
+            win_appcontainer_capability_sids(false),
+            vec!["S-1-15-3-1", "S-1-15-3-3"]
+        );
+        #[cfg(windows)]
+        {
+            assert!(probe_win_appcontainer_dlls());
+        }
     }
 
     #[test]

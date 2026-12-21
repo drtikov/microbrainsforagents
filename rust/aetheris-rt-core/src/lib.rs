@@ -11,6 +11,7 @@ pub mod math;
 pub mod micro_os;
 pub mod mode_crossfade;
 pub mod momentum_and_fall;
+pub mod motor_pd;
 pub mod perception_3d;
 pub mod power_cbf;
 pub mod rt_cbf;

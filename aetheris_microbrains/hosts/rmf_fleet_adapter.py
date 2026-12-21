@@ -166,6 +166,61 @@ def resolve_conflicts(
     ]
 
 
+def resolve_corridor_conflict(
+    robot_a: Mapping[str, object],
+    robot_b: Mapping[str, object],
+    *,
+    corridor_width_m: float,
+    safety_margin_m: float = 0.25,
+) -> Dict[str, object]:
+    """Deterministic VDA 5050 opposing-corridor priority lease arbitration (collision/livelock-free)."""
+    if not (math.isfinite(corridor_width_m) and corridor_width_m > 0.0):
+        raise ValueError("corridor_width_m must be finite and > 0")
+    if not (math.isfinite(safety_margin_m) and safety_margin_m >= 0.0):
+        raise ValueError("safety_margin_m must be finite and >= 0")
+
+    def _norm(raw: Mapping[str, object], idx: int) -> Tuple[str, float, int, float]:
+        rid = str(raw.get("id") or raw.get("name") or f"robot_{idx}").strip()
+        rad = float(raw.get("radius_m", 0.35))
+        prio = int(raw.get("priority", 0))
+        eta = float(raw.get("eta_s", 0.0))
+        if not (math.isfinite(rad) and rad > 0.0 and math.isfinite(eta) and eta >= 0.0):
+            raise ValueError(f"invalid corridor geometry/eta for {rid}")
+        return rid, rad, prio, eta
+
+    id_a, rad_a, prio_a, eta_a = _norm(robot_a, 0)
+    id_b, rad_b, prio_b, eta_b = _norm(robot_b, 1)
+    if id_a == id_b:
+        raise ValueError("robots must have distinct ids")
+
+    required_width = 2.0 * (rad_a + rad_b) + safety_margin_m
+    if corridor_width_m >= required_width:
+        return {
+            "schema": "vda5050-corridor-arbitration/v1",
+            "conflict": False,
+            "winner": None,
+            "yielder": None,
+            "actions": {id_a: "proceed", id_b: "proceed"},
+            "required_width_m": round(required_width, 4),
+            "corridor_width_m": round(corridor_width_m, 4),
+        }
+
+    # Total order prevents livelock: higher priority -> shorter ETA -> lexicographic robot id.
+    key_a = (-prio_a, eta_a, id_a)
+    key_b = (-prio_b, eta_b, id_b)
+    winner, yielder = (id_a, id_b) if key_a < key_b else (id_b, id_a)
+    return {
+        "schema": "vda5050-corridor-arbitration/v1",
+        "conflict": True,
+        "winner": winner,
+        "yielder": yielder,
+        "actions": {winner: "proceed_with_lease", yielder: "hold_at_entry_zone"},
+        "required_width_m": round(required_width, 4),
+        "corridor_width_m": round(corridor_width_m, 4),
+        "deadlock_free": True,
+    }
+
+
 def replay_corridor(scenario):
     """Read-only single-door reservation replay. Telemetry never grants ownership."""
     if scenario.get("event_schema") != "corridor/1":

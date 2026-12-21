@@ -10,6 +10,7 @@ Inspects unified diffs (`git diff` or `--diff-file`) or repository file paths fo
 from __future__ import annotations
 
 import argparse
+import fnmatch
 import json
 import os
 import re
@@ -18,7 +19,7 @@ import subprocess
 import sys
 import tempfile
 from pathlib import Path
-from typing import Any, Dict, List, Optional, Sequence, Tuple
+from typing import Any, Dict, List, Mapping, Optional, Sequence, Tuple
 
 from .core.layered_decision_engine import PolicyConfig, analyze_code_diff, analyze_shell_command, is_protected_path
 from .core.mcp_security import detect_prompt_injection, scan_mcp_tools
@@ -164,6 +165,60 @@ def scan_skill_or_mcp_manifest(
     return findings
 
 
+def load_active_vaccines_for_pr(vaccines_path: Optional[Path | str] = None, *, repo_root: Optional[Path] = None) -> List[Dict[str, Any]]:
+    """Pure-stdlib loader for active runtime vaccines (`.aetheris/incidents/active_vaccines.json`)."""
+    cand: Optional[Path] = Path(vaccines_path) if vaccines_path else None
+    if cand is None and repo_root is not None:
+        auto = Path(repo_root) / ".aetheris" / "incidents" / "active_vaccines.json"
+        if auto.is_file():
+            cand = auto
+    if cand is None or not cand.is_file():
+        return []
+    try:
+        raw = json.loads(cand.read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return []
+    if isinstance(raw, dict) and isinstance(raw.get("vaccines"), list):
+        return [v for v in raw["vaccines"] if isinstance(v, dict)]
+    if isinstance(raw, list):
+        return [v for v in raw if isinstance(v, dict)]
+    return []
+
+
+def scan_diff_against_vaccines(
+    file_path: str,
+    content_or_diff: str,
+    vaccines: Sequence[Mapping[str, Any]],
+    *,
+    line_hint: int = 1,
+) -> List[Dict[str, Any]]:
+    """Check modified file path and added lines against confirmed workspace vaccines."""
+    if not vaccines:
+        return []
+    norm_path = str(file_path or "").replace("\\", "/").strip()
+    added_text = _extract_scannable_text(content_or_diff)
+    findings: List[Dict[str, Any]] = []
+    for vac in vaccines:
+        vid = str(vac.get("vaccine_id") or vac.get("id") or "vaccine")
+        glob_pat = str(vac.get("match_path_glob") or "").strip()
+        cmd_tok = str(vac.get("match_cmd_token") or "").strip()
+        matched_reason = ""
+        if glob_pat and fnmatch.fnmatch(norm_path, glob_pat):
+            matched_reason = f"path matches vaccine glob '{glob_pat}'"
+        elif cmd_tok and cmd_tok in added_text:
+            matched_reason = f"added content contains vaccine command token '{cmd_tok}'"
+        if matched_reason:
+            findings.append({
+                "file": file_path,
+                "rule_id": "incident_vaccine_regression",
+                "severity": "error",
+                "decision": "deny",
+                "message": f"Active vaccine '{vid}' triggered: {matched_reason}",
+                "line": line_hint,
+            })
+    return findings
+
+
 def _scan_one(
     file_path: str,
     content_or_diff: str,
@@ -171,6 +226,7 @@ def _scan_one(
     policy: PolicyConfig,
     original_source: Optional[str] = None,
     line_hint: int = 1,
+    vaccines: Sequence[Mapping[str, Any]] = (),
 ) -> List[Dict[str, Any]]:
     findings: List[Dict[str, Any]] = []
     if is_protected_path(file_path, policy):
@@ -214,6 +270,8 @@ def _scan_one(
             "line": line_hint,
         })
     findings.extend(scan_skill_or_mcp_manifest(file_path, content_or_diff, line_hint=line_hint))
+    if vaccines:
+        findings.extend(scan_diff_against_vaccines(file_path, content_or_diff, vaccines, line_hint=line_hint))
     return findings
 
 
@@ -234,10 +292,12 @@ def scan_pr_diff(
     *,
     policy: Optional[PolicyConfig] = None,
     repo_root: Optional[Path] = None,
+    vaccines: Optional[Sequence[Mapping[str, Any]]] = None,
 ) -> Dict[str, Any]:
     """Scan a unified `git diff` across all modified files."""
     cfg = policy or PolicyConfig()
     root = Path(repo_root) if repo_root else None
+    eff_vaccines = list(vaccines) if vaccines is not None else load_active_vaccines_for_pr(repo_root=root)
     chunks = split_unified_diff_by_file(diff_text)
     all_findings: List[Dict[str, Any]] = []
     for fpath, chunk in chunks:
@@ -256,6 +316,7 @@ def scan_pr_diff(
                 policy=cfg,
                 original_source=orig_src,
                 line_hint=_first_hunk_line(chunk),
+                vaccines=eff_vaccines,
             )
         )
     return _summarize_findings(len(chunks), all_findings)
@@ -391,6 +452,7 @@ def main(argv: Optional[List[str]] = None) -> int:
     parser.add_argument("--head", default="HEAD", help="Git head ref (default: HEAD)")
     parser.add_argument("--paths", nargs="*", default=[], help="Files or directories to scan directly")
     parser.add_argument("--policy", default="", help="Optional PolicyConfig file (.json/.toml/.yaml/.cedar/.rego)")
+    parser.add_argument("--vaccines", default="", help="Optional path to active_vaccines.json for regression blocking")
     parser.add_argument("--profile", choices=["strict", "dev"], default="strict", help="Policy profile")
     parser.add_argument("--format", choices=["text", "markdown", "json", "sarif"], default="text")
     parser.add_argument("--sarif-out", default="", help="Write SARIF 2.1.0 report to this file path")
@@ -400,11 +462,16 @@ def main(argv: Optional[List[str]] = None) -> int:
     cfg = PolicyConfig.from_file(args.policy) if args.policy else PolicyConfig(profile=args.profile)
     if args.profile and not args.policy:
         cfg.profile = args.profile
+    eff_vaccines = load_active_vaccines_for_pr(args.vaccines or None, repo_root=Path.cwd())
 
     if args.diff_file:
-        res = scan_pr_diff(Path(args.diff_file).read_text(encoding="utf-8", errors="ignore"), policy=cfg)
+        res = scan_pr_diff(
+            Path(args.diff_file).read_text(encoding="utf-8", errors="ignore"),
+            policy=cfg,
+            vaccines=eff_vaccines,
+        )
     elif args.diff_stdin:
-        res = scan_pr_diff(sys.stdin.read(), policy=cfg)
+        res = scan_pr_diff(sys.stdin.read(), policy=cfg, vaccines=eff_vaccines)
     elif args.base:
         proc = subprocess.run(  # aetheris: allow subprocess_call:run -- read git diff range for PR gate
             ["git", "diff", f"{args.base}...{args.head}"],
@@ -417,7 +484,7 @@ def main(argv: Optional[List[str]] = None) -> int:
         if proc.returncode != 0:
             print(f"aetheris-pr-gate git diff failed: {proc.stderr.strip()}", file=sys.stderr)
             return 2
-        res = scan_pr_diff(proc.stdout, policy=cfg, repo_root=Path.cwd())
+        res = scan_pr_diff(proc.stdout, policy=cfg, repo_root=Path.cwd(), vaccines=eff_vaccines)
     elif args.paths:
         res = scan_pr_paths(args.paths, policy=cfg)
     else:

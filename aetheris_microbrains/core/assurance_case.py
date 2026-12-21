@@ -188,3 +188,78 @@ def build_case_from_compliance(
         children=(strategy,),
     )
     return AssuranceCase(root=root, system_name=system_name)
+
+
+def build_live_workspace_assurance_case(
+    workspace_root: str = ".",
+    *,
+    system_name: str = "Aetheris Microbrains",
+) -> AssuranceCase:
+    """Assemble a live E1-E5 GSN argument draft from core isolation, domain conformance, vaccines, and formal proofs."""
+    import hashlib
+    import json
+    from pathlib import Path
+
+    from .domain_conformance import domain_inventory
+    from .packaging_manifest import verify_core_isolation
+
+    root = Path(workspace_root).resolve()
+    iso = verify_core_isolation()
+    dom = domain_inventory()
+
+    tla_dir = root / "spec" if (root / "spec").is_dir() else (root / "tla")
+    tla_files = sorted(str(p.relative_to(root)).replace("\\", "/") for p in tla_dir.glob("*.tla")) if tla_dir.is_dir() else []
+    kani_path = root / "rust" / "aetheris-rt-core" / "src" / "formal_proofs.rs"
+    has_kani = kani_path.is_file()
+    vac_path = root / ".aetheris" / "incidents" / "active_vaccines.json"
+    vac_count = 0
+    if vac_path.is_file():
+        try:
+            raw_v = json.loads(vac_path.read_text(encoding="utf-8"))
+            if isinstance(raw_v, dict) and isinstance(raw_v.get("vaccines"), list):
+                vac_count = len(raw_v["vaccines"])
+            elif isinstance(raw_v, list):
+                vac_count = len(raw_v)
+        except (OSError, ValueError):
+            vac_count = 0
+
+    iso_ok = bool(iso.get("ok")) and not iso.get("numpy_violations") and not iso.get("unclassified_modules")
+    dom_ok = bool(dom.get("ok")) and int(dom.get("validated", 0)) == int(dom.get("total", 0))
+    iso_digest = hashlib.sha256(json.dumps(iso, sort_keys=True, default=str).encode("utf-8")).hexdigest()[:16]
+    dom_digest = str(dom.get("registry_sha256") or "")[:16]
+
+    report = {
+        "requirements": [
+            {
+                "id": "REQ-CORE-ISOLATION",
+                "title": f"Zero-dependency stdlib core isolation ({iso.get('core_count', 0)} core / {iso.get('lab_count', 0)} lab)",
+                "status": "supported" if iso_ok else "gap",
+                "evidence": [f"verify-core:sha256:{iso_digest}"] if iso_ok else [],
+            },
+            {
+                "id": "REQ-DOMAIN-CONFORMANCE",
+                "title": f"Domain envelope conformance ({dom.get('validated', 0)}/{dom.get('total', 0)} routes validated)",
+                "status": "supported" if dom_ok else "partial",
+                "evidence": [f"verify-domains:sha256:{dom_digest}"] if dom.get("validated", 0) else [],
+            },
+            {
+                "id": "REQ-FORMAL-PROOFS",
+                "title": f"Bundled formal specifications ({len(tla_files)} TLA+ specs, Kani proofs={has_kani})",
+                "status": "supported" if (tla_files and has_kani) else "partial",
+                "evidence": [*(f"tla:{f}" for f in tla_files), *(["kani:formal_proofs.rs"] if has_kani else [])],
+            },
+            {
+                "id": "REQ-IMMUNE-VACCINES",
+                "title": f"Confirmed workspace guardrail vaccines loaded ({vac_count} active)",
+                "status": "supported" if vac_count > 0 else "partial",
+                "evidence": [f"vaccines:count={vac_count}"],
+            },
+        ]
+    }
+    levels = {
+        "REQ-CORE-ISOLATION": "E3",
+        "REQ-DOMAIN-CONFORMANCE": "E2",
+        "REQ-FORMAL-PROOFS": "E3",
+        "REQ-IMMUNE-VACCINES": "E1",
+    }
+    return build_case_from_compliance(report, system_name=system_name, evidence_levels=levels)

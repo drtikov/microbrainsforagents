@@ -48,6 +48,11 @@ controller_interface::CallbackReturn AetherisSafetyController::on_init()
     auto_declare<double>("max_brake_mps2", 5.0);
     auto_declare<double>("kd_damping", 2.0);
     auto_declare<int>("crossfade_steps", 20);
+    auto_declare<double>("stop_damping", 0.0);
+    auto_declare<double>("nominal_speed_mps", 0.0);
+    auto_declare<double>("max_link_radius_m", 0.0);
+    auto_declare<double>("over_speed_gain", 0.0);
+    auto_declare<std::string>("apfx_shm_path", "");
   } catch (const std::exception &) {
     return controller_interface::CallbackReturn::ERROR;
   }
@@ -61,10 +66,13 @@ controller_interface::CallbackReturn AetherisSafetyController::on_configure(cons
     return controller_interface::CallbackReturn::ERROR;
   }
   const auto steps = get_node()->get_parameter("crossfade_steps").as_int();
-  if (steps < 0 || steps > std::numeric_limits<std::uint32_t>::max() ||
-      get_node()->get_parameter("command_contract").as_string() != "sequenced_stop_v2") {
+  command_contract_ = get_node()->get_parameter("command_contract").as_string();
+  const bool valid_contract =
+      (command_contract_ == "sequenced_stop_v2") || (command_contract_ == "impedance_apfx_v3");
+  if (steps < 0 || steps > std::numeric_limits<std::uint32_t>::max() || !valid_contract) {
     return controller_interface::CallbackReturn::ERROR;
   }
+  apfx_shm_path_ = get_node()->get_parameter("apfx_shm_path").as_string();
   config_ = {
     get_node()->get_parameter("watchdog_ttl_ms").as_double(),
     get_node()->get_parameter("watchdog_ramp_ms").as_double(),
@@ -73,7 +81,11 @@ controller_interface::CallbackReturn AetherisSafetyController::on_configure(cons
     get_node()->get_parameter("stop_time_s").as_double(),
     get_node()->get_parameter("max_brake_mps2").as_double(),
     get_node()->get_parameter("kd_damping").as_double(),
-    static_cast<std::uint32_t>(steps)
+    static_cast<std::uint32_t>(steps),
+    get_node()->get_parameter("stop_damping").as_double(),
+    get_node()->get_parameter("nominal_speed_mps").as_double(),
+    get_node()->get_parameter("max_link_radius_m").as_double(),
+    get_node()->get_parameter("over_speed_gain").as_double()
   };
   if (!config_.valid()) return controller_interface::CallbackReturn::ERROR;
   reference_interfaces_.assign(joint_names_.size() + 3, 0.0);

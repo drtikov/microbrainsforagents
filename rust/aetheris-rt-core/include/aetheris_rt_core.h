@@ -34,6 +34,29 @@ double aetheris_rt_iso15066_pfl_speed(
 /** Raised-cosine mode crossfade weight in [0.0, 1.0]. */
 double aetheris_rt_raised_cosine_blend(uint32_t step, uint32_t total_steps);
 
+/** Zero-alloc Motor-PD + Dykstra CBF-QP + optional 2-RC battery brownout step (v0.12). */
+int32_t aetheris_rt_motor_pd_step(
+    const double *q_ptr,
+    const double *dq_ptr,
+    const double *q_des_ptr,
+    const double *dq_des_ptr,
+    const double *kp_ptr,
+    const double *kd_ptr,
+    const double *tau_ff_ptr,
+    const double *dq_err_max_ptr,
+    const double *tau_max_ptr,
+    const double *a_flat_ptr,
+    const double *b_ptr,
+    uintptr_t m_barriers,
+    uintptr_t dim,
+    uintptr_t max_iters,
+    double tol,
+    double *tau_out_ptr,
+    double *out_min_slack,
+    double *out_brownout_scale,
+    int32_t *out_brownout_intervened
+);
+
 #ifdef __cplusplus
 }
 #endif
