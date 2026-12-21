@@ -88,6 +88,22 @@ def test_runtime_probe_host_matrix_runs(monkeypatch):
     assert data["fixtures"][1]["decision"] != "allow"
 
 
+def test_evidence_snapshot_inside_resolves_noncanonical_root_and_blocks_escape(tmp_path):
+    from aetheris_microbrains import evidence_snapshot
+
+    run_dir = tmp_path / "run"
+    run_dir.mkdir()
+    events = run_dir / "events.jsonl"
+    events.write_text("", encoding="utf-8")
+    (tmp_path / "other").mkdir()
+    (tmp_path / "secret.txt").write_text("nope", encoding="utf-8")
+
+    noncanonical = tmp_path / "other" / ".." / "run"
+    assert evidence_snapshot.inside(noncanonical, "events.jsonl") == events.resolve()
+    with pytest.raises(ValueError, match="outside workspace"):
+        evidence_snapshot.inside(noncanonical, "../secret.txt")
+
+
 # ---------------------------------------------------------------------------
 # P2: rust_shim.py fault-injection tests
 # ---------------------------------------------------------------------------

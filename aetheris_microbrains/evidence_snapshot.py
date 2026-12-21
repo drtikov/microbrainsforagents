@@ -135,8 +135,9 @@ VERSION = 1
 
 
 def inside(root, path):
-    resolved = (root / path).resolve(strict=True)
-    if not resolved.is_relative_to(root):
+    base = Path(root).resolve(strict=True)
+    resolved = (base / path).resolve(strict=True)
+    if not resolved.is_relative_to(base):
         raise ValueError("outside workspace")
     return resolved
 
