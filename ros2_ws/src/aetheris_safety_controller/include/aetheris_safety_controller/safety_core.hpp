@@ -4,6 +4,7 @@
 #include <cmath>
 #include <cstddef>
 #include <cstdint>
+#include <cstring>
 #include <type_traits>
 #ifdef AETHERIS_HAVE_NATIVE_GATE
 #include "aetheris_rt_core.h"
@@ -175,4 +176,59 @@ public:
     return scale == 0 ? Status::expired : scale < 1 ? Status::decaying : Status::tracking;
   }
 };
+
+// Binary-compatible, zero-allocation reader for Python CertifiedPrefixSlot (`APFX` v1).
+// Layout: seq(u64), magic("APFX"), version(u32), t_issued_ns(u64), step_dt_ns(u64),
+// k_safe(u64), min_barrier_slack(f64), fallback_kd(f64), max_steps(u32), control_dim(u32),
+// waypoints[max_steps * control_dim](f64).
+template<class T>
+inline T read_le(const std::uint8_t* p) noexcept {
+  T val{};
+  std::memcpy(&val, p, sizeof(T));
+  return val;
+}
+
+inline bool sample_apfx_prefix(const std::uint8_t* buf, std::size_t len,
+                               std::uint64_t now_ns, const double* dq,
+                               std::size_t n, double* out) noexcept {
+  constexpr std::size_t kHeaderSize = 8 + 4 + 4 + 8 + 8 + 8 + 8 + 8 + 4 + 4;  // 64 bytes
+  auto damp = [&](double kd) {
+    if (!out) return false;
+    for (std::size_t i = 0; i < n; ++i) {
+      const double v = (dq && std::isfinite(dq[i]) && std::isfinite(kd) && kd >= 0.0) ? (-kd * dq[i]) : 0.0;
+      out[i] = std::isfinite(v) ? v : 0.0;
+    }
+    return false;
+  };
+  if (!buf || !out || len < kHeaderSize) return damp(2.0);
+  const std::uint64_t seq1 = read_le<std::uint64_t>(buf);
+  if (seq1 == 0 || (seq1 & 1u) != 0) return damp(2.0);
+  if (std::memcmp(buf + 8, "APFX", 4) != 0) return damp(2.0);
+  const std::uint32_t version = read_le<std::uint32_t>(buf + 12);
+  const std::uint64_t t_issued = read_le<std::uint64_t>(buf + 16);
+  const std::uint64_t step_dt = read_le<std::uint64_t>(buf + 24);
+  const std::uint64_t k_safe = read_le<std::uint64_t>(buf + 32);
+  const double fallback_kd = read_le<double>(buf + 48);
+  const std::uint32_t max_steps = read_le<std::uint32_t>(buf + 56);
+  const std::uint32_t c_dim = read_le<std::uint32_t>(buf + 60);
+  if (version != 1 || c_dim != n || k_safe == 0 || k_safe > max_steps || step_dt == 0 ||
+      !std::isfinite(fallback_kd) || fallback_kd < 0.0) {
+    return damp(2.0);
+  }
+  const std::size_t needed = kHeaderSize + static_cast<std::size_t>(max_steps) * c_dim * sizeof(double);
+  if (len < needed) return damp(fallback_kd);
+  if (now_ns < t_issued) return damp(fallback_kd);
+  const std::uint64_t elapsed = now_ns - t_issued;
+  if (elapsed / step_dt >= k_safe) return damp(fallback_kd);
+  const std::size_t idx = static_cast<std::size_t>(elapsed / step_dt);
+  const std::uint8_t* wp = buf + kHeaderSize + idx * c_dim * sizeof(double);
+  for (std::size_t i = 0; i < n; ++i) {
+    const double val = read_le<double>(wp + i * sizeof(double));
+    if (!std::isfinite(val)) return damp(fallback_kd);
+    out[i] = val;
+  }
+  const std::uint64_t seq2 = read_le<std::uint64_t>(buf);
+  if (seq1 != seq2) return damp(fallback_kd);
+  return true;
+}
 }  // namespace aetheris_safety_controller::safety

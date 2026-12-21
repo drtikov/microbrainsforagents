@@ -215,6 +215,9 @@ def _cache_key(
     policy_sig: Any = None,
     mcp_sig: Any = None,
     pins_sig: Any = None,
+    ifc_sig: Any = None,
+    vaccines_sig: Any = None,
+    env_sig: Any = None,
 ) -> str:
     try:
         canonical = json.dumps(
@@ -224,12 +227,15 @@ def _cache_key(
                 "pol": policy_sig,
                 "mcp": mcp_sig,
                 "pins": pins_sig,
+                "ifc": ifc_sig,
+                "vac": vaccines_sig,
+                "env": env_sig,
             },
             sort_keys=True,
             separators=(",", ":"),
         )
     except (TypeError, ValueError):
-        canonical = repr((payload, flags, policy_sig, mcp_sig, pins_sig))
+        canonical = repr((payload, flags, policy_sig, mcp_sig, pins_sig, ifc_sig, vaccines_sig, env_sig))
     return hashlib.sha256(canonical.encode("utf-8", "ignore")).hexdigest()
 
 
@@ -244,6 +250,8 @@ _LIFECYCLE_EVENTS = frozenset({
     "pre-compact",
     "precompact",
     "stop",
+    "subagent-start",
+    "subagentstart",
     "subagent-stop",
     "subagentstop",
     "permission-denied",
@@ -314,6 +322,31 @@ def evaluate_request(
     from .core.mcp_tiers import get_pin_store_path
 
     pins_sig = _file_sig(str(get_pin_store_path()))
+    raw_sid = (
+        str(payload.get("session_id") or payload.get("conversation_id") or "").strip()
+        if isinstance(payload, dict)
+        else ""
+    )
+    ifc_enabled = os.getenv("AETHERIS_IFC_TAINT", "1") != "0"
+    ifc_sig = None
+    if raw_sid and ifc_enabled:
+        from .core.ifc_journal import IFCTaintLattice
+
+        ifc_sig = _file_sig(str(IFCTaintLattice().session_path(raw_sid)))
+    vaccines_sig = (
+        _file_sig(str(Path(proj_dir) / ".aetheris" / "incidents" / "active_vaccines.json"))
+        if proj_dir
+        else None
+    )
+    env_sig = (
+        os.getenv("AETHERIS_IFC_TAINT", "1"),
+        os.getenv("AETHERIS_IFC_ARGUMENT_PROVENANCE", ""),
+        os.getenv("AETHERIS_IFC_TRUSTED_DESTINATIONS", ""),
+        os.getenv("AETHERIS_ACTIVE_VACCINES", ""),
+    )
+    has_cap_token = (
+        isinstance(payload, dict) and payload.get("capability_token") not in (None, "")
+    ) or os.getenv("AETHERIS_CAPABILITY_TOKEN") not in (None, "")
 
     cacheable = (
         cache is not None
@@ -327,10 +360,20 @@ def evaluate_request(
         and not flags.get("hypervisor")
         and not flags.get("domain")
         and not flags.get("domain_policy_path")
+        and not has_cap_token
         and not _payload_is_editish(payload)
     )
     key = (
-        _cache_key(payload, flags, policy_sig=_file_sig(resolved_policy), mcp_sig=mcp_sig, pins_sig=pins_sig)
+        _cache_key(
+            payload,
+            flags,
+            policy_sig=_file_sig(resolved_policy),
+            mcp_sig=mcp_sig,
+            pins_sig=pins_sig,
+            ifc_sig=ifc_sig,
+            vaccines_sig=vaccines_sig,
+            env_sig=env_sig,
+        )
         if cacheable
         else None
     )

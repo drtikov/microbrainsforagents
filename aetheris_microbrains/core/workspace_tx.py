@@ -7,6 +7,8 @@ validators, or secret leakage detected via ``scrub_tool_output``.
 
 from __future__ import annotations
 
+import base64
+import json
 import os
 import stat
 import tempfile
@@ -506,8 +508,144 @@ def run_speculative_transaction(
     }
 
 
+class PersistentWorkspaceTx:
+    """Disk-persisted lazy copy-on-write transaction shared across hook processes."""
+
+    def __init__(
+        self,
+        workspace_root: Path | str,
+        tx_id: str,
+        *,
+        max_file_bytes: int = 2 * 1024 * 1024,
+    ) -> None:
+        clean_id = "".join(ch for ch in str(tx_id or "") if ch.isalnum() or ch in ("-", "_", "."))[:96]
+        if not clean_id:
+            raise WorkspaceTransactionError("tx_id must contain alphanumeric characters")
+        self.workspace_root = Path(workspace_root).resolve()
+        self.tx_id = clean_id
+        self.max_file_bytes = max(1, int(max_file_bytes))
+        self.manifest_path = self.workspace_root / ".aetheris" / "tx" / f"{self.tx_id}.json"
+
+    def _resolve_within_root(self, raw_path: Path | str) -> Path:
+        cand = Path(raw_path)
+        if not cand.is_absolute():
+            cand = self.workspace_root / cand
+        resolved = cand.resolve()
+        if not resolved.is_relative_to(self.workspace_root):
+            raise WorkspaceTransactionError(
+                f"Path escapes workspace root {self.workspace_root}: {raw_path}"
+            )
+        return resolved
+
+    def _load(self) -> Dict[str, Any]:
+        if not self.manifest_path.is_file():
+            return {"tx_id": self.tx_id, "files": {}}
+        data = json.loads(self.manifest_path.read_text(encoding="utf-8"))
+        if not isinstance(data, dict) or not isinstance(data.get("files"), dict):
+            raise WorkspaceTransactionError("corrupt transaction manifest")
+        return data
+
+    def _write_atomic(self, target: Path, raw: bytes) -> None:
+        target.parent.mkdir(parents=True, exist_ok=True)
+        fd, tmp_name = tempfile.mkstemp(prefix=f".{target.name}.", suffix=".tmp", dir=str(target.parent))
+        try:
+            with os.fdopen(fd, "wb") as fh:
+                fh.write(raw)
+                fh.flush()
+            atomic_replace(tmp_name, target)
+        except Exception:
+            try:
+                os.unlink(tmp_name)
+            except OSError:
+                pass
+            raise
+
+    def _save(self, data: Dict[str, Any]) -> None:
+        self._write_atomic(
+            self.manifest_path,
+            json.dumps(data, sort_keys=True, separators=(",", ":")).encode("utf-8"),
+        )
+
+    def record_preimage(self, raw_path: Path | str) -> bool:
+        """Snapshot ``raw_path`` lazily on first touch. Returns True if newly recorded."""
+        resolved = self._resolve_within_root(raw_path)
+        rel = resolved.relative_to(self.workspace_root).as_posix()
+        data = self._load()
+        if rel in data["files"]:
+            return False
+        if not resolved.exists():
+            data["files"][rel] = {"existed": False, "content_b64": None, "skipped_oversize": False}
+        else:
+            st = resolved.stat()
+            if st.st_size > self.max_file_bytes:
+                data["files"][rel] = {"existed": True, "content_b64": None, "skipped_oversize": True}
+            else:
+                data["files"][rel] = {
+                    "existed": True,
+                    "content_b64": base64.b64encode(resolved.read_bytes()).decode("ascii"),
+                    "skipped_oversize": False,
+                }
+        self._save(data)
+        return True
+
+    def rollback(self, *, reason: str = "aborted") -> Dict[str, Any]:
+        """Atomically restore pre-existing files and delete newly created files."""
+        data = self._load()
+        restored: List[str] = []
+        deleted: List[str] = []
+        for rel, entry in sorted(data["files"].items()):
+            target = self._resolve_within_root(rel)
+            if not entry.get("existed"):
+                if target.is_file() or target.is_symlink():
+                    target.unlink()
+                    deleted.append(rel)
+            elif not entry.get("skipped_oversize") and entry.get("content_b64") is not None:
+                self._write_atomic(target, base64.b64decode(entry["content_b64"].encode("ascii")))
+                restored.append(rel)
+        if self.manifest_path.is_file():
+            self.manifest_path.unlink()
+        return {
+            "rolled_back": True,
+            "reason": str(reason),
+            "restored_files": restored,
+            "deleted_created_files": deleted,
+        }
+
+    def commit(self, *, rollback_on_secret: bool = True) -> Dict[str, Any]:
+        """Verify touched files contain no leaked secrets, then discard transaction manifest."""
+        data = self._load()
+        touched = sorted(data["files"].keys())
+        if rollback_on_secret:
+            for rel in touched:
+                target = self._resolve_within_root(rel)
+                if not target.is_file():
+                    continue
+                if target.stat().st_size > self.max_file_bytes:
+                    continue
+                scan = scrub_tool_output(target.read_bytes().decode("utf-8", errors="replace"))
+                if scan["secrets_found"]:
+                    rb = self.rollback(reason="secret_in_file")
+                    return {
+                        "committed": False,
+                        "rolled_back": True,
+                        "reason": rb["reason"],
+                        "secret_file": rel,
+                        "secret_types": scan["secret_types"],
+                        "restored_files": rb["restored_files"],
+                        "deleted_created_files": rb["deleted_created_files"],
+                    }
+        if self.manifest_path.is_file():
+            self.manifest_path.unlink()
+        return {
+            "committed": True,
+            "rolled_back": False,
+            "touched_files": touched,
+        }
+
+
 __all__ = [
     "DEFAULT_SKIP_DIRS",
+    "PersistentWorkspaceTx",
     "TransactionRecord",
     "WorkspaceTransactionError",
     "WorkspaceTransactionManager",

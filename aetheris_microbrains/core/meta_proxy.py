@@ -85,6 +85,8 @@ class MetaRoutingProxyConfig:
     auth_token: Optional[str] = None
     allow_unauthenticated_local: bool = False
     relay_client_auth_headers: bool = False
+    gate_outbound_tool_calls: bool = False
+    blocked_tool_mode: str = "rewrite"  # "rewrite" | "reject"
 
 
 _LOOPBACK_HOSTS = frozenset({"127.0.0.1", "localhost", "::1"})
@@ -782,6 +784,133 @@ def _build_upstream_request(
     return urllib.request.Request(url_res, data=data, headers=req_headers, method="POST"), None
 
 
+def gate_response_tool_calls(
+    response_payload: Mapping[str, Any],
+    *,
+    dialect: str,
+    session_id: str = "proxy",
+    profile: str = "strict",
+    cwd: Optional[str] = None,
+    blocked_tool_mode: str = "rewrite",
+) -> Tuple[Dict[str, Any], list[Dict[str, Any]]]:
+    """Screen model-emitted tool calls in OpenAI/Anthropic responses via `evaluate_hook_payload`."""
+    from ..hook import evaluate_hook_payload
+    from .repair_hints import generate_repair_hint
+
+    out = dict(response_payload)
+    blocked: list[Dict[str, Any]] = []
+    mode = str(blocked_tool_mode or "rewrite").strip().lower()
+
+    def _check_call(name: str, args: Any) -> Optional[Dict[str, Any]]:
+        args_dict = args if isinstance(args, dict) else {"raw": str(args)}
+        payload: Dict[str, Any] = {
+            "session_id": session_id,
+            "tool_name": name,
+            "tool_input": args_dict,
+        }
+        if cwd:
+            payload["cwd"] = cwd
+        verdict = evaluate_hook_payload(payload, profile=profile, host="generic")
+        dec = str(verdict.get("decision") or "allow").strip().lower()
+        if dec in ("deny", "escalate"):
+            hint = generate_repair_hint(payload, verdict)
+            return {
+                "tool": name,
+                "decision": dec,
+                "reason_code": str(verdict.get("reason_code") or "policy_blocked"),
+                "label": str(verdict.get("label") or "Blocked by Aetheris policy"),
+                "repair_hint": str(hint.get("message") or hint.get("suggestion") or ""),
+            }
+        return None
+
+    if dialect == "anthropic" and isinstance(out.get("content"), list):
+        kept_blocks = []
+        removed_any = False
+        for blk in out["content"]:
+            if isinstance(blk, Mapping) and blk.get("type") == "tool_use":
+                name = str(blk.get("name") or "")
+                b_info = _check_call(name, blk.get("input") or {})
+                if b_info is not None:
+                    blocked.append(b_info)
+                    removed_any = True
+                    continue
+            kept_blocks.append(blk)
+        if removed_any:
+            if mode == "reject":
+                return (
+                    {"error": {"type": "aetheris_tool_call_blocked", "blocked": blocked}},
+                    blocked,
+                )
+            msg_lines = [
+                f"[Aetheris blocked tool '{b['tool']}' ({b['reason_code']}): {b['label']}]"
+                + (f" Hint: {b['repair_hint']}" if b["repair_hint"] else "")
+                for b in blocked
+            ]
+            kept_blocks.append({"type": "text", "text": "\n".join(msg_lines)})
+            out["content"] = kept_blocks
+            if not any(isinstance(b, Mapping) and b.get("type") == "tool_use" for b in kept_blocks):
+                out["stop_reason"] = "end_turn"
+    elif dialect == "openai" and isinstance(out.get("choices"), list):
+        new_choices = []
+        removed_any = False
+        for ch in out["choices"]:
+            if not isinstance(ch, Mapping):
+                new_choices.append(ch)
+                continue
+            ch_copy = dict(ch)
+            msg = ch.get("message")
+            if isinstance(msg, Mapping) and isinstance(msg.get("tool_calls"), list):
+                msg_copy = dict(msg)
+                kept_calls = []
+                ch_blocked = []
+                for tc in msg["tool_calls"]:
+                    if not isinstance(tc, Mapping):
+                        kept_calls.append(tc)
+                        continue
+                    fn = tc.get("function") if isinstance(tc.get("function"), Mapping) else {}
+                    name = str(fn.get("name") or "")
+                    raw_args = fn.get("arguments")
+                    parsed_args: Any = {}
+                    if isinstance(raw_args, Mapping):
+                        parsed_args = dict(raw_args)
+                    elif isinstance(raw_args, str) and raw_args.strip():
+                        try:
+                            parsed_args = json.loads(raw_args)
+                        except ValueError:
+                            parsed_args = {"raw": raw_args}
+                    b_info = _check_call(name, parsed_args)
+                    if b_info is not None:
+                        blocked.append(b_info)
+                        ch_blocked.append(b_info)
+                        removed_any = True
+                        continue
+                    kept_calls.append(tc)
+                if ch_blocked:
+                    note = "\n".join(
+                        f"[Aetheris blocked tool '{b['tool']}' ({b['reason_code']}): {b['label']}]"
+                        + (f" Hint: {b['repair_hint']}" if b["repair_hint"] else "")
+                        for b in ch_blocked
+                    )
+                    existing = str(msg_copy.get("content") or "").strip()
+                    msg_copy["content"] = f"{existing}\n{note}".strip() if existing else note
+                    if kept_calls:
+                        msg_copy["tool_calls"] = kept_calls
+                    else:
+                        msg_copy.pop("tool_calls", None)
+                        ch_copy["finish_reason"] = "stop"
+                ch_copy["message"] = msg_copy
+            new_choices.append(ch_copy)
+        if removed_any:
+            if mode == "reject":
+                return (
+                    {"error": {"type": "aetheris_tool_call_blocked", "blocked": blocked}},
+                    blocked,
+                )
+            out["choices"] = new_choices
+
+    return out, blocked
+
+
 def _forward_upstream_http(
     config: MetaRoutingProxyConfig,
     path: str,
@@ -1114,6 +1243,18 @@ class MetaRoutingProxyServer:
                 ctx["target_dialect"],
                 ctx["incoming_dialect"],
             )
+
+        if self.config.gate_outbound_tool_calls and 200 <= int(status_code) < 300:
+            upstream_json, blocked_calls = gate_response_tool_calls(
+                upstream_json,
+                dialect=ctx["incoming_dialect"],
+                session_id=ctx["session_id"],
+                blocked_tool_mode=self.config.blocked_tool_mode,
+            )
+            if blocked_calls:
+                resp_headers["X-Aetheris-Tool-Calls-Blocked"] = str(len(blocked_calls))
+                if str(self.config.blocked_tool_mode).strip().lower() == "reject":
+                    status_code = int(HTTPStatus.FORBIDDEN)
 
         success = 200 <= int(status_code) < 300 and "error" not in upstream_json
         self._cache_pending_turn(

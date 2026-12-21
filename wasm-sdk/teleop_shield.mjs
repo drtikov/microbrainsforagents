@@ -12,6 +12,11 @@ export function createWebXRTeleopShield(wasmGate, options = {}) {
     rampMs = 80.0,
     maxPacketLossPct = 5.0,
     maxJitterMs = 80.0,
+    nominalSpeedMps = 0.0,
+    humanSpeedMps = 1.6,
+    reactionTimeS = 0.05,
+    stopTimeS = 0.15,
+    maxBrakeMps2 = 5.0,
     A = [
       [1, 0, 0],
       [-1, 0, 0],
@@ -37,11 +42,29 @@ export function createWebXRTeleopShield(wasmGate, options = {}) {
     return Math.min(lossScale, jitterScale);
   }
 
-  function step(uNominal, { ageMs = 0.0, qDot = null, kd = 2.0, packetLossPct = 0.0, jitterMs = 0.0 } = {}) {
+  function _ssmScale(separationM) {
+    if (separationM === null || separationM === undefined || nominalSpeedMps <= 0.0) {
+      return 1.0;
+    }
+    const dist = Number(separationM);
+    if (!Number.isFinite(dist) || dist < 0.0 || !Number.isFinite(maxBrakeMps2) || maxBrakeMps2 <= 0.0) {
+      return 0.0;
+    }
+    const margin = dist - Math.max(0.0, humanSpeedMps) * (Math.max(0.0, reactionTimeS) + Math.max(0.0, stopTimeS));
+    if (margin <= 0.0) {
+      return 0.0;
+    }
+    const x = maxBrakeMps2 * Math.max(0.0, reactionTimeS);
+    const vLimit = Math.max(0.0, Math.sqrt(x * x + 2.0 * maxBrakeMps2 * margin) - x);
+    return Math.max(0.0, Math.min(1.0, vLimit / nominalSpeedMps));
+  }
+
+  function step(uNominal, { ageMs = 0.0, qDot = null, kd = 2.0, packetLossPct = 0.0, jitterMs = 0.0, separationM = null } = {}) {
     packetsSeen += 1;
     const scale = wasmGate.watchdogScale(ageMs, ttlMs, rampMs);
     const linkScale = _linkScale(packetLossPct, jitterMs);
-    const authorityScale = scale * linkScale;
+    const ssmScale = _ssmScale(separationM);
+    const authorityScale = scale * linkScale * ssmScale;
     if (authorityScale <= 0.0) {
       dampedCount += 1;
       const zeroed = uNominal.map(() => 0.0);

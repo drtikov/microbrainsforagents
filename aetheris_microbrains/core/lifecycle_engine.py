@@ -605,6 +605,21 @@ def evaluate_post_tool_failure(
     if warn_text:
         warn_text = f"Aetheris Diagnostic Alert: {warn_text}"
 
+    advisory_recall = None
+    if os.getenv("AETHERIS_POST_RECALL") == "1" and cwd_dir and err_raw.strip():
+        from .repair_hints import attach_advisory_recall
+
+        enriched = attach_advisory_recall(
+            {"decision": "allow", "reason": err_raw[:240]},
+            workspace_path=cwd_dir,
+            query=err_raw[:240],
+        )
+        if "advisory_recall" in enriched:
+            advisory_recall = enriched["advisory_recall"]
+            adv_text = str(advisory_recall.get("advisory_text") or "").strip()
+            if adv_text:
+                warn_text = f"{warn_text}\n\n{adv_text}" if warn_text else adv_text
+
     out: Dict[str, Any] = {
         "event": "post-tool-use-failure",
         "decision": "warn" if warn_text else "observed",
@@ -618,6 +633,8 @@ def evaluate_post_tool_failure(
         "additionalContext": warn_text or None,
         "hookSpecificOutput": _format_context_output("PostToolUseFailure", warn_text, host=host),
     }
+    if advisory_recall is not None:
+        out["advisory_recall"] = advisory_recall
     if log_decisions:
         target_jp = Path(journal_path) if journal_path else get_default_journal_path()
         entry = {
@@ -907,6 +924,36 @@ def evaluate_permission_feedback(
     }
 
 
+def evaluate_subagent_start(
+    payload: Dict[str, Any],
+    *,
+    host: str = "claude",
+    state_dir: Optional[Path | str] = None,
+) -> Dict[str, Any]:
+    """Propagate parent IFC taint state and sensitive digests to a spawned subagent."""
+    del host
+    base = _resolve_state_root(state_dir)
+    parent_sid = str(payload.get("parent_session_id") or "").strip()
+    child_sid = str(
+        payload.get("subagent_id")
+        or payload.get("child_session_id")
+        or payload.get("session_id")
+        or ""
+    ).strip()
+    delegation = None
+    if parent_sid and child_sid and parent_sid != child_sid:
+        delegation = IFCTaintLattice(state_dir=base).delegate_to_child(parent_sid, child_sid)
+    return {
+        "event": "subagent-start",
+        "decision": "allow",
+        "exit_code": 0,
+        "parent_session_id": parent_sid or None,
+        "child_session_id": child_sid or None,
+        "delegation": delegation,
+        "hookSpecificOutput": None,
+    }
+
+
 def evaluate_lifecycle_event(
     event_kind: str,
     payload: Dict[str, Any],
@@ -942,6 +989,8 @@ def evaluate_lifecycle_event(
         return evaluate_pre_compact(payload, host=host, state_dir=state_dir)
     if norm == "stop":
         return evaluate_stop_or_subagent_stop(payload, event_name="Stop", host=host, state_dir=state_dir)
+    if norm in {"subagent-start", "subagentstart"}:
+        return evaluate_subagent_start(payload, host=host, state_dir=state_dir)
     if norm in {"subagent-stop", "subagentstop"}:
         return evaluate_stop_or_subagent_stop(payload, event_name="SubagentStop", host=host, state_dir=state_dir)
     if norm in {"permission-denied", "permissiondenied"}:

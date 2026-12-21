@@ -146,4 +146,33 @@ int main() {
   dq[0] = dq_cap + 1.5;
   assert(tick(603,3,603,1.0)==Status::tracking);
   assert(out[0] < expected_ssm - 5.0);
+
+  // Zero-allocation APFX prefix reader matching Python CertifiedPrefixSlot layout.
+  std::array<std::uint8_t, 64 + 2 * 2 * 8> apfx{};
+  auto put_u64 = [&](std::size_t off, std::uint64_t v) { std::memcpy(apfx.data()+off, &v, 8); };
+  auto put_u32 = [&](std::size_t off, std::uint32_t v) { std::memcpy(apfx.data()+off, &v, 4); };
+  auto put_f64 = [&](std::size_t off, double v) { std::memcpy(apfx.data()+off, &v, 8); };
+  put_u64(0, 2);
+  std::memcpy(apfx.data()+8, "APFX", 4);
+  put_u32(12, 1);
+  put_u64(16, 1000);
+  put_u64(24, 20);
+  put_u64(32, 2);
+  put_f64(40, 0.1);
+  put_f64(48, 3.0);
+  put_u32(56, 2);
+  put_u32(60, 2);
+  put_f64(64, 1.0); put_f64(72, 2.0);
+  put_f64(80, 3.0); put_f64(88, 4.0);
+  double apfx_dq[2] = {1.5, -0.5}, apfx_out[2] = {};
+  const auto alloc_pre = allocations;
+  assert(sample_apfx_prefix(apfx.data(), apfx.size(), 1005, apfx_dq, 2, apfx_out));
+  assert(apfx_out[0]==1.0 && apfx_out[1]==2.0);
+  assert(sample_apfx_prefix(apfx.data(), apfx.size(), 1025, apfx_dq, 2, apfx_out));
+  assert(apfx_out[0]==3.0 && apfx_out[1]==4.0);
+  assert(!sample_apfx_prefix(apfx.data(), apfx.size(), 1040, apfx_dq, 2, apfx_out));
+  assert(apfx_out[0]==-4.5 && apfx_out[1]==1.5);
+  put_u64(0, 3);  // odd seq => torn read rejected
+  assert(!sample_apfx_prefix(apfx.data(), apfx.size(), 1005, apfx_dq, 2, apfx_out));
+  assert(allocations == alloc_pre);
 }

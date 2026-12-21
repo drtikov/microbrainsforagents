@@ -410,6 +410,16 @@ class StdioMCPDownstreamClient:
                 )
             return list(self.command)
         if self.allow_domains and not self.deny_net:
+            from .core.egress_runtime import build_domain_egress_runner_command
+
+            wrapped_egress = build_domain_egress_runner_command(
+                shlex.join(self.command),
+                self.allow_domains,
+                project_dir=self.project_dir,
+                sandbox_mode=self.sandbox_mode,
+            )
+            if wrapped_egress:
+                return shlex.split(wrapped_egress)
             raise SandboxUnavailableError(
                 "domain allowlists require the enforced egress runner; refusing to pass domains as metadata"
             )
