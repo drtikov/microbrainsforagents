@@ -499,6 +499,9 @@ def compile_guardrail_vaccine(
     out_path=None,
     action="escalate",
     match_target=None,
+    match_tool=None,
+    match_path_glob=None,
+    match_cmd_token=None,
 ):
     """Compile a confirmed incident into a monotonic (deny|escalate) guardrail vaccine."""
     import json
@@ -520,6 +523,12 @@ def compile_guardrail_vaccine(
     )
     if match_target is not None:
         fields["match_target"] = scanner.text(str(match_target))
+    if match_tool is not None:
+        fields["match_tool"] = scanner.text(str(match_tool))
+    if match_path_glob is not None:
+        fields["match_path_glob"] = scanner.text(str(match_path_glob))
+    if match_cmd_token is not None:
+        fields["match_cmd_token"] = scanner.text(str(match_cmd_token))
     vaccine = dict(fields, digest=digest(fields))
     if out_path is not None:
         target = Path(out_path)

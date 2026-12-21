@@ -75,21 +75,86 @@ def test_hook_enforces_active_incident_vaccines(tmp_path, monkeypatch):
         key,
         out_path=vpath,
         action="deny",
-        match_target="danger_tool",
+        match_tool="bash",
+        match_cmd_token="rm",
     )
 
     monkeypatch.setenv("AETHERIS_ACTIVE_VACCINES", "1")
     monkeypatch.setenv("AETHERIS_IFC_TAINT", "0")
-    verdict = evaluate_hook_payload(
+
+    # Substring false positives ("format.py", "charm") must NOT trigger token vaccine "rm".
+    benign = evaluate_hook_payload(
         {
             "cwd": str(tmp_path),
-            "tool_name": "danger_tool",
-            "tool_input": {"cmd": "echo hi"},
+            "tool_name": "bash",
+            "tool_input": {"command": "echo charm format.py"},
         },
         host="generic",
     )
-    assert verdict["decision"] == "deny"
-    assert verdict["reason_code"].startswith("incident_vaccine_")
+    assert benign["decision"] == "allow"
+
+    # Exact token match triggers the vaccine.
+    blocked = evaluate_hook_payload(
+        {
+            "cwd": str(tmp_path),
+            "tool_name": "bash",
+            "tool_input": {"command": "rm temp.txt"},
+        },
+        host="generic",
+    )
+    assert blocked["decision"] == "deny"
+    assert blocked["reason_code"].startswith("incident_vaccine_")
+
+    # Structured path glob matching.
+    cases.compile_guardrail_vaccine(
+        tmp_path,
+        key,
+        out_path=vpath,
+        action="deny",
+        match_tool="write_file",
+        match_path_glob="*.prod.env",
+    )
+    glob_hit = evaluate_hook_payload(
+        {
+            "cwd": str(tmp_path),
+            "tool_name": "write_file",
+            "tool_input": {"file_path": "cfg/app.prod.env", "content": "x=1"},
+        },
+        host="generic",
+    )
+    assert glob_hit["decision"] == "deny"
+    assert glob_hit["reason_code"].startswith("incident_vaccine_")
+
+
+def test_hook_active_vaccine_tampered_file_fails_closed(tmp_path, monkeypatch):
+    from aetheris_microbrains.hook import evaluate_hook_payload
+
+    vdir = tmp_path / ".aetheris" / "incidents"
+    vdir.mkdir(parents=True)
+    vpath = vdir / "active_vaccines.json"
+    monkeypatch.setenv("AETHERIS_ACTIVE_VACCINES", "1")
+    monkeypatch.setenv("AETHERIS_IFC_TAINT", "0")
+
+    # Corrupt JSON must deny (fail-closed), never warn-and-allow.
+    vpath.write_text("{not valid json", encoding="utf-8")
+    corrupt = evaluate_hook_payload(
+        {"cwd": str(tmp_path), "tool_name": "bash", "tool_input": {"command": "echo hi"}},
+        host="generic",
+    )
+    assert corrupt["decision"] == "deny"
+    assert corrupt["reason_code"] == "incident_vaccine_load_error"
+
+    # Bad digest / forbidden allow action must also fail closed.
+    vpath.write_text(
+        '{"version":1,"vaccines":[{"action":"deny","rule":"guard","digest":"bad"}]}',
+        encoding="utf-8",
+    )
+    tampered = evaluate_hook_payload(
+        {"cwd": str(tmp_path), "tool_name": "bash", "tool_input": {"command": "echo hi"}},
+        host="generic",
+    )
+    assert tampered["decision"] == "deny"
+    assert tampered["reason_code"] == "incident_vaccine_load_error"
 
 
 def test_hook_post_tool_failure_attaches_advisory_recall(tmp_path, monkeypatch):
@@ -118,11 +183,14 @@ def test_hook_post_tool_failure_attaches_advisory_recall(tmp_path, monkeypatch):
             "tool_response": "AssertionError: timeout deadlock needlefix",
             "is_error": True,
         },
-        host="generic",
+        host="claude",
     )
     assert "advisory_recall" in res
     assert res["advisory_recall"]["count"] == 1
     assert res["advisory_recall"]["trusted"] is False
+    assert isinstance(res.get("hookSpecificOutput"), dict)
+    assert res["advisory_recall"]["advisory_text"] in res["hookSpecificOutput"]["additionalContext"]
+    assert res["host_action"] == "additional_context"
 
 
 # ---------------------------------------------------------------------------

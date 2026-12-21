@@ -12,16 +12,18 @@ Usage (e.g. in Claude Code / Codex PreToolUse hook config):
 from __future__ import annotations
 
 import argparse
+import fnmatch
 import hashlib
 import json
 import logging
 import os
+import re
 import shlex
 import sys
 import tempfile
 import time
 from pathlib import Path
-from typing import Any, Dict, Optional
+from typing import Any, Dict, List, Optional
 
 _LOG = logging.getLogger(__name__)
 
@@ -129,6 +131,86 @@ _AUTO_APPROVE_READ_BASENAMES = frozenset({
 _AUTO_APPROVE_ELIGIBLE_REASON_CODES = frozenset({
     "layer2_verification_escalation",
 })
+
+
+_ALLOWED_VACCINE_ACTIONS = ("deny", "escalate")
+
+
+def _load_active_vaccines_stdlib(vaccine_file: Path) -> List[Dict[str, Any]]:
+    """Pure-stdlib integrity-verified loader for ``active_vaccines.json``."""
+    data = json.loads(vaccine_file.read_bytes())
+    raw_items = data.get("vaccines") if isinstance(data, dict) else data
+    if not isinstance(raw_items, list):
+        raise ValueError("invalid vaccines manifest")
+    verified: List[Dict[str, Any]] = []
+    for entry in raw_items:
+        if not isinstance(entry, dict):
+            raise ValueError("invalid vaccine entry")
+        action = entry.get("action")
+        if action not in _ALLOWED_VACCINE_ACTIONS:
+            raise ValueError(f"vaccine action must be deny or escalate, got {action!r}")
+        fields = {k: v for k, v in entry.items() if k != "digest"}
+        expected = hashlib.sha256(
+            json.dumps(
+                fields,
+                ensure_ascii=True,
+                sort_keys=True,
+                separators=(",", ":"),
+                allow_nan=False,
+            ).encode()
+        ).hexdigest()
+        if entry.get("digest") != expected:
+            raise ValueError("vaccine digest mismatch")
+        verified.append(entry)
+    return verified
+
+
+def _vaccine_matches_action(
+    vac: Dict[str, Any],
+    *,
+    tool_name: str,
+    path_value: str,
+    cmd_value: str,
+) -> bool:
+    """Match a verified vaccine against tool, path, and command using structured rules."""
+    t_norm = str(tool_name or "").strip().lower()
+    p_norm = str(path_value or "").strip().replace("\\", "/")
+    p_base = p_norm.rsplit("/", 1)[-1] if p_norm else ""
+    c_val = str(cmd_value or "")
+
+    m_tool = str(vac.get("match_tool") or "").strip().lower()
+    m_glob = str(vac.get("match_path_glob") or "").strip().replace("\\", "/")
+    m_cmd = str(vac.get("match_cmd_token") or "").strip()
+
+    if m_tool or m_glob or m_cmd:
+        if m_tool and t_norm != m_tool:
+            return False
+        if m_glob:
+            if not p_norm or not (
+                fnmatch.fnmatchcase(p_norm, m_glob)
+                or (p_base and fnmatch.fnmatchcase(p_base, m_glob))
+            ):
+                return False
+        if m_cmd:
+            pat = r"(?<![A-Za-z0-9_.-])" + re.escape(m_cmd) + r"(?![A-Za-z0-9_.-])"
+            if not c_val or not re.search(pat, c_val):
+                return False
+        return True
+
+    target = str(vac.get("match_target") or vac.get("target") or "").strip()
+    if not target:
+        return False
+    target_low = target.lower()
+    if t_norm and t_norm == target_low:
+        return True
+    target_norm = target.replace("\\", "/")
+    if p_norm and (p_norm == target_norm or p_base == target_norm):
+        return True
+    if c_val:
+        pat = r"(?<![A-Za-z0-9_.-])" + re.escape(target) + r"(?![A-Za-z0-9_.-])"
+        if re.search(pat, c_val):
+            return True
+    return False
 
 
 def _is_approve_once_eligible(reason_code: Optional[str]) -> bool:
@@ -1121,42 +1203,50 @@ def evaluate_hook_payload(
         and os.getenv("AETHERIS_ACTIVE_VACCINES") == "1"
         and vac_proj
     ):
-        try:
-            proj_root = Path(str(vac_proj))
-            if (proj_root / ".aetheris" / "incidents" / "active_vaccines.json").is_file():
-                from .blackbox.incident_cases import load_active_vaccines
-
+        proj_root = Path(str(vac_proj))
+        vac_file = proj_root / ".aetheris" / "incidents" / "active_vaccines.json"
+        if vac_file.is_file():
+            try:
+                vaccines = _load_active_vaccines_stdlib(vac_file)
+            except Exception as exc:
+                _LOG.warning("Failed to load active incident vaccines (fail-closed): %s", exc)
+                dec = "deny"
+                verdict["decision"] = "deny"
+                verdict["reason_code"] = "incident_vaccine_load_error"
+                verdict["label"] = "Active incident vaccines failed integrity validation (fail-closed)."
+                verdict["layer"] = 0
+            else:
                 t_raw_vac, _ = _extract_tool_and_input(payload if isinstance(payload, dict) else {})
-                haystack = " ".join(
-                    str(x)
-                    for x in (
-                        t_raw_vac or norm.get("tool") or "",
-                        norm.get("path") or "",
-                        norm.get("cmd") or "",
-                    )
-                    if x
-                )
-                for vac in load_active_vaccines(proj_root):
+                for vac in vaccines:
                     action = str(vac.get("action") or "")
-                    target = str(vac.get("match_target") or vac.get("target") or "").strip()
                     if (
-                        target
-                        and target in haystack
+                        _vaccine_matches_action(
+                            vac,
+                            tool_name=str(t_raw_vac or norm.get("tool") or ""),
+                            path_value=str(norm.get("path") or ""),
+                            cmd_value=str(norm.get("cmd") or ""),
+                        )
                         and (
                             (action == "deny" and dec in ("allow", "escalate"))
                             or (action == "escalate" and dec == "allow")
                         )
                     ):
+                        target_label = str(
+                            vac.get("match_target")
+                            or vac.get("match_tool")
+                            or vac.get("match_path_glob")
+                            or vac.get("match_cmd_token")
+                            or vac.get("target")
+                            or ""
+                        ).strip()
                         dec = action
                         verdict["decision"] = dec
                         verdict["reason_code"] = f"incident_vaccine_{vac.get('rule') or 'guard'}"
                         verdict["label"] = (
-                            f"Active incident guardrail vaccine triggered for target '{target}'."
+                            f"Active incident guardrail vaccine triggered for target '{target_label}'."
                         )
                         verdict["layer"] = 0
                         break
-        except Exception as exc:
-            _LOG.warning("Failed to evaluate active incident vaccines: %s", exc)
 
     # Advisory tool-routing recommendations must never become execution authorization
     if verdict.get("decision_kind") == "routing_recommendation" and dec == "allow":
@@ -2229,7 +2319,20 @@ def evaluate_post_tool_use_payload(
                 query=q_text,
             )
             if "advisory_recall" in enriched:
-                out["advisory_recall"] = enriched["advisory_recall"]
+                rec = enriched["advisory_recall"]
+                out["advisory_recall"] = rec
+                advisory_text = str(rec.get("advisory_text") or "").strip()
+                if advisory_text and resolved_host in POST_CLAUDE_COMPAT_HOSTS:
+                    hso = out.get("hookSpecificOutput")
+                    if not isinstance(hso, dict):
+                        hso = {"hookEventName": str(payload.get("hook_event_name") or "PostToolUse")}
+                        out["hookSpecificOutput"] = hso
+                    existing_ctx = str(hso.get("additionalContext") or "").strip()
+                    hso["additionalContext"] = (
+                        f"{existing_ctx}\n\n{advisory_text}" if existing_ctx else advisory_text
+                    )
+                    if out.get("host_action") in ("silent_allow", "clean_passthrough"):
+                        out["host_action"] = "additional_context"
 
     explicit_journal = str(journal_path or os.getenv("AETHERIS_JOURNAL_PATH") or "").strip()
     target_jpath = _resolve_journal_path(explicit_journal) if explicit_journal else None
