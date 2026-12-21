@@ -1389,7 +1389,7 @@ class MCPProxyGateway:
                     "subscriptions": {"listen": True},
                     "elicitation": {},
                 },
-                "serverInfo": {"name": "aetheris-mcp-proxy", "version": "0.9.5"},
+                "serverInfo": {"name": "aetheris-mcp-proxy", "version": "0.14.0"},
             })
         if method == "tools/list":
             res = self.build_tools_list_response(
@@ -1702,7 +1702,7 @@ class MCPStreamableHTTPServer:
                             "status": "ok",
                             "protocolVersion": MCP_PROTOCOL_VERSION,
                             "server": "aetheris-mcp-proxy",
-                            "version": "0.9.5",
+                            "version": "0.14.0",
                         },
                     )
                     return

@@ -103,8 +103,8 @@ def test_hierarchical_otlp_trace_and_attributes():
         a["key"]: next(iter(a["value"].values()))
         for a in payload["resourceSpans"][0]["resource"]["attributes"]
     }
-    assert res_attrs["telemetry.sdk.version"] == "0.9.5"
-    assert payload["resourceSpans"][0]["scopeSpans"][0]["scope"]["version"] == "0.9.5"
+    assert res_attrs["telemetry.sdk.version"] == "0.14.0"
+    assert payload["resourceSpans"][0]["scopeSpans"][0]["scope"]["version"] == "0.14.0"
 
 
 def test_audit_ui_unified_snapshot_and_directive_endpoints(tmp_path):

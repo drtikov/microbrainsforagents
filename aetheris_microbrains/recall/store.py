@@ -631,9 +631,18 @@ def advisory_failure_recall(
 
     tok_cap = max(1, min(int(tokens), 180))
     lim_cap = max(1, min(int(limit), 5))
+    _, path, identity = workspace(workspace_path)
+    if not path.is_file():
+        return {
+            "hits": [],
+            "count": 0,
+            "stale_excluded": 0,
+            "advisory_text": "",
+            "trusted": False,
+            "max_tokens": tok_cap,
+        }
     expanded_bad = {str(r) for r in (contradicted_runs or ()) if str(r)}
     if expanded_bad:
-        _, path, identity = workspace(workspace_path)
         with connection(path, identity) as db:
             for row in db.execute("SELECT path, run, head FROM sources"):
                 if row["path"] in expanded_bad or row["run"] in expanded_bad or row["head"] in expanded_bad:

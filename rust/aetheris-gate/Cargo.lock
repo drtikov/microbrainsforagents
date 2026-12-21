@@ -4,11 +4,11 @@ version = 4
 
 [[package]]
 name = "aetheris-gate"
-version = "0.9.5"
+version = "0.14.0"
 dependencies = [
  "aetheris-rt-core",
 ]
 
 [[package]]
 name = "aetheris-rt-core"
-version = "0.9.5"
+version = "0.14.0"

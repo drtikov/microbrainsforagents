@@ -179,7 +179,7 @@ def test_streamable_http_server_and_client_json_and_sse(tmp_path):
             assert hresp.status == 200
             hdata = json.loads(hresp.read().decode("utf-8"))
             assert hdata["status"] == "ok"
-            assert hdata["version"] == "0.9.5"
+            assert hdata["version"] == "0.14.0"
             assert hdata["protocolVersion"] == MCP_PROTOCOL_VERSION
 
         # Unauthenticated POST /mcp is rejected with 401
@@ -196,7 +196,7 @@ def test_streamable_http_server_and_client_json_and_sse(tmp_path):
         # StreamableHTTPMCPDownstreamClient: initialize + tools/list + Mcp-Session-Id pinning
         client = StreamableHTTPMCPDownstreamClient(f"{base_url}/mcp", headers=auth_hdr)
         init_res = client.send_rpc({"jsonrpc": "2.0", "id": 1, "method": "initialize", "params": {}})
-        assert init_res["result"]["serverInfo"]["version"] == "0.9.5"
+        assert init_res["result"]["serverInfo"]["version"] == "0.14.0"
         assert client.session_id is not None
         pinned_sid = client.session_id
 

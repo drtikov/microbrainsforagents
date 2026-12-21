@@ -707,3 +707,17 @@ def test_v14_signed_apir_bundle_dynamic_rust_cabi_and_wasm(tmp_path: Path):
         assert w_out["cmd"]["reason_code"] == "apir_override_blocked_command"
         assert w_out["vac"]["reason_code"] == "apir_vaccine_blocked"
         assert w_out["bad"]["reason_code"] == "apir_bundle_sha256_mismatch"
+
+
+def test_advisory_failure_recall_empty_workspace_returns_zero(tmp_path: Path):
+    db_path = tmp_path / ".aetheris" / "recall" / "recall.db"
+    assert not db_path.exists()
+
+    for kwargs in ({}, {"contradicted_runs": ["run-1"]}):
+        res = advisory_failure_recall(tmp_path, "ModuleNotFoundError", **kwargs)
+        assert res["hits"] == []
+        assert res["count"] == 0
+        assert res["stale_excluded"] == 0
+        assert res["advisory_text"] == ""
+        assert res["trusted"] is False
+    assert not db_path.exists()
