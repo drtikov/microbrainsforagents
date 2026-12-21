@@ -163,9 +163,7 @@ pub fn motor_pd_cbf_brownout_step(
             tau_out[i] = clamp_f64(-inp.kd[i] * inp.dq[i], -inp.tau_max[i], inp.tau_max[i]);
         }
     } else {
-        for i in 0..dim {
-            tau_out[i] = cbf_res.u_filtered[i];
-        }
+        tau_out[..dim].copy_from_slice(&cbf_res.u_filtered[..dim]);
     }
 
     if let Some(bus_p) = bus {
@@ -219,6 +217,7 @@ pub fn motor_pd_cbf_brownout_step(
 mod tests {
     use super::*;
 
+    #[allow(clippy::too_many_arguments)]
     fn sample_input<'a>(
         q: &'a [f64],
         dq: &'a [f64],
