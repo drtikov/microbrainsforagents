@@ -306,7 +306,7 @@ def test_docs_domain_counts_and_whitepaper_sync():
     from aetheris_microbrains.core.domain_gateway import DomainEnvelopeGateway
 
     expected_domains = len(DomainEnvelopeGateway().list_domains())
-    assert expected_domains == 36
+    assert expected_domains == 37
 
     readme = (REPO_ROOT / "README.md").read_text(encoding="utf-8")
     whitepaper = (REPO_ROOT / "WHITEPAPER.md").read_text(encoding="utf-8")

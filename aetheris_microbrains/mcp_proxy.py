@@ -46,6 +46,13 @@ from .core.trajectory_engine import fold_untrusted_output
 _LOG = logging.getLogger(__name__)
 
 MCP_PROTOCOL_VERSION = "2026-07-28"
+SUPPORTED_MCP_PROTOCOL_VERSIONS: Tuple[str, ...] = (
+    "2024-11-05",
+    "2025-03-26",
+    "2025-06-18",
+    "2025-11-25",
+    "2026-07-28",
+)
 _MAX_HEADER_LEN = 4096
 _MAX_HTTP_BODY_BYTES = 8 * 1024 * 1024
 _CRLF_RE = re.compile(r"[\r\n]")
@@ -793,6 +800,10 @@ class MCPProxyGateway:
         replay_guard_path: Optional[Path | str] = None,
         require_replay_guard: bool = False,
         domain_profile: Optional[str] = None,
+        mcp_deny_mode: str = "jsonrpc_error",
+        scenario_state_path: Optional[Path | str] = None,
+        scenario_id: Optional[str] = None,
+        recovery_controller: Optional[Any] = None,
     ) -> None:
         base = Path(state_dir) if state_dir is not None else get_state_dir()
         resolved_pin = Path(pin_path) if pin_path is not None else (base / "mcp_manifest_pins.json")
@@ -833,6 +844,20 @@ class MCPProxyGateway:
         self._quarantined: Set[str] = set()
         self._pinned_prefix: List[str] = []
         self._servers: Dict[str, List[Dict[str, Any]]] = {}
+        self._tool_to_server: Dict[str, Set[str]] = {}
+        norm_deny_mode = str(mcp_deny_mode or "jsonrpc_error").strip().lower()
+        if norm_deny_mode not in ("jsonrpc_error", "tool_error"):
+            raise ValueError(f"Unsupported mcp_deny_mode: {mcp_deny_mode!r}")
+        self.mcp_deny_mode: str = norm_deny_mode
+        self.scenario_id: str = str(scenario_id or "default").strip() or "default"
+        self.recovery_controller: Optional[Any] = recovery_controller
+        if self.recovery_controller is None and scenario_state_path is not None:
+            from .core.bounded_recovery import BoundedRecoveryController
+
+            self.recovery_controller = BoundedRecoveryController(
+                scenario_id=self.scenario_id,
+                state_path=scenario_state_path,
+            )
 
     def register_or_verify_server(
         self,
@@ -845,6 +870,10 @@ class MCPProxyGateway:
         srv = str(server_name or "").strip()
         tool_list = [dict(t) for t in tools if isinstance(t, dict)]
         self._servers[srv] = tool_list
+        for t in tool_list:
+            tname = str(t.get("name") or t.get("tool_name") or "").strip()
+            if tname:
+                self._tool_to_server.setdefault(tname, set()).add(srv)
         ver = self.pinner.verify_server(srv, tool_list)
 
         if ver.get("unpinned_server") and auto_pin_first_seen and ver["scan_report"]["safe"]:
@@ -1306,19 +1335,76 @@ class MCPProxyGateway:
 
         raw_resp = transport(rpc_req)
         raw_payload = raw_resp.get("result", raw_resp) if isinstance(raw_resp, dict) else raw_resp
-        scanned = self.process_tool_response(srv, tool_name, raw_payload)
+        is_error_downstream = bool(raw_payload.get("isError", False)) if isinstance(raw_payload, Mapping) else False
+        structured_content = raw_payload.get("structuredContent") if isinstance(raw_payload, Mapping) else None
+
+        if isinstance(raw_payload, Mapping) and isinstance(raw_payload.get("content"), list):
+            content_out: List[Dict[str, Any]] = []
+            agg_texts: List[str] = []
+            agg_secrets = False
+            agg_secret_count = 0
+            agg_secret_types: Set[str] = set()
+            agg_inj = False
+            agg_inj_findings: List[str] = []
+            agg_folded = False
+            agg_orig_bytes = 0
+            agg_artifact: Optional[str] = None
+            for item in raw_payload["content"]:
+                if isinstance(item, Mapping) and str(item.get("type") or "text") == "text" and isinstance(item.get("text"), str):
+                    sc_item = self.process_tool_response(srv, tool_name, item["text"])
+                    agg_texts.append(sc_item["redacted_text"])
+                    agg_secrets = agg_secrets or bool(sc_item.get("secrets_found"))
+                    agg_secret_count += int(sc_item.get("secret_count", 0) or 0)
+                    agg_secret_types.update(sc_item.get("secret_types") or ())
+                    agg_inj = agg_inj or bool(sc_item.get("injection_detected"))
+                    agg_inj_findings.extend(sc_item.get("injection_findings") or ())
+                    agg_folded = agg_folded or bool(sc_item.get("folded"))
+                    agg_orig_bytes += int(sc_item.get("original_bytes", 0) or 0)
+                    agg_artifact = agg_artifact or sc_item.get("artifact_path")
+                    content_out.append({**dict(item), "type": "text", "text": sc_item["redacted_text"]})
+                elif isinstance(item, Mapping):
+                    content_out.append(dict(item))
+            scanned = {
+                "redacted_text": "\n".join(agg_texts),
+                "folded": agg_folded,
+                "artifact_path": agg_artifact,
+                "original_bytes": agg_orig_bytes,
+                "secrets_found": agg_secrets,
+                "secret_count": agg_secret_count,
+                "secret_types": sorted(agg_secret_types),
+                "injection_detected": agg_inj,
+                "injection_findings": list(dict.fromkeys(agg_inj_findings)),
+            }
+        else:
+            scanned = self.process_tool_response(srv, tool_name, raw_payload)
+            content_out = [{"type": "text", "text": scanned["redacted_text"]}]
+
         out: Dict[str, Any] = {
             "allowed": True,
             "verdict": verdict,
             "resolved_handles": resolved_handles,
+            "content": content_out,
+            "isError": is_error_downstream,
+            "_meta": {
+                "aetheris": {
+                    "decision": verdict.get("decision"),
+                    "reason_code": verdict.get("reason_code"),
+                    "server": srv,
+                    "tool": tool_name,
+                }
+            },
             **scanned,
         }
+        if structured_content is not None:
+            out["structuredContent"] = structured_content
         if self.block_response_injections and scanned.get("injection_detected"):
-            out["response_quarantined"] = True
-            out["isError"] = True
-            out["redacted_text"] = (
+            q_msg = (
                 f"[QUARANTINED_MCP_RESPONSE: indirect prompt injection blocked ({', '.join(scanned.get('injection_findings', ()))})]"
             )
+            out["response_quarantined"] = True
+            out["isError"] = True
+            out["redacted_text"] = q_msg
+            out["content"] = [{"type": "text", "text": q_msg}]
         return out
 
     def process_tool_response(
@@ -1372,24 +1458,56 @@ class MCPProxyGateway:
             "injection_findings": list(inj["findings"]),
         }
 
-    def handle_jsonrpc_message(self, msg: Dict[str, Any]) -> Dict[str, Any]:
-        """Dispatch one MCP 2026-07-28 JSON-RPC message cleanly."""
+    def _resolve_server_for_tool(self, explicit_server: Optional[str], tool_name: str) -> Tuple[str, str, Optional[str]]:
+        srv = str(explicit_server or "").strip()
+        tname = str(tool_name or "").strip()
+        if srv and srv != "default":
+            return srv, tname, None
+        if "__" in tname:
+            prefix, raw_tool = tname.split("__", 1)
+            if prefix in self._servers or prefix in self._downstream_transports:
+                return prefix, raw_tool, None
+        matches = self._tool_to_server.get(tname) or set()
+        if len(matches) == 1:
+            return next(iter(matches)), tname, None
+        if len(matches) > 1:
+            return "", tname, f"ambiguous_tool_server_routing:{tname}:{','.join(sorted(matches))}"
+        if len(self._downstream_transports) == 1:
+            return next(iter(self._downstream_transports)), tname, None
+        return srv or "default", tname, None
+
+    def handle_jsonrpc_message(self, msg: Dict[str, Any]) -> Optional[Dict[str, Any]]:
+        """Dispatch one MCP JSON-RPC 2.0 message cleanly; returns ``None`` for notifications."""
+        has_id = "id" in msg and msg.get("id") is not None
         req_id = msg.get("id")
         method = str(msg.get("method") or "").strip()
         params = msg.get("params") if isinstance(msg.get("params"), dict) else {}
+
+        # JSON-RPC 2.0 notifications (no `id`) MUST NOT emit a response frame on stdout.
+        # Keep `notifications/tools/list_changed` handled when explicitly passed with an `id`
+        # (existing in-process tests call it directly).
+        if not has_id and method.startswith("notifications/"):
+            if method == "notifications/tools/list_changed":
+                srv_n = str(params.get("server") or "default").strip()
+                if srv_n in self._servers:
+                    upd_n = params.get("tools") if isinstance(params.get("tools"), list) else []
+                    self.handle_tools_list_changed(srv_n, upd_n)
+            return None
 
         def _ok(result: Dict[str, Any]) -> Dict[str, Any]:
             return {"jsonrpc": "2.0", "id": req_id, "result": result}
 
         if method == "initialize":
+            req_ver = str(params.get("protocolVersion") or "").strip()
+            negotiated = req_ver if req_ver in SUPPORTED_MCP_PROTOCOL_VERSIONS else MCP_PROTOCOL_VERSION
             return _ok({
-                "protocolVersion": MCP_PROTOCOL_VERSION,
+                "protocolVersion": negotiated,
                 "capabilities": {
                     "tools": {"listChanged": True},
                     "subscriptions": {"listen": True},
                     "elicitation": {},
                 },
-                "serverInfo": {"name": "aetheris-mcp-proxy", "version": "0.14.0"},
+                "serverInfo": {"name": "aetheris-mcp-proxy", "version": "0.15.0"},
             })
         if method == "tools/list":
             res = self.build_tools_list_response(
@@ -1408,14 +1526,40 @@ class MCPProxyGateway:
             upd = params.get("tools") if isinstance(params.get("tools"), list) else []
             return _ok(self.handle_tools_list_changed(srv, upd))
         if method == "tools/call":
-            srv = str(params.get("server") or "default")
-            tname = str(params.get("name") or "")
+            raw_srv = params.get("server")
+            raw_tname = str(params.get("name") or "")
+            srv, tname, route_err = self._resolve_server_for_tool(
+                str(raw_srv) if raw_srv is not None else None,
+                raw_tname,
+            )
+            if route_err:
+                if self.mcp_deny_mode == "tool_error":
+                    return _ok({
+                        "content": [{"type": "text", "text": f"[AETHERIS_DENY] {route_err}"}],
+                        "isError": True,
+                        "_meta": {"aetheris": {"decision": "deny", "reason_code": route_err}},
+                    })
+                return {
+                    "jsonrpc": "2.0",
+                    "id": req_id,
+                    "error": {"code": -32602, "message": route_err},
+                }
             args = params.get("arguments") if isinstance(params.get("arguments"), dict) else {}
             hdrs = params.get("headers") if isinstance(params.get("headers"), dict) else None
             if srv in self._downstream_transports or srv.lower() in self._downstream_transports:
                 proxied = self.execute_proxied_tool_call(srv, tname, args, headers=hdrs, req_id=req_id)
                 if not proxied.get("allowed") and "block_receipt" in proxied:
                     v = proxied["verdict"]
+                    if self.mcp_deny_mode == "tool_error":
+                        dec_u = str(v.get("decision") or "deny").upper()
+                        return _ok({
+                            "content": [{
+                                "type": "text",
+                                "text": f"[AETHERIS_{dec_u}] {v.get('reason_code')}: {v.get('reason')}",
+                            }],
+                            "isError": True,
+                            "_meta": {"aetheris": {**v, "block_receipt": proxied["block_receipt"]}},
+                        })
                     return {
                         "jsonrpc": "2.0",
                         "id": req_id,
@@ -1430,9 +1574,30 @@ class MCPProxyGateway:
                             },
                         },
                     }
+                if not proxied.get("allowed") and self.mcp_deny_mode == "tool_error":
+                    v = proxied.get("verdict") or {}
+                    dec_u = str(v.get("decision") or "deny").upper()
+                    return _ok({
+                        "content": proxied.get("content") or [{
+                            "type": "text",
+                            "text": f"[AETHERIS_{dec_u}] {v.get('reason_code')}: {v.get('label')}",
+                        }],
+                        "isError": True,
+                        "_meta": {"aetheris": v},
+                    })
                 return _ok(proxied)
             verdict = self.evaluate_tool_call(srv, tname, args, headers=hdrs)
             if verdict.get("decision") != "allow" and "block_receipt" in verdict:
+                if self.mcp_deny_mode == "tool_error":
+                    dec_u = str(verdict.get("decision") or "deny").upper()
+                    return _ok({
+                        "content": [{
+                            "type": "text",
+                            "text": f"[AETHERIS_{dec_u}] {verdict.get('reason_code')}: {verdict.get('reason')}",
+                        }],
+                        "isError": True,
+                        "_meta": {"aetheris": verdict},
+                    })
                 return {
                     "jsonrpc": "2.0",
                     "id": req_id,
@@ -1447,6 +1612,16 @@ class MCPProxyGateway:
                         },
                     },
                 }
+            if self.mcp_deny_mode == "tool_error" and verdict.get("decision") != "allow":
+                dec_u = str(verdict.get("decision") or "deny").upper()
+                return _ok({
+                    "content": [{
+                        "type": "text",
+                        "text": f"[AETHERIS_{dec_u}] {verdict.get('reason_code')}: {verdict.get('label')}",
+                    }],
+                    "isError": True,
+                    "_meta": {"aetheris": verdict},
+                })
             return _ok(verdict)
         if method == "subscriptions/listen":
             return _ok({"subscribed": True, "protocolVersion": MCP_PROTOCOL_VERSION})
@@ -1702,7 +1877,7 @@ class MCPStreamableHTTPServer:
                             "status": "ok",
                             "protocolVersion": MCP_PROTOCOL_VERSION,
                             "server": "aetheris-mcp-proxy",
-                            "version": "0.14.0",
+                            "version": "0.15.0",
                         },
                     )
                     return
@@ -1830,6 +2005,9 @@ class MCPStreamableHTTPServer:
                     return
 
                 resp = parent.gateway.handle_jsonrpc_message(msg)
+                if resp is None:
+                    self._send_json(202, {"accepted": True}, extra_headers=extra_headers)
+                    return
                 accept = str(self.headers.get("Accept") or "").lower()
                 sse_idx = accept.find("text/event-stream")
                 json_idx = accept.find("application/json")
@@ -1987,6 +2165,22 @@ def main(argv: Optional[List[str]] = None) -> int:
         default=[],
         help="Additional allowed Host header value(s) for DNS-rebinding defense (repeatable)",
     )
+    parser.add_argument(
+        "--mcp-deny-mode",
+        choices=["tool_error", "jsonrpc_error"],
+        default="",
+        help="Refusal wire format (`tool_error` default for --stdio, `jsonrpc_error` default for --http)",
+    )
+    parser.add_argument(
+        "--scenario-state",
+        default=None,
+        help="Path to persistent cross-session BoundedRecoveryController state JSON",
+    )
+    parser.add_argument(
+        "--scenario-id",
+        default="default",
+        help="Scenario identifier for cross-session recovery & evidence tracking",
+    )
     args = parser.parse_args(argv)
 
     if args.check:
@@ -2015,12 +2209,16 @@ def main(argv: Optional[List[str]] = None) -> int:
                 hcl = StreamableHTTPMCPDownstreamClient(surl.strip())
                 clients[sname.strip()] = hcl
                 transports[sname.strip()] = hcl.send_rpc
+        eff_deny_mode = str(args.mcp_deny_mode or ("tool_error" if args.stdio else "jsonrpc_error"))
         gw = MCPProxyGateway(
             secret_broker=SecretBroker(),
             downstream_transports=transports,
             block_response_injections=bool(args.block_injections),
             embodied_mode=bool(args.embodied_ros2),
             domain_mode=str(getattr(args, "domain", "none") or "none"),
+            mcp_deny_mode=eff_deny_mode,
+            scenario_state_path=getattr(args, "scenario_state", None),
+            scenario_id=str(getattr(args, "scenario_id", "default") or "default"),
         )
         from .core.os_sandbox import SandboxUnavailableError
 
@@ -2073,7 +2271,8 @@ def main(argv: Optional[List[str]] = None) -> int:
                     }
                 except json.JSONDecodeError:
                     resp = {"jsonrpc": "2.0", "id": None, "error": {"code": -32700, "message": "Parse error"}}
-                print(json.dumps(resp, ensure_ascii=False), flush=True)
+                if resp is not None:
+                    print(json.dumps(resp, ensure_ascii=False), flush=True)
         finally:
             for cl in clients.values():
                 cl.close()

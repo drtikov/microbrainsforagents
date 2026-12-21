@@ -2,7 +2,7 @@
 <?xml-model href="http://download.ros.org/schema/package_format3.xsd" schematypens="http://www.w3.org/2001/XMLSchema"?>
 <package format="3">
   <name>aetheris_isaac_guard</name>
-  <version>0.14.0</version>
+  <version>0.15.0</version>
   <description>Zero-GIL C++ ROS 2 / Isaac ROS safety filter node powered by Aetheris aetheris_rt_gate.</description>
   <maintainer email="drtikov@gmail.com">Dmitry Tikov</maintainer>
   <license>Apache-2.0</license>

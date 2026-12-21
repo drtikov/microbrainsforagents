@@ -61,7 +61,7 @@ def _list_limit(*field_names: str, max_items: int):
 try:
     from .. import __version__ as _PKG_VERSION
 except Exception:
-    _PKG_VERSION = "0.14.0"
+    _PKG_VERSION = "0.15.0"
 
 log = logging.getLogger("microbrain_server")
 log.setLevel(logging.INFO)

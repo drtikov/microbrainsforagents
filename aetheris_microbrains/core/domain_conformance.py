@@ -385,7 +385,7 @@ ROUTE_SUITE_DOMAINS = (
     "energy", "finops", "gpu", "medical",
     "onchain", "plc", "process_sis", "quant",
     "rf_spectrum", "space", "water", "wetlab",
-    "cua",
+    "cua", "industrial_asset",
 )
 
 _EXTENDED_ROUTE_SPECS = {
@@ -468,6 +468,22 @@ _EXTENDED_ROUTE_SPECS = {
         "wetlab_run",
         dict(protocol_code="x = 1", reagents=["water"], dispense_ul=10.0, target_temp_c=25.0, observed_at_s=10.0),
         [("unsafe_code", dict(protocol_code="import os; os.system('id')"), "block"), ("nan_dispense", dict(dispense_ul=float("nan")), "block")],
+    ),
+    "industrial_asset": (
+        "close_workorder",
+        dict(
+            site_id="MAIN",
+            wonum="WO-1",
+            current_status="INPRG",
+            rms_velocity_mm_s=1.2,
+            observed_at_s=10.0,
+        ),
+        [
+            ("illegal_wappr_comp", dict(current_status="WAPPR"), "block"),
+            ("zone_d_closure", dict(rms_velocity_mm_s=8.4, iso10816_zone="D"), "block"),
+            ("nan_rms", dict(rms_velocity_mm_s=float("nan")), "block"),
+            ("invalid_priority", dict(priority=9), "block"),
+        ],
     ),
     "cua": (
         "cua_click",

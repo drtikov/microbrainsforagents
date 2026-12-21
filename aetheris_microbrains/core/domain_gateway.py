@@ -60,6 +60,7 @@ SUPPORTED_DOMAIN_MODES = frozenset({
     "quant",
     "browser",
     "cua",
+    "industrial_asset",
     "wetlab",
     "medical",
     "aerial",
@@ -101,6 +102,19 @@ BUILTIN_DOMAIN_TOOL_PREFIXES: Dict[str, Tuple[str, ...]] = {
     "quant": ("order_", "order-", "rebalance_", "swap_", "defi_", "trade_"),
     "browser": ("playwright_", "browser_", "dom_"),
     "cua": ("cua_", "computer_use_", "desktop_gui_", "pyautogui_", "xdotool_"),
+    "industrial_asset": (
+        "assetops_",
+        "wo_",
+        "generate_work_order",
+        "update_workorder",
+        "approve_workorder",
+        "assign_technician",
+        "close_workorder",
+        "cancel_workorder",
+        "add_failure_modes",
+        "diagnose_vibration",
+        "assess_vibration_severity",
+    ),
     "wetlab": ("opentrons_", "pylabrobot_", "pipette_", "wetlab_", "centrifuge_"),
     "clinical": ("fhir_", "ehr_", "prescribe_", "medication_", "clinical_"),
     "medical": ("cgm_", "med_pump_", "insulin_", "aid_", "infusion_"),
@@ -298,6 +312,7 @@ class DomainEnvelopeGateway:
             "agtech": ControlledEnvAgEnvelope(**_kw("agtech")),
             "coldchain": ColdChainLogisticsEnvelope(**_kw("coldchain")),
             "cua": self._make_cua_envelope(_kw("cua")),
+            "industrial_asset": self._make_industrial_asset_envelope(_kw("industrial_asset")),
         }
         self._custom_prefix_map: Dict[str, Tuple[str, ...]] = {}
         self.envelopes.update(build_builtin_domain_engines(cfg))
@@ -322,6 +337,12 @@ class DomainEnvelopeGateway:
         from .cua_envelope import ComputerUseSafetyEnvelope
 
         return ComputerUseSafetyEnvelope(**kw)
+
+    @staticmethod
+    def _make_industrial_asset_envelope(kw: Dict[str, Any]) -> Any:
+        from .industrial_asset_envelope import IndustrialAssetSafetyEnvelope
+
+        return IndustrialAssetSafetyEnvelope(**kw)
 
     def validate_readiness(self) -> Dict[str, Any]:
         """Verify profile prerequisites (e.g., trusted saga verifier in production profiles)."""
@@ -1196,6 +1217,36 @@ class DomainEnvelopeGateway:
                     updated["x"] = verdict.filtered["x"]
                 if "y" in verdict.filtered:
                     updated["y"] = verdict.filtered["y"]
+        elif domain == "industrial_asset":
+            verdict = env.evaluate(
+                tool_name=str(arg_dict.get("tool_name") or tool_name),
+                site_id=str(arg_dict.get("site_id") or "MAIN"),
+                asset_num=str(arg_dict.get("asset_num") or ""),
+                asset_id=str(arg_dict.get("asset_id") or ""),
+                wonum=str(arg_dict.get("wonum") or ""),
+                priority=arg_dict.get("priority"),
+                work_type=arg_dict.get("work_type"),
+                current_status=arg_dict.get("current_status"),
+                target_status=arg_dict.get("target_status"),
+                rms_velocity_mm_s=arg_dict.get("rms_velocity_mm_s"),
+                iso10816_zone=arg_dict.get("iso10816_zone"),
+                actual_hours=arg_dict.get("actual_hours"),
+                hours_planned=arg_dict.get("hours_planned"),
+                exhaustive=bool(arg_dict.get("exhaustive", False)),
+                human_approved=bool(arg_dict.get("human_approved", False)),
+                require_post_verification=bool(arg_dict.get("require_post_verification", False)),
+                post_verification_passed=arg_dict.get("post_verification_passed"),
+                aob_source=arg_dict.get("aob_source") if isinstance(arg_dict.get("aob_source"), Mapping) else None,
+                scenario_id=str(arg_dict.get("scenario_id") or "default"),
+                observation_sha256=str(arg_dict.get("observation_sha256") or ""),
+                recovery_attempt=int(arg_dict.get("recovery_attempt", 0) or 0),
+                flight_frame_hash=str(arg_dict.get("flight_frame_hash") or ""),
+                observed_at_s=obs_f,
+                now_s=now_val,
+            )
+            if verdict.action == "project" and isinstance(verdict.filtered, Mapping):
+                if "aob_source" in verdict.filtered:
+                    updated["aob_source"] = verdict.filtered["aob_source"]
         else:  # netops
             if strict_fresh and tool_name.lower() == "netops_adjust":
                 power, loss = arg_dict.get("tx_power_dbm"), arg_dict.get("packet_loss_pct")

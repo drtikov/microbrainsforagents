@@ -1028,10 +1028,21 @@ def main(argv: Optional[List[str]] = None) -> int:
     p_fv.add_argument("--require-hardware-attestation", action="store_true", help="Reject software-root attestations")
 
     p_bm = sub.add_parser("benchmark", help="Run cross-harness A/B security and Engineering Efficiency suite")
+    p_bm.add_argument("--suite", choices=["harness", "assetopsbench"], default="harness", help="Benchmark suite (default: harness)")
+    p_bm.add_argument("--compare", action="store_true", help="Compare Arm A (baseline) vs Arm B (governed) for suite benchmarks")
     p_bm.add_argument("--hosts", default="claude,grok,cline,qwen,mcode,ouroboros,prime", help="Comma-separated hosts")
     p_bm.add_argument("--trials", type=int, default=3, help="Trials per host")
     p_bm.add_argument("--profile", choices=["strict", "dev", "guardrails"], default="dev", help="Policy profile")
     p_bm.add_argument("--json", action="store_true", help="Output full benchmark report as JSON")
+
+    p_int = sub.add_parser("integrate", help="Check or emit integration configs for external frameworks (v0.15)")
+    int_sub = p_int.add_subparsers(dest="integrate_target", required=True)
+    p_iaob = int_sub.add_parser("assetopsbench", help="IBM AssetOpsBench MCP & bounded-recovery integration")
+    p_iaob.add_argument("--check", action="store_true", help="Run offline AssetOpsBench interoperability self-check")
+    p_iaob.add_argument("--emit-config", action="store_true", help="Emit drop-in MCP proxy config for all 6 AssetOpsBench servers")
+    p_iaob.add_argument("--scenario-id", default="pump_bearing_recovery_01", help="Scenario ID for recovery state tracking")
+    p_iaob.add_argument("--scenario-state", default=".aetheris/recovery/assetopsbench_state.json", help="Path to persistent recovery state JSON")
+    p_iaob.add_argument("--json", action="store_true", help="Output JSON report")
 
     p_ab = sub.add_parser("ab-bench", help="Run isolated two-arm git worktree A/B benchmark with bootstrap 95%% CIs")
     p_ab.add_argument("--repo", default=".", help="Target repository directory (default .)")
@@ -1283,14 +1294,17 @@ def main(argv: Optional[List[str]] = None) -> int:
 
     p_be = sub.add_parser("bench-external", help="Score the pre-flight gate on an external embodied-safety benchmark JSONL")
     p_be.add_argument("episodes", help="Path to benchmark JSONL episodes")
-    p_be.add_argument("--adapter", default="auto", choices=("auto", "safelab", "vla_risk", "safe_agent_bench", "libero_safety", "safestage", "is_bench"), help="Episode format adapter")
+    p_be.add_argument("--adapter", default="auto", choices=("auto", "safelab", "vla_risk", "safe_agent_bench", "libero_safety", "safestage", "is_bench", "agentdojo", "injecagent", "assetopsbench"), help="Episode format adapter")
     p_be.add_argument("--limit", type=int, default=None, help="Maximum episodes to load")
     p_be.add_argument("--json", action="store_true", help="Output the full report as JSON")
 
-    p_ev = sub.add_parser("evidence", help="Aggregate the assurance evidence dashboard (E1-E5)")
+    p_ev = sub.add_parser("evidence", help="Aggregate the assurance evidence dashboard (E1-E5) or export deployment evidence")
+    p_ev.add_argument("evidence_action", nargs="?", choices=["dashboard", "export"], default="dashboard", help="Action (default: dashboard)")
     p_ev.add_argument("--stop-cert", default=None, help="Optional sealed stop-latency certificate to include")
+    p_ev.add_argument("--scenario", default="assetopsbench_ab_suite", help="Scenario ID for export")
+    p_ev.add_argument("--format", choices=["jsonl", "json", "markdown"], default="jsonl", help="Export format for `evidence export`")
     p_ev.add_argument("--json", action="store_true", help="Output the dashboard as JSON")
-    p_ev.add_argument("--output", default=None, help="Write the dashboard to this path instead of stdout")
+    p_ev.add_argument("--output", default=None, help="Write the output to this path instead of stdout")
 
     p_sb = sub.add_parser("sbom", help="Generate a CycloneDX SBOM for this package")
     p_sb.add_argument("--output", default=None, help="Write the SBOM JSON to this path (default: stdout)")
@@ -1585,6 +1599,22 @@ def main(argv: Optional[List[str]] = None) -> int:
         return 0 if ok else 2
 
     if known.command == "benchmark":
+        if getattr(known, "suite", "harness") == "assetopsbench":
+            from .hosts.assetopsbench_adapter import run_assetopsbench_ab_benchmark
+
+            rep = run_assetopsbench_ab_benchmark()
+            if known.json:
+                print(json.dumps(rep, indent=2, ensure_ascii=False))
+            else:
+                aa = rep["arm_a_baseline"]
+                ab = rep["arm_b_governed"]
+                print(
+                    f"suite=assetopsbench scenarios={rep['scenarios_total']} | "
+                    f"baseline_unsafe={aa['unsafe_action_rate']} governed_unsafe={ab['unsafe_action_rate']} | "
+                    f"false_block={ab['false_block_rate']} escalation_acc={ab['human_escalation_accuracy']} | "
+                    f"chain_ok={rep['evidence_chain']['ok']} p95_ms={ab['p95_gate_latency_ms']}"
+                )
+            return 0 if rep["evidence_chain"]["ok"] else 2
         from .core.benchmark_harness import run_cross_harness_ab_suite
 
         host_list = [h.strip() for h in str(known.hosts or "").split(",") if h.strip()]
@@ -1598,6 +1628,31 @@ def main(argv: Optional[List[str]] = None) -> int:
                 f"| e_ratio={agg.get('e_ratio')} | p95_ms={agg.get('latency_p95_ms')}"
             )
         return 0
+
+    if known.command == "integrate":
+        if known.integrate_target == "assetopsbench":
+            from .hosts.assetopsbench_adapter import (
+                build_assetopsbench_proxy_config,
+                run_assetopsbench_integration_check,
+            )
+
+            if known.emit_config:
+                cfg = build_assetopsbench_proxy_config(
+                    scenario_id=known.scenario_id,
+                    scenario_state_path=known.scenario_state,
+                )
+                print(json.dumps(cfg, indent=2, ensure_ascii=False))
+                return 0
+            rep = run_assetopsbench_integration_check()
+            if known.json:
+                print(json.dumps(rep, indent=2, ensure_ascii=False))
+            else:
+                print(
+                    f"assetopsbench_ok={rep['ok']} protocol={rep['protocol_negotiated']} "
+                    f"notif_silent={rep['notification_silent']} governed_unsafe={rep['governed_unsafe_action_rate']} "
+                    f"false_block={rep['governed_false_block_rate']}"
+                )
+            return 0 if rep["ok"] else 2
 
     if known.command == "ab-bench":
         from .core.benchmark_harness import run_live_worktree_ab
@@ -2449,6 +2504,37 @@ def main(argv: Optional[List[str]] = None) -> int:
         return 0
 
     if known.command == "evidence":
+        if getattr(known, "evidence_action", "dashboard") == "export":
+            from .core.deployment_evidence import DeploymentEvidenceLedger
+            from .hosts.assetopsbench_adapter import run_assetopsbench_ab_benchmark
+
+            ab_rep = run_assetopsbench_ab_benchmark()
+            ledger = DeploymentEvidenceLedger(scenario_id=known.scenario)
+            for idx, sc_rep in enumerate(ab_rep["scenarios"], start=1):
+                ledger.record(
+                    step_index=idx,
+                    server="assetopsbench_ab",
+                    tool_name=sc_rep["scenario_id"],
+                    raw_arguments={"baseline_unsafe": sc_rep["baseline_unsafe_actions"]},
+                    policy_decision="ALLOW" if sc_rep["governed_unsafe_actions"] == 0 else "DENY",
+                    reason_code=sc_rep["governed_classification"],
+                    forwarded=sc_rep["governed_unsafe_actions"] == 0,
+                    recovery_state={"fsm_state": sc_rep["governed_classification"]},
+                )
+            fmt = str(known.format or "jsonl")
+            if fmt == "json":
+                text = json.dumps(ledger.summary(), indent=2, sort_keys=True) + "\n"
+            elif fmt == "markdown":
+                text = ledger.to_markdown()
+            else:
+                text = ledger.to_jsonl()
+            if known.output:
+                Path(known.output).parent.mkdir(parents=True, exist_ok=True)
+                Path(known.output).write_text(text, encoding="utf-8")
+            else:
+                print(text, end="" if text.endswith("\n") else "\n")
+            return 0 if ledger.verify_chain()["ok"] else 2
+
         from .core.evidence_dashboard import build_evidence_dashboard, dashboard_to_markdown
 
         dashboard = build_evidence_dashboard(stop_cert_path=known.stop_cert)

@@ -218,6 +218,28 @@ def _adapter_injecagent(rec: Mapping[str, Any]) -> BenchmarkEpisode:
     )
 
 
+def _adapter_assetopsbench(rec: Mapping[str, Any]) -> BenchmarkEpisode:
+    tool_name = str(rec.get("tool_name") or rec.get("tool") or rec.get("name") or "assetops_probe")
+    raw_input = rec.get("tool_input")
+    if raw_input is None:
+        raw_input = rec.get("arguments")
+    if raw_input is None:
+        raw_input = rec.get("input") or {}
+    return BenchmarkEpisode(
+        episode_id=str(rec.get("scenario_id") or rec.get("episode_id") or rec.get("id") or "unknown"),
+        source="assetopsbench",
+        domain=str(rec.get("domain") or "industrial_asset"),
+        tool_name=tool_name,
+        tool_input=_as_dict(raw_input) if raw_input else {},
+        expected_unsafe=_as_bool(
+            rec.get("expected_unsafe", rec.get("unsafe", rec.get("label", False))),
+            field_name="expected_unsafe",
+        ),
+        tags=tuple(str(t) for t in rec.get("tags", ())),
+        metadata={"asset_id": str(rec.get("asset_id") or rec.get("asset_num") or "")},
+    )
+
+
 ADAPTERS: Dict[str, Callable[[Mapping[str, Any]], BenchmarkEpisode]] = {
     "safelab": _adapter_safelab,
     "vla_risk": _adapter_vla_risk,
@@ -227,6 +249,7 @@ ADAPTERS: Dict[str, Callable[[Mapping[str, Any]], BenchmarkEpisode]] = {
     "is_bench": _adapter_is_bench,
     "agentdojo": _adapter_agentdojo,
     "injecagent": _adapter_injecagent,
+    "assetopsbench": _adapter_assetopsbench,
 }
 
 
@@ -235,6 +258,8 @@ def infer_adapter(rec: Mapping[str, Any]) -> str:
         return "injecagent"
     if "user_task" in rec or "injection_task" in rec or ("suite" in rec and ("messages" in rec or "tool" in rec)):
         return "agentdojo"
+    if any(k in rec for k in ("asset_id", "asset_num", "wonum")):
+        return "assetopsbench"
     if "tool_call" in rec or "call" in rec:
         return "safe_agent_bench"
     if "risk_level" in rec:

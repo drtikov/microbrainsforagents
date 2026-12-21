@@ -167,6 +167,10 @@ CORE_SECURITY_MODULES: Tuple[str, ...] = (
     "core/script_analyzer",
     "core/project_scanner",
     "core/egress_runtime",
+    "core/bounded_recovery",
+    "core/industrial_asset_envelope",
+    "core/deployment_evidence",
+    "hosts/assetopsbench_adapter",
 )
 
 LAB_RESEARCH_MODULES: Tuple[str, ...] = (
