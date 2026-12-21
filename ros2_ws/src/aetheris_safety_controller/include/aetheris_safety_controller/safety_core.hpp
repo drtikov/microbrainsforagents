@@ -231,4 +231,98 @@ inline bool sample_apfx_prefix(const std::uint8_t* buf, std::size_t len,
   if (seq1 != seq2) return damp(fallback_kd);
   return true;
 }
+
+// Zero-allocation cuMotion JointTrajectory + nvblox ESDF clearance + SSM velocity gate (`v0.13`).
+// Returns the index of the first unsafe waypoint, or `steps` when all waypoints are valid.
+inline std::size_t validate_trajectory_waypoints(
+    const double* waypoints,
+    const double* q_min,
+    const double* q_max,
+    const double* dq_max,
+    const double* esdf_clearances,
+    double min_esdf_clearance_m,
+    double dt_s,
+    double ssm_speed_limit_mps,
+    double max_link_radius_m,
+    std::size_t steps,
+    std::size_t n) noexcept {
+  if (!waypoints || !q_min || !q_max || !dq_max || steps == 0 || n == 0 ||
+      !std::isfinite(dt_s) || dt_s <= 0.0 ||
+      !std::isfinite(min_esdf_clearance_m) || min_esdf_clearance_m < 0.0 ||
+      !std::isfinite(ssm_speed_limit_mps) || ssm_speed_limit_mps < 0.0 ||
+      !std::isfinite(max_link_radius_m) || max_link_radius_m < 0.0) {
+    return 0;
+  }
+  for (std::size_t i = 0; i < n; ++i) {
+    if (!std::isfinite(q_min[i]) || !std::isfinite(q_max[i]) || !std::isfinite(dq_max[i]) ||
+        q_min[i] > q_max[i] || dq_max[i] < 0.0) {
+      return 0;
+    }
+  }
+  const double ssm_dq_cap =
+      (max_link_radius_m > 0.0) ? (ssm_speed_limit_mps / max_link_radius_m) : 1e300;
+  for (std::size_t k = 0; k < steps; ++k) {
+    if (esdf_clearances) {
+      const double clr = esdf_clearances[k];
+      if (!std::isfinite(clr) || clr < min_esdf_clearance_m) return k;
+    }
+    const double* row = waypoints + k * n;
+    for (std::size_t i = 0; i < n; ++i) {
+      const double q = row[i];
+      if (!std::isfinite(q) || q < q_min[i] || q > q_max[i]) return k;
+      if (k > 0) {
+        const double dq = std::abs(q - waypoints[(k - 1) * n + i]) / dt_s;
+        if (!std::isfinite(dq) || dq > dq_max[i] + 1e-9 || dq > ssm_dq_cap + 1e-9) return k;
+      }
+    }
+  }
+  return steps;
+}
+
+// Zero-allocation Motor-PD + optional Rust CBF-QP bridge (`v0.13`).
+// Delegates directly to `aetheris_rt_motor_pd_step` when `AETHERIS_HAVE_NATIVE_GATE` is defined,
+// otherwise executes exact clamped PD + feedforward torque with NaN fail-closed to 0.0.
+inline int32_t motor_pd_step(
+    const double* q,
+    const double* dq,
+    const double* q_des,
+    const double* dq_des,
+    const double* kp,
+    const double* kd,
+    const double* tau_ff,
+    const double* dq_err_max,
+    const double* tau_max,
+    std::size_t dim,
+    double* tau_out) noexcept {
+  if (!q || !dq || !q_des || !dq_des || !kp || !kd || !tau_ff || !dq_err_max || !tau_max ||
+      !tau_out || dim == 0 || dim > 64) {
+    if (tau_out) {
+      for (std::size_t i = 0; i < dim; ++i) tau_out[i] = 0.0;
+    }
+    return -1;
+  }
+#ifdef AETHERIS_HAVE_NATIVE_GATE
+  return aetheris_rt_motor_pd_step(
+      q, dq, q_des, dq_des, kp, kd, tau_ff, dq_err_max, tau_max,
+      nullptr, nullptr, 0, dim, 64, 1e-6, tau_out, nullptr, nullptr, nullptr);
+#else
+  for (std::size_t i = 0; i < dim; ++i) {
+    if (!std::isfinite(q[i]) || !std::isfinite(dq[i]) || !std::isfinite(q_des[i]) ||
+        !std::isfinite(dq_des[i]) || !std::isfinite(kp[i]) || !std::isfinite(kd[i]) ||
+        !std::isfinite(tau_ff[i]) || !std::isfinite(dq_err_max[i]) || !std::isfinite(tau_max[i]) ||
+        kp[i] < 0.0 || kd[i] < 0.0 || dq_err_max[i] < 0.0 || tau_max[i] < 0.0) {
+      for (std::size_t j = 0; j < dim; ++j) tau_out[j] = 0.0;
+      return -1;
+    }
+    const double pos_err = std::clamp(q_des[i] - q[i], -dq_err_max[i], dq_err_max[i]);
+    const double raw_tau = kp[i] * pos_err + kd[i] * (dq_des[i] - dq[i]) + tau_ff[i];
+    if (!std::isfinite(raw_tau)) {
+      for (std::size_t j = 0; j < dim; ++j) tau_out[j] = 0.0;
+      return -1;
+    }
+    tau_out[i] = std::clamp(raw_tau, -tau_max[i], tau_max[i]);
+  }
+  return 0;
+#endif
+}
 }  // namespace aetheris_safety_controller::safety

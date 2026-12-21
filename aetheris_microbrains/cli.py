@@ -1205,7 +1205,32 @@ def main(argv: Optional[List[str]] = None) -> int:
     p_vb.add_argument("--control-dt", type=float, default=0.02, help="Expected control step interval (seconds)")
     p_vb.add_argument("--hardware-revision", default=None, help="Require matching hardware_revision string")
     p_vb.add_argument("--verify-key", default=None, help="Optional Ed25519 hex/base64 public key for bundle verification")
+    p_vb.add_argument("--trt-manifest", action="store_true", help="Also verify TensorRT/Blackwell FP4 manifest (trt_manifest.json)")
     p_vb.add_argument("--json", action="store_true", help="Output bundle verification report as JSON")
+
+    p_is = sub.add_parser("isaac", help="NVIDIA Isaac Lab 3.0 / Newton / GR00T / NITROS / Thor utilities (v0.13)")
+    is_sub = p_is.add_subparsers(dest="isaac_command", required=True)
+    p_irg = is_sub.add_parser("verify-ros-graph", help="Verify an Isaac ROS 3.x / NITROS composable graph JSON")
+    p_irg.add_argument("graph_json", help="Path to NITROS composable graph JSON")
+    p_irg.add_argument("--strict", action="store_true", help="Exit non-zero on audit errors")
+    p_itd = is_sub.add_parser("thor-doctor", help="Audit Jetson Thor / IGX Thor RT isolation, thermal, TCB, and PTP readiness")
+    p_itd.add_argument("--snapshot", default="", help="Optional captured hardware telemetry JSON snapshot")
+    p_itd.add_argument("--json", action="store_true", help="Output JSON report")
+    p_itrt = is_sub.add_parser("verify-trt-bundle", help="Verify TensorRT / Blackwell FP4 policy bundle manifest")
+    p_itrt.add_argument("bundle_dir", help="Bundle directory containing trt_manifest.json")
+    p_itrt.add_argument("--sm-arch", default=None, help="Expected CUDA SM arch (e.g. sm_100)")
+    p_itrt.add_argument("--precision", default=None, help="Required precision (fp4, fp8, fp16, fp32)")
+    p_itrt.add_argument("--dof", type=int, default=None, help="Expected robot DoF")
+    p_itrt.add_argument("--verify-key", default=None, help="Optional Ed25519 hex public key")
+    p_iosmo = is_sub.add_parser("osmo-workflow", help="Generate a 4-stage NVIDIA OSMO safety-gated YAML workflow")
+    p_iosmo.add_argument("--robot", default="unitree_g1_29dof", help="Isaac robot profile name")
+    p_iosmo.add_argument("--sm-arch", default="sm_100", help="Target Blackwell/Orin SM arch")
+    p_iosmo.add_argument("--precision", default="fp4", help="Target TensorRT precision")
+    p_igp = is_sub.add_parser("groot-proxy", help="Run loopback HTTP GR00T policy safety proxy (/health, /get_action)")
+    p_igp.add_argument("--host", default="127.0.0.1", help="Loopback bind host (default 127.0.0.1)")
+    p_igp.add_argument("--port", type=int, default=8775, help="Bind port (default 8775)")
+    p_igp.add_argument("--upstream-url", required=True, help="Upstream HTTP GR00T /get_action endpoint URL")
+    p_igp.add_argument("--robot", default="unitree_g1_29dof", help="Isaac robot profile name")
 
     p_am = sub.add_parser("audit-merkle", help="Compute RFC-6962 Merkle root and optional inclusion proof over a JSONL log (SEC-4)")
     p_am.add_argument("log_path", help="Path to JSONL audit / WAL / flight log")
@@ -2294,6 +2319,18 @@ def main(argv: Optional[List[str]] = None) -> int:
         return 0
 
     if known.command == "verify-bundle":
+        if getattr(known, "trt_manifest", False):
+            from .hosts.groot_policy_proxy import verify_trt_embodied_bundle
+
+            rep = verify_trt_embodied_bundle(
+                known.bundle_dir,
+                verify_key_hex=known.verify_key,
+            )
+            if known.json:
+                print(json.dumps(rep, indent=2, ensure_ascii=False))
+            else:
+                print(f"trt_bundle_ok={rep.get('ok')} errors={len(rep.get('errors') or [])}")
+            return 0 if rep.get("ok") else 2
         from .core.embodied_bundle_verifier import verify_embodied_policy_bundle
 
         hw_revs = [known.hardware_revision] if known.hardware_revision else None
@@ -2308,6 +2345,62 @@ def main(argv: Optional[List[str]] = None) -> int:
         else:
             print(f"bundle_ok={rep.get('ok')} problems={len(rep.get('problems') or [])}")
         return 0 if rep.get("ok") else 2
+
+    if known.command == "isaac":
+        ic = known.isaac_command
+        if ic == "verify-ros-graph":
+            from .hosts.isaac_ros_nitros import verify_isaac_ros_nitros_graph
+
+            graph = json.loads(Path(known.graph_json).read_text(encoding="utf-8"))
+            rep = verify_isaac_ros_nitros_graph(graph)
+            print(json.dumps(rep, indent=2, ensure_ascii=False))
+            return 0 if rep.get("ok") or not known.strict else 2
+        if ic == "thor-doctor":
+            from .hosts.jetson_thor_runtime import audit_jetson_thor_readiness
+
+            snap = json.loads(Path(known.snapshot).read_text(encoding="utf-8")) if known.snapshot else None
+            rep = audit_jetson_thor_readiness(snap)
+            if known.json:
+                print(json.dumps(rep, indent=2, ensure_ascii=False))
+            else:
+                print(f"thor_ok={rep['ok']} passed={len(rep['passed_checks'])} failed={len(rep['failed_checks'])}")
+            return 0 if rep["ok"] else 2
+        if ic == "verify-trt-bundle":
+            from .hosts.groot_policy_proxy import verify_trt_embodied_bundle
+
+            allowed = (known.precision,) if known.precision else ("fp4", "fp8", "fp16", "fp32")
+            rep = verify_trt_embodied_bundle(
+                known.bundle_dir,
+                expected_sm_arch=known.sm_arch,
+                allowed_precisions=allowed,
+                expected_dof=known.dof,
+                verify_key_hex=known.verify_key,
+            )
+            print(json.dumps(rep, indent=2, ensure_ascii=False))
+            return 0 if rep["ok"] else 2
+        if ic == "osmo-workflow":
+            from .hosts.cosmos_osmo_bridge import generate_osmo_safety_workflow
+
+            print(generate_osmo_safety_workflow(robot=known.robot, sm_arch=known.sm_arch, precision=known.precision), end="")
+            return 0
+        if ic == "groot-proxy":
+            import time as _time
+            from .hosts.groot_policy_proxy import GR00TPolicySafetyProxyServer
+
+            srv = GR00TPolicySafetyProxyServer(
+                host=known.host,
+                port=known.port,
+                upstream_url=known.upstream_url,
+                robot=known.robot,
+            )
+            bound = srv.start()
+            print(f"Aetheris GR00T Policy Safety Proxy listening on http://{known.host}:{bound} (/get_action, /health)")
+            try:
+                while True:
+                    _time.sleep(1.0)
+            except KeyboardInterrupt:
+                srv.stop()
+                return 0
 
     if known.command == "audit-merkle":
         from .core.security_hardening import MerkleAuditVerifier

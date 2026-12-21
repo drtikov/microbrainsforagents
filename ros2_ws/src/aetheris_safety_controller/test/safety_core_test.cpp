@@ -175,4 +175,34 @@ int main() {
   put_u64(0, 3);  // odd seq => torn read rejected
   assert(!sample_apfx_prefix(apfx.data(), apfx.size(), 1005, apfx_dq, 2, apfx_out));
   assert(allocations == alloc_pre);
+
+  // cuMotion JointTrajectory + nvblox ESDF clearance + SSM velocity gate (zero allocations).
+  const double wq_min[2] = {-1.0, -1.0};
+  const double wq_max[2] = {1.0, 1.0};
+  const double wdq_max[2] = {2.0, 2.0};
+  const double wp_ok[6] = {0.0, 0.0, 0.02, 0.01, 0.04, 0.02};
+  const double esdf_ok[3] = {0.5, 0.4, 0.3};
+  assert(validate_trajectory_waypoints(wp_ok, wq_min, wq_max, wdq_max, esdf_ok, 0.2, 0.02, 2.0, 0.5, 3, 2) == 3);
+  const double esdf_bad[3] = {0.5, 0.1, 0.3};
+  assert(validate_trajectory_waypoints(wp_ok, wq_min, wq_max, wdq_max, esdf_bad, 0.2, 0.02, 2.0, 0.5, 3, 2) == 1);
+  const double wp_fast[6] = {0.0, 0.0, 0.5, 0.0, 0.5, 0.0};
+  assert(validate_trajectory_waypoints(wp_fast, wq_min, wq_max, wdq_max, esdf_ok, 0.2, 0.02, 2.0, 0.5, 3, 2) == 1);
+  const double wp_nan[4] = {0.0, 0.0, nan, 0.0};
+  assert(validate_trajectory_waypoints(wp_nan, wq_min, wq_max, wdq_max, nullptr, 0.0, 0.02, 2.0, 0.5, 2, 2) == 1);
+  assert(allocations == alloc_pre);
+
+  // Zero-allocation motor_pd_step (delegates to Rust aetheris_rt_motor_pd_step when linked).
+  const double pq[2] = {0.0, 0.0}, pdq[2] = {0.5, 0.0}, pqd[2] = {1.0, 0.0}, pdqd[2] = {0.0, 0.0};
+  const double pkp[2] = {100.0, 50.0}, pkd[2] = {2.0, 2.0}, pff[2] = {0.0, 1.0};
+  const double perr[2] = {0.2, 0.2}, ptmax[2] = {30.0, 30.0};
+  double ptout[2] = {};
+  assert(motor_pd_step(pq, pdq, pqd, pdqd, pkp, pkd, pff, perr, ptmax, 2, ptout) == 0);
+  // Joint 0: 100 * clamp(1.0, -0.2, 0.2) + 2 * (0 - 0.5) = 19.0 Nm
+  assert(std::abs(ptout[0] - 19.0) < 1e-6);
+  // Joint 1: 0 + 0 + 1.0 = 1.0 Nm
+  assert(std::abs(ptout[1] - 1.0) < 1e-6);
+  const double pq_nan[2] = {nan, 0.0};
+  assert(motor_pd_step(pq_nan, pdq, pqd, pdqd, pkp, pkd, pff, perr, ptmax, 2, ptout) == -1);
+  assert(ptout[0] == 0.0 && ptout[1] == 0.0);
+  assert(allocations == alloc_pre);
 }
