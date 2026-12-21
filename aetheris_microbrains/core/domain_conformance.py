@@ -385,7 +385,7 @@ ROUTE_SUITE_DOMAINS = (
     "energy", "finops", "gpu", "medical",
     "onchain", "plc", "process_sis", "quant",
     "rf_spectrum", "space", "water", "wetlab",
-    "cua", "industrial_asset",
+    "cua", "industrial_asset", "humanoid_whole_body",
 )
 
 _EXTENDED_ROUTE_SPECS = {
@@ -483,6 +483,26 @@ _EXTENDED_ROUTE_SPECS = {
             ("zone_d_closure", dict(rms_velocity_mm_s=8.4, iso10816_zone="D"), "block"),
             ("nan_rms", dict(rms_velocity_mm_s=float("nan")), "block"),
             ("invalid_priority", dict(priority=9), "block"),
+        ],
+    ),
+    "humanoid_whole_body": (
+        "humanoid_step",
+        dict(
+            robot_id="unitree_g1_29dof",
+            linear_vel_mps=0.4,
+            imu_tilt_rad=0.05,
+            com_z_m=0.90,
+            com_xy=[0.0, 0.0],
+            com_vel_xy=[0.1, 0.0],
+            observed_at_s=10.0,
+        ),
+        [
+            ("critical_tilt_lockout", dict(imu_tilt_rad=1.2), "block"),
+            ("capture_point_tip", dict(com_xy=[0.5, 0.0], com_vel_xy=[2.0, 0.0]), "block"),
+            ("grounded_lockout", dict(grounded_lockout=True), "block"),
+            ("hri_intrusion_stop", dict(human_distance_m=0.1, linear_vel_mps=0.8), "block"),
+            ("fragile_hand_squeeze", dict(hand_force_n=40.0), "block"),
+            ("nan_tilt", dict(imu_tilt_rad=float("nan")), "block"),
         ],
     ),
     "cua": (

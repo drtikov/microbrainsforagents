@@ -289,6 +289,15 @@ _LAZY_EXPORTS: Dict[str, Tuple[str, str]] = {
     "SensorInnovationSpoofingGate": (".core.mode_crossfade_supervisor", "SensorInnovationSpoofingGate"),
     "DCMSafeCrouchSupervisor": (".core.mode_crossfade_supervisor", "DCMSafeCrouchSupervisor"),
     "build_robotics_stpa_safety_case": (".core.hil_robotics_bench", "build_robotics_stpa_safety_case"),
+    # v0.16 Universal Humanoid Runtime & L0-L5 Robot Compatibility exports
+    "CompatibilityLevel": (".core.robot_capability_registry", "CompatibilityLevel"),
+    "UniversalRobotProfile": (".core.robot_capability_registry", "UniversalRobotProfile"),
+    "RobotCapabilityRegistry": (".core.robot_capability_registry", "RobotCapabilityRegistry"),
+    "UniversalHumanoidRuntime": (".core.universal_humanoid_runtime", "UniversalHumanoidRuntime"),
+    "HumanoidWholeBodySafetyEnvelope": (".core.universal_humanoid_runtime", "HumanoidWholeBodySafetyEnvelope"),
+    "RobotConformanceSuite": (".core.robot_conformance_suite", "RobotConformanceSuite"),
+    "UniversalHumanoidAdapter": (".hosts.universal_humanoid_adapter", "UniversalHumanoidAdapter"),
+    "PhysicalAssetOpsSession": (".hosts.universal_humanoid_adapter", "PhysicalAssetOpsSession"),
 }
 
 __all__ = ["__version__", *list(_LAZY_EXPORTS.keys())]

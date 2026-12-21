@@ -1287,6 +1287,31 @@ def main(argv: Optional[List[str]] = None) -> int:
     p_igp.add_argument("--upstream-url", required=True, help="Upstream HTTP GR00T /get_action endpoint URL")
     p_igp.add_argument("--robot", default="unitree_g1_29dof", help="Isaac robot profile name")
 
+    p_rb = sub.add_parser("robots", help="Universal Humanoid Runtime, L0-L5 compatibility registry, URDF/MJCF importers, and conformance suite (v0.16)")
+    rb_sub = p_rb.add_subparsers(dest="robots_command", required=True)
+    p_rb_list = rb_sub.add_parser("list", help="List registered robot profiles and L0-L5 maturity levels")
+    p_rb_list.add_argument("--morphology", choices=["humanoid", "quadruped", "manipulator", "dexterous_hand", "mobile_base"], default=None)
+    p_rb_list.add_argument("--min-level", default=None, help="Filter by minimum maturity level (L0..L5)")
+    p_rb_list.add_argument("--vendor", default=None)
+    p_rb_list.add_argument("--json", action="store_true")
+    p_rb_ins = rb_sub.add_parser("inspect", help="Inspect a registered robot profile")
+    p_rb_ins.add_argument("robot_id")
+    p_rb_ins.add_argument("--json", action="store_true")
+    p_rb_urdf = rb_sub.add_parser("import-urdf", help="Parse a URDF XML file into a UniversalRobotProfile")
+    p_rb_urdf.add_argument("path")
+    p_rb_urdf.add_argument("--conformance", action="store_true")
+    p_rb_urdf.add_argument("--json", action="store_true")
+    p_rb_mjcf = rb_sub.add_parser("import-mjcf", help="Parse a MuJoCo MJCF XML file into a UniversalRobotProfile")
+    p_rb_mjcf.add_argument("path")
+    p_rb_mjcf.add_argument("--conformance", action="store_true")
+    p_rb_mjcf.add_argument("--json", action="store_true")
+    p_rb_vc = rb_sub.add_parser("verify-conformance", help="Run 10-vector adversarial RobotConformanceSuite")
+    p_rb_vc.add_argument("--robot", default="all", help="Robot ID or 'all'")
+    p_rb_vc.add_argument("--strict", action="store_true")
+    p_rb_vc.add_argument("--json", action="store_true")
+    p_rb_mat = rb_sub.add_parser("compatibility-matrix", help="Render the L0-L5 robot compatibility matrix")
+    p_rb_mat.add_argument("--format", choices=["markdown", "json"], default="markdown")
+
     p_am = sub.add_parser("audit-merkle", help="Compute RFC-6962 Merkle root and optional inclusion proof over a JSONL log (SEC-4)")
     p_am.add_argument("log_path", help="Path to JSONL audit / WAL / flight log")
     p_am.add_argument("--index", type=int, default=None, help="Zero-based leaf index for RFC-6962 inclusion proof")
@@ -2646,6 +2671,67 @@ def main(argv: Optional[List[str]] = None) -> int:
             except KeyboardInterrupt:
                 srv.stop()
                 return 0
+
+    if known.command == "robots":
+        from .core.robot_capability_registry import (
+            get_default_robot_registry,
+            profile_from_mjcf_xml,
+            profile_from_urdf_xml,
+        )
+        from .core.robot_conformance_suite import RobotConformanceSuite, verify_all_registered_robots
+
+        reg = get_default_robot_registry()
+        rc = known.robots_command
+        if rc == "list":
+            items = reg.list_profiles(
+                morphology=known.morphology,
+                min_level=known.min_level,
+                vendor=known.vendor,
+            )
+            if known.json:
+                print(json.dumps({"summary": reg.summary(), "robots": [p.to_dict() for p in items]}, indent=2))
+            else:
+                for p in items:
+                    print(f"{p.robot_id:38s} {p.morphology:14s} {p.n_dof:2d}dof {p.maturity_level.value:25s} public_sdk={p.oem_sdk_public}")
+            return 0
+        if rc == "inspect":
+            try:
+                p = reg.get(known.robot_id)
+            except KeyError as exc:
+                print(str(exc), file=sys.stderr)
+                return 2
+            print(json.dumps(p.to_dict(), indent=2))
+            return 0
+        if rc in ("import-urdf", "import-mjcf"):
+            prof = (
+                profile_from_urdf_xml(Path(known.path))
+                if rc == "import-urdf"
+                else profile_from_mjcf_xml(Path(known.path))
+            )
+            out: Dict[str, Any] = {"profile": prof.to_dict()}
+            ok = True
+            if known.conformance:
+                conf = RobotConformanceSuite.verify_profile(prof, registry=reg)
+                out["conformance"] = conf
+                ok = bool(conf["ok"])
+            if known.json:
+                print(json.dumps(out, indent=2))
+            else:
+                print(f"imported={prof.robot_id} morphology={prof.morphology} dof={prof.n_dof} level={prof.maturity_level.value} conformance_ok={ok}")
+            return 0 if ok else 2
+        if rc == "verify-conformance":
+            if str(known.robot).lower() == "all":
+                rep = verify_all_registered_robots(reg)
+            else:
+                rep = RobotConformanceSuite.verify_profile(known.robot, registry=reg)
+            if known.json:
+                print(json.dumps(rep, indent=2))
+            else:
+                print(f"robot_conformance_ok={rep['ok']} passed={rep['passed']}/{rep['total']}")
+            return 0 if (rep["ok"] or not known.strict) else 2
+        if rc == "compatibility-matrix":
+            print(reg.compatibility_matrix(fmt=known.format), end="")
+            return 0
 
     if known.command == "audit-merkle":
         from .core.security_hardening import MerkleAuditVerifier

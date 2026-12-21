@@ -63,6 +63,24 @@ def _stop_certificate(path: Optional[str]) -> Dict[str, Any]:
     }
 
 
+def _robot_conformance_section() -> Dict[str, Any]:
+    try:
+        from .robot_conformance_suite import verify_all_registered_robots
+
+        rep = verify_all_registered_robots()
+        return {
+            "status": "pass" if rep["ok"] else "fail",
+            "evidence_level": "E2",
+            "total": rep["total"],
+            "passed": rep["passed"],
+            "failing": rep["failing"],
+            "by_level": rep["summary"]["by_level"],
+            "hardware_validated": rep["summary"]["hardware_validated"],
+        }
+    except Exception as exc:  # pragma: no cover - defensive import
+        return {"status": "unavailable", "evidence_level": "E0", "reason": type(exc).__name__}
+
+
 def _golden_parity(repo_root: Path) -> Dict[str, Any]:
     corpus = repo_root / "aetheris_microbrains" / "tests" / "corpus" / "decision_golden.json"
     if not corpus.is_file():
@@ -124,6 +142,7 @@ def build_evidence_dashboard(
         },
         "stop_latency": _stop_certificate(stop_cert_path),
         "decision_golden": _golden_parity(root),
+        "robot_conformance": _robot_conformance_section(),
         "cross_runtime_parity": {
             "status": "external",
             "evidence_level": "E0",

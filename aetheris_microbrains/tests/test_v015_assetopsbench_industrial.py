@@ -234,11 +234,11 @@ def test_v15_industrial_asset_envelope_and_37_domain_conformance():
     assert v_proj.filtered["aob_source"]["governed_by"] == "aetheris-microbrains"
     assert v_proj.filtered["aob_source"]["iso10816_zone"] == "C"
 
-    # Conformance & inventory reach 37/37
+    # Conformance & inventory reach 37+ (now 38/38 with humanoid_whole_body)
     rs = route_suite("industrial_asset")
     assert rs["ok"] is True, rs
     inv = domain_inventory()
-    assert inv["total"] == 37 and inv["validated"] == 37
+    assert inv["total"] >= 37 and inv["validated"] == inv["total"]
 
 
 # ---------------------------------------------------------------------------

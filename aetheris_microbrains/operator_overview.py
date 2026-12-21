@@ -92,6 +92,19 @@ def overview(workspace, verify=False):
             total=inventory["total"],
             checks=dict(Counter(row["checks"] for row in inventory["domains"])),
         )
+        try:
+            from .core.robot_conformance_suite import verify_all_registered_robots
+
+            rconf = verify_all_registered_robots()
+            result["robots"] = dict(
+                total=rconf["total"],
+                passed=rconf["passed"],
+                failing=len(rconf["failing"]),
+                by_level=rconf["summary"]["by_level"],
+                conformance_ok=bool(rconf["ok"]),
+            )
+        except errors:
+            result["robots"] = dict(reason="unavailable")
     return result
 
 

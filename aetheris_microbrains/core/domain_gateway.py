@@ -61,6 +61,7 @@ SUPPORTED_DOMAIN_MODES = frozenset({
     "browser",
     "cua",
     "industrial_asset",
+    "humanoid_whole_body",
     "wetlab",
     "medical",
     "aerial",
@@ -114,6 +115,13 @@ BUILTIN_DOMAIN_TOOL_PREFIXES: Dict[str, Tuple[str, ...]] = {
         "add_failure_modes",
         "diagnose_vibration",
         "assess_vibration_severity",
+    ),
+    "humanoid_whole_body": (
+        "humanoid_",
+        "biped_",
+        "whole_body_",
+        "dex_hand_",
+        "optimus_sim_",
     ),
     "wetlab": ("opentrons_", "pylabrobot_", "pipette_", "wetlab_", "centrifuge_"),
     "clinical": ("fhir_", "ehr_", "prescribe_", "medication_", "clinical_"),
@@ -313,6 +321,7 @@ class DomainEnvelopeGateway:
             "coldchain": ColdChainLogisticsEnvelope(**_kw("coldchain")),
             "cua": self._make_cua_envelope(_kw("cua")),
             "industrial_asset": self._make_industrial_asset_envelope(_kw("industrial_asset")),
+            "humanoid_whole_body": self._make_humanoid_whole_body_envelope(_kw("humanoid_whole_body")),
         }
         self._custom_prefix_map: Dict[str, Tuple[str, ...]] = {}
         self.envelopes.update(build_builtin_domain_engines(cfg))
@@ -343,6 +352,12 @@ class DomainEnvelopeGateway:
         from .industrial_asset_envelope import IndustrialAssetSafetyEnvelope
 
         return IndustrialAssetSafetyEnvelope(**kw)
+
+    @staticmethod
+    def _make_humanoid_whole_body_envelope(kw: Dict[str, Any]) -> Any:
+        from .universal_humanoid_runtime import HumanoidWholeBodySafetyEnvelope
+
+        return HumanoidWholeBodySafetyEnvelope(**kw)
 
     def validate_readiness(self) -> Dict[str, Any]:
         """Verify profile prerequisites (e.g., trusted saga verifier in production profiles)."""
@@ -1247,6 +1262,26 @@ class DomainEnvelopeGateway:
             if verdict.action == "project" and isinstance(verdict.filtered, Mapping):
                 if "aob_source" in verdict.filtered:
                     updated["aob_source"] = verdict.filtered["aob_source"]
+        elif domain == "humanoid_whole_body":
+            verdict = env.evaluate(
+                robot_id=str(arg_dict.get("robot_id") or "unitree_g1_29dof"),
+                linear_vel_mps=arg_dict.get("linear_vel_mps", 0.0),
+                imu_tilt_rad=arg_dict.get("imu_tilt_rad", 0.0),
+                com_z_m=arg_dict.get("com_z_m", 0.90),
+                com_xy=arg_dict.get("com_xy") or (0.0, 0.0),
+                com_vel_xy=arg_dict.get("com_vel_xy") or (0.0, 0.0),
+                human_distance_m=arg_dict.get("human_distance_m"),
+                human_velocity_mps=arg_dict.get("human_velocity_mps", 1.6),
+                human_body_region=str(arg_dict.get("human_body_region") or "chest"),
+                hand_force_n=arg_dict.get("hand_force_n"),
+                grounded_lockout=bool(arg_dict.get("grounded_lockout", False)),
+                observed_at_s=obs_f,
+                now_s=now_val,
+            )
+            if verdict.action == "project" and isinstance(verdict.filtered, Mapping):
+                for key in ("linear_vel_mps", "hand_force_n"):
+                    if key in verdict.filtered:
+                        updated[key] = verdict.filtered[key]
         else:  # netops
             if strict_fresh and tool_name.lower() == "netops_adjust":
                 power, loss = arg_dict.get("tx_power_dbm"), arg_dict.get("packet_loss_pct")

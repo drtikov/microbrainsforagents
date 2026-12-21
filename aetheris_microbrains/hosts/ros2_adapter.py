@@ -24,7 +24,7 @@ from aetheris_microbrains.core.embodied_threat_guard import (
 )
 
 
-SUPPORTED_PROTOCOLS = frozenset({"ros2", "moveit2", "lerobot", "mavlink", "unitree", "isaac"})
+SUPPORTED_PROTOCOLS = frozenset({"ros2", "moveit2", "lerobot", "mavlink", "unitree", "isaac", "humanoid"})
 
 _HOMOGLYPH_MAP = str.maketrans({
     # Cyrillic lowercase/uppercase confusables
@@ -209,6 +209,10 @@ class EmbodiedActionFirewall:
             return self._normalize_unitree(payload)
         if proto == "isaac":
             return self._normalize_isaac(payload)
+        if proto == "humanoid":
+            norm = self._normalize_isaac(payload)
+            norm["protocol"] = "humanoid"
+            return norm
         return self._normalize_mavlink(payload)
 
     def _finalize(
