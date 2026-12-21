@@ -287,7 +287,7 @@ def test_v12_organic_episode_compiles_hash_chained_non_authoritative(tmp_path: P
 def test_v12_perturbation_hil_suite_passes():
     rep = run_perturbation_hil_suite()
     assert rep["ok"] is True
-    assert len(rep["robots"]) == 3
+    assert len(rep["robots"]) == 5
     for r in rep["robots"]:
         assert r["human_intrusion"]["sep_violations"] == 0
         assert r["vla_stall_80ms"]["ok"] is True

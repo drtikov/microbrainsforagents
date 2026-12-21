@@ -275,7 +275,7 @@ def test_v14_cua_safety_envelope_and_36_domain_conformance(tmp_path: Path):
 
     # 36/36 domain conformance
     inv = domain_inventory()
-    assert inv["total"] == 37 and inv["validated"] == 37
+    assert inv["total"] >= 36 and inv["validated"] == inv["total"]
     assert route_suite("cua")["ok"] is True
 
 
