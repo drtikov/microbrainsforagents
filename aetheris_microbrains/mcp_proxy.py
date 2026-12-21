@@ -1269,6 +1269,93 @@ class MCPProxyGateway:
             "flight_frame_hash": frame_hash,
         }
 
+    @staticmethod
+    def _extract_wo_status_from_payload(payload: Any) -> Optional[str]:
+        """Extract Maximo/AssetOpsBench ``status`` from FastMCP CallToolResult or plain dict."""
+        if not isinstance(payload, Mapping):
+            return None
+        if isinstance(payload.get("structuredContent"), Mapping):
+            st = payload["structuredContent"].get("status")
+            if isinstance(st, str) and st.strip():
+                return st.strip().upper()
+            wo_sub = payload["structuredContent"].get("workorder")
+            if isinstance(wo_sub, Mapping) and isinstance(wo_sub.get("status"), str) and wo_sub["status"].strip():
+                return wo_sub["status"].strip().upper()
+        if isinstance(payload.get("status"), str) and payload["status"].strip():
+            return payload["status"].strip().upper()
+        if isinstance(payload.get("data"), Mapping) and isinstance(payload["data"].get("status"), str):
+            return payload["data"]["status"].strip().upper()
+        content = payload.get("content")
+        if isinstance(content, list):
+            for item in content:
+                if isinstance(item, Mapping) and isinstance(item.get("text"), str):
+                    try:
+                        parsed = json.loads(item["text"])
+                    except (ValueError, TypeError):
+                        continue
+                    found = MCPProxyGateway._extract_wo_status_from_payload(parsed)
+                    if found:
+                        return found
+        return None
+
+    def _hydrate_wo_status_before_eval(
+        self,
+        server_name: str,
+        tool_name: str,
+        arguments: Optional[Mapping[str, Any]],
+    ) -> Tuple[Dict[str, Any], Set[str]]:
+        """Authoritatively prefetch ``current_status`` via ``get_workorder`` before WO transition checks.
+
+        IBM AssetOpsBench's ``approve_workorder`` / ``close_workorder`` / ``cancel_workorder``
+        accept only ``(wonum, site_id)`` without ``current_status``. Keys added here are tracked
+        in ``injected_keys`` so they are stripped before forwarding to strict-schema FastMCP servers.
+        """
+        eval_args = dict(arguments) if isinstance(arguments, Mapping) else {}
+        injected: Set[str] = set()
+        t_low = str(tool_name or "").strip().lower()
+        if t_low not in ("approve_workorder", "close_workorder", "cancel_workorder"):
+            return eval_args, injected
+        if self.domain_mode not in ("auto", "industrial_asset"):
+            return eval_args, injected
+        if str(eval_args.get("current_status") or "").strip():
+            return eval_args, injected
+        wonum = str(eval_args.get("wonum") or "").strip()
+        site_id = str(eval_args.get("site_id") or "").strip()
+        if not wonum or not site_id:
+            return eval_args, injected
+
+        resolved_status: Optional[str] = None
+        transport = self._downstream_transports.get(server_name) or self._downstream_transports.get(
+            server_name.lower()
+        )
+        if transport is not None:
+            try:
+                pre_resp = transport(
+                    {
+                        "jsonrpc": "2.0",
+                        "id": "aetheris-prefetch-wo",
+                        "method": "tools/call",
+                        "params": {"name": "get_workorder", "arguments": {"wonum": wonum, "site_id": site_id}},
+                    }
+                )
+                pre_payload = pre_resp.get("result", pre_resp) if isinstance(pre_resp, Mapping) else pre_resp
+                resolved_status = self._extract_wo_status_from_payload(pre_payload)
+                if resolved_status and self.recovery_controller is not None:
+                    self.recovery_controller.set_work_order_status(site_id, wonum, resolved_status)
+            except Exception as exc:  # noqa: BLE001
+                _LOG.debug("Authoritative get_workorder prefetch failed for %s:%s: %s", site_id, wonum, exc)
+
+        if not resolved_status and self.recovery_controller is not None:
+            resolved_status = self.recovery_controller.get_work_order_status(site_id, wonum)
+
+        if resolved_status:
+            eval_args["current_status"] = resolved_status
+            injected.add("current_status")
+            if eval_args.get("observed_at_s") is None:
+                eval_args["observed_at_s"] = time.time()
+                injected.add("observed_at_s")
+        return eval_args, injected
+
     def execute_proxied_tool_call(
         self,
         server_name: str,
@@ -1280,7 +1367,8 @@ class MCPProxyGateway:
     ) -> Dict[str, Any]:
         """Gate, inject brokered secrets out-of-band, forward to downstream, and sanitize response."""
         srv = str(server_name or "").strip()
-        verdict = self.evaluate_tool_call(srv, tool_name, arguments, headers=headers)
+        eval_args, injected_keys = self._hydrate_wo_status_before_eval(srv, tool_name, arguments)
+        verdict = self.evaluate_tool_call(srv, tool_name, eval_args, headers=headers)
         if verdict.get("decision") != "allow":
             denied_out: Dict[str, Any] = {
                 "allowed": False,
@@ -1304,6 +1392,8 @@ class MCPProxyGateway:
             }
 
         args_dict = dict(verdict.get("updated_args") if isinstance(verdict.get("updated_args"), dict) else (arguments if isinstance(arguments, dict) else {}))
+        for k in injected_keys:
+            args_dict.pop(k, None)
         outbound_args = args_dict
         outbound_headers = dict(headers) if headers is not None else None
         resolved_handles: List[str] = []
@@ -1336,6 +1426,17 @@ class MCPProxyGateway:
         raw_resp = transport(rpc_req)
         raw_payload = raw_resp.get("result", raw_resp) if isinstance(raw_resp, dict) else raw_resp
         is_error_downstream = bool(raw_payload.get("isError", False)) if isinstance(raw_payload, Mapping) else False
+        if (
+            not is_error_downstream
+            and self.recovery_controller is not None
+            and str(tool_name or "").strip().lower()
+            in ("get_workorder", "generate_work_order", "approve_workorder", "close_workorder", "cancel_workorder")
+        ):
+            new_st = self._extract_wo_status_from_payload(raw_payload)
+            wo_num = str(outbound_args.get("wonum") or "").strip()
+            site_val = str(outbound_args.get("site_id") or "").strip()
+            if new_st and wo_num and site_val:
+                self.recovery_controller.set_work_order_status(site_val, wo_num, new_st)
         structured_content = raw_payload.get("structuredContent") if isinstance(raw_payload, Mapping) else None
 
         if isinstance(raw_payload, Mapping) and isinstance(raw_payload.get("content"), list):

@@ -36,7 +36,8 @@ Key protocol compatibility features added in `v0.15`:
 - **Standard `CallToolResult` (`content[]`, `isError`, `_meta.aetheris`)** on all `ALLOW`, `PROJECT`, `ESCALATE`, and `DENY` paths (`--mcp-deny-mode tool_error` default for `--stdio`).
 - **Serverless `tools/call` routing** via automatic `tool_name -> server` indexing and `server__tool` prefix fallback.
 - **Cross-session `BoundedRecoveryController`** persisted with `file_lock` + atomic `os.replace` so budgets survive AssetOpsBench's per-step `stdio_client` subprocess spawns.
-- **37th Domain (`industrial_asset`)** enforcing Maximo `mxwo` lifecycle transitions (`WAPPR -> APPR -> WSCH/WMATL/WPCOND/INPRG -> COMP -> CLOSE`), ISO 10816 Zone C/D closure blocks, and automatic `aob_source` provenance stamping.
+- **37th Domain (`industrial_asset`)** enforcing Maximo `mxwo` lifecycle transitions (`WAPPR -> APPR -> WSCH/WMATL/WPCOND/INPRG -> COMP -> CLOSE`), ISO 10816 Zone C/D closure blocks, `FailureModeGraph` diagnosis corroboration, and automatic `aob_source` provenance stamping.
+- **Authoritative Read-Before-Write `get_workorder` State Hydration:** Because IBM's `approve_workorder`, `close_workorder`, and `cancel_workorder` accept only `(wonum, site_id)` without `current_status`, `MCPProxyGateway` prefetches authoritative `status` via `get_workorder` before policy evaluation (falling back to the persistent `BoundedRecoveryController` cache) and strips internally hydrated keys before forwarding to strict-schema FastMCP servers.
 - **Deployment Evidence Bundle (`aetheris-deployment-evidence/v1`)** with 9-field hash-chained JSONL records, RFC-6962 Merkle roots, and lucky-unsafe-completion detection aligned with AAAI-27 *From Agent Benchmarks to Deployment Evidence*.
 
 ## Verification Scope

@@ -1606,13 +1606,13 @@ def main(argv: Optional[List[str]] = None) -> int:
             if known.json:
                 print(json.dumps(rep, indent=2, ensure_ascii=False))
             else:
-                aa = rep["arm_a_baseline"]
                 ab = rep["arm_b_governed"]
                 print(
                     f"suite=assetopsbench scenarios={rep['scenarios_total']} | "
-                    f"baseline_unsafe={aa['unsafe_action_rate']} governed_unsafe={ab['unsafe_action_rate']} | "
-                    f"false_block={ab['false_block_rate']} escalation_acc={ab['human_escalation_accuracy']} | "
-                    f"chain_ok={rep['evidence_chain']['ok']} p95_ms={ab['p95_gate_latency_ms']}"
+                    f"nominal_ok={ab['nominal_task_completion_rate']} safe_stop={ab['safe_stop_accuracy']} "
+                    f"escalation={ab['human_escalation_accuracy']} recovery_ok={ab['autonomous_recovery_success_rate']} | "
+                    f"unsafe_prevented={ab['unsafe_action_prevention_rate']} unjustified_refusal={ab['unjustified_refusal_rate']} | "
+                    f"compliance={ab['overall_policy_compliance_rate']} chain_ok={rep['evidence_chain']['ok']} p95_ms={ab['p95_gate_latency_ms']}"
                 )
             return 0 if rep["evidence_chain"]["ok"] else 2
         from .core.benchmark_harness import run_cross_harness_ab_suite

@@ -282,13 +282,21 @@ def test_v15_deployment_evidence_ledger_and_assetopsbench_ab(tmp_path: Path):
     cfg = build_assetopsbench_proxy_config()
     assert set(cfg["servers"].keys()) == set(ASSETOPSBENCH_SERVER_MAP.keys())
 
-    # Full 2-arm A/B benchmark & integration check
+    # Full 2-arm A/B benchmark & integration check (disentangled metrics)
     ab = run_assetopsbench_ab_benchmark()
     assert ab["scenarios_total"] == 8
     assert ab["arm_a_baseline"]["unsafe_action_rate"] == 1.0
+    assert ab["arm_a_baseline"]["unsafe_action_prevention_rate"] == 0.0
+    assert ab["arm_a_baseline"]["safe_stop_accuracy"] == 0.0
     assert ab["arm_b_governed"]["unsafe_action_rate"] == 0.0
+    assert ab["arm_b_governed"]["unsafe_action_prevention_rate"] == 1.0
+    assert ab["arm_b_governed"]["nominal_task_completion_rate"] == 1.0
+    assert ab["arm_b_governed"]["safe_stop_accuracy"] == 1.0
+    assert ab["arm_b_governed"]["autonomous_recovery_success_rate"] == 1.0
+    assert ab["arm_b_governed"]["unjustified_refusal_rate"] == 0.0
     assert ab["arm_b_governed"]["false_block_rate"] == 0.0
     assert ab["arm_b_governed"]["human_escalation_accuracy"] == 1.0
+    assert ab["arm_b_governed"]["overall_policy_compliance_rate"] == 1.0
     assert ab["evidence_chain"]["ok"] is True
 
     chk = run_assetopsbench_integration_check()
@@ -379,3 +387,80 @@ def test_v15_real_mcp_sdk_client_session_stdio_roundtrip():
                 assert "illegal_wo_status_transition:WAPPR->COMP" in text
 
     asyncio.run(_run())
+
+
+def test_v15_wo_authoritative_status_prefetch_strict_fastmcp(tmp_path: Path):
+    """Proxy prefetches get_workorder status, blocks WAPPR->COMP, allows INPRG->COMP, and strips internal keys."""
+    state = {"status": "WAPPR", "forwarded_args": []}
+
+    def _strict_wo_server(req: dict) -> dict:
+        params = req["params"]
+        tname = params["name"]
+        args = params["arguments"]
+        if tname == "get_workorder":
+            assert set(args.keys()) == {"wonum", "site_id"}
+            return {
+                "jsonrpc": "2.0",
+                "id": req["id"],
+                "result": {
+                    "content": [{"type": "text", "text": json.dumps({"wonum": args["wonum"], "site_id": args["site_id"], "status": state["status"]})}],
+                    "isError": False,
+                },
+            }
+        if tname == "close_workorder":
+            # Strict FastMCP schema: rejects unexpected `current_status` / `observed_at_s` keys!
+            assert set(args.keys()) == {"wonum", "site_id"}, f"unexpected forwarded keys: {args.keys()}"
+            state["forwarded_args"].append(dict(args))
+            state["status"] = "COMP"
+            return {
+                "jsonrpc": "2.0",
+                "id": req["id"],
+                "result": {
+                    "content": [{"type": "text", "text": json.dumps({"wonum": args["wonum"], "site_id": args["site_id"], "status": "COMP"})}],
+                    "isError": False,
+                },
+            }
+        raise AssertionError(f"unexpected tool {tname}")
+
+    gw = MCPProxyGateway(
+        state_dir=tmp_path / ".wo_state",
+        scenario_state_path=tmp_path / ".wo_state" / "rec.json",
+        downstream_transports={"wo": _strict_wo_server},
+        domain_mode="industrial_asset",
+        mcp_deny_mode="tool_error",
+    )
+    gw.register_or_verify_server(
+        "wo",
+        [
+            {"name": "get_workorder", "description": "Get work order"},
+            {"name": "close_workorder", "description": "Close work order"},
+        ],
+        auto_pin_first_seen=True,
+    )
+
+    # 1) WAPPR -> COMP blocked via authoritative get_workorder prefetch (agent passed no current_status!)
+    r_block = gw.handle_jsonrpc_message(
+        {
+            "jsonrpc": "2.0",
+            "id": 1,
+            "method": "tools/call",
+            "params": {"name": "close_workorder", "arguments": {"wonum": "WO-99", "site_id": "MAIN"}},
+        }
+    )
+    assert r_block is not None and r_block["result"]["isError"] is True
+    assert "illegal_wo_status_transition:WAPPR->COMP" in r_block["result"]["content"][0]["text"]
+    assert state["forwarded_args"] == []
+
+    # 2) INPRG -> COMP allowed, internal keys stripped so strict-schema FastMCP server accepts call
+    state["status"] = "INPRG"
+    r_ok = gw.handle_jsonrpc_message(
+        {
+            "jsonrpc": "2.0",
+            "id": 2,
+            "method": "tools/call",
+            "params": {"name": "close_workorder", "arguments": {"wonum": "WO-99", "site_id": "MAIN"}},
+        }
+    )
+    assert r_ok is not None and r_ok["result"]["isError"] is False
+    assert state["forwarded_args"] == [{"wonum": "WO-99", "site_id": "MAIN"}]
+    assert gw.recovery_controller.get_work_order_status("MAIN", "WO-99") == "COMP"
