@@ -2,7 +2,7 @@
 <?xml-model href="http://download.ros.org/schema/package_format3.xsd" schematypens="http://www.w3.org/2001/XMLSchema"?>
 <package format="3">
   <name>aetheris_safety_controller</name>
-  <version>0.9.5</version>
+  <version>0.15.0</version>
   <description>Zero-heap ros2_control ChainableControllerInterface wrapping Aetheris #![no_std] Rust safety primitives (watchdog, sequenced separation stop requests, raised-cosine mode crossfade).</description>
   <maintainer email="drtikov@gmail.com">Dmitry Tikov</maintainer>
   <license>Apache-2.0</license>
