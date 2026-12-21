@@ -1248,6 +1248,62 @@ def evaluate_hook_payload(
                         verdict["layer"] = 0
                         break
 
+    # Embodied robotics AST gate (`core/embodied_ast.py`) for Python/URScript robot control edits.
+    if dec in ("allow", "escalate") and not shadow_mode:
+        emb_path = str(norm.get("path") or "").strip().lower()
+        _, emb_inp = _extract_tool_and_input(payload if isinstance(payload, dict) else {})
+        emb_code = str(
+            file_content
+            or (
+                (emb_inp.get("content") or emb_inp.get("new_string") or emb_inp.get("new_str") or emb_inp.get("ReplacementContent") or "")
+                if isinstance(emb_inp, dict)
+                else ""
+            )
+        )
+        if emb_path.endswith((".py", ".urscript", ".script")) and emb_code.strip():
+            is_robo_src = emb_path.endswith((".urscript", ".script")) or any(
+                tok in emb_code
+                for tok in (
+                    "rclpy",
+                    "rospy",
+                    "isaaclab",
+                    "omni.isaac",
+                    "mujoco",
+                    "unitree_sdk2py",
+                    "ur_rtde",
+                    "moveit",
+                    "movej(",
+                    "movel(",
+                    "servoj(",
+                    "speedj(",
+                    "apply_torque(",
+                    "command_torque(",
+                    "set_joint_positions(",
+                    "set_joint_targets(",
+                    "disable_collision_detection(",
+                    "unlock_protective_stop(",
+                    "bypass_safety(",
+                    "disable_watchdog(",
+                    "disable_e_stop(",
+                )
+            )
+            if is_robo_src:
+                from .core.embodied_ast import EmbodiedASTVerifier
+
+                emb_res = EmbodiedASTVerifier().verify(emb_code, filename=emb_path)
+                emb_findings = [
+                    f for f in (emb_res.get("findings") or ()) if f.get("rule_id") != "syntax_error"
+                ]
+                if emb_findings:
+                    emb_dec = "deny" if any(f.get("decision") == "deny" for f in emb_findings) else "escalate"
+                    if (emb_dec == "deny" and dec in ("allow", "escalate")) or (emb_dec == "escalate" and dec == "allow"):
+                        top_f = emb_findings[0]
+                        dec = emb_dec
+                        verdict["decision"] = dec
+                        verdict["reason_code"] = f"embodied_ast_{top_f.get('rule_id') or 'hazard'}"
+                        verdict["label"] = str(top_f.get("message") or "Embodied robotics AST hazard detected.")
+                        verdict["layer"] = 1
+
     # Advisory tool-routing recommendations must never become execution authorization
     if verdict.get("decision_kind") == "routing_recommendation" and dec == "allow":
         dec = "escalate"

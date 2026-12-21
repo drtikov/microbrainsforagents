@@ -338,10 +338,10 @@ def test_v12_pr_gate_enforces_active_vaccines_in_sarif():
 
 
 def test_v12_domain_conformance_reaches_35_of_35():
-    assert len(ROUTE_SUITE_DOMAINS) == 20
+    assert len(ROUTE_SUITE_DOMAINS) >= 20
     inv = domain_inventory()
-    assert inv["total"] == 35
-    assert inv["validated"] == 35, [r["domain"] for r in inv["domains"] if r["checks"] != "passed"]
+    assert inv["total"] >= 35
+    assert inv["validated"] == inv["total"], [r["domain"] for r in inv["domains"] if r["checks"] != "passed"]
     assert inv["ok"] is True
     for dom in ROUTE_SUITE_DOMAINS:
         r = route_suite(dom)

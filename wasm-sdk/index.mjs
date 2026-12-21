@@ -77,6 +77,7 @@ export async function loadAetherisWasm(wasmPath = undefined) {
   const wasmRtCbfFilter = exports.aetheris_wasm_rt_cbf_filter;
   const wasmWatchdogScale = exports.aetheris_rt_cbf_watchdog_scale;
   const wasmDomainEval = exports.aetheris_wasm_domain_eval ?? null;
+  const wasmEvalPretoolWithBundle = exports.aetheris_wasm_eval_pretool_with_bundle ?? null;
 
   /**
    * Allocate and copy a UTF-8 string into WASM linear memory.
@@ -233,8 +234,64 @@ export async function loadAetherisWasm(wasmPath = undefined) {
     }
   }
 
+  function evalPretoolWithBundle(payload, bundle, opts = {}) {
+    if (!wasmEvalPretoolWithBundle) {
+      throw new Error(
+        "Aetheris WASM module missing aetheris_wasm_eval_pretool_with_bundle; rebuild wasm32 target",
+      );
+    }
+    const inputJson =
+      typeof payload === "string" ? payload : JSON.stringify(payload ?? {});
+    const bundleJson =
+      typeof bundle === "string" ? bundle : JSON.stringify(bundle ?? {});
+    const hostStr = opts.host == null ? "claude" : String(opts.host);
+    const profileStr = opts.profile == null ? "strict" : String(opts.profile);
+    const verifyKeyStr = opts.verifyKeyHex == null ? "" : String(opts.verifyKeyHex);
+    const reqSig = opts.requireSignature ? 1 : 0;
+
+    let inputBuf = null;
+    let bundleBuf = null;
+    let hostBuf = null;
+    let profileBuf = null;
+    let keyBuf = null;
+    let outLenSlot = null;
+    try {
+      inputBuf = writeUtf8(inputJson);
+      bundleBuf = writeUtf8(bundleJson);
+      hostBuf = writeUtf8(hostStr);
+      profileBuf = writeUtf8(profileStr);
+      keyBuf = writeUtf8(verifyKeyStr);
+      outLenSlot = allocU32Slot();
+
+      const outPtr = wasmEvalPretoolWithBundle(
+        inputBuf.ptr,
+        inputBuf.len,
+        bundleBuf.ptr,
+        bundleBuf.len,
+        hostBuf.ptr,
+        hostBuf.len,
+        profileBuf.ptr,
+        profileBuf.len,
+        keyBuf.ptr,
+        keyBuf.len,
+        reqSig,
+        outLenSlot.ptr,
+      );
+      const rawJson = readAndFreeResult(outPtr, outLenSlot.ptr);
+      return JSON.parse(rawJson);
+    } finally {
+      freeBuf(outLenSlot);
+      freeBuf(keyBuf);
+      freeBuf(profileBuf);
+      freeBuf(hostBuf);
+      freeBuf(bundleBuf);
+      freeBuf(inputBuf);
+    }
+  }
+
   return {
     evalPretool,
+    evalPretoolWithBundle,
     scrub,
     filterTeleopCbf,
     watchdogScale,

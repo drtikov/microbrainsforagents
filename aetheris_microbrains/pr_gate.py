@@ -219,6 +219,47 @@ def scan_diff_against_vaccines(
     return findings
 
 
+_ROBOTICS_CODE_TRIGGER_RE = re.compile(
+    r"(?:\b(?:rclpy|rospy|isaaclab|omni\.isaac|mujoco|unitree_sdk2py|ur_rtde|moveit)\b|"
+    r"\b(?:movej|movel|servoj|speedj|apply_torque|command_torque|set_joint_positions|set_joint_targets|"
+    r"disable_collision_detection|unlock_protective_stop|bypass_safety|disable_watchdog|disable_e_stop)\s*\()"
+)
+
+
+def scan_embodied_robotics_code(
+    file_path: str,
+    content_or_diff: str,
+    *,
+    line_hint: int = 1,
+) -> List[Dict[str, Any]]:
+    """Run `EmbodiedASTVerifier` when a PR touches Python/URScript robotics control code."""
+    norm_path = str(file_path or "").replace("\\", "/").strip().lower()
+    if not norm_path.endswith((".py", ".urscript", ".script")):
+        return []
+    text = _extract_scannable_text(content_or_diff)
+    if not text.strip() or (not norm_path.endswith((".urscript", ".script")) and not _ROBOTICS_CODE_TRIGGER_RE.search(text)):
+        return []
+
+    from .core.embodied_ast import EmbodiedASTVerifier
+
+    verdict = EmbodiedASTVerifier().verify(text, filename=file_path)
+    out: List[Dict[str, Any]] = []
+    for f in verdict.get("findings") or ():
+        rid = str(f.get("rule_id") or "")
+        if rid == "syntax_error":
+            continue
+        dec = str(f.get("decision") or "escalate")
+        out.append({
+            "file": file_path,
+            "rule_id": f"embodied_ast:{rid}",
+            "severity": "error" if dec == "deny" else "warning",
+            "decision": "deny" if dec == "deny" else "escalate",
+            "message": str(f.get("message") or rid),
+            "line": max(line_hint, int(f.get("line") or line_hint)),
+        })
+    return out
+
+
 def _scan_one(
     file_path: str,
     content_or_diff: str,
@@ -270,6 +311,7 @@ def _scan_one(
             "line": line_hint,
         })
     findings.extend(scan_skill_or_mcp_manifest(file_path, content_or_diff, line_hint=line_hint))
+    findings.extend(scan_embodied_robotics_code(file_path, content_or_diff, line_hint=line_hint))
     if vaccines:
         findings.extend(scan_diff_against_vaccines(file_path, content_or_diff, vaccines, line_hint=line_hint))
     return findings

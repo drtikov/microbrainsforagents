@@ -22,7 +22,7 @@ pub mod rtps_transport;
 #[cfg(not(target_arch = "wasm32"))]
 pub mod sandbox;
 
-use crate::json::{obj, parse_json, to_json_string, JsonValue};
+use crate::json::{obj, parse_json, to_canonical_json_string, to_json_string, JsonValue};
 use crate::layer0::{
     canonicalize_host, extract_tool_and_input, fast_layer0_veto, first_cmd, is_protected_path,
     is_supported_host, resolved_tool_name, CliFlags,
@@ -178,6 +178,306 @@ pub fn evaluate_pretool_json(input_json: &str, host: &str, profile: &str) -> Str
     )
 }
 
+fn decode_hex_bytes(hex: &str) -> Option<Vec<u8>> {
+    let clean = hex.trim();
+    if clean.is_empty() || (clean.len() & 1) != 0 {
+        return None;
+    }
+    let bytes = clean.as_bytes();
+    let mut out = Vec::with_capacity(bytes.len() / 2);
+    let mut i = 0;
+    while i < bytes.len() {
+        let hi = (bytes[i] as char).to_digit(16)?;
+        let lo = (bytes[i + 1] as char).to_digit(16)?;
+        out.push(((hi << 4) | lo) as u8);
+        i += 2;
+    }
+    Some(out)
+}
+
+fn bytes_to_lower_hex(bytes: &[u8]) -> String {
+    const HEX: &[u8; 16] = b"0123456789abcdef";
+    let mut out = String::with_capacity(bytes.len() * 2);
+    for &b in bytes {
+        out.push(HEX[(b >> 4) as usize] as char);
+        out.push(HEX[(b & 0x0f) as usize] as char);
+    }
+    out
+}
+
+fn ct_eq_bytes(a: &[u8], b: &[u8]) -> bool {
+    if a.len() != b.len() {
+        return false;
+    }
+    let mut diff = 0u8;
+    for (&x, &y) in a.iter().zip(b.iter()) {
+        diff |= x ^ y;
+    }
+    diff == 0
+}
+
+/// Evaluate a PreToolUse JSON payload against a dynamically loaded signed `.apir` bundle
+/// (`schema == "aetheris-policy-bundle/v1"`), enforcing SHA-256 integrity, optional RFC 8032
+/// Ed25519 signature verification, dynamic `overrides.protected_paths`,
+/// `overrides.blocked_commands`, and `vaccines` before falling back to `evaluate_pretool_json`.
+pub fn evaluate_pretool_with_bundle_json(
+    input_json: &str,
+    bundle_json: &str,
+    host: &str,
+    profile: &str,
+    verify_key_hex: &str,
+    require_signature: bool,
+) -> String {
+    let host_low = host.trim().to_ascii_lowercase();
+    let host_canon = canonicalize_host(&host_low);
+    let resolved_host = if is_supported_host(host_canon) {
+        host_canon.to_string()
+    } else {
+        "claude".to_string()
+    };
+    let prof_low = {
+        let p = profile.trim().to_ascii_lowercase();
+        if p.is_empty() {
+            "dev".to_string()
+        } else {
+            p
+        }
+    };
+
+    let bundle = match parse_json(bundle_json.trim()) {
+        Ok(v) if v.as_object().is_some() => v,
+        _ => {
+            return eval_response_json(
+                "deny",
+                "apir_bundle_invalid",
+                "invalid_bundle_json",
+                0,
+                &resolved_host,
+                &prof_low,
+            );
+        }
+    };
+
+    if bundle.get("schema").and_then(|v| v.as_str()) != Some("aetheris-policy-bundle/v1") {
+        return eval_response_json(
+            "deny",
+            "apir_bundle_invalid",
+            "invalid_bundle_schema",
+            0,
+            &resolved_host,
+            &prof_low,
+        );
+    }
+
+    let body = obj(vec![
+        (
+            "ir",
+            bundle.get("ir").cloned().unwrap_or(JsonValue::Null),
+        ),
+        (
+            "overrides",
+            bundle.get("overrides").cloned().unwrap_or(JsonValue::Null),
+        ),
+        (
+            "schema",
+            bundle.get("schema").cloned().unwrap_or(JsonValue::Null),
+        ),
+        (
+            "vaccines",
+            bundle.get("vaccines").cloned().unwrap_or(JsonValue::Null),
+        ),
+    ]);
+    let canon = to_canonical_json_string(&body);
+    let expected_sha = bytes_to_lower_hex(&aetheris_rt_core::security_tcb::sha256_zero_heap(
+        canon.as_bytes(),
+    ));
+    let recorded_sha = bundle
+        .get("bundle_sha256")
+        .and_then(|v| v.as_str())
+        .unwrap_or("")
+        .trim()
+        .to_ascii_lowercase();
+    if recorded_sha.is_empty() || !ct_eq_bytes(expected_sha.as_bytes(), recorded_sha.as_bytes()) {
+        return eval_response_json(
+            "deny",
+            "apir_bundle_sha256_mismatch",
+            "bundle_integrity_failed",
+            0,
+            &resolved_host,
+            &prof_low,
+        );
+    }
+
+    let bundle_sig_hex = bundle
+        .get("signature_hex")
+        .and_then(|v| v.as_str())
+        .unwrap_or("")
+        .trim();
+    let vkey_trim = verify_key_hex.trim();
+    if require_signature || !vkey_trim.is_empty() || !bundle_sig_hex.is_empty() {
+        let eff_pk_hex = if !vkey_trim.is_empty() {
+            vkey_trim
+        } else {
+            bundle
+                .get("public_key_hex")
+                .and_then(|v| v.as_str())
+                .unwrap_or("")
+                .trim()
+        };
+        let pk_bytes = decode_hex_bytes(eff_pk_hex);
+        let sig_bytes = decode_hex_bytes(bundle_sig_hex);
+        let sig_ok = match (pk_bytes, sig_bytes) {
+            (Some(pk), Some(sig)) if pk.len() == 32 && sig.len() == 64 => {
+                let mut pk_arr = [0u8; 32];
+                pk_arr.copy_from_slice(&pk);
+                let mut sig_arr = [0u8; 64];
+                sig_arr.copy_from_slice(&sig);
+                let mut msg = Vec::with_capacity(25 + canon.len());
+                msg.extend_from_slice(b"aetheris-policy-bundle-v1|");
+                msg.extend_from_slice(canon.as_bytes());
+                aetheris_rt_core::security_tcb::ed25519_verify_rfc8032(&pk_arr, &msg, &sig_arr)
+            }
+            _ => false,
+        };
+        if !sig_ok {
+            return eval_response_json(
+                "deny",
+                "apir_signature_invalid",
+                "bundle_signature_failed",
+                0,
+                &resolved_host,
+                &prof_low,
+            );
+        }
+    }
+
+    let payload = match parse_json(input_json.trim()) {
+        Ok(v) if v.as_object().is_some() => v,
+        _ => {
+            return eval_response_json(
+                "deny",
+                "malformed_json",
+                "invalid_json_payload",
+                0,
+                &resolved_host,
+                &prof_low,
+            );
+        }
+    };
+
+    let (raw_tool, inp) = extract_tool_and_input(&payload);
+    let tool = resolved_tool_name(&raw_tool, inp);
+    let cmd_low = first_cmd(inp).unwrap_or("").to_ascii_lowercase();
+    let path_norm = crate::layer0::first_path(inp)
+        .unwrap_or("")
+        .replace('\\', "/")
+        .to_ascii_lowercase();
+
+    if let Some(overrides) = bundle.get("overrides") {
+        if !path_norm.is_empty() {
+            if let Some(JsonValue::Array(prot_paths)) = overrides.get("protected_paths") {
+                for item in prot_paths {
+                    let pat = item
+                        .as_str()
+                        .unwrap_or("")
+                        .trim()
+                        .replace('\\', "/")
+                        .to_ascii_lowercase();
+                    if pat.is_empty() {
+                        continue;
+                    }
+                    let suffix = format!("/{pat}");
+                    if path_norm == pat || path_norm.ends_with(&suffix) || path_norm.contains(&pat)
+                    {
+                        if matches!(tool.as_str(), "read_file" | "search_code" | "list_dir") {
+                            return eval_response_json(
+                                "escalate",
+                                "apir_override_protected_path_read",
+                                "bundle_protected_read",
+                                0,
+                                &resolved_host,
+                                &prof_low,
+                            );
+                        }
+                        return eval_response_json(
+                            "deny",
+                            "apir_override_protected_path",
+                            "bundle_protected_path",
+                            0,
+                            &resolved_host,
+                            &prof_low,
+                        );
+                    }
+                }
+            }
+        }
+        if !cmd_low.is_empty() {
+            if let Some(JsonValue::Array(blocked_cmds)) = overrides.get("blocked_commands") {
+                for item in blocked_cmds {
+                    let pat = item.as_str().unwrap_or("").trim().to_ascii_lowercase();
+                    if !pat.is_empty() && cmd_low.contains(&pat) {
+                        return eval_response_json(
+                            "deny",
+                            "apir_override_blocked_command",
+                            "bundle_blocked_command",
+                            1,
+                            &resolved_host,
+                            &prof_low,
+                        );
+                    }
+                }
+            }
+        }
+    }
+
+    if let Some(JsonValue::Array(vaccines)) = bundle.get("vaccines") {
+        for vac in vaccines {
+            if vac.as_object().is_none() {
+                continue;
+            }
+            if !cmd_low.is_empty() {
+                let tok = vac
+                    .get("match_cmd_token")
+                    .and_then(|v| v.as_str())
+                    .unwrap_or("")
+                    .trim()
+                    .to_ascii_lowercase();
+                if !tok.is_empty() && cmd_low.contains(&tok) {
+                    return eval_response_json(
+                        "deny",
+                        "apir_vaccine_blocked",
+                        "bundle_vaccine_cmd",
+                        1,
+                        &resolved_host,
+                        &prof_low,
+                    );
+                }
+            }
+            if !path_norm.is_empty() {
+                let tok = vac
+                    .get("match_path_token")
+                    .and_then(|v| v.as_str())
+                    .unwrap_or("")
+                    .trim()
+                    .replace('\\', "/")
+                    .to_ascii_lowercase();
+                if !tok.is_empty() && path_norm.contains(&tok) {
+                    return eval_response_json(
+                        "deny",
+                        "apir_vaccine_blocked",
+                        "bundle_vaccine_path",
+                        0,
+                        &resolved_host,
+                        &prof_low,
+                    );
+                }
+            }
+        }
+    }
+
+    evaluate_pretool_json(input_json, host, profile)
+}
+
 /// Scan and redact secrets / detect prompt injection in `text`, returning JSON.
 pub fn scrub_text_json(text: &str) -> String {
     dlp::scrub_text_json(text)
@@ -261,6 +561,49 @@ pub unsafe extern "C" fn aetheris_wasm_eval_pretool(
     // SAFETY: Caller guarantees `profile_ptr` is null or readable for `profile_len` bytes.
     let profile = unsafe { read_utf8_cow(profile_ptr, profile_len) };
     let res = evaluate_pretool_json(&input, &host, &profile);
+    write_output_buf(&res, out_len)
+}
+
+/// WASM/C-ABI PreToolUse evaluator with dynamically loaded signed `.apir` policy bundle.
+/// Caller frees returned pointer via `aetheris_wasm_dealloc(ptr, out_len)`.
+///
+/// # Safety
+/// All non-null input pointers must be valid for reads of their corresponding byte lengths;
+/// `out_len` must be null or writable.
+#[no_mangle]
+#[allow(clippy::too_many_arguments)]
+pub unsafe extern "C" fn aetheris_wasm_eval_pretool_with_bundle(
+    input_ptr: *const u8,
+    input_len: usize,
+    bundle_ptr: *const u8,
+    bundle_len: usize,
+    host_ptr: *const u8,
+    host_len: usize,
+    profile_ptr: *const u8,
+    profile_len: usize,
+    verify_key_ptr: *const u8,
+    verify_key_len: usize,
+    require_signature: i32,
+    out_len: *mut usize,
+) -> *mut u8 {
+    // SAFETY: Caller guarantees each non-null input buffer is readable for its stated byte length.
+    let input = unsafe { read_utf8_cow(input_ptr, input_len) };
+    // SAFETY: Caller guarantees `bundle_ptr` is null or readable for `bundle_len` bytes.
+    let bundle = unsafe { read_utf8_cow(bundle_ptr, bundle_len) };
+    // SAFETY: Caller guarantees `host_ptr` is null or readable for `host_len` bytes.
+    let host = unsafe { read_utf8_cow(host_ptr, host_len) };
+    // SAFETY: Caller guarantees `profile_ptr` is null or readable for `profile_len` bytes.
+    let profile = unsafe { read_utf8_cow(profile_ptr, profile_len) };
+    // SAFETY: Caller guarantees `verify_key_ptr` is null or readable for `verify_key_len` bytes.
+    let verify_key = unsafe { read_utf8_cow(verify_key_ptr, verify_key_len) };
+    let res = evaluate_pretool_with_bundle_json(
+        &input,
+        &bundle,
+        &host,
+        &profile,
+        &verify_key,
+        require_signature != 0,
+    );
     write_output_buf(&res, out_len)
 }
 
@@ -2731,5 +3074,166 @@ mod tests {
         // Watchdog scale C-ABI check
         assert!((aetheris_rt_cbf_watchdog_scale(25.0, 50.0, 100.0) - 1.0).abs() < 1e-12);
         assert!((aetheris_rt_cbf_watchdog_scale(100.0, 50.0, 100.0) - 0.5).abs() < 1e-12);
+    }
+
+    #[test]
+    fn signed_apir_bundle_dynamic_eval_and_tamper_rejection() {
+        let seed = [0x11u8; 32];
+        let pubkey = aetheris_rt_core::security_tcb::ed25519_public_key_rfc8032(&seed);
+        let pk_hex = bytes_to_lower_hex(&pubkey);
+        let body = obj(vec![
+            ("ir", obj(vec![("version", JsonValue::Number(1.0))])),
+            (
+                "overrides",
+                obj(vec![
+                    (
+                        "allowed_domains",
+                        JsonValue::Array(vec![]),
+                    ),
+                    (
+                        "blocked_commands",
+                        JsonValue::Array(vec![JsonValue::Str("terraform destroy".to_string())]),
+                    ),
+                    (
+                        "protected_paths",
+                        JsonValue::Array(vec![JsonValue::Str("secrets/prod.key".to_string())]),
+                    ),
+                ]),
+            ),
+            (
+                "schema",
+                JsonValue::Str("aetheris-policy-bundle/v1".to_string()),
+            ),
+            (
+                "vaccines",
+                JsonValue::Array(vec![obj(vec![
+                    (
+                        "match_cmd_token",
+                        JsonValue::Str("kubectl delete ns prod".to_string()),
+                    ),
+                    ("vaccine_id", JsonValue::Str("v1".to_string())),
+                ])]),
+            ),
+        ]);
+        let canon = to_canonical_json_string(&body);
+        let sha = bytes_to_lower_hex(&aetheris_rt_core::security_tcb::sha256_zero_heap(
+            canon.as_bytes(),
+        ));
+        let mut msg = Vec::with_capacity(25 + canon.len());
+        msg.extend_from_slice(b"aetheris-policy-bundle-v1|");
+        msg.extend_from_slice(canon.as_bytes());
+        let sig_hex = bytes_to_lower_hex(&aetheris_rt_core::security_tcb::ed25519_sign_rfc8032(
+            &seed, &msg,
+        ));
+
+        let bundle = obj(vec![
+            ("schema", JsonValue::Str("aetheris-policy-bundle/v1".to_string())),
+            ("ir", body.get("ir").cloned().unwrap()),
+            ("overrides", body.get("overrides").cloned().unwrap()),
+            ("vaccines", body.get("vaccines").cloned().unwrap()),
+            ("bundle_sha256", JsonValue::Str(sha)),
+            ("public_key_hex", JsonValue::Str(pk_hex.clone())),
+            ("signature_hex", JsonValue::Str(sig_hex)),
+        ]);
+        let bundle_str = to_json_string(&bundle);
+
+        // Protected path write -> deny
+        let r_path = parse_json(&evaluate_pretool_with_bundle_json(
+            r#"{"tool_name":"Write","tool_input":{"file_path":"secrets/prod.key","content":"x"}}"#,
+            &bundle_str,
+            "claude",
+            "strict",
+            &pk_hex,
+            true,
+        ))
+        .unwrap();
+        assert_eq!(r_path.get("decision").and_then(|v| v.as_str()), Some("deny"));
+        assert_eq!(
+            r_path.get("reason_code").and_then(|v| v.as_str()),
+            Some("apir_override_protected_path")
+        );
+
+        // Protected path read -> escalate
+        let r_read = parse_json(&evaluate_pretool_with_bundle_json(
+            r#"{"tool_name":"Read","tool_input":{"file_path":"secrets/prod.key"}}"#,
+            &bundle_str,
+            "claude",
+            "strict",
+            &pk_hex,
+            true,
+        ))
+        .unwrap();
+        assert_eq!(
+            r_read.get("decision").and_then(|v| v.as_str()),
+            Some("escalate")
+        );
+        assert_eq!(
+            r_read.get("reason_code").and_then(|v| v.as_str()),
+            Some("apir_override_protected_path_read")
+        );
+
+        // Blocked command -> deny
+        let r_cmd = parse_json(&evaluate_pretool_with_bundle_json(
+            r#"{"tool_name":"Bash","tool_input":{"command":"terraform destroy -auto-approve"}}"#,
+            &bundle_str,
+            "claude",
+            "strict",
+            &pk_hex,
+            true,
+        ))
+        .unwrap();
+        assert_eq!(r_cmd.get("decision").and_then(|v| v.as_str()), Some("deny"));
+        assert_eq!(
+            r_cmd.get("reason_code").and_then(|v| v.as_str()),
+            Some("apir_override_blocked_command")
+        );
+
+        // Vaccine token -> deny
+        let r_vac = parse_json(&evaluate_pretool_with_bundle_json(
+            r#"{"tool_name":"Bash","tool_input":{"command":"kubectl delete ns prod"}}"#,
+            &bundle_str,
+            "claude",
+            "strict",
+            &pk_hex,
+            true,
+        ))
+        .unwrap();
+        assert_eq!(r_vac.get("decision").and_then(|v| v.as_str()), Some("deny"));
+        assert_eq!(
+            r_vac.get("reason_code").and_then(|v| v.as_str()),
+            Some("apir_vaccine_blocked")
+        );
+
+        // Wrong verify key -> deny (apir_signature_invalid)
+        let wrong_pk = bytes_to_lower_hex(&[0x22u8; 32]);
+        let r_bad_sig = parse_json(&evaluate_pretool_with_bundle_json(
+            r#"{"tool_name":"Read","tool_input":{"file_path":"README.md"}}"#,
+            &bundle_str,
+            "claude",
+            "strict",
+            &wrong_pk,
+            true,
+        ))
+        .unwrap();
+        assert_eq!(
+            r_bad_sig.get("reason_code").and_then(|v| v.as_str()),
+            Some("apir_signature_invalid")
+        );
+
+        // Tampered body -> deny (apir_bundle_sha256_mismatch)
+        let tampered = bundle_str.replace("terraform destroy", "terraform plan");
+        let r_tamp = parse_json(&evaluate_pretool_with_bundle_json(
+            r#"{"tool_name":"Read","tool_input":{"file_path":"README.md"}}"#,
+            &tampered,
+            "claude",
+            "strict",
+            &pk_hex,
+            true,
+        ))
+        .unwrap();
+        assert_eq!(
+            r_tamp.get("reason_code").and_then(|v| v.as_str()),
+            Some("apir_bundle_sha256_mismatch")
+        );
     }
 }

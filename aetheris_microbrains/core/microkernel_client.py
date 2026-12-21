@@ -92,12 +92,53 @@ class MicrokernelClient:
             str(os.environ.get("AETHERIS_KERNEL_AUTOSPAWN") or "").strip() == "1"
         )
         self.root_secret = root_secret
+        raw_ring = os.environ.get("AETHERIS_KERNEL_SHM_RING") or ""
+        self.shm_ring_path: Optional[Path] = Path(raw_ring) if raw_ring.strip() else None
 
         self._req_counter = 0
         self._gateways: Dict[str, DomainEnvelopeGateway] = {}
         self._ifc = IFCTaintLattice(state_dir=self.state_dir)
         self._governor = ResourceGovernor(state_dir=self.state_dir, default_budget=default_budget)
         self._spawned_proc: Optional[subprocess.Popen[Any]] = None
+
+    def submit_shm_syscall(
+        self,
+        op: int,
+        *,
+        slot_idx: int = 0,
+        session_hash: int = 0,
+        args: Sequence[int] = (0, 0, 0, 0),
+        ring_path: Optional[Union[str, Path]] = None,
+        n_slots: int = 16,
+    ) -> Dict[str, Any]:
+        """Write a 72-byte zero-copy `ASYS` Seqlock syscall frame via `SharedSyscallRing`."""
+        from .syscall_ring_shm import SharedSyscallRing, SyscallFrameRecord
+
+        target = Path(ring_path) if ring_path is not None else (self.shm_ring_path or (self.state_dir / "syscall_ring.shm"))
+        padded = list(args)[:4] + [0] * max(0, 4 - len(args))
+        ring = SharedSyscallRing.create_or_open(target, n_slots=n_slots)
+        try:
+            self._req_counter += 1
+            frame = SyscallFrameRecord(
+                op=int(op),
+                session_hash=int(session_hash),
+                arg0=int(padded[0]),
+                arg1=int(padded[1]),
+                arg2=int(padded[2]),
+                arg3=int(padded[3]),
+                seq_tag=self._req_counter,
+            )
+            seq = ring.write_frame(slot_idx, frame)
+            read_back = ring.read_frame(slot_idx)
+            return {
+                "ok": read_back is not None and read_back[0] == seq,
+                "seq": seq,
+                "slot_idx": slot_idx,
+                "ring_path": str(target),
+                "frame": read_back[1] if read_back is not None else frame,
+            }
+        finally:
+            ring.close()
 
     def _try_auto_spawn(self) -> bool:
         if not self.auto_spawn or self.port is not None or self.socket_path is not None:

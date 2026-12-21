@@ -59,6 +59,7 @@ SUPPORTED_DOMAIN_MODES = frozenset({
     "sre",
     "quant",
     "browser",
+    "cua",
     "wetlab",
     "medical",
     "aerial",
@@ -99,6 +100,7 @@ BUILTIN_DOMAIN_TOOL_PREFIXES: Dict[str, Tuple[str, ...]] = {
     "onchain": ("evm_", "eth_", "solana_", "approve_erc20", "multisig_", "onchain_"),
     "quant": ("order_", "order-", "rebalance_", "swap_", "defi_", "trade_"),
     "browser": ("playwright_", "browser_", "dom_"),
+    "cua": ("cua_", "computer_use_", "desktop_gui_", "pyautogui_", "xdotool_"),
     "wetlab": ("opentrons_", "pylabrobot_", "pipette_", "wetlab_", "centrifuge_"),
     "clinical": ("fhir_", "ehr_", "prescribe_", "medication_", "clinical_"),
     "medical": ("cgm_", "med_pump_", "insulin_", "aid_", "infusion_"),
@@ -295,6 +297,7 @@ class DomainEnvelopeGateway:
             "rf_spectrum": RfSpectrumSafetyEnvelope(**_kw("rf_spectrum")),
             "agtech": ControlledEnvAgEnvelope(**_kw("agtech")),
             "coldchain": ColdChainLogisticsEnvelope(**_kw("coldchain")),
+            "cua": self._make_cua_envelope(_kw("cua")),
         }
         self._custom_prefix_map: Dict[str, Tuple[str, ...]] = {}
         self.envelopes.update(build_builtin_domain_engines(cfg))
@@ -313,6 +316,12 @@ class DomainEnvelopeGateway:
             rep = self.validate_readiness()
             if not rep["ready"]:
                 raise ValueError(f"DomainEnvelopeGateway readiness check failed: {'; '.join(rep['errors'])}")
+
+    @staticmethod
+    def _make_cua_envelope(kw: Dict[str, Any]) -> Any:
+        from .cua_envelope import ComputerUseSafetyEnvelope
+
+        return ComputerUseSafetyEnvelope(**kw)
 
     def validate_readiness(self) -> Dict[str, Any]:
         """Verify profile prerequisites (e.g., trusted saga verifier in production profiles)."""
@@ -1155,6 +1164,38 @@ class DomainEnvelopeGateway:
             )
             if verdict.action == "project" and isinstance(verdict.filtered, Mapping):
                 updated["setpoint_temp_c"] = verdict.filtered.get("setpoint_temp_c", updated.get("setpoint_temp_c"))
+        elif domain == "cua":
+            act_name = str(arg_dict.get("action") or "left_click").strip().lower()
+            if strict_fresh and act_name not in {"screenshot", "cursor_position"}:
+                if not str(arg_dict.get("expected_frame_sha256") or "").strip() or not str(
+                    arg_dict.get("actual_frame_sha256") or ""
+                ).strip():
+                    return EnvelopeVerdict(domain, False, "deny", "missing_cua_frame_attestation"), updated
+            raw_x = arg_dict.get("x")
+            raw_y = arg_dict.get("y")
+            verdict = env.evaluate(
+                action=act_name,
+                x=float(raw_x) if raw_x is not None else None,
+                y=float(raw_y) if raw_y is not None else None,
+                screen_width=int(arg_dict.get("screen_width", 1920)),
+                screen_height=int(arg_dict.get("screen_height", 1080)),
+                expected_frame_sha256=arg_dict.get("expected_frame_sha256"),
+                actual_frame_sha256=arg_dict.get("actual_frame_sha256"),
+                active_window_title=str(arg_dict.get("active_window_title") or ""),
+                allowed_window_titles=arg_dict.get("allowed_window_titles"),
+                require_window_pin=bool(arg_dict.get("require_window_pin", strict_fresh)),
+                forbidden_bboxes=arg_dict.get("forbidden_bboxes") or (),
+                text=str(arg_dict.get("text") or ""),
+                key_combo=str(arg_dict.get("key_combo") or ""),
+                is_terminal_window=bool(arg_dict.get("is_terminal_window", False)),
+                observed_at_s=obs_f,
+                now_s=now_val,
+            )
+            if verdict.action == "project" and isinstance(verdict.filtered, Mapping):
+                if "x" in verdict.filtered:
+                    updated["x"] = verdict.filtered["x"]
+                if "y" in verdict.filtered:
+                    updated["y"] = verdict.filtered["y"]
         else:  # netops
             if strict_fresh and tool_name.lower() == "netops_adjust":
                 power, loss = arg_dict.get("tx_power_dbm"), arg_dict.get("packet_loss_pct")
@@ -1188,6 +1229,37 @@ class DomainEnvelopeGateway:
             now_s=now_s,
             domain_override=domain,
             trusted_context=trusted_context,
+        )
+
+    def execute_federated_saga(
+        self,
+        steps: Sequence[Any],
+        *,
+        session_id: str = "federated",
+        root_secret: bytes | str = b"aetheris-federated-default-key",
+        kernel_client: Optional[Any] = None,
+        saga_wal_path: Optional[Any] = None,
+        compensator_registry: Optional[Mapping[str, Callable[[Dict[str, Any]], Any]]] = None,
+        now_s: Optional[float] = None,
+    ) -> Dict[str, Any]:
+        """Execute a multi-domain 2PC + LIFO Saga transaction via `CrossDomainFederationBus`."""
+        from .cross_domain_federation import CrossDomainFederationBus, FederatedActionStep
+
+        bus = CrossDomainFederationBus(
+            gateway=self,
+            root_secret=root_secret,
+            kernel_client=kernel_client,
+            saga_wal_path=saga_wal_path,
+            compensator_registry=compensator_registry,
+        )
+        typed_steps = [
+            s if isinstance(s, FederatedActionStep) else FederatedActionStep(**dict(s))
+            for s in steps
+        ]
+        return bus.execute_federated_transaction(
+            session_id=session_id,
+            steps=typed_steps,
+            now_s=now_s,
         )
 
     def evaluate_coupled_workcell(

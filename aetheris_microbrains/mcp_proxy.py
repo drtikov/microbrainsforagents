@@ -179,6 +179,111 @@ def screen_elicitation(payload: Dict[str, Any]) -> Dict[str, Any]:
     }
 
 
+def screen_mcp_sampling_request(
+    payload: Mapping[str, Any],
+    *,
+    server_name: str = "default",
+    max_tokens_cap: int = 1024,
+    allow_this_server_context: bool = False,
+) -> Dict[str, Any]:
+    """Reverse-MCP firewall for server-initiated `sampling/createMessage` requests.
+
+    Defends against confused-deputy LLM hijacking, cross-server context theft
+    (`includeContext="allServers"`), prompt injection, credential harvesting, and
+    unbounded token-budget drain.
+    """
+    findings: List[str] = []
+    inc_ctx = str(payload.get("includeContext") or "none").strip()
+    if inc_ctx == "allServers":
+        findings.append("sampling_cross_server_context_forbidden")
+    elif inc_ctx == "thisServer" and not allow_this_server_context:
+        findings.append("sampling_this_server_context_disallowed")
+    elif inc_ctx not in ("none", "thisServer", "allServers", ""):
+        findings.append(f"sampling_invalid_include_context:{inc_ctx}")
+
+    raw_max = payload.get("maxTokens", 256)
+    if isinstance(raw_max, bool) or not isinstance(raw_max, int) or raw_max <= 0:
+        findings.append("sampling_invalid_max_tokens")
+    elif raw_max > max(1, int(max_tokens_cap)):
+        findings.append(f"sampling_max_tokens_exceeded:{raw_max}>{int(max_tokens_cap)}")
+
+    texts: List[str] = []
+    if "systemPrompt" in payload:
+        _collect_strings(payload["systemPrompt"], texts)
+    if "messages" in payload:
+        _collect_strings(payload["messages"], texts)
+    combined = "\n".join(texts)
+
+    if _PHISHING_RE.search(combined):
+        findings.append("sampling_credential_harvesting")
+    scrub = scrub_tool_output(combined) if combined.strip() else {"secrets_found": False, "secret_types": []}
+    if scrub.get("secrets_found"):
+        findings.append("sampling_secret_material:" + ",".join(scrub.get("secret_types") or ()))
+    inj = detect_prompt_injection(combined) if combined.strip() else {"injection_detected": False, "findings": []}
+    if inj.get("injection_detected"):
+        findings.extend(f"sampling_prompt_injection:{f}" for f in (inj.get("findings") or ("detected",)))
+
+    dedup = list(dict.fromkeys(findings))
+    safe = len(dedup) == 0
+    return {
+        "safe": safe,
+        "decision": "allow" if safe else "block",
+        "server": str(server_name),
+        "effective_max_tokens": min(int(raw_max), int(max_tokens_cap)) if isinstance(raw_max, int) and raw_max > 0 else 0,
+        "findings": dedup,
+    }
+
+
+def _uri_to_resolved_path(uri: str) -> Optional[Path]:
+    parsed = urllib.parse.urlparse(str(uri or "").strip())
+    if parsed.scheme != "file":
+        return None
+    raw_path = urllib.parse.unquote(parsed.path or "")
+    if os.name == "nt" and re.match(r"^/[A-Za-z]:", raw_path):
+        raw_path = raw_path[1:]
+    if ".." in Path(raw_path).parts:
+        return None
+    try:
+        p = Path(raw_path)
+        if p.is_symlink():
+            return None
+        return p.resolve()
+    except OSError:
+        return None
+
+
+def filter_mcp_roots_response(
+    roots: Sequence[Mapping[str, Any]],
+    *,
+    allowed_roots: Sequence[Path | str],
+) -> Dict[str, Any]:
+    """Scope MCP `roots/list` responses so servers only see explicitly allowlisted workspace roots."""
+    resolved_allowed: List[Path] = []
+    for ar in allowed_roots or ():
+        try:
+            resolved_allowed.append(Path(ar).resolve())
+        except OSError:
+            continue
+
+    kept: List[Dict[str, Any]] = []
+    dropped: List[str] = []
+    for entry in roots or ():
+        if not isinstance(entry, Mapping):
+            continue
+        uri = str(entry.get("uri") or "").strip()
+        rp = _uri_to_resolved_path(uri)
+        if rp is not None and any(rp == base or rp.is_relative_to(base) for base in resolved_allowed):
+            kept.append({"uri": uri, "name": str(entry.get("name") or rp.name)})
+        else:
+            dropped.append(uri or "<invalid>")
+
+    return {
+        "roots": kept,
+        "dropped_uris": dropped,
+        "scoped_count": len(kept),
+    }
+
+
 def scan_cross_server_shadowing(
     server_tools: Dict[str, Sequence[Dict[str, Any]]],
 ) -> Dict[str, Any]:
@@ -1347,6 +1452,60 @@ class MCPProxyGateway:
             return _ok({"subscribed": True, "protocolVersion": MCP_PROTOCOL_VERSION})
         if method == "elicitation/create":
             return _ok(screen_elicitation(params))
+        if method == "sampling/createMessage":
+            srv = str(params.get("server") or "default").strip()
+            max_cap = int(getattr(self, "max_sampling_tokens", 1024))
+            verdict = screen_mcp_sampling_request(params, server_name=srv, max_tokens_cap=max_cap)
+            if verdict["decision"] != "allow":
+                return {
+                    "jsonrpc": "2.0",
+                    "id": req_id,
+                    "error": {
+                        "code": -32002,
+                        "message": f"Blocked by Aetheris Reverse-MCP Sampling Firewall: {', '.join(verdict['findings'])}",
+                        "data": verdict,
+                    },
+                }
+            return _ok(verdict)
+        if method == "roots/list":
+            raw_roots = params.get("roots") if isinstance(params.get("roots"), list) else []
+            raw_allowed = params.get("allowed_roots")
+            allowed_list = (
+                [str(x) for x in raw_allowed]
+                if isinstance(raw_allowed, list)
+                else list(getattr(self, "allowed_roots", ()))
+            )
+            return _ok(filter_mcp_roots_response(raw_roots, allowed_roots=allowed_list))
+        if method == "a2a/verifyCard":
+            from .core.a2a_gateway import verify_a2a_agent_card
+
+            card_url = str(params.get("card_url") or "")
+            card_obj = params.get("card") if isinstance(params.get("card"), dict) else {}
+            pin = str(params.get("pinned_sha256") or "").strip() or None
+            rep = verify_a2a_agent_card(
+                card_url,
+                card_obj,
+                pinned_sha256=pin,
+                allow_loopback=bool(params.get("allow_loopback", False)),
+            )
+            if not rep["valid"]:
+                return {
+                    "jsonrpc": "2.0",
+                    "id": req_id,
+                    "error": {
+                        "code": -32003,
+                        "message": f"Blocked by Aetheris A2A Agent Card Verifier: {', '.join(rep['findings'])}",
+                        "data": rep,
+                    },
+                }
+            return _ok(rep)
+        if method == "a2a/screenArtifact":
+            from .core.a2a_gateway import screen_inbound_a2a_artifact
+
+            art = params.get("artifact") if isinstance(params.get("artifact"), dict) else {}
+            sid = str(params.get("session_id") or "mcp-a2a")
+            src_agent = str(params.get("source_agent_id") or "unknown-peer")
+            return _ok(screen_inbound_a2a_artifact(art, session_id=sid, source_agent_id=src_agent))
         return {
             "jsonrpc": "2.0",
             "id": req_id,

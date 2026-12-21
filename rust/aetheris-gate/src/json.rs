@@ -75,6 +75,44 @@ pub fn to_json_string(val: &JsonValue) -> String {
     out
 }
 
+/// Serialize JSON with recursively sorted object keys and compact separators,
+/// matching Python `json.dumps(..., sort_keys=True, separators=(",", ":"), ensure_ascii=False)`.
+pub fn to_canonical_json_string(val: &JsonValue) -> String {
+    let mut out = String::with_capacity(256);
+    write_canonical_json(val, &mut out);
+    out
+}
+
+fn write_canonical_json(val: &JsonValue, out: &mut String) {
+    match val {
+        JsonValue::Array(items) => {
+            out.push('[');
+            for (idx, item) in items.iter().enumerate() {
+                if idx > 0 {
+                    out.push(',');
+                }
+                write_canonical_json(item, out);
+            }
+            out.push(']');
+        }
+        JsonValue::Object(entries) => {
+            let mut sorted: Vec<(&String, &JsonValue)> = entries.iter().map(|(k, v)| (k, v)).collect();
+            sorted.sort_by(|a, b| a.0.cmp(b.0));
+            out.push('{');
+            for (idx, (k, v)) in sorted.into_iter().enumerate() {
+                if idx > 0 {
+                    out.push(',');
+                }
+                write_escaped_str(k, out);
+                out.push(':');
+                write_canonical_json(v, out);
+            }
+            out.push('}');
+        }
+        other => write_json(other, out),
+    }
+}
+
 fn write_json(val: &JsonValue, out: &mut String) {
     match val {
         JsonValue::Null => out.push_str("null"),

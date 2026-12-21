@@ -1,0 +1,709 @@
+"""Agent-to-Agent (A2A) Protocol Security Gateway (pure Python stdlib, zero third-party deps).
+
+Secures cross-agent JSON-RPC 2.0 & Agent Card (`/.well-known/agent.json`) communication:
+  1. ``verify_a2a_agent_card``: Pins canonical SHA-256 digests of remote Agent Cards
+     (rug-pull defense), enforces HTTPS/SSRF-safe endpoint URLs, and scans skill
+     descriptions for indirect prompt injection.
+  2. ``prepare_outbound_a2a_task``: Enforces ``IFCTaintLattice`` secret-taint egress
+     blocking toward untrusted peer agents, scans outbound ``TextPart`` / ``DataPart`` /
+     ``FilePart`` payloads for leaked secrets, and attaches an HMAC-SHA256 attenuated
+     delegation envelope binding ``target_agent_id``, ``allowed_skills``, and TTL.
+  3. ``screen_inbound_a2a_artifact``: Scrubs secrets, blocks unsafe ``FilePart`` URIs
+     (``file://``, ``gopher://``, private/metadata SSRF), spotlights prompt-injected
+     peer responses, and records untrusted external taint in ``IFCTaintLattice``.
+"""
+
+from __future__ import annotations
+
+import copy
+import hashlib
+import hmac
+import json
+import threading
+import time
+import urllib.error
+import urllib.parse
+import urllib.request
+import uuid
+from http import HTTPStatus
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from typing import Any, Callable, Dict, List, Mapping, Optional, Sequence
+
+from .ifc_journal import IFCTaintLattice, TAINT_SECRET_READ, TAINT_UNTRUSTED_MCP
+from .mcp_security import detect_prompt_injection, safe_urlopen, validate_outbound_http_url
+from .secrets import scrub_tool_output
+
+_LOOPBACK_HOSTS = frozenset({"127.0.0.1", "localhost", "::1"})
+_MAX_A2A_HTTP_BYTES = 2 * 1024 * 1024
+
+
+def canonical_agent_card_sha256(card: Mapping[str, Any]) -> str:
+    """Compute a deterministic SHA-256 digest over a canonicalized A2A Agent Card."""
+    canon = json.dumps(dict(card), sort_keys=True, separators=(",", ":"), ensure_ascii=False).encode("utf-8")
+    return hashlib.sha256(canon).hexdigest()
+
+
+def _validate_agent_url(raw_url: str, *, require_https: bool = True, allow_loopback: bool = False) -> Optional[str]:
+    url = str(raw_url or "").strip()
+    if not url:
+        return "missing_agent_url"
+    parsed = urllib.parse.urlparse(url)
+    host = (parsed.hostname or "").strip("[]").lower()
+    if not host:
+        return "invalid_agent_url_host"
+    if host in _LOOPBACK_HOSTS:
+        if not allow_loopback:
+            return "loopback_agent_url_disallowed"
+        if parsed.scheme not in ("http", "https"):
+            return f"unsupported_url_scheme:{parsed.scheme}"
+        return None
+    if require_https and parsed.scheme != "https":
+        return "insecure_agent_url_scheme_requires_https"
+    ok, reason = validate_outbound_http_url(url)
+    if not ok:
+        return f"unsafe_agent_url:{reason}"
+    return None
+
+
+def verify_a2a_agent_card(
+    card_url: str,
+    card_payload: Mapping[str, Any],
+    *,
+    pinned_sha256: Optional[str] = None,
+    require_https: bool = True,
+    allow_loopback: bool = False,
+) -> Dict[str, Any]:
+    """Fail-closed validation and rug-pull digest pinning for a remote A2A Agent Card."""
+    findings: List[str] = []
+
+    err_src = _validate_agent_url(card_url, require_https=require_https, allow_loopback=allow_loopback)
+    if err_src:
+        findings.append(f"card_url:{err_src}")
+
+    if not isinstance(card_payload, Mapping):
+        return {"valid": False, "decision": "deny", "sha256": "", "findings": ["card_not_object"]}
+
+    for req_key in ("name", "url", "version", "skills"):
+        if req_key not in card_payload or card_payload[req_key] in (None, ""):
+            findings.append(f"missing_required_field:{req_key}")
+
+    endpoint_url = str(card_payload.get("url") or "").strip()
+    if endpoint_url:
+        err_ep = _validate_agent_url(endpoint_url, require_https=require_https, allow_loopback=allow_loopback)
+        if err_ep:
+            findings.append(f"endpoint_url:{err_ep}")
+
+    skills = card_payload.get("skills")
+    text_blobs: List[str] = [
+        str(card_payload.get("name") or ""),
+        str(card_payload.get("description") or ""),
+    ]
+    if not isinstance(skills, list) or not skills:
+        findings.append("empty_or_invalid_skills")
+    else:
+        for idx, sk in enumerate(skills):
+            if not isinstance(sk, Mapping) or not str(sk.get("id") or sk.get("name") or "").strip():
+                findings.append(f"invalid_skill_entry:{idx}")
+                continue
+            text_blobs.append(str(sk.get("name") or ""))
+            text_blobs.append(str(sk.get("description") or ""))
+            for ex in sk.get("examples") or ():
+                if isinstance(ex, str):
+                    text_blobs.append(ex)
+
+    combined_text = "\n".join(t for t in text_blobs if t)
+    inj = detect_prompt_injection(combined_text)
+    if inj.get("injection_detected"):
+        findings.extend(f"card_prompt_injection:{f}" for f in (inj.get("findings") or ("detected",)))
+
+    digest = canonical_agent_card_sha256(card_payload)
+    if pinned_sha256 and not hmac.compare_digest(digest, str(pinned_sha256).strip().lower()):
+        findings.append("agent_card_pin_mismatch_rug_pull")
+
+    dedup = list(dict.fromkeys(findings))
+    valid = len(dedup) == 0
+    return {
+        "valid": valid,
+        "decision": "allow" if valid else "deny",
+        "sha256": digest,
+        "agent_name": str(card_payload.get("name") or ""),
+        "endpoint_url": endpoint_url,
+        "findings": dedup,
+    }
+
+
+def _extract_a2a_parts_strings(obj: Any, out: List[str]) -> None:
+    if isinstance(obj, str):
+        if obj:
+            out.append(obj)
+    elif isinstance(obj, Mapping):
+        for k, v in obj.items():
+            if k in ("text", "bytes", "uri", "name", "description") and isinstance(v, str):
+                out.append(v)
+            else:
+                _extract_a2a_parts_strings(v, out)
+    elif isinstance(obj, (list, tuple)):
+        for item in obj:
+            _extract_a2a_parts_strings(item, out)
+
+
+def mint_a2a_delegation_envelope(
+    *,
+    root_secret: bytes | str,
+    parent_session_id: str,
+    target_agent_id: str,
+    task_id: str,
+    allowed_skills: Sequence[str],
+    ttl_s: float = 300.0,
+    now_s: Optional[float] = None,
+) -> Dict[str, Any]:
+    """Mint an HMAC-SHA256 attenuated capability envelope for an outbound A2A task."""
+    key = root_secret.encode("utf-8") if isinstance(root_secret, str) else bytes(root_secret)
+    if not key:
+        raise ValueError("root_secret must be non-empty")
+    issued = float(time.time() if now_s is None else now_s)
+    body = {
+        "version": 1,
+        "delegation_id": f"a2a-del-{uuid.uuid4().hex[:12]}",
+        "parent_session_id": str(parent_session_id),
+        "target_agent_id": str(target_agent_id),
+        "task_id": str(task_id),
+        "allowed_skills": sorted({str(s).strip() for s in allowed_skills if str(s).strip()}),
+        "issued_at_s": round(issued, 3),
+        "expires_at_s": round(issued + max(1.0, float(ttl_s)), 3),
+    }
+    canon = b"aetheris-a2a-delegation-v1|" + json.dumps(body, sort_keys=True, separators=(",", ":")).encode("utf-8")
+    sig = hmac.new(key, canon, hashlib.sha256).hexdigest()
+    return {**body, "hmac_sha256": sig}
+
+
+def verify_a2a_delegation_envelope(
+    envelope: Mapping[str, Any],
+    *,
+    root_secret: bytes | str,
+    expected_agent_id: Optional[str] = None,
+    requested_skill: Optional[str] = None,
+    now_s: Optional[float] = None,
+) -> Dict[str, Any]:
+    """Verify an inbound HMAC-SHA256 A2A delegation envelope fail-closed."""
+    key = root_secret.encode("utf-8") if isinstance(root_secret, str) else bytes(root_secret)
+    if not key or not isinstance(envelope, Mapping):
+        return {"valid": False, "reason": "missing_key_or_envelope"}
+    sig = str(envelope.get("hmac_sha256") or "")
+    body = {k: v for k, v in envelope.items() if k != "hmac_sha256"}
+    canon = b"aetheris-a2a-delegation-v1|" + json.dumps(body, sort_keys=True, separators=(",", ":")).encode("utf-8")
+    expected_sig = hmac.new(key, canon, hashlib.sha256).hexdigest()
+    if not hmac.compare_digest(sig, expected_sig):
+        return {"valid": False, "reason": "invalid_delegation_signature"}
+    ts = float(time.time() if now_s is None else now_s)
+    if ts > float(body.get("expires_at_s") or 0.0):
+        return {"valid": False, "reason": "delegation_expired"}
+    if expected_agent_id and str(body.get("target_agent_id") or "") != str(expected_agent_id):
+        return {"valid": False, "reason": "target_agent_mismatch"}
+    allowed = set(body.get("allowed_skills") or ())
+    if requested_skill and allowed and str(requested_skill) not in allowed:
+        return {"valid": False, "reason": f"skill_not_authorized:{requested_skill}"}
+    return {"valid": True, "reason": "ok", "delegation": body}
+
+
+def prepare_outbound_a2a_task(
+    task_payload: Mapping[str, Any],
+    *,
+    session_id: str,
+    target_agent_id: str,
+    trusted_agent: bool = False,
+    root_secret: Optional[bytes | str] = None,
+    allowed_skills: Sequence[str] = (),
+    ttl_s: float = 300.0,
+    ifc_lattice: Optional[IFCTaintLattice] = None,
+    now_s: Optional[float] = None,
+) -> Dict[str, Any]:
+    """Screen outbound A2A `tasks/send` payload for IFC secret taint, DLP leaks, and attach delegation."""
+    lattice = ifc_lattice or IFCTaintLattice()
+    taints = set(lattice.get_taints(session_id))
+    if not trusted_agent and TAINT_SECRET_READ in taints:
+        return {
+            "allowed": False,
+            "decision": "deny",
+            "reason": "a2a_ifc_secret_taint_egress_blocked",
+            "taints": sorted(taints),
+            "forwarded_task": None,
+        }
+
+    texts: List[str] = []
+    _extract_a2a_parts_strings(task_payload, texts)
+    scrub = scrub_tool_output("\n".join(texts))
+    if scrub.get("secrets_found"):
+        return {
+            "allowed": False,
+            "decision": "deny",
+            "reason": "a2a_secret_egress_blocked:" + ",".join(scrub.get("secret_types") or ()),
+            "forwarded_task": None,
+        }
+
+    out = copy.deepcopy(dict(task_payload))
+    task_id = str(out.get("id") or f"task-{uuid.uuid4().hex[:12]}")
+    out["id"] = task_id
+    if root_secret:
+        meta = dict(out.get("metadata") or {})
+        meta["aetheris_delegation"] = mint_a2a_delegation_envelope(
+            root_secret=root_secret,
+            parent_session_id=session_id,
+            target_agent_id=target_agent_id,
+            task_id=task_id,
+            allowed_skills=allowed_skills,
+            ttl_s=ttl_s,
+            now_s=now_s,
+        )
+        out["metadata"] = meta
+
+    return {
+        "allowed": True,
+        "decision": "allow",
+        "reason": "ok",
+        "task_id": task_id,
+        "forwarded_task": out,
+    }
+
+
+def _sanitize_inbound_parts(parts: Any, source_agent_id: str, findings: List[str], secret_types: List[str]) -> Any:
+    if not isinstance(parts, list):
+        return parts
+    cleaned_parts = []
+    for part in parts:
+        if not isinstance(part, Mapping):
+            cleaned_parts.append(part)
+            continue
+        p_copy = dict(part)
+        ptype = str(p_copy.get("type") or "").strip().lower()
+        if ptype == "text" or isinstance(p_copy.get("text"), str):
+            raw_t = str(p_copy.get("text") or "")
+            sc = scrub_tool_output(raw_t)
+            txt = str(sc.get("redacted_text", raw_t))
+            if sc.get("secrets_found"):
+                secret_types.extend(str(s) for s in (sc.get("secret_types") or ()))
+            inj = detect_prompt_injection(txt)
+            if inj.get("injection_detected"):
+                findings.extend(str(x) for x in (inj.get("findings") or ("prompt_injection",)))
+                txt = f'<untrusted_a2a_artifact agent="{source_agent_id}">\n{txt}\n</untrusted_a2a_artifact>'
+            p_copy["text"] = txt
+        if isinstance(p_copy.get("file"), Mapping):
+            f_obj = dict(p_copy["file"])
+            uri = str(f_obj.get("uri") or "").strip()
+            if uri:
+                ok, reason = validate_outbound_http_url(uri)
+                if not ok:
+                    findings.append(f"unsafe_file_part_uri:{reason}")
+                    f_obj["uri"] = "[BLOCKED_UNSAFE_A2A_URI]"
+            p_copy["file"] = f_obj
+        if isinstance(p_copy.get("data"), (Mapping, list)):
+            raw_d = json.dumps(p_copy["data"], ensure_ascii=False)
+            sc_d = scrub_tool_output(raw_d)
+            if sc_d.get("secrets_found"):
+                secret_types.extend(str(s) for s in (sc_d.get("secret_types") or ()))
+                p_copy["data"] = json.loads(str(sc_d.get("redacted_text", raw_d)))
+            inj_d = detect_prompt_injection(raw_d)
+            if inj_d.get("injection_detected"):
+                findings.extend(str(x) for x in (inj_d.get("findings") or ("data_prompt_injection",)))
+        cleaned_parts.append(p_copy)
+    return cleaned_parts
+
+
+def screen_inbound_a2a_artifact(
+    artifact_or_event: Mapping[str, Any],
+    *,
+    session_id: str,
+    source_agent_id: str,
+    ifc_lattice: Optional[IFCTaintLattice] = None,
+) -> Dict[str, Any]:
+    """Scrub secrets, block unsafe FilePart URIs, spotlight injections, and taint session on inbound A2A data."""
+    out = copy.deepcopy(dict(artifact_or_event))
+    findings: List[str] = []
+    secret_types: List[str] = []
+
+    if isinstance(out.get("parts"), list):
+        out["parts"] = _sanitize_inbound_parts(out["parts"], source_agent_id, findings, secret_types)
+    if isinstance(out.get("artifact"), Mapping) and isinstance(out["artifact"].get("parts"), list):
+        art = dict(out["artifact"])
+        art["parts"] = _sanitize_inbound_parts(art["parts"], source_agent_id, findings, secret_types)
+        out["artifact"] = art
+    if isinstance(out.get("artifacts"), list):
+        new_arts = []
+        for art_item in out["artifacts"]:
+            if isinstance(art_item, Mapping) and isinstance(art_item.get("parts"), list):
+                a_copy = dict(art_item)
+                a_copy["parts"] = _sanitize_inbound_parts(a_copy["parts"], source_agent_id, findings, secret_types)
+                new_arts.append(a_copy)
+            else:
+                new_arts.append(art_item)
+        out["artifacts"] = new_arts
+
+    lattice = ifc_lattice or IFCTaintLattice()
+    if findings:
+        lattice.add_taint(
+            session_id,
+            [TAINT_UNTRUSTED_MCP],
+            tool_name="a2a_inbound_artifact",
+            source=f"a2a:{source_agent_id}",
+            reason=",".join(dict.fromkeys(findings)),
+        )
+
+    has_unsafe_uri = any(f.startswith("unsafe_file_part_uri:") for f in findings)
+    return {
+        "safe": len(findings) == 0,
+        "decision": "quarantine" if (findings or has_unsafe_uri) else "allow",
+        "sanitized": out,
+        "secrets_redacted": sorted(set(secret_types)),
+        "findings": list(dict.fromkeys(findings)),
+        "tainted_session": bool(findings),
+    }
+
+
+def _is_loopback_url(url: str) -> bool:
+    host = (urllib.parse.urlparse(url).hostname or "").strip("[]").lower()
+    return host in _LOOPBACK_HOSTS
+
+
+def _read_bounded_http_json(req: urllib.request.Request, *, url: str, allow_loopback: bool, timeout_s: float) -> Dict[str, Any]:
+    opener = urllib.request.urlopen if (allow_loopback and _is_loopback_url(url)) else safe_urlopen
+    with opener(req, timeout=float(timeout_s)) as resp:
+        raw = resp.read(_MAX_A2A_HTTP_BYTES + 1)
+    if len(raw) > _MAX_A2A_HTTP_BYTES:
+        raise ValueError("a2a_response_exceeds_size_limit")
+    parsed = json.loads(raw.decode("utf-8"))
+    if not isinstance(parsed, dict):
+        raise ValueError("a2a_response_not_json_object")
+    return parsed
+
+
+class A2AHTTPClient:
+    """Pure-stdlib HTTP JSON-RPC 2.0 client for verified A2A Agent Cards and `tasks/send`."""
+
+    def fetch_and_verify_agent_card(
+        self,
+        card_url: str,
+        *,
+        pinned_sha256: Optional[str] = None,
+        require_https: bool = True,
+        allow_loopback: bool = False,
+        timeout_s: float = 10.0,
+    ) -> Dict[str, Any]:
+        """Fetch a remote `/.well-known/agent.json` card and validate fail-closed."""
+        url_err = _validate_agent_url(card_url, require_https=require_https, allow_loopback=allow_loopback)
+        if url_err:
+            return {"valid": False, "decision": "deny", "sha256": "", "findings": [f"card_url:{url_err}"]}
+        req = urllib.request.Request(card_url, headers={"Accept": "application/json"}, method="GET")
+        try:
+            card_obj = _read_bounded_http_json(
+                req, url=card_url, allow_loopback=allow_loopback, timeout_s=timeout_s
+            )
+        except (OSError, ValueError, urllib.error.URLError, json.JSONDecodeError) as exc:
+            return {
+                "valid": False,
+                "decision": "deny",
+                "sha256": "",
+                "findings": [f"fetch_agent_card_error:{type(exc).__name__}"],
+            }
+        return verify_a2a_agent_card(
+            card_url,
+            card_obj,
+            pinned_sha256=pinned_sha256,
+            require_https=require_https,
+            allow_loopback=allow_loopback,
+        )
+
+    def send_task(
+        self,
+        endpoint_url: str,
+        task_payload: Mapping[str, Any],
+        *,
+        session_id: str,
+        target_agent_id: str,
+        trusted_agent: bool = False,
+        root_secret: Optional[bytes | str] = None,
+        allowed_skills: Sequence[str] = (),
+        ttl_s: float = 300.0,
+        ifc_lattice: Optional[IFCTaintLattice] = None,
+        require_https: bool = True,
+        allow_loopback: bool = False,
+        timeout_s: float = 15.0,
+    ) -> Dict[str, Any]:
+        """Screen outbound task, POST JSON-RPC `tasks/send`, and screen inbound result."""
+        url_err = _validate_agent_url(endpoint_url, require_https=require_https, allow_loopback=allow_loopback)
+        if url_err:
+            return {"allowed": False, "decision": "deny", "reason": f"endpoint_url:{url_err}", "response": None}
+
+        prep = prepare_outbound_a2a_task(
+            task_payload,
+            session_id=session_id,
+            target_agent_id=target_agent_id,
+            trusted_agent=trusted_agent,
+            root_secret=root_secret,
+            allowed_skills=allowed_skills,
+            ttl_s=ttl_s,
+            ifc_lattice=ifc_lattice,
+        )
+        if not prep.get("allowed"):
+            return {**prep, "response": None}
+
+        rpc_req = {
+            "jsonrpc": "2.0",
+            "id": prep["task_id"],
+            "method": "tasks/send",
+            "params": prep["forwarded_task"],
+        }
+        body = json.dumps(rpc_req, ensure_ascii=False).encode("utf-8")
+        req = urllib.request.Request(
+            endpoint_url,
+            data=body,
+            headers={"Content-Type": "application/json", "Accept": "application/json"},
+            method="POST",
+        )
+        try:
+            resp_obj = _read_bounded_http_json(
+                req, url=endpoint_url, allow_loopback=allow_loopback, timeout_s=timeout_s
+            )
+        except urllib.error.HTTPError as exc:
+            raw_err = exc.read(_MAX_A2A_HTTP_BYTES) if exc.fp else b""
+            parsed_err: Any = None
+            try:
+                parsed_err = json.loads(raw_err.decode("utf-8", errors="replace")) if raw_err else None
+            except json.JSONDecodeError:
+                parsed_err = raw_err.decode("utf-8", errors="replace")[:512]
+            return {
+                "allowed": False,
+                "decision": "deny",
+                "reason": f"a2a_http_error:{exc.code}",
+                "http_status": int(exc.code),
+                "response": parsed_err,
+            }
+        except (OSError, ValueError, urllib.error.URLError, json.JSONDecodeError) as exc:
+            return {
+                "allowed": False,
+                "decision": "deny",
+                "reason": f"a2a_transport_error:{type(exc).__name__}",
+                "response": None,
+            }
+
+        if "error" in resp_obj:
+            return {
+                "allowed": False,
+                "decision": "deny",
+                "reason": "a2a_remote_rpc_error",
+                "task_id": prep["task_id"],
+                "response": resp_obj,
+            }
+
+        result_obj = resp_obj.get("result")
+        screened: Optional[Dict[str, Any]] = None
+        if isinstance(result_obj, dict):
+            screened = screen_inbound_a2a_artifact(
+                result_obj,
+                session_id=session_id,
+                source_agent_id=target_agent_id,
+                ifc_lattice=ifc_lattice,
+            )
+            resp_obj = dict(resp_obj, result=screened["sanitized"])
+        return {
+            "allowed": True,
+            "decision": screened["decision"] if screened else "allow",
+            "reason": "ok",
+            "task_id": prep["task_id"],
+            "response": resp_obj,
+            "inbound_screen": screened,
+        }
+
+
+class A2ASecurityProxyServer:
+    """Loopback-default HTTP server exposing `/health`, `/.well-known/agent.json`, and `POST /a2a`."""
+
+    def __init__(
+        self,
+        *,
+        host: str = "127.0.0.1",
+        port: int = 0,
+        agent_id: str = "aetheris-a2a-proxy",
+        agent_card: Optional[Mapping[str, Any]] = None,
+        root_secret: Optional[bytes | str] = None,
+        upstream_url: Optional[str] = None,
+        task_handler: Optional[Callable[[Dict[str, Any]], Dict[str, Any]]] = None,
+        allow_loopback_upstream: bool = True,
+        require_https_upstream: bool = False,
+        ifc_lattice: Optional[IFCTaintLattice] = None,
+    ) -> None:
+        self.host = str(host or "127.0.0.1")
+        self.port = int(port)
+        self.agent_id = str(agent_id or "aetheris-a2a-proxy")
+        self.agent_card = dict(agent_card) if isinstance(agent_card, Mapping) else None
+        self.root_secret = root_secret
+        self.upstream_url = str(upstream_url).strip() if upstream_url else None
+        self.task_handler = task_handler
+        self.allow_loopback_upstream = bool(allow_loopback_upstream)
+        self.require_https_upstream = bool(require_https_upstream)
+        self.ifc_lattice = ifc_lattice
+        self._client = A2AHTTPClient()
+        self._httpd: Optional[ThreadingHTTPServer] = None
+        self._thread: Optional[threading.Thread] = None
+
+    def _build_handler(self) -> type[BaseHTTPRequestHandler]:
+        parent = self
+
+        class _A2AHandler(BaseHTTPRequestHandler):
+            def log_message(self, format: str, *args: Any) -> None:  # noqa: A002
+                return
+
+            def _send_json(self, code: int, payload: Mapping[str, Any]) -> None:
+                raw = json.dumps(dict(payload), ensure_ascii=False).encode("utf-8")
+                self.send_response(int(code))
+                self.send_header("Content-Type", "application/json; charset=utf-8")
+                self.send_header("Content-Length", str(len(raw)))
+                self.end_headers()
+                self.wfile.write(raw)
+
+            def do_GET(self) -> None:  # noqa: N802
+                path = urllib.parse.urlparse(self.path).path
+                if path == "/health":
+                    self._send_json(HTTPStatus.OK, {"status": "ok", "server": "aetheris-a2a-proxy"})
+                    return
+                if path == "/.well-known/agent.json":
+                    if parent.agent_card is None:
+                        self._send_json(HTTPStatus.NOT_FOUND, {"error": "agent_card_not_configured"})
+                        return
+                    self._send_json(HTTPStatus.OK, parent.agent_card)
+                    return
+                self._send_json(HTTPStatus.NOT_FOUND, {"error": "not_found"})
+
+            def do_POST(self) -> None:  # noqa: N802
+                path = urllib.parse.urlparse(self.path).path
+                if path != "/a2a":
+                    self._send_json(HTTPStatus.NOT_FOUND, {"error": "not_found"})
+                    return
+                try:
+                    content_len = int(self.headers.get("Content-Length") or "0")
+                except ValueError:
+                    self._send_json(HTTPStatus.BAD_REQUEST, {"jsonrpc": "2.0", "id": None, "error": {"code": -32700, "message": "Invalid Content-Length"}})
+                    return
+                if content_len < 0 or content_len > _MAX_A2A_HTTP_BYTES:
+                    self._send_json(HTTPStatus.REQUEST_ENTITY_TOO_LARGE, {"jsonrpc": "2.0", "id": None, "error": {"code": -32600, "message": "Payload too large"}})
+                    return
+                raw_body = self.rfile.read(content_len) if content_len > 0 else b""
+                try:
+                    msg = json.loads(raw_body.decode("utf-8")) if raw_body else {}
+                except (UnicodeDecodeError, json.JSONDecodeError):
+                    self._send_json(HTTPStatus.BAD_REQUEST, {"jsonrpc": "2.0", "id": None, "error": {"code": -32700, "message": "Parse error"}})
+                    return
+                if not isinstance(msg, dict):
+                    self._send_json(HTTPStatus.BAD_REQUEST, {"jsonrpc": "2.0", "id": None, "error": {"code": -32600, "message": "JSON-RPC body must be an object"}})
+                    return
+                req_id = msg.get("id")
+                method = str(msg.get("method") or "").strip()
+                params = msg.get("params") if isinstance(msg.get("params"), dict) else {}
+                if method != "tasks/send":
+                    self._send_json(HTTPStatus.NOT_FOUND, {"jsonrpc": "2.0", "id": req_id, "error": {"code": -32601, "message": f"Method not found: {method}"}})
+                    return
+
+                meta = params.get("metadata") if isinstance(params.get("metadata"), Mapping) else {}
+                if parent.root_secret:
+                    del_env = meta.get("aetheris_delegation")
+                    if not isinstance(del_env, Mapping):
+                        self._send_json(HTTPStatus.FORBIDDEN, {"jsonrpc": "2.0", "id": req_id, "error": {"code": -32004, "message": "Missing required aetheris_delegation envelope"}})
+                        return
+                    v_del = verify_a2a_delegation_envelope(
+                        del_env,
+                        root_secret=parent.root_secret,
+                        expected_agent_id=parent.agent_id,
+                        requested_skill=str(meta.get("skill") or "").strip() or None,
+                    )
+                    if not v_del.get("valid"):
+                        self._send_json(
+                            HTTPStatus.FORBIDDEN,
+                            {"jsonrpc": "2.0", "id": req_id, "error": {"code": -32004, "message": f"Invalid delegation envelope: {v_del.get('reason')}", "data": v_del}},
+                        )
+                        return
+
+                sid = str(params.get("sessionId") or params.get("id") or "a2a-proxy")
+                inbound_msg = params.get("message")
+                if isinstance(inbound_msg, Mapping) and isinstance(inbound_msg.get("parts"), list):
+                    in_chk = screen_inbound_a2a_artifact(
+                        inbound_msg,
+                        session_id=sid,
+                        source_agent_id=str(meta.get("source_agent_id") or "remote-peer"),
+                        ifc_lattice=parent.ifc_lattice,
+                    )
+                    if in_chk["decision"] != "allow":
+                        self._send_json(
+                            HTTPStatus.FORBIDDEN,
+                            {"jsonrpc": "2.0", "id": req_id, "error": {"code": -32005, "message": "Inbound A2A message quarantined", "data": in_chk}},
+                        )
+                        return
+
+                if parent.task_handler is not None:
+                    result = parent.task_handler(params)
+                elif parent.upstream_url:
+                    fwd = parent._client.send_task(
+                        parent.upstream_url,
+                        params,
+                        session_id=sid,
+                        target_agent_id=parent.agent_id,
+                        ifc_lattice=parent.ifc_lattice,
+                        require_https=parent.require_https_upstream,
+                        allow_loopback=parent.allow_loopback_upstream,
+                    )
+                    if not fwd.get("allowed"):
+                        self._send_json(
+                            HTTPStatus.BAD_GATEWAY,
+                            {"jsonrpc": "2.0", "id": req_id, "error": {"code": -32006, "message": str(fwd.get("reason") or "upstream_failed"), "data": fwd}},
+                        )
+                        return
+                    raw_resp = fwd.get("response") or {}
+                    result = raw_resp.get("result") if isinstance(raw_resp, dict) and isinstance(raw_resp.get("result"), dict) else {}
+                else:
+                    self._send_json(
+                        HTTPStatus.BAD_GATEWAY,
+                        {"jsonrpc": "2.0", "id": req_id, "error": {"code": -32006, "message": "No task_handler or upstream_url configured"}},
+                    )
+                    return
+
+                if isinstance(result, dict):
+                    out_chk = screen_inbound_a2a_artifact(
+                        result,
+                        session_id=sid,
+                        source_agent_id=parent.agent_id,
+                        ifc_lattice=parent.ifc_lattice,
+                    )
+                    result = out_chk["sanitized"]
+                self._send_json(HTTPStatus.OK, {"jsonrpc": "2.0", "id": req_id, "result": result})
+
+        return _A2AHandler
+
+    def start(self) -> int:
+        """Start the HTTP server in a daemon thread and return the bound port."""
+        if self._httpd is not None:
+            return int(self._httpd.server_address[1])
+        self._httpd = ThreadingHTTPServer((self.host, self.port), self._build_handler())
+        bound_port = int(self._httpd.server_address[1])
+        self._thread = threading.Thread(target=self._httpd.serve_forever, daemon=True)
+        self._thread.start()
+        return bound_port
+
+    def stop(self) -> None:
+        """Gracefully shut down the HTTP server."""
+        if self._httpd is not None:
+            self._httpd.shutdown()
+            self._httpd.server_close()
+            self._httpd = None
+        if self._thread is not None:
+            self._thread.join(timeout=2.0)
+            self._thread = None
+
+
+__all__ = [
+    "A2AHTTPClient",
+    "A2ASecurityProxyServer",
+    "canonical_agent_card_sha256",
+    "mint_a2a_delegation_envelope",
+    "prepare_outbound_a2a_task",
+    "screen_inbound_a2a_artifact",
+    "verify_a2a_agent_card",
+    "verify_a2a_delegation_envelope",
+]

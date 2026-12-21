@@ -129,14 +129,189 @@ def reviews(path, identity):
     return data["history"]
 
 
-def verified(root, identity, source, cache):
-    from .evidence import project, inside
+def _inside_pure(root: Path, rel_or_path) -> Path:
+    cand = Path(rel_or_path)
+    if not cand.is_absolute():
+        cand = root / cand
+    resolved = cand.resolve(strict=True)
+    if resolved != root and not resolved.is_relative_to(root):
+        raise ValueError("source escapes workspace")
+    return resolved
 
+
+def _is_organic_episode_dir(folder: Path) -> bool:
+    mp = folder / "meta.json"
+    if not mp.is_file():
+        return False
+    try:
+        meta = json.loads(mp.read_text(encoding="utf-8"))
+        return isinstance(meta, dict) and meta.get("schema") == "aetheris-organic-episode/v1"
+    except (OSError, ValueError):
+        return False
+
+
+def _project_organic_episode(folder: Path, identity: str):
+    """Pure-stdlib projector for hash-chained organic session episodes (no Pydantic needed)."""
+    from ..core.organic_episodes import EVIDENCE_TIER_ORGANIC, verify_organic_episode_chain
+
+    chain = verify_organic_episode_chain(folder)
+    if not chain.get("ok") or chain.get("authority") is not False:
+        raise ValueError(f"unverified organic episode: {chain.get('reason')}")
+    meta = json.loads((folder / "meta.json").read_text(encoding="utf-8"))
+    ep_id = str(meta.get("episode_id") or folder.name)
+    head = str(chain["head_hash"])
+    events = [
+        json.loads(ln)
+        for ln in (folder / "events.jsonl").read_text(encoding="utf-8").splitlines()
+        if ln.strip()
+    ]
+    edited_paths = list(meta.get("edited_paths") or ())
+    val_cmd = str(meta.get("validation_command") or "")
+    entries = []
+    for ev in events:
+        if ev.get("type") != "FAILURE":
+            continue
+        ev_hash = str(ev.get("hash") or "")
+        sig = str(ev.get("signature") or "unknown:runtime_error")
+        summary = str(ev.get("summary") or "failure").strip()
+        fix_note = (
+            f"{summary} | repaired in {', '.join(edited_paths[:4])} (validated via `{val_cmd}`)"
+            if edited_paths
+            else f"{summary} | validated via `{val_cmd}`"
+        )
+        key = hashlib.sha256(
+            json.dumps([identity, ep_id, [ev_hash], 1], sort_keys=True).encode("utf-8")
+        ).hexdigest()
+        entries.append(
+            {
+                "id": key,
+                "supported_fix": [
+                    {
+                        "event": head,
+                        "artifacts": edited_paths,
+                        "evidence_level": EVIDENCE_TIER_ORGANIC,
+                        "split": None,
+                        "split_artifact_verified": False,
+                        "authority": False,
+                    }
+                ],
+                "signature": sig,
+                "body": fix_note[:360],
+                "created": float(ev.get("ts_ms") or meta.get("created_ts_ms") or 0) / 1000.0,
+                "kind": "failure",
+                "run_id": ep_id,
+                "seq": int(ev.get("seq") or 1),
+                "event_hashes": [ev_hash],
+                "artifacts": edited_paths,
+                "subject": sig,
+                "revision": None,
+                "split": None,
+                "scope": {"evidence_tier": EVIDENCE_TIER_ORGANIC},
+                "extraction": 1,
+                "run_verdict": "organic_local_pass",
+                "evidence_tier": EVIDENCE_TIER_ORGANIC,
+                "authority": False,
+                "head": head,
+            }
+        )
+    return ep_id, head, entries
+
+
+def index_organic_episode(workspace_path, episode_dir, *, auto_approve=True, dry_run=False):
+    """Index a hash-chained organic session episode directly into `recall.db` without Pydantic."""
+    root, path, identity = workspace(workspace_path)
+    folder = _inside_pure(root, episode_dir)
+    source = folder.relative_to(root).as_posix()
+    stats = dict(
+        requested=1,
+        verified=0,
+        quarantined=0,
+        deduplicated=0,
+        indexed=0,
+        item_ids=[],
+        dry_run=dry_run,
+    )
+    try:
+        run_id, head, entries = _project_organic_episode(folder, identity)
+    except Exception:
+        return dict(stats, quarantined=1, reason="unverified_organic_source")
+    stats.update(verified=1, available=len(entries))
+    if len(entries) > MAX_SOURCE:
+        return dict(stats, reason="source_limit")
+    if dry_run:
+        return stats
+    item_ids = []
+    with file_lock(path), connection(path, identity, True) as db:
+        other = db.execute(
+            "SELECT path FROM sources WHERE run=? AND path<>?", (run_id, source)
+        ).fetchone()
+        if other:
+            raise ValueError("duplicate run identity")
+        old = {
+            r[0] for r in db.execute("SELECT id FROM items WHERE source=?", (source,))
+        }
+        if (
+            db.execute("SELECT count(*) FROM items").fetchone()[0]
+            - len(old)
+            + len(entries)
+            > MAX_WORKSPACE
+        ):
+            raise ValueError("workspace limit")
+        remove(db, source)
+        if entries:
+            db.execute("INSERT INTO sources VALUES(?,?,?)", (source, run_id, head))
+        for item in entries:
+            ranking.add(
+                db,
+                item["id"],
+                source,
+                item["signature"],
+                item["created"],
+                item["body"],
+                json.dumps(item),
+            )
+            item_ids.append(item["id"])
+            stats["deduplicated" if item["id"] in old else "indexed"] += 1
+        if auto_approve and entries:
+            existing_hist = reviews(path, identity)
+            approved_ids = {
+                (c["id"], c["head"]) for c in existing_hist if c.get("action") == "approved"
+            }
+            now_ts = time.time()
+            added_hist = list(existing_hist)
+            for item in entries:
+                if (item["id"], item["head"]) not in approved_ids:
+                    added_hist.append(
+                        {
+                            "id": item["id"],
+                            "head": item["head"],
+                            "action": "approved",
+                            "ts": now_ts,
+                            "until": None,
+                            "successor": None,
+                        }
+                    )
+            data = {"workspace": identity, "history": added_hist}
+            with tempfile.TemporaryDirectory(dir=path.parent) as temp:
+                stage = Path(temp) / "reviews"
+                stage.write_text(json.dumps(data, allow_nan=False), encoding="utf8")
+                os.replace(stage, path.with_name("reviews.json"))
+    stats["item_ids"] = item_ids
+    return stats
+
+
+def verified(root, identity, source, cache):
     if source not in cache:
         try:
-            _, _, entries, _ = project(
-                inside(root, source), identity, check_index=False
-            )
+            folder = _inside_pure(root, source)
+            if _is_organic_episode_dir(folder):
+                _, _, entries = _project_organic_episode(folder, identity)
+            else:
+                from .evidence import inside, project
+
+                _, _, entries, _ = project(
+                    inside(root, source), identity, check_index=False
+                )
             cache[source] = {e["id"]: e for e in entries}
         except Exception:
             cache[source] = {}

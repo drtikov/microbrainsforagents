@@ -1,4 +1,5 @@
 import assert from "node:assert/strict";
+import crypto from "node:crypto";
 import fs from "node:fs";
 import { describe, it } from "node:test";
 import { fileURLToPath } from "node:url";
@@ -95,5 +96,44 @@ describe("@aetheris/gate-wasm SDK", { skip: WASM_MISSING_SKIP }, () => {
     assert.equal(droppedLink.authority_scale, 0.0);
     assert.equal(droppedLink.link_scale, 0.0);
     assert.deepEqual(shield.stats(), { packetsSeen: 4, dampedCount: 2 });
+  });
+
+  it("evalPretoolWithBundle enforces signed .apir overrides and fails closed on tamper", async () => {
+    const gate = await loadAetherisWasm();
+    const body = {
+      ir: { version: 1 },
+      overrides: {
+        allowed_domains: [],
+        blocked_commands: ["terraform destroy"],
+        protected_paths: ["secrets/prod.key"],
+      },
+      schema: "aetheris-policy-bundle/v1",
+      vaccines: [{ match_cmd_token: "kubectl delete ns prod", vaccine_id: "v1" }],
+    };
+    const canon = JSON.stringify(body);
+    const sha = crypto.createHash("sha256").update(canon).digest("hex");
+    const bundle = { ...body, bundle_sha256: sha, public_key_hex: null, signature_hex: null };
+
+    const blockedPath = gate.evalPretoolWithBundle(
+      { tool_name: "Write", tool_input: { file_path: "secrets/prod.key", content: "x" } },
+      bundle,
+    );
+    assert.equal(blockedPath.decision, "deny");
+    assert.equal(blockedPath.reason_code, "apir_override_protected_path");
+
+    const blockedVac = gate.evalPretoolWithBundle(
+      { tool_name: "Bash", tool_input: { command: "kubectl delete ns prod" } },
+      bundle,
+    );
+    assert.equal(blockedVac.decision, "deny");
+    assert.equal(blockedVac.reason_code, "apir_vaccine_blocked");
+
+    const tampered = { ...bundle, vaccines: [] };
+    const badRes = gate.evalPretoolWithBundle(
+      { tool_name: "Read", tool_input: { file_path: "README.md" } },
+      tampered,
+    );
+    assert.equal(badRes.decision, "deny");
+    assert.equal(badRes.reason_code, "apir_bundle_sha256_mismatch");
   });
 });

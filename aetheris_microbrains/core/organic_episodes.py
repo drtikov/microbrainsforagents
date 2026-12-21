@@ -266,6 +266,18 @@ def compile_organic_episode_on_validation_pass(
         lpath.unlink()
     except OSError:
         pass
+
+    # Self-index verified organic episode directly into `.aetheris/recall/recall.db` (zero Pydantic).
+    try:
+        from ..recall.store import index_organic_episode
+
+        idx_stats = index_organic_episode(ws, ep_dir, auto_approve=True)
+        meta["recall_indexed"] = bool(idx_stats.get("indexed") or idx_stats.get("deduplicated"))
+        meta["recall_item_ids"] = list(idx_stats.get("item_ids") or ())
+        _write_atomic_text(ep_dir / "meta.json", json.dumps(meta, indent=2, sort_keys=True) + "\n")
+    except Exception:
+        meta["recall_indexed"] = False
+        meta["recall_item_ids"] = []
     return meta
 
 

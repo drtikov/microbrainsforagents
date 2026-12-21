@@ -1133,6 +1133,50 @@ def main(argv: Optional[List[str]] = None) -> int:
     p_ir = sub.add_parser("policy-ir-check", help="Verify single-source policy_ir.json parity across Python and Rust")
     p_ir.add_argument("--json", action="store_true", help="Output parity report as JSON")
 
+    p_pol = sub.add_parser("policy", help="Compile signed .apir policy bundles and run tri-runtime differential parity (v0.14)")
+    pol_sub = p_pol.add_subparsers(dest="policy_command", required=True)
+    p_pol_c = pol_sub.add_parser("compile", help="Compile canonical Policy IR + vaccines into a .apir bundle")
+    p_pol_c.add_argument("--out", required=True, help="Output .apir JSON path")
+    p_pol_c.add_argument("--vaccines", default="", help="Optional path to active_vaccines.json")
+    p_pol_c.add_argument("--sign-seed", default="", help="Optional 32-byte Ed25519 hex seed for signing")
+    p_pvb = pol_sub.add_parser("verify-bundle", help="Verify a .apir policy bundle digest and optional Ed25519 signature")
+    p_pvb.add_argument("bundle_path", help="Path to .apir bundle")
+    p_pvb.add_argument("--verify-key", default="", help="Optional Ed25519 public key hex")
+    p_pvb.add_argument("--require-signature", action="store_true", help="Fail if signature is absent")
+    p_pvp = pol_sub.add_parser("verify-parity", help="Run execution-level PreToolUse parity across Python, Rust C-ABI, and WASM")
+    p_pvp.add_argument("--host", default="claude", help="Target host profile (default: claude)")
+    p_pvp.add_argument("--profile", default="strict", help="Policy profile (default: strict)")
+    p_pvp.add_argument("--json", action="store_true", help="Output JSON report")
+
+    p_a2a = sub.add_parser("a2a", help="Verify A2A Agent Cards and screen cross-agent artifacts (v0.14)")
+    a2a_sub = p_a2a.add_subparsers(dest="a2a_command", required=True)
+    p_a2a_vc = a2a_sub.add_parser("verify-card", help="Verify an A2A Agent Card JSON against HTTPS/SSRF, injection, and optional SHA-256 pin")
+    p_a2a_vc.add_argument("card_path", help="Path to Agent Card JSON file")
+    p_a2a_vc.add_argument("--url", required=True, help="Source URL of /.well-known/agent.json")
+    p_a2a_vc.add_argument("--pin", default="", help="Optional pinned canonical SHA-256 digest")
+    p_a2a_vc.add_argument("--allow-loopback", action="store_true", help="Allow loopback http/https endpoints for local testing")
+    p_a2a_vc.add_argument("--json", action="store_true", help="Output JSON report")
+    p_a2a_sa = a2a_sub.add_parser("screen-artifact", help="Screen an inbound A2A artifact JSON for secrets, SSRF FilePart URIs, and prompt injection")
+    p_a2a_sa.add_argument("artifact_path", help="Path to inbound A2A artifact JSON")
+    p_a2a_sa.add_argument("--session", default="a2a-cli", help="Session ID for IFC taint tracking")
+    p_a2a_sa.add_argument("--agent", required=True, help="Source peer agent ID")
+    p_a2a_fc = a2a_sub.add_parser("fetch-card", help="Fetch and verify a remote A2A Agent Card over HTTP(S)")
+    p_a2a_fc.add_argument("url", help="URL to /.well-known/agent.json")
+    p_a2a_fc.add_argument("--pin", default="", help="Optional pinned canonical SHA-256 digest")
+    p_a2a_fc.add_argument("--allow-loopback", action="store_true", help="Allow loopback http/https endpoints for local testing")
+    p_a2a_fc.add_argument("--json", action="store_true", help="Output JSON report")
+    p_a2a_px = a2a_sub.add_parser("proxy", help="Run loopback HTTP A2A security proxy (/health, /.well-known/agent.json, /a2a)")
+    p_a2a_px.add_argument("--host", default="127.0.0.1", help="Loopback bind host (default 127.0.0.1)")
+    p_a2a_px.add_argument("--port", type=int, default=8785, help="Bind port (default 8785)")
+    p_a2a_px.add_argument("--upstream-url", default="", help="Optional upstream A2A JSON-RPC endpoint URL")
+    p_a2a_px.add_argument("--agent-card", default="", help="Optional Agent Card JSON file served at /.well-known/agent.json")
+
+    p_cua = sub.add_parser("cua", help="Computer-Use (CUA) live OS GUI snapshot utilities (v0.14)")
+    cua_sub = p_cua.add_subparsers(dest="cua_command", required=True)
+    p_cua_sn = cua_sub.add_parser("snapshot", help="Capture active window, screen bounds, cursor, and optional frame SHA-256")
+    p_cua_sn.add_argument("--no-frame-hash", action="store_true", help="Skip screen bitmap SHA-256 capture")
+    p_cua_sn.add_argument("--json", action="store_true", help="Output JSON snapshot")
+
     p_rpb = sub.add_parser("replay-bench", help="Replay a JSONL tool-call trace through the gate and emit a latency/safety scorecard")
     p_rpb.add_argument("--trace", required=True, help="Path to JSONL trace file")
     p_rpb.add_argument("--host", default="claude", help="Hook host adapter")
@@ -2253,6 +2297,121 @@ def main(argv: Optional[List[str]] = None) -> int:
             if "conformance" in rep:
                 print(f"conformance_ok={rep['conformance']['ok']} domains={len(rep['conformance']['domains'])}")
         return 0 if rep.get("ok") else 2
+
+    if known.command == "policy":
+        from .core.policy_ir import (
+            compile_signed_policy_bundle,
+            verify_signed_policy_bundle,
+            verify_tri_runtime_execution_parity,
+        )
+
+        pc = known.policy_command
+        if pc == "compile":
+            vacs = []
+            if known.vaccines:
+                from .pr_gate import load_active_vaccines_for_pr
+
+                vacs = load_active_vaccines_for_pr(known.vaccines)
+            bundle = compile_signed_policy_bundle(
+                vaccines=vacs,
+                sign_seed_hex=known.sign_seed or None,
+            )
+            Path(known.out).parent.mkdir(parents=True, exist_ok=True)
+            Path(known.out).write_text(json.dumps(bundle, indent=2, sort_keys=True) + "\n", encoding="utf-8")
+            print(f"compiled_ok=True sha256={bundle['bundle_sha256']} signed={bool(bundle['signature_hex'])}")
+            return 0
+        if pc == "verify-bundle":
+            rep = verify_signed_policy_bundle(
+                known.bundle_path,
+                verify_key_hex=known.verify_key or None,
+                require_signature=bool(known.require_signature),
+            )
+            print(json.dumps(rep, indent=2, sort_keys=True))
+            return 0 if rep["ok"] else 2
+        if pc == "verify-parity":
+            rep = verify_tri_runtime_execution_parity(host=known.host, profile=known.profile)
+            if known.json:
+                print(json.dumps(rep, indent=2, sort_keys=True))
+            else:
+                print(
+                    f"parity_ok={rep['ok']} cases={rep['cases_checked']} "
+                    f"runtimes={','.join(rep['available_runtimes'])} mismatches={len(rep['mismatches'])}"
+                )
+            return 0 if rep["ok"] else 2
+
+    if known.command == "a2a":
+        from .core.a2a_gateway import screen_inbound_a2a_artifact, verify_a2a_agent_card
+
+        ac = known.a2a_command
+        if ac == "verify-card":
+            card_obj = json.loads(Path(known.card_path).read_text(encoding="utf-8"))
+            rep = verify_a2a_agent_card(
+                known.url,
+                card_obj,
+                pinned_sha256=known.pin or None,
+                allow_loopback=bool(known.allow_loopback),
+            )
+            if known.json:
+                print(json.dumps(rep, indent=2, sort_keys=True))
+            else:
+                print(f"a2a_card_valid={rep['valid']} sha256={rep['sha256']} findings={len(rep['findings'])}")
+            return 0 if rep["valid"] else 2
+        if ac == "screen-artifact":
+            art_obj = json.loads(Path(known.artifact_path).read_text(encoding="utf-8"))
+            rep = screen_inbound_a2a_artifact(
+                art_obj,
+                session_id=known.session,
+                source_agent_id=known.agent,
+            )
+            print(json.dumps(rep, indent=2, sort_keys=True))
+            return 0 if rep["safe"] else 2
+        if ac == "fetch-card":
+            from .core.a2a_gateway import A2AHTTPClient
+
+            rep = A2AHTTPClient().fetch_and_verify_agent_card(
+                known.url,
+                pinned_sha256=known.pin or None,
+                require_https=not bool(known.allow_loopback),
+                allow_loopback=bool(known.allow_loopback),
+            )
+            if known.json:
+                print(json.dumps(rep, indent=2, sort_keys=True))
+            else:
+                print(f"a2a_card_valid={rep['valid']} sha256={rep['sha256']} findings={len(rep['findings'])}")
+            return 0 if rep["valid"] else 2
+        if ac == "proxy":
+            import time as _time
+            from .core.a2a_gateway import A2ASecurityProxyServer
+
+            card_obj = json.loads(Path(known.agent_card).read_text(encoding="utf-8")) if known.agent_card else None
+            srv = A2ASecurityProxyServer(
+                host=known.host,
+                port=known.port,
+                agent_card=card_obj,
+                upstream_url=known.upstream_url or None,
+            )
+            bound = srv.start()
+            print(f"Aetheris A2A Security Proxy listening on http://{known.host}:{bound} (/a2a, /.well-known/agent.json, /health)")
+            try:
+                while True:
+                    _time.sleep(1.0)
+            except KeyboardInterrupt:
+                srv.stop()
+                return 0
+
+    if known.command == "cua":
+        from .core.cua_envelope import capture_os_gui_snapshot
+
+        if known.cua_command == "snapshot":
+            snap = capture_os_gui_snapshot(include_frame_hash=not bool(known.no_frame_hash))
+            if known.json:
+                print(json.dumps(snap, indent=2, sort_keys=True))
+            else:
+                print(
+                    f"backend={snap['capture_backend']} screen={snap['screen_width']}x{snap['screen_height']} "
+                    f"frame_hash={bool(snap['actual_frame_sha256'])} window={snap['active_window_title']!r}"
+                )
+            return 0
 
     if known.command == "verify-assurance":
         from .core.assurance_case import build_live_workspace_assurance_case
