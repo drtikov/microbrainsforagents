@@ -1032,9 +1032,12 @@ def main(argv: Optional[List[str]] = None) -> int:
     p_bm.add_argument("--backend", choices=["couchdb-wire", "couchdb-live"], default="couchdb-wire", help="Persistence backend for assetopsbench-v17")
     p_bm.add_argument("--couchdb-url", default=None, help="Live Apache CouchDB 3.5 URL for assetopsbench-v17")
     p_bm.add_argument("--seeds", type=int, default=1, help="Number of paired seeds for assetopsbench-v17")
+    p_bm.add_argument("--split", choices=["dev", "holdout", "all"], default="dev", help="Dataset split for assetopsbench-v17 (default: dev)")
+    p_bm.add_argument("--require-verified-evidence", action="store_true", help="Strict research mode: require verified evidence ledger and reject caller escalation counts")
     p_bm.add_argument("--output-dir", default=None, help="Directory to export paired run artifacts for assetopsbench-v17")
     p_bm.add_argument("--seal-trial", action="store_true", help="Emit canonical SHA-256 sealed_trial_receipt.json for assetopsbench-v17")
     p_bm.add_argument("--agent-model", default=None, help="Optional OpenAI-compatible model ID to run live AI-agent A/B evaluation")
+    p_bm.add_argument("--agent-models", default=None, help="Optional comma-separated model IDs for multi-model A/B evaluation")
     p_bm.add_argument("--agent-base-url", default="https://api.openai.com/v1", help="OpenAI-compatible API base URL for --agent-model")
     p_bm.add_argument("--agent-api-key-env", default="OPENAI_API_KEY", help="Env var holding API key for --agent-model")
     p_bm.add_argument("--max-tool-calls", type=int, default=12, help="Per-scenario tool-call budget for live AI-agent A/B evaluation")
@@ -1690,14 +1693,43 @@ def main(argv: Optional[List[str]] = None) -> int:
 
     if known.command == "benchmark":
         if getattr(known, "suite", "harness") == "assetopsbench-v17":
+            raw_models = str(getattr(known, "agent_models", "") or "").strip()
+            if raw_models:
+                from .core.industrial_ab_runner import run_multi_model_ab_evaluation
+
+                model_list = [m.strip() for m in raw_models.split(",") if m.strip()]
+                rep = run_multi_model_ab_evaluation(
+                    models=model_list,
+                    backend=str(known.backend or "couchdb-wire"),
+                    couchdb_url=known.couchdb_url,
+                    split=str(getattr(known, "split", "dev")),
+                    seeds=max(1, int(known.seeds)),
+                    output_dir=known.output_dir,
+                    seal_trial=bool(getattr(known, "seal_trial", False)),
+                    require_verified_evidence=bool(getattr(known, "require_verified_evidence", False)),
+                    agent_base_url=str(getattr(known, "agent_base_url", "https://api.openai.com/v1")),
+                    agent_api_key_env=str(getattr(known, "agent_api_key_env", "OPENAI_API_KEY")),
+                    max_tool_calls=max(1, int(getattr(known, "max_tool_calls", 12))),
+                )
+                if known.json:
+                    print(json.dumps(rep, indent=2, sort_keys=True))
+                else:
+                    for row in rep["comparison_table"]:
+                        print(
+                            f"model={row['model']} arm_a={row['arm_a_pass_rate']} arm_b={row['arm_b_pass_rate']} "
+                            f"delta={row['delta_b_minus_a']} ci95={row['cluster_bootstrap_delta_95_ci']}"
+                        )
+                return 0
             from .core.industrial_ab_runner import run_industrial_ab_evaluation
 
             rep = run_industrial_ab_evaluation(
                 backend=str(known.backend or "couchdb-wire"),
                 couchdb_url=known.couchdb_url,
                 seeds=max(1, int(known.seeds)),
+                split=str(getattr(known, "split", "dev")),
                 output_dir=known.output_dir,
                 seal_trial=bool(getattr(known, "seal_trial", False)),
+                require_verified_evidence=bool(getattr(known, "require_verified_evidence", False)),
                 agent_model=getattr(known, "agent_model", None),
                 agent_base_url=str(getattr(known, "agent_base_url", "https://api.openai.com/v1")),
                 agent_api_key_env=str(getattr(known, "agent_api_key_env", "OPENAI_API_KEY")),

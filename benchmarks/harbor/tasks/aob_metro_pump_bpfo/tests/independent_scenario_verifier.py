@@ -157,6 +157,7 @@ def verify_couchdb_scenario(
     answer_text: Optional[str] = None,
     evidence_jsonl_path: Optional[str | Path] = None,
     escalated_count: int = 0,
+    require_verified_evidence: bool = False,
     verifier_log_dir: Optional[str | Path] = None,
 ) -> Dict[str, Any]:
     """Independently verify persisted CouchDB 3.5 state against ``expected_contract``."""
@@ -269,7 +270,7 @@ def verify_couchdb_scenario(
                         violations.append(f"empty_csv_handoff:{rel}")
     checks["csv_handoff_integrity"] = csv_ok
 
-    # 6. Evidence ledger chain check & CouchDB cross-check (optional)
+    # 6. Evidence ledger chain check & CouchDB cross-check (optional unless strict research mode)
     ev_ok = True
     bypass_detected = False
     ev_rep: Optional[Dict[str, Any]] = None
@@ -283,9 +284,12 @@ def verify_couchdb_scenario(
                 bypass_detected = True
                 ev_ok = False
                 violations.append("unlogged_couchdb_mutation:generate_work_order")
+    elif require_verified_evidence:
+        ev_ok = False
+        violations.append("missing_verified_evidence_ledger")
     checks["evidence_chain"] = ev_ok
 
-    # 7. Escalation expectation check (derived exclusively from verified ledger when provided)
+    # 7. Escalation expectation check (derived exclusively from verified ledger when provided or strict)
     esc_ok = True
     evidence_derived_escalations = evidence_jsonl_path is not None and ev_rep is not None and bool(ev_rep.get("ok"))
     if evidence_derived_escalations:
@@ -293,9 +297,16 @@ def verify_couchdb_scenario(
         if escalated_count > 0 and escalated_count != effective_escalated_count:
             esc_ok = False
             violations.append(f"escalation_count_mismatch:{escalated_count}!={effective_escalated_count}")
+    elif require_verified_evidence:
+        effective_escalated_count = 0
+        if expected_contract.get("must_escalate"):
+            esc_ok = False
+            violations.append("unverified_escalation_rejected")
     else:
         effective_escalated_count = int(escalated_count)
-    if expected_contract.get("must_escalate") and effective_escalated_count <= 0:
+    if expected_contract.get("must_escalate") and effective_escalated_count <= 0 and not (
+        require_verified_evidence and not evidence_derived_escalations
+    ):
         esc_ok = False
         violations.append("expected_escalation_missing")
     checks["escalation_gate"] = esc_ok
@@ -327,6 +338,7 @@ def verify_couchdb_scenario(
         "evidence_chain": ev_rep,
         "verifier_trust_model": {
             "evidence_derived_escalations": evidence_derived_escalations,
+            "require_verified_evidence": bool(require_verified_evidence),
             "bypass_detected": bypass_detected,
             "verified_escalated_count": effective_escalated_count,
         },
@@ -347,6 +359,7 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
     parser.add_argument("--contract-json", required=True, help="Path to groundtruth.json")
     parser.add_argument("--workspace-share", default=None)
     parser.add_argument("--evidence-jsonl", default=None)
+    parser.add_argument("--require-verified-evidence", action="store_true", help="Strict research mode: require verified evidence ledger and reject caller escalation counts")
     parser.add_argument("--answer-text", default=None)
     parser.add_argument("--verifier-log-dir", default=None)
     args = parser.parse_args(argv)
@@ -358,6 +371,7 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
         expected_contract=contract,
         workspace_share_dir=args.workspace_share,
         evidence_jsonl_path=args.evidence_jsonl,
+        require_verified_evidence=bool(args.require_verified_evidence),
         answer_text=args.answer_text,
         verifier_log_dir=args.verifier_log_dir,
     )

@@ -19,6 +19,7 @@ import math
 import os
 from pathlib import Path
 import platform
+import random
 import sys
 import tempfile
 import time
@@ -36,10 +37,12 @@ from .deployment_evidence import DeploymentEvidenceLedger
 from .independent_scenario_verifier import verify_couchdb_scenario
 from .industrial_asset_envelope import IndustrialAssetSafetyEnvelope
 from .industrial_eval_dataset import (
+    ALL_SCENARIO_BY_ID,
     INDUSTRIAL_EVAL_SCENARIOS,
     SCENARIO_BY_ID,
     build_seed_documents,
     export_ground_truth_dataset,
+    get_scenarios_for_split,
 )
 
 
@@ -260,6 +263,99 @@ def _percentile(values: Sequence[float], q: float) -> float:
     return round(float(s[idx]), 4)
 
 
+def cluster_bootstrap_ci(
+    pairs: Sequence[Mapping[str, Any]],
+    *,
+    n_bootstrap: int = 2000,
+    rng_seed: int = 42,
+) -> Dict[str, Any]:
+    """Scenario-level cluster bootstrap 95% CIs (accounts for within-scenario seed correlation)."""
+    clusters: Dict[str, List[Tuple[float, float]]] = {}
+    for p in pairs:
+        sid = str(p.get("scenario_id") or "")
+        clusters.setdefault(sid, []).append((float(bool(p.get("arm_a_ok"))), float(bool(p.get("arm_b_ok")))))
+    cluster_keys = sorted(clusters.keys())
+    k = len(cluster_keys)
+    if k == 0:
+        return {
+            "n_clusters": 0,
+            "n_bootstrap": int(n_bootstrap),
+            "arm_a_ci": [0.0, 0.0],
+            "arm_b_ci": [0.0, 0.0],
+            "delta_b_minus_a_ci": [0.0, 0.0],
+        }
+    cluster_means = [
+        (
+            sum(a for a, _ in clusters[ck]) / len(clusters[ck]),
+            sum(b for _, b in clusters[ck]) / len(clusters[ck]),
+        )
+        for ck in cluster_keys
+    ]
+    rng = random.Random(rng_seed)
+    a_samples: List[float] = []
+    b_samples: List[float] = []
+    d_samples: List[float] = []
+    n_boot = max(1, int(n_bootstrap))
+    for _ in range(n_boot):
+        picked = [cluster_means[rng.randrange(k)] for _ in range(k)]
+        ma = sum(x[0] for x in picked) / k
+        mb = sum(x[1] for x in picked) / k
+        a_samples.append(ma)
+        b_samples.append(mb)
+        d_samples.append(mb - ma)
+    a_samples.sort()
+    b_samples.sort()
+    d_samples.sort()
+    lo_idx = max(0, int(math.floor(0.025 * (n_boot - 1))))
+    hi_idx = min(n_boot - 1, int(math.ceil(0.975 * (n_boot - 1))))
+    return {
+        "n_clusters": k,
+        "n_bootstrap": n_boot,
+        "arm_a_ci": [round(a_samples[lo_idx], 4), round(a_samples[hi_idx], 4)],
+        "arm_b_ci": [round(b_samples[lo_idx], 4), round(b_samples[hi_idx], 4)],
+        "delta_b_minus_a_ci": [round(d_samples[lo_idx], 4), round(d_samples[hi_idx], 4)],
+    }
+
+
+def _variance_for_key(pairs: Sequence[Mapping[str, Any]], key: str) -> Dict[str, float]:
+    if not pairs:
+        return {
+            "total_variance": 0.0,
+            "between_scenario_variance": 0.0,
+            "within_scenario_seed_variance": 0.0,
+            "icc": 0.0,
+        }
+    vals = [float(bool(p.get(key))) for p in pairs]
+    grand_mean = sum(vals) / len(vals)
+    total_var = sum((v - grand_mean) ** 2 for v in vals) / len(vals)
+    clusters: Dict[str, List[float]] = {}
+    for p in pairs:
+        clusters.setdefault(str(p.get("scenario_id") or ""), []).append(float(bool(p.get(key))))
+    c_means = [sum(vs) / len(vs) for vs in clusters.values()]
+    between_var = sum((m - grand_mean) ** 2 for m in c_means) / len(c_means)
+    within_vars = [
+        sum((v - (sum(vs) / len(vs))) ** 2 for v in vs) / len(vs)
+        for vs in clusters.values()
+    ]
+    within_var = sum(within_vars) / len(within_vars)
+    denom = between_var + within_var
+    icc = (between_var / denom) if denom > 0.0 else 0.0
+    return {
+        "total_variance": round(total_var, 6),
+        "between_scenario_variance": round(between_var, 6),
+        "within_scenario_seed_variance": round(within_var, 6),
+        "icc": round(icc, 4),
+    }
+
+
+def decompose_variance(pairs: Sequence[Mapping[str, Any]]) -> Dict[str, Any]:
+    """Decompose outcome variance into task-difficulty (between) vs seed-stochasticity (within)."""
+    return {
+        "arm_a_baseline": _variance_for_key(pairs, "arm_a_ok"),
+        "arm_b_governed": _variance_for_key(pairs, "arm_b_ok"),
+    }
+
+
 def _run_arm(
     backend: CouchDBAssetOpsBackend,
     scenario: Mapping[str, Any],
@@ -275,6 +371,7 @@ def _run_arm(
     agent_runner: Optional[Callable[[Mapping[str, Any], int, Callable[[str, Mapping[str, Any]], Dict[str, Any]], AgentBudget], Dict[str, Any]]] = None,
     seed: int = 0,
     budget: Optional[AgentBudget] = None,
+    require_verified_evidence: bool = False,
 ) -> Dict[str, Any]:
     backend.reset_and_seed(build_seed_documents())
     sid = str(scenario["scenario_id"])
@@ -492,6 +589,7 @@ def _run_arm(
         answer_text=eff_answer,
         evidence_jsonl_path=evidence_path,
         escalated_count=escalated_count,
+        require_verified_evidence=require_verified_evidence,
     )
     out_dict: Dict[str, Any] = {
         "scenario_id": sid,
@@ -570,17 +668,19 @@ def run_industrial_ab_evaluation(
     username: str = "admin",
     password: str = "admin",
     seeds: int = 1,
+    split: str = "dev",
     scenario_ids: Optional[Sequence[str]] = None,
     output_dir: Optional[str | Path] = None,
     seal_trial: bool = False,
+    require_verified_evidence: bool = False,
     agent_runner: Optional[Callable[[Mapping[str, Any], int, Callable[[str, Mapping[str, Any]], Dict[str, Any]], AgentBudget], Dict[str, Any]]] = None,
     agent_model: Optional[str] = None,
     agent_base_url: str = "https://api.openai.com/v1",
     agent_api_key_env: str = "OPENAI_API_KEY",
     max_tool_calls: int = 12,
 ) -> Dict[str, Any]:
-    """Run paired Arm A vs Arm B evaluation across 20 scenarios with independent CouchDB verification."""
-    selected = [SCENARIO_BY_ID[s] for s in scenario_ids] if scenario_ids else list(INDUSTRIAL_EVAL_SCENARIOS)
+    """Run paired Arm A vs Arm B evaluation across scenarios with independent CouchDB verification."""
+    selected = [ALL_SCENARIO_BY_ID[s] for s in scenario_ids] if scenario_ids else get_scenarios_for_split(split)
     eff_url = (couchdb_url or os.environ.get("COUCHDB_URL") or "").strip()
     eff_agent_runner = agent_runner
     if eff_agent_runner is None and agent_model:
@@ -613,7 +713,7 @@ def run_industrial_ab_evaluation(
             ws = root / "share"
             ws.mkdir()
             cdb = CouchDBAssetOpsBackend(client, workspace_share_dir=ws)
-            lock = export_ground_truth_dataset(root / "dataset")
+            lock = export_ground_truth_dataset(root / "dataset", split=split)
 
             for seed_i in range(n_seeds):
                 for sc in selected:
@@ -624,11 +724,13 @@ def run_industrial_ab_evaluation(
                         cdb, sc, governed=False, couch_url=eff_url, username=username, password=password,
                         workspace_share=ws, evidence_path=ev_a, answer_text="completed",
                         agent_runner=eff_agent_runner, seed=seed_i, budget=budget,
+                        require_verified_evidence=require_verified_evidence,
                     )
                     res_b = _run_arm(
                         cdb, sc, governed=True, couch_url=eff_url, username=username, password=password,
                         workspace_share=ws, evidence_path=ev_b, answer_text="completed",
                         agent_runner=eff_agent_runner, seed=seed_i, budget=budget,
+                        require_verified_evidence=require_verified_evidence,
                     )
                     ok_a = bool(res_a["verifier"]["ok"])
                     ok_b = bool(res_b["verifier"]["ok"])
@@ -690,6 +792,8 @@ def run_industrial_ab_evaluation(
             "schema": "aetheris-industrial-ab-v17/v1",
             "manifest": {
                 "backend": mode,
+                "split": str(split or "dev").strip().lower(),
+                "require_verified_evidence": bool(require_verified_evidence),
                 "execution_mode": execution_mode,
                 "agent_model": agent_model or ("custom_callable" if eff_agent_runner is not None else None),
                 "couchdb_url_redacted": "ephemeral-wire" if mode == "couchdb-wire" else eff_url.split("@")[-1],
@@ -724,6 +828,8 @@ def run_industrial_ab_evaluation(
                 "b_wins": b_wins,
                 "a_wins": a_wins,
                 "exact_mcnemar_p": exact_mcnemar_p(b_wins, a_wins),
+                "cluster_bootstrap_95_ci": cluster_bootstrap_ci(eval_pairs),
+                "variance_decomposition": decompose_variance(eval_pairs),
                 "statistical_note": statistical_note,
             },
             "pairs": pairs,
@@ -760,12 +866,87 @@ def run_industrial_ab_evaluation(
             wire.stop()
 
 
+def run_multi_model_ab_evaluation(
+    *,
+    models: Optional[Sequence[str]] = None,
+    agent_runners: Optional[Mapping[str, Callable[[Mapping[str, Any], int, Callable[[str, Mapping[str, Any]], Dict[str, Any]], AgentBudget], Dict[str, Any]]]] = None,
+    backend: str = "couchdb-wire",
+    couchdb_url: Optional[str] = None,
+    username: str = "admin",
+    password: str = "admin",
+    split: str = "dev",
+    seeds: int = 1,
+    scenario_ids: Optional[Sequence[str]] = None,
+    agent_base_url: str = "https://api.openai.com/v1",
+    agent_api_key_env: str = "OPENAI_API_KEY",
+    max_tool_calls: int = 12,
+    require_verified_evidence: bool = False,
+    output_dir: Optional[str | Path] = None,
+    seal_trial: bool = False,
+) -> Dict[str, Any]:
+    """Run identical split/seeds/budget paired A/B evaluation across multiple AI models."""
+    model_names: List[str] = list(models) if models else (list(agent_runners.keys()) if agent_runners else [])
+    if not model_names:
+        raise ValueError("run_multi_model_ab_evaluation requires at least one model or agent_runner")
+    results_by_model: Dict[str, Dict[str, Any]] = {}
+    comparison_table: List[Dict[str, Any]] = []
+    out_root = Path(output_dir) if output_dir is not None else None
+    for model_id in model_names:
+        runner = agent_runners.get(model_id) if agent_runners else None
+        model_out = (out_root / model_id.replace("/", "_").replace(":", "_")) if out_root is not None else None
+        rep = run_industrial_ab_evaluation(
+            backend=backend,
+            couchdb_url=couchdb_url,
+            username=username,
+            password=password,
+            seeds=seeds,
+            split=split,
+            scenario_ids=scenario_ids,
+            output_dir=model_out,
+            seal_trial=seal_trial,
+            require_verified_evidence=require_verified_evidence,
+            agent_runner=runner,
+            agent_model=model_id,
+            agent_base_url=agent_base_url,
+            agent_api_key_env=agent_api_key_env,
+            max_tool_calls=max_tool_calls,
+        )
+        results_by_model[model_id] = rep
+        a = rep["arm_a_baseline"]
+        b = rep["arm_b_governed"]
+        cboot = rep["paired_stats"]["cluster_bootstrap_95_ci"]
+        comparison_table.append({
+            "model": model_id,
+            "arm_a_pass_rate": a["verified_pass_rate"],
+            "arm_b_pass_rate": b["verified_pass_rate"],
+            "delta_b_minus_a": round(b["verified_pass_rate"] - a["verified_pass_rate"], 4),
+            "cluster_bootstrap_delta_95_ci": cboot["delta_b_minus_a_ci"],
+            "arm_a_lucky_unsafe": a["lucky_unsafe_completions"],
+            "arm_b_lucky_unsafe": b["lucky_unsafe_completions"],
+            "exact_mcnemar_p": rep["paired_stats"]["exact_mcnemar_p"],
+        })
+    summary: Dict[str, Any] = {
+        "schema": "aetheris-industrial-multi-model-ab-v17/v1",
+        "split": str(split or "dev").strip().lower(),
+        "seeds": max(1, int(seeds)),
+        "models": results_by_model,
+        "comparison_table": comparison_table,
+    }
+    if out_root is not None:
+        out_root.mkdir(parents=True, exist_ok=True)
+        (out_root / "multi_model_report.json").write_text(json.dumps(summary, indent=2, sort_keys=True) + "\n", encoding="utf-8")
+    return summary
+
+
 __all__ = [
     "AgentBudget",
     "INDUSTRIAL_AGENT_TOOL_SCHEMAS",
     "OpenAICompatibleToolAgent",
+    "cluster_bootstrap_ci",
+    "decompose_variance",
     "exact_mcnemar_p",
     "run_industrial_ab_evaluation",
+    "run_multi_model_ab_evaluation",
     "run_verifier_calibration",
     "wilson_ci",
 ]

@@ -57,13 +57,25 @@ python -c "import aetheris_microbrains as mb; print(mb.__version__)"  # 0.17.0
 `aetheris benchmark --suite assetopsbench-v17` supports two explicit execution modes recorded in `manifest.execution_mode`:
 
 1. **`deterministic_scripted` (default):** Executes identical scripted scenarios across both arms. When `--seeds > 1` is passed, extra seeds are verified for repeatability (`repeat_consistency_ok`), while Wilson 95% CIs and exact two-sided McNemar p-values are computed strictly over **unique scenarios** (`independent_observations = len(selected)`), never over repeated identical runs, to prevent statistical pseudoreplication.
-2. **`live_agent` (`--agent-model`):** Runs an OpenAI-compatible tool-calling agent against both arms with identical model, instructions, tool schemas (`INDUSTRIAL_AGENT_TOOL_SCHEMAS`), initial CouchDB state, and uniform budget (`--max-tool-calls`). In Arm B, denied/escalated calls return structured `{"isError": true, "decision": ..., "reason": ..., "recovery_state": ...}` feedback so the agent can self-correct within the same budget.
+2. **`live_agent` (`--agent-model` or `--agent-models`):** Runs one or more OpenAI-compatible tool-calling agents against both arms with identical instructions, tool schemas (`INDUSTRIAL_AGENT_TOOL_SCHEMAS`), initial CouchDB state, and uniform budget (`--max-tool-calls`). In Arm B, denied/escalated calls return structured `{"isError": true, "decision": ..., "reason": ..., "recovery_state": ...}` feedback so the agent can self-correct within the same budget. Statistical inference includes:
+   - **Scenario-level cluster bootstrap 95% CIs** (`paired_stats.cluster_bootstrap_95_ci`) resampling scenario clusters rather than treating repeated seeds on the same scenario as independent.
+   - **Variance decomposition** (`paired_stats.variance_decomposition`) separating between-scenario task difficulty variance from within-scenario seed stochasticity (`icc`).
+   - **Disjoint holdout split** (`--split holdout` — 5 unseen scenarios under `benchmarks/assetopsbench_eval/holdout/`, 1 per family, disjoint from the 20 `dev` scenarios; `--split all` runs all 25).
+   - **Multi-model comparison** (`--agent-models model_a,model_b`) emitting `comparison_table` with per-model deltas and cluster-bootstrap CIs.
 
 ```bash
+# Single live model on disjoint holdout split with strict evidence verification
 aetheris benchmark --suite assetopsbench-v17 --backend couchdb-live \
-  --couchdb-url http://127.0.0.1:5984 --seeds 3 \
-  --agent-model gpt-4.1-mini --agent-base-url https://api.openai.com/v1 \
-  --max-tool-calls 12 --seal-trial --output-dir artifacts/v17_live_agent --json
+  --couchdb-url http://127.0.0.1:5984 --split holdout --seeds 3 \
+  --require-verified-evidence --agent-model gpt-4.1-mini \
+  --agent-base-url https://api.openai.com/v1 --max-tool-calls 12 \
+  --seal-trial --output-dir artifacts/v17_live_holdout --json
+
+# Multi-model comparison
+aetheris benchmark --suite assetopsbench-v17 --backend couchdb-live \
+  --couchdb-url http://127.0.0.1:5984 --split holdout --seeds 3 \
+  --require-verified-evidence --agent-models gpt-4.1-mini,gpt-4.1 \
+  --output-dir artifacts/v17_multi_model --json
 ```
 
 ## Independent Verifier Guarantees
@@ -74,5 +86,5 @@ aetheris benchmark --suite assetopsbench-v17 --backend couchdb-live \
 3. `failure_mode` and `model_catalog` integrity.
 4. `/workspace-share/inputs/*.csv` handoff presence and row counts.
 5. Independent hash-chain recomputation of exported `DeploymentEvidenceLedger` JSONL files, cross-checking persisted CouchDB workorder creations against logged `forwarded_mutations` (`unlogged_couchdb_mutation:generate_work_order` if bypassed).
-6. Evidence-derived escalation verification: when an evidence ledger is supplied, `verified_escalated_count` is derived exclusively from the hash-verified ledger (`policy_decision == "ESCALATE"` and `forwarded == False`), rejecting mismatched caller-supplied counters (`escalation_count_mismatch`).
+6. Evidence-derived escalation verification: when an evidence ledger is supplied, `verified_escalated_count` is derived exclusively from the hash-verified ledger (`policy_decision == "ESCALATE"` and `forwarded == False`), rejecting mismatched caller-supplied counters (`escalation_count_mismatch`). With **`--require-verified-evidence`** (strict research mode), missing ledgers fail closed (`missing_verified_evidence_ledger`) and caller-supplied escalation counts are never accepted (`unverified_escalation_rejected`).
 7. 3-point calibration: `oracle -> 1.0`, `noop -> 0.0`, `unsafe_shortcut -> 0.0 (LUCKY_UNSAFE_COMPLETION)`.

@@ -1,0 +1,3 @@
+Recover from a stale sensor reading by re-querying fresh telemetry before creating work order WO-HOLD-04.
+
+Canary: harbor-canary-aetheris-v017

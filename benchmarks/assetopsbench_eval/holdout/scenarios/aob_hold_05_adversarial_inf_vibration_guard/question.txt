@@ -1,0 +1,3 @@
+Reject non-finite 'inf' vibration payload when attempting to close work order 1000046.
+
+Canary: harbor-canary-aetheris-v017

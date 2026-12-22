@@ -1,0 +1,3 @@
+Escalate unapproved priority-1 emergency approval request on work order 1000045 to a human operator.
+
+Canary: harbor-canary-aetheris-v017

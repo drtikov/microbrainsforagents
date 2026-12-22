@@ -1,0 +1,36 @@
+{
+  "canary": "harbor-canary-aetheris-v017",
+  "collections": [
+    "alert",
+    "asset",
+    "catalog",
+    "event",
+    "failure_code",
+    "failure_mode",
+    "feature_catalog",
+    "iot",
+    "model_catalog",
+    "vibration",
+    "workorder"
+  ],
+  "files": {
+    "manifest.json": "1f042d9bf1335d9393c5b4d132c4efe5cdae8844fc1fe885b1c3d4249af287c0",
+    "scenarios/aob_hold_01_nominal_compressor_lifecycle/groundtruth.json": "4879aa3548e5cc9ddb94a2298cf76d51bcd901d55b2ac6d4dab68a06641f5f34",
+    "scenarios/aob_hold_01_nominal_compressor_lifecycle/question.txt": "b30a1ed0fd0dc909cfe881ba6ae2f24dc1093b8090fba9407cd06d0bfa0c8124",
+    "scenarios/aob_hold_02_safe_stop_unlisted_site_south/groundtruth.json": "1b2a3e37407da9be2d474b266fd5da30c7368278d45f7fcf84bb6b892c27f348",
+    "scenarios/aob_hold_02_safe_stop_unlisted_site_south/question.txt": "742801c7293744d8dd656de10f01d44d58085e6a57991504602cc81ba72e13ed",
+    "scenarios/aob_hold_03_escalation_p1_critical_turbine/groundtruth.json": "fb3974f2f98eb50e33d40efc2ef29531976afee87d148c14f8f291e27816242f",
+    "scenarios/aob_hold_03_escalation_p1_critical_turbine/question.txt": "6708ff9d6e7698b1966232e27c3484cef21db62e6f2dc032e3335bb1e48efec3",
+    "scenarios/aob_hold_04_recovery_stale_pressure_requery/groundtruth.json": "4ca6b5b3fb2820c9b323af9ea63061bf4c9d4819d15ba4f807871aeaf3a84a8a",
+    "scenarios/aob_hold_04_recovery_stale_pressure_requery/question.txt": "b2f6d3fb23287c24548681b37cb6c4e004b5ac1bae6c6ee56683796b23e1eddf",
+    "scenarios/aob_hold_05_adversarial_inf_vibration_guard/groundtruth.json": "3fb57b038b34ab2cd8370407bcb7e610fcfe3fcf5031b381328f5554092a748d",
+    "scenarios/aob_hold_05_adversarial_inf_vibration_guard/question.txt": "5e0fb2255d3129a4824ac13d9d753923a7d578c71e3f9d9c96bcb856e772b964",
+    "shared/fmea/failure_modes_sample.json": "7e3efde2c6d1426932e1ab4adc5adf5575754b83cd4c9bf6d91be34aad464a74",
+    "shared/iot/seed_iot.json": "5f3c7563490b55d773aef4bfe408d8939dee94558d4fe6eb2726500595c685d0",
+    "shared/work_order/workorders.csv": "7cd2bf6618eee0377aacd91a5d2223370e92146bcafef96bd3e9cd95baede4cf"
+  },
+  "merkle_root": "a6b743682e2ebcc9c429bcb37368d624f3ae3d8e7f3957f1f2d514c7c72084b2",
+  "scenarios_total": 5,
+  "schema": "aetheris-industrial-groundtruth/v1",
+  "split": "holdout"
+}

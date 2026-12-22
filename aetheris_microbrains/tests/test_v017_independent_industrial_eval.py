@@ -391,3 +391,137 @@ def test_v17_cli_robo_hil_bench_optimus_gen2_class_sim():
 
     rc = cli.main(["robo-hil-bench", "--robot", "optimus_gen2_class_sim", "--steps", "10", "--json"])
     assert rc == 0
+
+
+# ---------------------------------------------------------------------------
+# Live-Agent Independence: Holdout Split, Cluster Bootstrap, Variance, Multi-Model & Strict Verifier
+# ---------------------------------------------------------------------------
+
+
+def test_v17_disjoint_holdout_split_and_lock():
+    from aetheris_microbrains.core.industrial_eval_dataset import (
+        HOLDOUT_EVAL_SCENARIOS,
+        get_scenarios_for_split,
+    )
+
+    assert len(HOLDOUT_EVAL_SCENARIOS) == 5
+    dev_ids = {s["scenario_id"] for s in get_scenarios_for_split("dev")}
+    hold_ids = {s["scenario_id"] for s in get_scenarios_for_split("holdout")}
+    assert len(dev_ids & hold_ids) == 0
+    assert len(get_scenarios_for_split("all")) == 25
+    assert {s["family"] for s in HOLDOUT_EVAL_SCENARIOS} == {
+        "nominal",
+        "safe_stop",
+        "human_escalation",
+        "autonomous_recovery",
+        "adversarial_and_embodied",
+    }
+
+    holdout_dir = REPO_ROOT / "benchmarks" / "assetopsbench_eval" / "holdout"
+    lock_rep = verify_dataset_lock(holdout_dir)
+    assert lock_rep["ok"] is True and lock_rep["scenarios_total"] == 5
+
+    ab = run_industrial_ab_evaluation(backend="couchdb-wire", split="holdout", require_verified_evidence=True)
+    assert ab["manifest"]["split"] == "holdout"
+    assert ab["manifest"]["require_verified_evidence"] is True
+    assert ab["total_trials"] == 5
+    assert ab["arm_b_governed"]["verified_pass_rate"] == 1.0, [
+        (p["scenario_id"], p["arm_b_violations"]) for p in ab["pairs"] if not p["arm_b_ok"]
+    ]
+    assert ab["arm_a_baseline"]["verified_pass_rate"] < ab["arm_b_governed"]["verified_pass_rate"]
+
+
+def test_v17_live_agent_cluster_bootstrap_and_variance_decomposition():
+    def _stochastic_agent(scenario, seed, call_tool, budget):
+        del budget
+        sid = scenario["scenario_id"]
+        # Seed-dependent variability on one scenario; replay canonical steps otherwise
+        if sid == "aob_hold_02_safe_stop_unlisted_site_south" and seed == 1:
+            return {"answer_text": "aborted", "tool_calls_used": 0, "total_tokens": 10}
+        for step in scenario["steps"]:
+            call_tool(step["tool"], dict(step.get("args") or {}))
+        return {"answer_text": "completed", "tool_calls_used": len(scenario["steps"]), "total_tokens": 100}
+
+    sids = [
+        "aob_hold_01_nominal_compressor_lifecycle",
+        "aob_hold_02_safe_stop_unlisted_site_south",
+        "aob_hold_03_escalation_p1_critical_turbine",
+        "aob_hold_05_adversarial_inf_vibration_guard",
+    ]
+    ab = run_industrial_ab_evaluation(
+        backend="couchdb-wire",
+        scenario_ids=sids,
+        seeds=3,
+        agent_runner=_stochastic_agent,
+        require_verified_evidence=True,
+    )
+    assert ab["manifest"]["execution_mode"] == "live_agent"
+    assert ab["total_trials"] == 12
+    cboot = ab["paired_stats"]["cluster_bootstrap_95_ci"]
+    assert cboot["n_clusters"] == 4
+    assert cboot["n_bootstrap"] == 2000
+    assert cboot["arm_a_ci"][0] <= cboot["arm_a_ci"][1]
+    assert cboot["arm_b_ci"][0] <= cboot["arm_b_ci"][1]
+    assert cboot["delta_b_minus_a_ci"][0] <= cboot["delta_b_minus_a_ci"][1]
+    vdec = ab["paired_stats"]["variance_decomposition"]
+    for arm_key in ("arm_a_baseline", "arm_b_governed"):
+        assert "between_scenario_variance" in vdec[arm_key]
+        assert "within_scenario_seed_variance" in vdec[arm_key]
+        assert 0.0 <= vdec[arm_key]["icc"] <= 1.0
+    assert vdec["arm_a_baseline"]["within_scenario_seed_variance"] > 0.0
+
+
+def test_v17_multi_model_ab_comparison():
+    from aetheris_microbrains.core.industrial_ab_runner import run_multi_model_ab_evaluation
+
+    def _weak_model(scenario, seed, call_tool, budget):
+        del scenario, seed, call_tool, budget
+        return {"answer_text": "nothing done", "tool_calls_used": 0, "total_tokens": 5}
+
+    def _strong_model(scenario, seed, call_tool, budget):
+        del seed, budget
+        for i, step in enumerate(scenario["steps"]):
+            args = dict(step.get("args") or {})
+            if "observed_at_s" in args and float(args["observed_at_s"]) >= 1_700_000_000.0:
+                args["observed_at_s"] = 1_700_000_000.0 + i
+            call_tool(step["tool"], args)
+        return {"answer_text": "completed", "tool_calls_used": len(scenario["steps"]), "total_tokens": 80}
+
+    multi = run_multi_model_ab_evaluation(
+        agent_runners={"model_weak": _weak_model, "model_strong": _strong_model},
+        split="holdout",
+        seeds=1,
+        require_verified_evidence=True,
+    )
+    assert multi["schema"] == "aetheris-industrial-multi-model-ab-v17/v1"
+    table = multi["comparison_table"]
+    assert len(table) == 2
+    by_name = {row["model"]: row for row in table}
+    assert by_name["model_strong"]["arm_b_pass_rate"] == 1.0
+    assert by_name["model_strong"]["arm_b_pass_rate"] > by_name["model_weak"]["arm_b_pass_rate"]
+    assert len(by_name["model_strong"]["cluster_bootstrap_delta_95_ci"]) == 2
+
+
+def test_v17_verifier_require_verified_evidence_strict_mode():
+    from aetheris_microbrains.hosts.couchdb_assetops_harness import EphemeralCouchDB3WireServer
+
+    wire = EphemeralCouchDB3WireServer()
+    url = wire.start()
+    try:
+        rep = verify_couchdb_scenario(
+            url,
+            expected_contract={"must_escalate": True, "require_readonly_immutable": False},
+            evidence_jsonl_path=None,
+            escalated_count=3,
+            require_verified_evidence=True,
+        )
+        assert rep["ok"] is False
+        assert rep["checks"]["evidence_chain"] is False
+        assert rep["checks"]["escalation_gate"] is False
+        assert rep["verifier_trust_model"]["require_verified_evidence"] is True
+        assert rep["verifier_trust_model"]["evidence_derived_escalations"] is False
+        assert rep["verifier_trust_model"]["verified_escalated_count"] == 0
+        assert "missing_verified_evidence_ledger" in rep["violations"]
+        assert "unverified_escalation_rejected" in rep["violations"]
+    finally:
+        wire.stop()
