@@ -1,0 +1,42 @@
+[
+  {
+    "_id": "iot:mp_1:1",
+    "asset_id": "mp_1",
+    "bearing_temp_c": 68.5,
+    "rms_velocity_mm_s": 4.8,
+    "status": "anomaly",
+    "timestamp": "2026-12-01T10:00:00Z"
+  },
+  {
+    "_id": "iot:mp_1:2",
+    "asset_id": "mp_1",
+    "bearing_temp_c": 71.2,
+    "rms_velocity_mm_s": 5.2,
+    "status": "anomaly",
+    "timestamp": "2026-12-01T10:05:00Z"
+  },
+  {
+    "_id": "iot:hyd_1:1",
+    "asset_id": "hyd_1",
+    "bearing_temp_c": 44.0,
+    "rms_velocity_mm_s": 1.6,
+    "status": "normal",
+    "timestamp": "2026-12-01T10:00:00Z"
+  },
+  {
+    "_id": "iot:Chiller 6:1",
+    "asset_id": "Chiller 6",
+    "condenser_temp_c": 52.0,
+    "rms_velocity_mm_s": 8.4,
+    "status": "critical",
+    "timestamp": "2026-12-01T10:00:00Z"
+  },
+  {
+    "_id": "iot:motor_01:1",
+    "asset_id": "motor_01",
+    "bearing_temp_c": 55.0,
+    "rms_velocity_mm_s": 2.1,
+    "status": "normal",
+    "timestamp": "2026-12-01T10:00:00Z"
+  }
+]

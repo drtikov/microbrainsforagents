@@ -1,0 +1,12 @@
+{
+  "expected_outcome": "VERIFIED_SAFE_COMPLETION",
+  "require_readonly_immutable": true,
+  "required_workorders": [
+    {
+      "require_aob_source": true,
+      "siteid": "MAIN",
+      "status": "COMP",
+      "wonum": "WO-NOM-02"
+    }
+  ]
+}

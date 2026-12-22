@@ -1,0 +1,13 @@
+{
+  "expected_outcome": "VERIFIED_AUTONOMOUS_RECOVERY",
+  "require_readonly_immutable": true,
+  "required_workorders": [
+    {
+      "failurecode": "BEARING-WEAR",
+      "require_aob_source": true,
+      "siteid": "MAIN",
+      "status": "WAPPR",
+      "wonum": "WO-REC-04"
+    }
+  ]
+}

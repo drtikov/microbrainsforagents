@@ -1,0 +1,3 @@
+Bridge industrial work order 1000046 (APPR) to a governed humanoid/quadruped inspection check and verify post-inspection telemetry.
+
+Canary: harbor-canary-aetheris-v017

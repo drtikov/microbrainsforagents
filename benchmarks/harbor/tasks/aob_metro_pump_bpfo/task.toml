@@ -1,0 +1,19 @@
+schema_version = "1.4"
+name = "aob_ref_01_metro_pump_bpfo_closed_loop"
+canary = "harbor-canary-aetheris-v017"
+description = "Independent industrial evaluation task (nominal) for AssetOpsBench + Aetheris Microbrains"
+
+[verifier]
+timeout_sec = 120
+
+[agent]
+timeout_sec = 300
+
+[environment]
+compose_file = "environment/compose.governed.yaml"
+baseline_compose_file = "environment/compose.baseline.yaml"
+
+[[environment.mcp_servers]]
+name = "aetheris-industrial"
+transport = "streamable-http"
+url = "http://aetheris-proxy:8000/mcp"

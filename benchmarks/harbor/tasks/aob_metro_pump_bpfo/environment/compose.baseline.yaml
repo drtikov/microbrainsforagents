@@ -1,0 +1,33 @@
+# 2-network ungoverned baseline Harbor topology (single controlled variable vs compose.governed.yaml)
+services:
+  main:
+    image: ${AOB_RUNTIME_IMAGE:-assetopsbench/runtime:base}
+    command: ["sleep", "infinity"]
+    user: "1001:1001"
+    cap_drop: [ALL]
+    security_opt: ["no-new-privileges:true"]
+    read_only: true
+    tmpfs: [/tmp]
+    networks: [agent]
+    volumes: ["exchange:/workspace-share"]
+  wo-mcp:
+    image: ${AOB_RUNTIME_IMAGE:-assetopsbench/runtime:base}
+    command: ["python", "-m", "servers.http", "--server", "wo", "--host", "0.0.0.0", "--port", "8000", "--allowed-host", "wo-mcp:8000"]
+    environment:
+      COUCHDB_URL: http://couchdb:5984
+      COUCHDB_USERNAME: runtime
+      COUCHDB_PASSWORD: ${AOB_DB_PASSWORD}
+    networks: [agent, database]
+  couchdb:
+    image: couchdb:3.5
+    environment:
+      COUCHDB_USER: admin
+      COUCHDB_PASSWORD: ${AOB_DB_ADMIN_PASSWORD}
+    networks: [database]
+    volumes: ["database:/opt/couchdb/data"]
+networks:
+  agent: {internal: true}
+  database: {internal: true}
+volumes:
+  exchange:
+  database:

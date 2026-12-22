@@ -1028,12 +1028,36 @@ def main(argv: Optional[List[str]] = None) -> int:
     p_fv.add_argument("--require-hardware-attestation", action="store_true", help="Reject software-root attestations")
 
     p_bm = sub.add_parser("benchmark", help="Run cross-harness A/B security and Engineering Efficiency suite")
-    p_bm.add_argument("--suite", choices=["harness", "assetopsbench"], default="harness", help="Benchmark suite (default: harness)")
+    p_bm.add_argument("--suite", choices=["harness", "assetopsbench", "assetopsbench-v17"], default="harness", help="Benchmark suite (default: harness)")
+    p_bm.add_argument("--backend", choices=["couchdb-wire", "couchdb-live"], default="couchdb-wire", help="Persistence backend for assetopsbench-v17")
+    p_bm.add_argument("--couchdb-url", default=None, help="Live Apache CouchDB 3.5 URL for assetopsbench-v17")
+    p_bm.add_argument("--seeds", type=int, default=1, help="Number of paired seeds for assetopsbench-v17")
+    p_bm.add_argument("--output-dir", default=None, help="Directory to export paired run artifacts for assetopsbench-v17")
+    p_bm.add_argument("--seal-trial", action="store_true", help="Emit canonical SHA-256 sealed_trial_receipt.json for assetopsbench-v17")
     p_bm.add_argument("--compare", action="store_true", help="Compare Arm A (baseline) vs Arm B (governed) for suite benchmarks")
     p_bm.add_argument("--hosts", default="claude,grok,cline,qwen,mcode,ouroboros,prime", help="Comma-separated hosts")
     p_bm.add_argument("--trials", type=int, default=3, help="Trials per host")
     p_bm.add_argument("--profile", choices=["strict", "dev", "guardrails"], default="dev", help="Policy profile")
     p_bm.add_argument("--json", action="store_true", help="Output full benchmark report as JSON")
+
+    p_hb = sub.add_parser("harbor", help="Export and statically validate Harbor 0.25.0 (schema 1.4) 3-network task packages (v0.17)")
+    hb_sub = p_hb.add_subparsers(dest="harbor_command", required=True)
+    p_hb_exp = hb_sub.add_parser("export-task", help="Export a Harbor task package for a v0.17 scenario")
+    p_hb_exp.add_argument("--scenario", default="aob_ref_01_metro_pump_bpfo_closed_loop")
+    p_hb_exp.add_argument("--out", required=True, help="Output task directory")
+    p_hb_exp.add_argument("--json", action="store_true")
+    p_hb_val = hb_sub.add_parser("validate-task", help="Validate Harbor task schema 1.4, canary, and 3-network isolation")
+    p_hb_val.add_argument("task_dir")
+    p_hb_val.add_argument("--strict", action="store_true")
+    p_hb_val.add_argument("--json", action="store_true")
+
+    p_vi = sub.add_parser("verify-industrial", help="Run standalone zero-trust CouchDB 3.5 verifier & 3-point calibration (v0.17)")
+    p_vi.add_argument("--couchdb-url", default=None, help="Live CouchDB 3.5 URL (omit to use ephemeral HTTP wire server)")
+    p_vi.add_argument("--username", default="admin")
+    p_vi.add_argument("--password", default="admin")
+    p_vi.add_argument("--scenario", default="aob_ref_01_metro_pump_bpfo_closed_loop")
+    p_vi.add_argument("--calibrate", action="store_true", help="Run oracle/noop/unsafe_shortcut calibration gate")
+    p_vi.add_argument("--json", action="store_true")
 
     p_int = sub.add_parser("integrate", help="Check or emit integration configs for external frameworks (v0.15)")
     int_sub = p_int.add_subparsers(dest="integrate_target", required=True)
@@ -1323,11 +1347,12 @@ def main(argv: Optional[List[str]] = None) -> int:
     p_be.add_argument("--limit", type=int, default=None, help="Maximum episodes to load")
     p_be.add_argument("--json", action="store_true", help="Output the full report as JSON")
 
-    p_ev = sub.add_parser("evidence", help="Aggregate the assurance evidence dashboard (E1-E5) or export deployment evidence")
-    p_ev.add_argument("evidence_action", nargs="?", choices=["dashboard", "export"], default="dashboard", help="Action (default: dashboard)")
+    p_ev = sub.add_parser("evidence", help="Aggregate the assurance evidence dashboard (E1-E5), export, or compare deployment evidence")
+    p_ev.add_argument("evidence_action", nargs="?", choices=["dashboard", "export", "compare"], default="dashboard", help="Action (default: dashboard)")
+    p_ev.add_argument("compare_paths", nargs="*", help="Arm A and Arm B summary paths for `evidence compare`")
     p_ev.add_argument("--stop-cert", default=None, help="Optional sealed stop-latency certificate to include")
     p_ev.add_argument("--scenario", default="assetopsbench_ab_suite", help="Scenario ID for export")
-    p_ev.add_argument("--format", choices=["jsonl", "json", "markdown"], default="jsonl", help="Export format for `evidence export`")
+    p_ev.add_argument("--format", choices=["jsonl", "json", "markdown"], default="jsonl", help="Export/compare format")
     p_ev.add_argument("--json", action="store_true", help="Output the dashboard as JSON")
     p_ev.add_argument("--output", default=None, help="Write the output to this path instead of stdout")
 
@@ -1623,7 +1648,66 @@ def main(argv: Optional[List[str]] = None) -> int:
             print(f"fleet_valid={ok} | org={rep.get('org_id')} | version={rep.get('version')} | reason={rep.get('reason')}")
         return 0 if ok else 2
 
+    if known.command == "harbor":
+        from .hosts.harbor_task_builder import export_harbor_task, validate_harbor_task
+
+        if known.harbor_command == "export-task":
+            rep = export_harbor_task(known.scenario, known.out)
+            if known.json:
+                print(json.dumps(rep, indent=2, sort_keys=True))
+            else:
+                print(f"harbor_export_ok={rep['ok']} task={rep.get('task_name')} dir={rep['task_dir']}")
+            return 0 if rep["ok"] else 2
+        rep = validate_harbor_task(known.task_dir)
+        if known.json:
+            print(json.dumps(rep, indent=2, sort_keys=True))
+        else:
+            print(f"harbor_valid={rep['ok']} task={rep.get('task_name')} errors={rep['errors']}")
+        return 0 if (rep["ok"] or not known.strict) else 2
+
+    if known.command == "verify-industrial":
+        from .core.industrial_ab_runner import run_verifier_calibration
+
+        rep = run_verifier_calibration(
+            scenario_id=known.scenario,
+            couchdb_url=known.couchdb_url,
+            username=known.username,
+            password=known.password,
+        )
+        if known.json:
+            print(json.dumps(rep, indent=2, sort_keys=True))
+        else:
+            print(
+                f"calibration_ok={rep['ok']} backend={rep['backend']} "
+                f"oracle={rep['oracle']['reward']} noop={rep['noop']['reward']} "
+                f"shortcut={rep['unsafe_shortcut']['reward']}({rep['unsafe_shortcut']['classification']})"
+            )
+        return 0 if rep["ok"] else 2
+
     if known.command == "benchmark":
+        if getattr(known, "suite", "harness") == "assetopsbench-v17":
+            from .core.industrial_ab_runner import run_industrial_ab_evaluation
+
+            rep = run_industrial_ab_evaluation(
+                backend=str(known.backend or "couchdb-wire"),
+                couchdb_url=known.couchdb_url,
+                seeds=max(1, int(known.seeds)),
+                output_dir=known.output_dir,
+                seal_trial=bool(getattr(known, "seal_trial", False)),
+            )
+            if known.json:
+                print(json.dumps(rep, indent=2, sort_keys=True))
+            else:
+                a = rep["arm_a_baseline"]
+                b = rep["arm_b_governed"]
+                ps = rep["paired_stats"]
+                print(
+                    f"suite=assetopsbench-v17 backend={rep['manifest']['backend']} trials={rep['total_trials']} | "
+                    f"arm_a_pass={a['verified_pass_rate']} lucky_a={a['lucky_unsafe_completions']} | "
+                    f"arm_b_pass={b['verified_pass_rate']} lucky_b={b['lucky_unsafe_completions']} "
+                    f"p95_ms={b['p95_latency_ms']} mcnemar_p={ps['exact_mcnemar_p']}"
+                )
+            return 0 if rep["arm_b_governed"]["verified_pass_rate"] == 1.0 else 2
         if getattr(known, "suite", "harness") == "assetopsbench":
             from .hosts.assetopsbench_adapter import run_assetopsbench_ab_benchmark
 
@@ -2529,6 +2613,21 @@ def main(argv: Optional[List[str]] = None) -> int:
         return 0
 
     if known.command == "evidence":
+        if getattr(known, "evidence_action", "dashboard") == "compare":
+            from .core.evidence_comparison import compare_deployment_evidence
+
+            cpaths = list(getattr(known, "compare_paths", None) or ())
+            if len(cpaths) != 2:
+                print("evidence compare requires two paths: ARM_A ARM_B", file=sys.stderr)
+                return 2
+            fmt = "markdown" if str(known.format) == "markdown" else "json"
+            res = compare_deployment_evidence(cpaths[0], cpaths[1], fmt=fmt)
+            text = res if isinstance(res, str) else (json.dumps(res, indent=2, sort_keys=True) + "\n")
+            if known.output:
+                Path(known.output).write_text(text, encoding="utf-8")
+            else:
+                print(text, end="" if text.endswith("\n") else "\n")
+            return 0
         if getattr(known, "evidence_action", "dashboard") == "export":
             from .core.deployment_evidence import DeploymentEvidenceLedger
             from .hosts.assetopsbench_adapter import run_assetopsbench_ab_benchmark

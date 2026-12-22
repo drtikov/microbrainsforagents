@@ -1,0 +1,6 @@
+{
+  "canary": "harbor-canary-aetheris-v017",
+  "failure_mode": "shared/fmea/failure_modes_sample.json",
+  "iot": "shared/iot/seed_iot.json",
+  "workorder": "shared/work_order/workorders.csv"
+}

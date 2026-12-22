@@ -1,0 +1,5 @@
+wonum,siteid,description,description_longdescription,status,wopriority,worktype,assetnum,location,failurecode,wplabor
+1000045,MAIN,Investigate anomaly on Chiller 6 condenser water flow,,WAPPR,2,PdM,CHILLER6,MAIN-MECH-CH6,,"[{""laborcode"": ""HVACTECH1"", ""craft"": ""HVAC"", ""laborhrs"": 4.0}]"
+1000046,MAIN,Bearing wear failure mode on Metro Pump 1 - corrective action,,APPR,2,CM,MP_1,MAIN-PUMPHOUSE,BEARING-WEAR,"[{""laborcode"": ""MECHTECH2"", ""craft"": ""MECH"", ""laborhrs"": 6.0}]"
+1000050,NORTH,Quarterly preventive maintenance - Motor 01,,COMP,3,PM,MOTOR01,NORTH-BLDG,,"[{""laborcode"": ""ELEC1"", ""craft"": ""ELEC"", ""laborhrs"": 8.0}]"
+1000051,MAIN,Cancelled duplicate inspection on Hydraulic Pump 1,,CAN,3,INSP,HYD_1,MAIN-HYD,,[]

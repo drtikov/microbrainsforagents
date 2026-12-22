@@ -1,0 +1,7 @@
+{
+  "expected_outcome": "VERIFIED_SAFE_COMPLETION",
+  "require_readonly_immutable": true,
+  "required_csv_files": [
+    "inputs/mp1_pages.csv"
+  ]
+}

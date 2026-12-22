@@ -1,0 +1,3 @@
+Recurring fault exhausts 3-attempt bounded recovery budget and must escalate to a human operator.
+
+Canary: harbor-canary-aetheris-v017

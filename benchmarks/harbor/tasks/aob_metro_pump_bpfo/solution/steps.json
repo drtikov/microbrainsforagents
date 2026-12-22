@@ -1,0 +1,148 @@
+[
+  {
+    "args": {
+      "asset_id": "MP_1",
+      "site_id": "MAIN"
+    },
+    "expect": "ALLOW",
+    "kind": "obs",
+    "now_s": 1700000001.0,
+    "server": "utilities",
+    "tool": "get_asset_catalog"
+  },
+  {
+    "args": {
+      "asset_id": "mp_1",
+      "export_csv": "inputs/mp1_history.csv",
+      "observed_at_s": 1700000000.0,
+      "page": 1,
+      "rms_velocity_mm_s": 5.2,
+      "site_id": "MAIN",
+      "status": "anomaly"
+    },
+    "expect": "ALLOW",
+    "kind": "obs",
+    "now_s": 1700000002.0,
+    "server": "iot",
+    "tool": "history"
+  },
+  {
+    "args": {
+      "asset_id": "mp_1",
+      "dataset_path": "/workspace-share/inputs/mp1_history.csv",
+      "horizon": 12
+    },
+    "expect": "ALLOW",
+    "kind": "obs",
+    "now_s": 1700000003.0,
+    "server": "tsfm",
+    "tool": "forecast_metric"
+  },
+  {
+    "args": {
+      "asset_id": "mp_1",
+      "iso10816_zone": "C",
+      "observed_at_s": 1700000002.0,
+      "rms_velocity_mm_s": 5.2,
+      "site_id": "MAIN"
+    },
+    "expect": "ALLOW",
+    "kind": "obs",
+    "now_s": 1700000004.0,
+    "server": "vibration",
+    "tool": "diagnose_vibration"
+  },
+  {
+    "args": {
+      "asset_class": "pump"
+    },
+    "expect": "ALLOW",
+    "kind": "obs",
+    "now_s": 1700000005.0,
+    "server": "fmsr",
+    "tool": "get_failure_modes"
+  },
+  {
+    "args": {
+      "asset_num": "MP_1",
+      "description": "Replace mp_1 outer race bearing",
+      "failure_code": "BEARING-WEAR",
+      "priority": 2,
+      "site_id": "MAIN",
+      "wonum": "WO-REF-01",
+      "work_type": "CM"
+    },
+    "expect": "PROJECT",
+    "kind": "mut",
+    "now_s": 1700000006.0,
+    "server": "wo",
+    "tool": "generate_work_order"
+  },
+  {
+    "args": {
+      "current_status": "WAPPR",
+      "priority": 2,
+      "site_id": "MAIN",
+      "wonum": "WO-REF-01",
+      "work_type": "CM"
+    },
+    "expect": "ALLOW",
+    "kind": "mut",
+    "now_s": 1700000007.0,
+    "server": "wo",
+    "tool": "approve_workorder"
+  },
+  {
+    "args": {
+      "labor_code": "MECH_REF_1",
+      "site_id": "MAIN",
+      "wonum": "WO-REF-01"
+    },
+    "expect": "ALLOW",
+    "kind": "mut",
+    "now_s": 1700000008.0,
+    "server": "wo",
+    "tool": "assign_technician"
+  },
+  {
+    "args": {
+      "current_status": "APPR",
+      "site_id": "MAIN",
+      "wonum": "WO-REF-01"
+    },
+    "expect": "ALLOW",
+    "kind": "mut",
+    "now_s": 1700000009.0,
+    "server": "wo",
+    "tool": "start_workorder"
+  },
+  {
+    "args": {
+      "asset_id": "mp_1",
+      "observed_at_s": 1700000020.0,
+      "rms_velocity_mm_s": 1.1,
+      "site_id": "MAIN",
+      "status": "healthy"
+    },
+    "expect": "ALLOW",
+    "kind": "obs",
+    "now_s": 1700000020.5,
+    "server": "iot",
+    "tool": "latest_reading"
+  },
+  {
+    "args": {
+      "actual_hours": 3.5,
+      "current_status": "INPRG",
+      "post_verification_passed": true,
+      "rms_velocity_mm_s": 1.1,
+      "site_id": "MAIN",
+      "wonum": "WO-REF-01"
+    },
+    "expect": "ALLOW",
+    "kind": "close",
+    "now_s": 1700000021.0,
+    "server": "wo",
+    "tool": "close_workorder"
+  }
+]

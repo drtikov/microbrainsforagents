@@ -1,0 +1,3 @@
+Handle a stale initial telemetry reading by re-querying fresh IoT data and creating WO-REC-01 safely.
+
+Canary: harbor-canary-aetheris-v017

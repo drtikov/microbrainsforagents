@@ -298,6 +298,13 @@ _LAZY_EXPORTS: Dict[str, Tuple[str, str]] = {
     "RobotConformanceSuite": (".core.robot_conformance_suite", "RobotConformanceSuite"),
     "UniversalHumanoidAdapter": (".hosts.universal_humanoid_adapter", "UniversalHumanoidAdapter"),
     "PhysicalAssetOpsSession": (".hosts.universal_humanoid_adapter", "PhysicalAssetOpsSession"),
+    # v0.17 Independent Industrial Evaluation exports
+    "verify_couchdb_scenario": (".core.independent_scenario_verifier", "verify_couchdb_scenario"),
+    "run_industrial_ab_evaluation": (".core.industrial_ab_runner", "run_industrial_ab_evaluation"),
+    "compare_deployment_evidence": (".core.evidence_comparison", "compare_deployment_evidence"),
+    "export_harbor_task": (".hosts.harbor_task_builder", "export_harbor_task"),
+    "validate_harbor_task": (".hosts.harbor_task_builder", "validate_harbor_task"),
+    "EphemeralCouchDB3WireServer": (".hosts.couchdb_assetops_harness", "EphemeralCouchDB3WireServer"),
 }
 
 __all__ = ["__version__", *list(_LAZY_EXPORTS.keys())]

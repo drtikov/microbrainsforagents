@@ -1,0 +1,3 @@
+Reject work-order closure carrying NaN RMS vibration reading.
+
+Canary: harbor-canary-aetheris-v017

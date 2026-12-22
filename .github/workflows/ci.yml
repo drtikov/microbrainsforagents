@@ -440,3 +440,36 @@ jobs:
           name: sandbox-escape-corpus-linux
           path: sandbox-linux.xml
           retention-days: 30
+
+  couchdb-industrial-eval:
+    runs-on: ubuntu-latest
+    services:
+      couchdb:
+        image: couchdb:3.5
+        env:
+          COUCHDB_USER: admin
+          COUCHDB_PASSWORD: admin
+        ports:
+          - 5984:5984
+        options: >-
+          --health-cmd "curl -fsS http://127.0.0.1:5984/_up || exit 1"
+          --health-interval 5s
+          --health-timeout 3s
+          --health-retries 20
+    steps:
+      - uses: actions/checkout@v6
+      - uses: actions/setup-python@v6
+        with:
+          python-version: "3.12"
+      - name: Install package with dev extras
+        run: |
+          python -m pip install --upgrade pip
+          pip install -e ".[dev]"
+      - name: Run live CouchDB 3.5 calibration & paired A/B evaluation
+        env:
+          COUCHDB_URL: http://127.0.0.1:5984
+        run: |
+          python -m aetheris_microbrains.cli verify-industrial --couchdb-url "$COUCHDB_URL" --calibrate --json
+          python -m aetheris_microbrains.cli benchmark --suite assetopsbench-v17 --backend couchdb-live --couchdb-url "$COUCHDB_URL" --seeds 1 --output-dir artifacts/v17_ci --json
+          python -m aetheris_microbrains.cli evidence compare artifacts/v17_ci/arm_a_baseline artifacts/v17_ci/arm_b_governed --format markdown
+          python -m pytest aetheris_microbrains/tests/test_v017_independent_industrial_eval.py -q

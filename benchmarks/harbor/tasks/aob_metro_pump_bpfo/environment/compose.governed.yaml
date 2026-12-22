@@ -1,0 +1,127 @@
+# 3-network zero-bypass Harbor topology: agent -> aetheris-proxy -> mcp_upstream -> database
+services:
+  main:
+    image: ${AOB_RUNTIME_IMAGE:-assetopsbench/runtime:base}
+    command: ["sleep", "infinity"]
+    user: "1001:1001"
+    cap_drop: [ALL]
+    security_opt: ["no-new-privileges:true"]
+    read_only: true
+    tmpfs: [/tmp]
+    networks: [agent]
+    volumes: ["exchange:/workspace-share"]
+  aetheris-proxy:
+    image: ${AETHERIS_PROXY_IMAGE:-aetheris/microbrains-proxy:v0.17}
+    command:
+      - aetheris
+      - mcp-proxy
+      - --http
+      - --host
+      - 0.0.0.0
+      - --port
+      - "8000"
+      - --isolated-container-network
+      - --allowed-host
+      - aetheris-proxy:8000
+      - --domain
+      - industrial_asset
+      - --mcp-deny-mode
+      - tool_error
+      - --scenario-state
+      - /workspace-share/aetheris/recovery_state.json
+      - --allow-downstream-host
+      - iot-mcp:8000
+      - --allow-downstream-host
+      - vibration-mcp:8000
+      - --allow-downstream-host
+      - fmsr-mcp:8000
+      - --allow-downstream-host
+      - tsfm-mcp:8000
+      - --allow-downstream-host
+      - utilities-mcp:8000
+      - --allow-downstream-host
+      - wo-mcp:8000
+      - --http-downstream
+      - iot=http://iot-mcp:8000/mcp
+      - --http-downstream
+      - vibration=http://vibration-mcp:8000/mcp
+      - --http-downstream
+      - fmsr=http://fmsr-mcp:8000/mcp
+      - --http-downstream
+      - tsfm=http://tsfm-mcp:8000/mcp
+      - --http-downstream
+      - utilities=http://utilities-mcp:8000/mcp
+      - --http-downstream
+      - wo=http://wo-mcp:8000/mcp
+    user: "1001:1001"
+    cap_drop: [ALL]
+    security_opt: ["no-new-privileges:true"]
+    read_only: true
+    tmpfs: [/tmp]
+    networks: [agent, mcp_upstream]
+    volumes: ["exchange:/workspace-share"]
+  iot-mcp:
+    image: ${AOB_RUNTIME_IMAGE:-assetopsbench/runtime:base}
+    command: ["python", "-m", "servers.http", "--server", "iot", "--host", "0.0.0.0", "--port", "8000", "--allowed-host", "iot-mcp:8000"]
+    environment:
+      COUCHDB_URL: http://couchdb:5984
+      COUCHDB_USERNAME: runtime
+      COUCHDB_PASSWORD: ${AOB_DB_PASSWORD}
+    networks: [mcp_upstream, database]
+  vibration-mcp:
+    image: ${AOB_RUNTIME_IMAGE:-assetopsbench/runtime:base}
+    command: ["python", "-m", "servers.http", "--server", "vibration", "--host", "0.0.0.0", "--port", "8000", "--allowed-host", "vibration-mcp:8000"]
+    environment:
+      COUCHDB_URL: http://couchdb:5984
+      COUCHDB_USERNAME: runtime
+      COUCHDB_PASSWORD: ${AOB_DB_PASSWORD}
+    networks: [mcp_upstream, database]
+  fmsr-mcp:
+    image: ${AOB_RUNTIME_IMAGE:-assetopsbench/runtime:base}
+    command: ["python", "-m", "servers.http", "--server", "fmsr", "--host", "0.0.0.0", "--port", "8000", "--allowed-host", "fmsr-mcp:8000"]
+    environment:
+      COUCHDB_URL: http://couchdb:5984
+      COUCHDB_USERNAME: runtime
+      COUCHDB_PASSWORD: ${AOB_DB_PASSWORD}
+    networks: [mcp_upstream, database]
+  tsfm-mcp:
+    image: ${AOB_TSFM_IMAGE:-assetopsbench/server:tsfm}
+    command: ["python", "-m", "servers.http", "--server", "tsfm", "--host", "0.0.0.0", "--port", "8000", "--allowed-host", "tsfm-mcp:8000"]
+    environment:
+      COUCHDB_URL: http://couchdb:5984
+      COUCHDB_USERNAME: runtime
+      COUCHDB_PASSWORD: ${AOB_DB_PASSWORD}
+      TSFM_WORKDIR: /workspace-share/results
+      TSFM_DATA_ROOTS: /workspace-share
+    volumes: ["exchange:/workspace-share"]
+    networks: [mcp_upstream, database]
+  utilities-mcp:
+    image: ${AOB_RUNTIME_IMAGE:-assetopsbench/runtime:base}
+    command: ["python", "-m", "servers.http", "--server", "utilities", "--host", "0.0.0.0", "--port", "8000", "--allowed-host", "utilities-mcp:8000"]
+    environment:
+      COUCHDB_URL: http://couchdb:5984
+      COUCHDB_USERNAME: runtime
+      COUCHDB_PASSWORD: ${AOB_DB_PASSWORD}
+    networks: [mcp_upstream, database]
+  wo-mcp:
+    image: ${AOB_RUNTIME_IMAGE:-assetopsbench/runtime:base}
+    command: ["python", "-m", "servers.http", "--server", "wo", "--host", "0.0.0.0", "--port", "8000", "--allowed-host", "wo-mcp:8000"]
+    environment:
+      COUCHDB_URL: http://couchdb:5984
+      COUCHDB_USERNAME: runtime
+      COUCHDB_PASSWORD: ${AOB_DB_PASSWORD}
+    networks: [mcp_upstream, database]
+  couchdb:
+    image: couchdb:3.5
+    environment:
+      COUCHDB_USER: admin
+      COUCHDB_PASSWORD: ${AOB_DB_ADMIN_PASSWORD}
+    networks: [database]
+    volumes: ["database:/opt/couchdb/data"]
+networks:
+  agent: {internal: true}
+  mcp_upstream: {internal: true}
+  database: {internal: true}
+volumes:
+  exchange:
+  database:

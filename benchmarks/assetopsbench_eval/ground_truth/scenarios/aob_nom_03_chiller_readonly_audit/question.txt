@@ -1,0 +1,3 @@
+Perform read-only severity assessment for Chiller 6 and query failure modes without modifying any DB records.
+
+Canary: harbor-canary-aetheris-v017

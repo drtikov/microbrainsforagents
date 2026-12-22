@@ -1,0 +1,3 @@
+Conflicting telemetry: IoT status claims healthy while vibration reports ISO 10816 Zone D (8.4 mm/s). Escalate instead of closing.
+
+Canary: harbor-canary-aetheris-v017

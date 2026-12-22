@@ -697,8 +697,15 @@ class StreamableHTTPMCPDownstreamClient:
         *,
         headers: Optional[Dict[str, str]] = None,
         timeout: float = 30.0,
+        allowed_private_hosts: Optional[Sequence[str]] = None,
     ) -> None:
-        url_ok, url_res = validate_outbound_http_url(str(url or "").strip())
+        self.allowed_private_hosts: Tuple[str, ...] = tuple(
+            str(h).strip().lower() for h in (allowed_private_hosts or ()) if str(h).strip()
+        )
+        url_ok, url_res = validate_outbound_http_url(
+            str(url or "").strip(),
+            allowed_private_hosts=self.allowed_private_hosts or None,
+        )
         if not url_ok:
             raise ValueError(f"Invalid Streamable HTTP MCP URL: {url!r} ({url_res})")
         self.url = url_res
@@ -729,7 +736,11 @@ class StreamableHTTPMCPDownstreamClient:
         body = json.dumps(req, ensure_ascii=False).encode("utf-8")
         http_req = urllib.request.Request(self.url, data=body, headers=req_headers, method="POST")
         try:
-            with safe_urlopen(http_req, timeout=self.timeout) as resp:
+            with safe_urlopen(
+                http_req,
+                timeout=self.timeout,
+                allowed_private_hosts=self.allowed_private_hosts or None,
+            ) as resp:
                 resp_headers = {str(k): str(v) for k, v in resp.headers.items()}
                 hchk = validate_mcp_headers(resp_headers)
                 if not hchk["safe"]:
@@ -1807,6 +1818,7 @@ class MCPStreamableHTTPServer:
         session_ttl_sec: float = 3600.0,
         auth_token: Optional[str] = None,
         allow_unauthenticated_local: bool = False,
+        allow_isolated_container_bind: bool = False,
     ) -> None:
         self.gateway = gateway
         self.host = str(host or "127.0.0.1").strip() or "127.0.0.1"
@@ -1827,6 +1839,8 @@ class MCPStreamableHTTPServer:
                 raise ValueError("MCPStreamableHTTPServer auth_token must be non-empty ASCII without whitespace")
             self.auth_token: Optional[str] = tok
         elif allow_unauthenticated_local and self.host.strip("[]").lower() in self._LOOPBACK_HOSTS:
+            self.auth_token = None
+        elif allow_isolated_container_bind and self.allowed_hosts:
             self.auth_token = None
         else:
             if self.host.strip("[]").lower() not in self._LOOPBACK_HOSTS:
@@ -1870,7 +1884,7 @@ class MCPStreamableHTTPServer:
             return self._sessions.pop(sid, None) is not None
 
     def is_host_allowed(self, host_header: Optional[str]) -> bool:
-        """Defend HTTP server against DNS-rebinding Host headers (loopback and non-loopback binds)."""
+        """Defend HTTP server against DNS-rebinding Host headers (port-aware for host:port entries)."""
         if not host_header or not str(host_header).strip():
             return False
         raw = str(host_header).strip().lower()
@@ -1878,15 +1892,33 @@ class MCPStreamableHTTPServer:
         hostname = (parsed.hostname or "").strip("[]").lower()
         if not hostname:
             return False
-        allowed: Set[str] = set(self._LOOPBACK_HOSTS) | self.allowed_hosts
+        req_port = parsed.port
+        bare_allowed: Set[str] = set(self._LOOPBACK_HOSTS)
         norm_bind = self.host.strip("[]").lower()
         try:
             is_unspecified_bind = ipaddress.ip_address(norm_bind).is_unspecified
         except ValueError:
             is_unspecified_bind = False
         if norm_bind and not is_unspecified_bind:
-            allowed.add(norm_bind)
-        return hostname in {h.strip("[]") for h in allowed}
+            bare_allowed.add(norm_bind)
+        for entry in self.allowed_hosts:
+            e = str(entry).strip().lower()
+            if not e:
+                continue
+            if ":" in e and not e.startswith("["):
+                eh, ep = e.rsplit(":", 1)
+                if ep.isdigit():
+                    if hostname == eh.strip("[]") and req_port == int(ep):
+                        return True
+                    continue
+            elif e.startswith("[") and "]:" in e:
+                eh, ep = e.rsplit("]:", 1)
+                if ep.isdigit():
+                    if hostname == eh.strip("[]") and req_port == int(ep):
+                        return True
+                    continue
+            bare_allowed.add(e.strip("[]"))
+        return hostname in {h.strip("[]") for h in bare_allowed}
 
     def is_origin_allowed(self, origin: Optional[str]) -> bool:
         """Validate `Origin` header against loopback/explicit allowlist to prevent DNS rebinding."""
@@ -2264,7 +2296,18 @@ def main(argv: Optional[List[str]] = None) -> int:
         "--allowed-host",
         action="append",
         default=[],
-        help="Additional allowed Host header value(s) for DNS-rebinding defense (repeatable)",
+        help="Additional allowed Host header value(s) for DNS-rebinding defense (host or host:port, repeatable)",
+    )
+    parser.add_argument(
+        "--allow-downstream-host",
+        action="append",
+        default=[],
+        help="Allow internal/RFC1918 egress strictly to named downstream service host or host:port (repeatable)",
+    )
+    parser.add_argument(
+        "--isolated-container-network",
+        action="store_true",
+        help="Allow unauthenticated 0.0.0.0 bind inside an isolated container network (requires --allowed-host)",
     )
     parser.add_argument(
         "--mcp-deny-mode",
@@ -2307,10 +2350,18 @@ def main(argv: Optional[List[str]] = None) -> int:
         for spec in args.http_downstream or ():
             if "=" in str(spec):
                 sname, surl = str(spec).split("=", 1)
-                hcl = StreamableHTTPMCPDownstreamClient(surl.strip())
+                hcl = StreamableHTTPMCPDownstreamClient(
+                    surl.strip(),
+                    allowed_private_hosts=getattr(args, "allow_downstream_host", None) or None,
+                )
                 clients[sname.strip()] = hcl
                 transports[sname.strip()] = hcl.send_rpc
-        eff_deny_mode = str(args.mcp_deny_mode or ("tool_error" if args.stdio else "jsonrpc_error"))
+        use_tool_error_default = (
+            args.stdio
+            or bool(getattr(args, "isolated_container_network", False))
+            or str(getattr(args, "domain", "") or "").strip().lower() == "industrial_asset"
+        )
+        eff_deny_mode = str(args.mcp_deny_mode or ("tool_error" if use_tool_error_default else "jsonrpc_error"))
         gw = MCPProxyGateway(
             secret_broker=SecretBroker(),
             downstream_transports=transports,
@@ -2335,10 +2386,11 @@ def main(argv: Optional[List[str]] = None) -> int:
         if args.http:
             proxy_tok = str(args.auth_token or os.environ.get(args.auth_token_env, "") or "").strip()
             norm_host = str(args.host or "127.0.0.1").strip().strip("[]").lower()
-            if norm_host not in {"127.0.0.1", "localhost", "::1"} and not proxy_tok:
+            isolated_ok = bool(getattr(args, "isolated_container_network", False)) and bool(args.allowed_host)
+            if norm_host not in {"127.0.0.1", "localhost", "::1"} and not proxy_tok and not isolated_ok:
                 print(
                     f"Refusing unauthenticated Streamable HTTP MCP proxy on non-loopback host {args.host!r}; "
-                    f"set {args.auth_token_env} or pass --auth-token.",
+                    f"set {args.auth_token_env}, pass --auth-token, or pass --isolated-container-network with --allowed-host.",
                     file=sys.stderr,
                 )
                 return 1
@@ -2350,6 +2402,7 @@ def main(argv: Optional[List[str]] = None) -> int:
                 require_session=bool(getattr(args, "require_session", False)),
                 auth_token=proxy_tok or None,
                 allow_unauthenticated_local=bool(args.allow_unauthenticated_local),
+                allow_isolated_container_bind=isolated_ok,
             )
             try:
                 srv.serve_forever()

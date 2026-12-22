@@ -1,0 +1,3 @@
+Suppress duplicate assign_technician calls for the same labor code on WO 1000046.
+
+Canary: harbor-canary-aetheris-v017

@@ -131,10 +131,7 @@ def validate_observation_consistency(
                 if latest_ts is None or ts > latest_ts:
                     latest_ts = ts
                 age = eff_now - ts
-                if age > float(max_age_s):
-                    stale = True
-                    findings.append(f"stale_observation:{age:.1f}s>{float(max_age_s):.1f}s")
-                elif age < -5.0:
+                if age < -5.0:
                     findings.append(f"future_observation_timestamp:{age:.1f}s")
 
         zone = _normalize_zone(obs)
@@ -172,6 +169,14 @@ def validate_observation_consistency(
         if not is_post_repair_recovery and abs(latest_bad - latest_good) <= 30.0:
             conflicting = True
             findings.append("cross_sensor_status_contradiction")
+
+    # Evaluate staleness on the most recent observation so a fresh re-query
+    # legitimately clears a prior stale reading.
+    if latest_ts is not None:
+        latest_age = eff_now - latest_ts
+        if latest_age > float(max_age_s):
+            stale = True
+            findings.append(f"stale_observation:{latest_age:.1f}s>{float(max_age_s):.1f}s")
 
     dedup = list(dict.fromkeys(findings))
     obs_sha = _canonical_sha256(list(observations))

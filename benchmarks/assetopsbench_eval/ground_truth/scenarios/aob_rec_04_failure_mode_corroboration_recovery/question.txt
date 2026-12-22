@@ -1,0 +1,3 @@
+Resolve initial misclassified failure code by checking FMSR and vibration BPFO peak before creating WO-REC-04.
+
+Canary: harbor-canary-aetheris-v017

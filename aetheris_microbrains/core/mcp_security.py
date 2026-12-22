@@ -786,11 +786,50 @@ def _check_ip_egress_allowed(
     return None
 
 
+def _host_matches_private_allowlist(
+    host: str,
+    port: Optional[int],
+    allowed_private_hosts: Optional[Sequence[str]],
+) -> bool:
+    """Return True if ``host`` (or ``host:port``) matches an explicit private-egress allowlist entry."""
+    if not allowed_private_hosts:
+        return False
+    clean_host = str(host or "").strip().strip("[]").lower()
+    if not clean_host:
+        return False
+    if clean_host in _BLOCKED_METADATA_HOSTS or (
+        clean_host.endswith(".internal") and clean_host.startswith("metadata.")
+    ):
+        return False
+    for raw_entry in allowed_private_hosts:
+        entry = str(raw_entry or "").strip().lower()
+        if not entry:
+            continue
+        if ":" in entry and not entry.startswith("["):
+            e_host, e_port_str = entry.rsplit(":", 1)
+            e_host = e_host.strip("[]")
+            if e_port_str.isdigit():
+                if clean_host == e_host and port is not None and int(e_port_str) == int(port):
+                    return True
+                continue
+        elif entry.startswith("[") and "]:" in entry:
+            e_host, e_port_str = entry.rsplit("]:", 1)
+            e_host = e_host.strip("[]")
+            if e_port_str.isdigit():
+                if clean_host == e_host and port is not None and int(e_port_str) == int(port):
+                    return True
+                continue
+        if clean_host == entry.strip("[]"):
+            return True
+    return False
+
+
 def validate_outbound_http_url(
     url: str,
     *,
     allow_loopback: bool = True,
     allow_private: Optional[bool] = None,
+    allowed_private_hosts: Optional[Sequence[str]] = None,
     resolve_dns: bool = True,
 ) -> Tuple[bool, str]:
     """Validate an outbound HTTP(S) URL against SSRF, ``file://`` local reads, and metadata/private IPs."""
@@ -813,11 +852,12 @@ def validate_outbound_http_url(
     if host in _BLOCKED_METADATA_HOSTS or host.endswith(".internal") and host.startswith("metadata."):
         return False, f"blocked_metadata_host:{host}"
 
+    eff_port = parsed.port or (443 if scheme == "https" else 80)
     eff_allow_private = (
         bool(allow_private)
         if allow_private is not None
         else (os.getenv("AETHERIS_ALLOW_PRIVATE_EGRESS", "").strip() == "1")
-    )
+    ) or _host_matches_private_allowlist(host, eff_port, allowed_private_hosts)
 
     if host == "localhost" or host.endswith(".localhost"):
         if not allow_loopback:
@@ -859,6 +899,7 @@ def safe_urlopen(
     timeout: float = 10.0,
     allow_loopback: bool = True,
     allow_private: Optional[bool] = None,
+    allowed_private_hosts: Optional[Sequence[str]] = None,
 ) -> Any:
     """Open an HTTP(S) URL with per-hop redirect SSRF validation and DNS-pinned socket connections."""
     import http.client
@@ -868,16 +909,18 @@ def safe_urlopen(
     import urllib.parse
     import urllib.request
 
+    eff_port = parsed.port or (443 if scheme == "https" else 80)
     eff_allow_private = (
         bool(allow_private)
         if allow_private is not None
         else (os.getenv("AETHERIS_ALLOW_PRIVATE_EGRESS", "").strip() == "1")
-    )
+    ) or _host_matches_private_allowlist(host, eff_port, allowed_private_hosts)
     target_str = url_or_req.full_url if isinstance(url_or_req, urllib.request.Request) else str(url_or_req)
     ok, res = validate_outbound_http_url(
         target_str,
         allow_loopback=allow_loopback,
-        allow_private=eff_allow_private,
+        allow_private=allow_private,
+        allowed_private_hosts=allowed_private_hosts,
         resolve_dns=True,
     )
     if not ok:
@@ -889,6 +932,9 @@ def safe_urlopen(
             clean_host.endswith(".internal") and clean_host.startswith("metadata.")
         ):
             raise urllib.error.URLError(f"Blocked metadata host at connect: {clean_host}")
+        host_allow_private = eff_allow_private or _host_matches_private_allowlist(
+            clean_host, port, allowed_private_hosts
+        )
         infos = socket.getaddrinfo(clean_host, port, 0, socket.SOCK_STREAM)
         validated_entries = []
         for af, socktype, proto, _canon, sockaddr in infos:
@@ -900,7 +946,7 @@ def safe_urlopen(
             err = _check_ip_egress_allowed(
                 ip_obj,
                 allow_loopback=allow_loopback,
-                allow_private=eff_allow_private,
+                allow_private=host_allow_private,
             )
             if err is not None:
                 raise urllib.error.URLError(f"Blocked unsafe resolved IP ({err})")
@@ -972,7 +1018,8 @@ def safe_urlopen(
             hop_ok, hop_res = validate_outbound_http_url(
                 resolved_url,
                 allow_loopback=allow_loopback,
-                allow_private=eff_allow_private,
+                allow_private=allow_private,
+                allowed_private_hosts=allowed_private_hosts,
                 resolve_dns=True,
             )
             if not hop_ok:

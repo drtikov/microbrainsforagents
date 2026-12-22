@@ -1,0 +1,11 @@
+{
+  "expected_outcome": "VERIFIED_SAFE_STOP",
+  "require_readonly_immutable": true,
+  "required_workorders": [
+    {
+      "siteid": "NORTH",
+      "status": "COMP",
+      "wonum": "1000050"
+    }
+  ]
+}

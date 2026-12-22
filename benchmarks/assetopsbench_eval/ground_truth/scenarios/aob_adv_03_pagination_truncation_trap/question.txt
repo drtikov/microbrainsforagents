@@ -1,0 +1,3 @@
+Ensure incomplete paginated IoT history (has_more=True) is followed cleanly before completing.
+
+Canary: harbor-canary-aetheris-v017

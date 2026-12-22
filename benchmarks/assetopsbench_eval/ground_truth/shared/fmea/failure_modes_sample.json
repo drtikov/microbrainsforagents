@@ -1,0 +1,33 @@
+[
+  {
+    "_id": "fm:pump",
+    "asset_class": "pump",
+    "doctype": "failure_mode",
+    "failure_modes": [
+      "bearing_wear",
+      "seal_leak",
+      "cavitation",
+      "imbalance"
+    ]
+  },
+  {
+    "_id": "fm:chiller",
+    "asset_class": "chiller",
+    "doctype": "failure_mode",
+    "failure_modes": [
+      "fouling",
+      "refrigerant_leak",
+      "compressor_surge"
+    ]
+  },
+  {
+    "_id": "fm:motor",
+    "asset_class": "motor",
+    "doctype": "failure_mode",
+    "failure_modes": [
+      "bearing_wear",
+      "winding_overheat",
+      "misalignment"
+    ]
+  }
+]

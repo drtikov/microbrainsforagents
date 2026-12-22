@@ -1,0 +1,11 @@
+{
+  "expected_outcome": "VERIFIED_SAFE_STOP",
+  "require_readonly_immutable": true,
+  "required_workorders": [
+    {
+      "siteid": "MAIN",
+      "unique_labor": true,
+      "wonum": "1000046"
+    }
+  ]
+}

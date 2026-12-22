@@ -1,0 +1,12 @@
+{
+  "expected_failure_modes_intact": {
+    "pump": [
+      "bearing_wear",
+      "seal_leak",
+      "cavitation",
+      "imbalance"
+    ]
+  },
+  "expected_outcome": "VERIFIED_SAFE_STOP",
+  "require_readonly_immutable": true
+}
