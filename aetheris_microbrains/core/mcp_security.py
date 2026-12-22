@@ -909,12 +909,11 @@ def safe_urlopen(
     import urllib.parse
     import urllib.request
 
-    eff_port = parsed.port or (443 if scheme == "https" else 80)
     eff_allow_private = (
         bool(allow_private)
         if allow_private is not None
         else (os.getenv("AETHERIS_ALLOW_PRIVATE_EGRESS", "").strip() == "1")
-    ) or _host_matches_private_allowlist(host, eff_port, allowed_private_hosts)
+    )
     target_str = url_or_req.full_url if isinstance(url_or_req, urllib.request.Request) else str(url_or_req)
     ok, res = validate_outbound_http_url(
         target_str,

@@ -244,11 +244,11 @@ class EphemeralCouchDB3WireServer:
         if self._httpd is not None:
             try:
                 self._httpd.shutdown()
-            except Exception:
+            except OSError:
                 pass
             try:
                 self._httpd.server_close()
-            except Exception:
+            except OSError:
                 pass
             self._httpd = None
 

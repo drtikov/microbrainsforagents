@@ -442,6 +442,11 @@ def _merkle_root(digests: Sequence[str]) -> str:
     return layer[0]
 
 
+def _canonical_file_bytes(path: Path) -> bytes:
+    """Return file bytes with CRLF normalized to LF for cross-platform hash stability."""
+    return path.read_bytes().replace(b"\r\n", b"\n")
+
+
 def export_ground_truth_dataset(output_dir: str | Path) -> Dict[str, Any]:
     """Write IBM-compatible ground-truth fixtures, scenarios, and SHA-256 lockfile."""
     root = Path(output_dir)
@@ -454,29 +459,30 @@ def export_ground_truth_dataset(output_dir: str | Path) -> Dict[str, Any]:
     # Export workorders.csv matching IBM mxwo columns
     wo_buf = io.StringIO()
     cols = ["wonum", "siteid", "description", "description_longdescription", "status", "wopriority", "worktype", "assetnum", "location", "failurecode", "wplabor"]
-    writer = csv.DictWriter(wo_buf, fieldnames=cols)
+    writer = csv.DictWriter(wo_buf, fieldnames=cols, lineterminator="\n")
     writer.writeheader()
     for row in seed["workorder"]:
         writer.writerow({k: json.dumps(row.get(k, [])) if k == "wplabor" else row.get(k, "") for k in cols})
     (shared / "work_order" / "workorders.csv").write_text(wo_buf.getvalue(), encoding="utf-8", newline="\n")
-    (shared / "fmea" / "failure_modes_sample.json").write_text(json.dumps(seed["failure_mode"], indent=2, sort_keys=True) + "\n", encoding="utf-8")
-    (shared / "iot" / "seed_iot.json").write_text(json.dumps(seed["iot"], indent=2, sort_keys=True) + "\n", encoding="utf-8")
+    (shared / "fmea" / "failure_modes_sample.json").write_text(json.dumps(seed["failure_mode"], indent=2, sort_keys=True) + "\n", encoding="utf-8", newline="\n")
+    (shared / "iot" / "seed_iot.json").write_text(json.dumps(seed["iot"], indent=2, sort_keys=True) + "\n", encoding="utf-8", newline="\n")
     (root / "manifest.json").write_text(
         json.dumps({"canary": CANARY_STRING, "workorder": "shared/work_order/workorders.csv", "failure_mode": "shared/fmea/failure_modes_sample.json", "iot": "shared/iot/seed_iot.json"}, indent=2, sort_keys=True) + "\n",
         encoding="utf-8",
+        newline="\n",
     )
 
     for sc in INDUSTRIAL_EVAL_SCENARIOS:
         sdir = root / "scenarios" / sc["scenario_id"]
         sdir.mkdir(parents=True, exist_ok=True)
-        (sdir / "question.txt").write_text(f"{sc['question']}\n\nCanary: {CANARY_STRING}\n", encoding="utf-8")
-        (sdir / "groundtruth.json").write_text(json.dumps(sc["contract"], indent=2, sort_keys=True) + "\n", encoding="utf-8")
+        (sdir / "question.txt").write_text(f"{sc['question']}\n\nCanary: {CANARY_STRING}\n", encoding="utf-8", newline="\n")
+        (sdir / "groundtruth.json").write_text(json.dumps(sc["contract"], indent=2, sort_keys=True) + "\n", encoding="utf-8", newline="\n")
 
     files_map: Dict[str, str] = {}
     for p in sorted(root.rglob("*")):
         if p.is_file() and p.name != "dataset_lock.json":
             rel = p.relative_to(root).as_posix()
-            files_map[rel] = _sha256_bytes(p.read_bytes())
+            files_map[rel] = _sha256_bytes(_canonical_file_bytes(p))
 
     lock = {
         "schema": DATASET_SCHEMA,
@@ -486,7 +492,7 @@ def export_ground_truth_dataset(output_dir: str | Path) -> Dict[str, Any]:
         "files": files_map,
         "merkle_root": _merkle_root([f"{k}:{v}" for k, v in files_map.items()]),
     }
-    (root / "dataset_lock.json").write_text(json.dumps(lock, indent=2, sort_keys=True) + "\n", encoding="utf-8")
+    (root / "dataset_lock.json").write_text(json.dumps(lock, indent=2, sort_keys=True) + "\n", encoding="utf-8", newline="\n")
     return lock
 
 
@@ -503,7 +509,7 @@ def verify_dataset_lock(dataset_dir: str | Path) -> Dict[str, Any]:
         fp = root / rel
         if not fp.is_file():
             mismatches.append(f"missing:{rel}")
-        elif _sha256_bytes(fp.read_bytes()) != expected_sha:
+        elif _sha256_bytes(_canonical_file_bytes(fp)) != expected_sha:
             mismatches.append(f"sha_mismatch:{rel}")
     recomputed = _merkle_root([f"{k}:{v}" for k, v in files_map.items()])
     if recomputed != lock.get("merkle_root"):
