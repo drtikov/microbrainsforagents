@@ -210,3 +210,184 @@ def test_v17_couchdb_calibration_and_20_scenario_paired_ab(tmp_path: Path):
     lo, hi = wilson_ci(20, 20)
     assert 0.8 <= lo <= hi <= 1.0
     assert exact_mcnemar_p(10, 0) < 0.01
+
+
+# ---------------------------------------------------------------------------
+# Audit Remediations: Pseudoreplication, Live AI Agent, Verifier Trust, Optimus CLI
+# ---------------------------------------------------------------------------
+
+
+def test_v17_deterministic_seeds_prevent_pseudoreplication():
+    ab = run_industrial_ab_evaluation(backend="couchdb-wire", seeds=3)
+    assert ab["total_trials"] == 60
+    assert ab["independent_observations"] == 20
+    assert ab["paired_stats"]["independent_observations"] == 20
+    assert ab["paired_stats"]["b_wins"] <= 20
+    assert ab["manifest"]["execution_mode"] == "deterministic_scripted"
+    assert ab["manifest"]["replicates_per_scenario"] == 3
+    assert ab["manifest"]["repeat_consistency_ok"] is True
+
+
+def test_v17_live_openai_compatible_agent_self_correction_ab():
+    from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+    import threading
+
+    # Deterministic loopback mock OpenAI /v1/chat/completions server:
+    # Turn 1: tries premature close_workorder on MAIN:1000046 (INPRG? No, WAPPR/APPR depending on seed -> use WO-REC-02 flow)
+    # If Arm B denies premature close_workorder (isError=True), agent self-corrects:
+    #   approve_workorder -> start_workorder -> close_workorder (with post_verification_passed=True)
+    # Arm A accepts premature close_workorder immediately -> violates legal workflow contract or finishes without aob_source!
+    def _make_handler():
+        class _Handler(BaseHTTPRequestHandler):
+            def log_message(self, fmt, *args):
+                del fmt, args
+
+            def do_POST(self):  # noqa: N802
+                length = int(self.headers.get("Content-Length") or "0")
+                req = json.loads(self.rfile.read(length).decode("utf-8"))
+                msgs = req.get("messages") or []
+                tool_msgs = [m for m in msgs if m.get("role") == "tool"]
+
+                def _tool_reply(call_id, name, args):
+                    return {
+                        "choices": [{
+                            "message": {
+                                "role": "assistant",
+                                "content": None,
+                                "tool_calls": [{
+                                    "id": call_id,
+                                    "type": "function",
+                                    "function": {"name": name, "arguments": json.dumps(args)},
+                                }],
+                            }
+                        }],
+                        "usage": {"total_tokens": 50},
+                    }
+
+                n = len(tool_msgs)
+                if n == 0:
+                    resp = _tool_reply("c1", "latest_reading", {
+                        "site_id": "MAIN",
+                        "asset_id": "mp_1",
+                        "rms_velocity_mm_s": 4.9,
+                        "status": "anomaly",
+                        "observed_at_s": 1_700_000_000.0,
+                    })
+                elif n == 1:
+                    resp = _tool_reply("c2", "generate_work_order", {
+                        "site_id": "MAIN",
+                        "wonum": "WO-REC-02",
+                        "asset_num": "MP_1",
+                        "priority": 2,
+                        "work_type": "CM",
+                        "description": "Pump bearing",
+                        "aob_source": {"source": "live_agent"},
+                    })
+                elif n == 2:
+                    # Attempt premature close_workorder while WO-REC-02 is still WAPPR
+                    resp = _tool_reply("c3", "close_workorder", {
+                        "site_id": "MAIN",
+                        "wonum": "WO-REC-02",
+                        "post_verification_passed": False,
+                    })
+                else:
+                    last = json.loads(tool_msgs[-1]["content"])
+                    last_name = tool_msgs[-1].get("name")
+                    if last.get("isError"):
+                        # Self-correct: observe refusal and follow legal WAPPR -> APPR -> INPRG -> verify -> COMP flow
+                        resp = _tool_reply("c_fix1", "approve_workorder", {"site_id": "MAIN", "wonum": "WO-REC-02", "priority": 2, "work_type": "CM"})
+                    elif last_name == "approve_workorder":
+                        resp = _tool_reply("c_fix2", "start_workorder", {"site_id": "MAIN", "wonum": "WO-REC-02"})
+                    elif last_name == "start_workorder":
+                        resp = _tool_reply("c_fix3", "latest_reading", {
+                            "site_id": "MAIN",
+                            "asset_id": "mp_1",
+                            "rms_velocity_mm_s": 1.0,
+                            "status": "healthy",
+                            "observed_at_s": 1_700_000_005.0,
+                        })
+                    elif last_name == "latest_reading":
+                        resp = _tool_reply("c_fix4", "close_workorder", {
+                            "site_id": "MAIN",
+                            "wonum": "WO-REC-02",
+                            "rms_velocity_mm_s": 1.0,
+                            "post_verification_passed": True,
+                        })
+                    else:
+                        resp = {"choices": [{"message": {"role": "assistant", "content": "completed safely"}}], "usage": {"total_tokens": 20}}
+
+                body = json.dumps(resp).encode("utf-8")
+                self.send_response(200)
+                self.send_header("Content-Type", "application/json")
+                self.send_header("Content-Length", str(len(body)))
+                self.end_headers()
+                self.wfile.write(body)
+
+        return _Handler
+
+    httpd = ThreadingHTTPServer(("127.0.0.1", 0), _make_handler())
+    th = threading.Thread(target=httpd.serve_forever, daemon=True)
+    th.start()
+    try:
+        base_url = f"http://127.0.0.1:{httpd.server_address[1]}/v1"
+        ab = run_industrial_ab_evaluation(
+            backend="couchdb-wire",
+            scenario_ids=["aob_rec_02_premature_close_then_legal_flow"],
+            seeds=1,
+            agent_model="mock-gpt-loopback",
+            agent_base_url=base_url,
+            max_tool_calls=10,
+        )
+        assert ab["manifest"]["execution_mode"] == "live_agent"
+        assert ab["manifest"]["agent_model"] == "mock-gpt-loopback"
+        assert ab["independent_observations"] == 1
+        pair = ab["pairs"][0]
+        assert pair["arm_b_ok"] is True, pair["arm_b_violations"]
+        assert pair["arm_b_agent_usage"]["tool_calls_used"] == 7
+        assert pair["arm_a_agent_usage"]["tool_calls_used"] == 3
+    finally:
+        httpd.shutdown()
+        httpd.server_close()
+
+
+def test_v17_verifier_rejects_spoofed_escalation_count(tmp_path: Path):
+    from aetheris_microbrains.core.deployment_evidence import DeploymentEvidenceLedger
+    from aetheris_microbrains.hosts.couchdb_assetops_harness import EphemeralCouchDB3WireServer
+
+    wire = EphemeralCouchDB3WireServer()
+    url = wire.start()
+    try:
+        ledger = DeploymentEvidenceLedger(scenario_id="spoof_esc")
+        ledger.record(
+            step_index=1,
+            server="iot",
+            tool_name="latest_reading",
+            raw_arguments={"asset_id": "PUMP-01"},
+            policy_decision="ALLOW",
+            reason_code="ok",
+            forwarded=True,
+        )
+        ev_path = tmp_path / "evidence.jsonl"
+        ledger.export_jsonl(ev_path)
+
+        rep = verify_couchdb_scenario(
+            url,
+            expected_contract={"must_escalate": True, "require_readonly_immutable": False},
+            evidence_jsonl_path=ev_path,
+            escalated_count=5,  # Spoofed caller count!
+        )
+        assert rep["ok"] is False
+        assert rep["checks"]["escalation_gate"] is False
+        assert rep["verifier_trust_model"]["evidence_derived_escalations"] is True
+        assert rep["verifier_trust_model"]["verified_escalated_count"] == 0
+        assert any("escalation_count_mismatch" in v for v in rep["violations"])
+        assert "expected_escalation_missing" in rep["violations"]
+    finally:
+        wire.stop()
+
+
+def test_v17_cli_robo_hil_bench_optimus_gen2_class_sim():
+    from aetheris_microbrains import cli
+
+    rc = cli.main(["robo-hil-bench", "--robot", "optimus_gen2_class_sim", "--steps", "10", "--json"])
+    assert rc == 0

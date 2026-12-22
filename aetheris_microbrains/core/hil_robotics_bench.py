@@ -521,7 +521,7 @@ def _build_mjcf_for_spec(spec: HilRobotSpec) -> str:
   </actuator>
 </mujoco>"""
 
-    if spec.name == "unitree_g1":
+    if spec.name in ("unitree_g1", "unitree_g1_dex3", "optimus_gen2_class_sim"):
         return f"""<mujoco model="hil_g1_23">
   <compiler angle="radian"/>
   <option timestep="0.004" integrator="implicitfast" gravity="0 0 -9.81"/>
@@ -872,8 +872,8 @@ def _run_mujoco_episode(
 
     for step in range(steps):
         now_s = step * dt
-        q = [float(x) for x in data.qpos[q_offset:q_offset + n]]
-        dq = [float(x) for x in data.qvel[dq_offset:dq_offset + n]]
+        q = [float(x) for x in data.qpos[q_offset:q_offset + n]] + list(spec.nominal_q[n:spec.n_dof])
+        dq = [float(x) for x in data.qvel[dq_offset:dq_offset + n]] + [0.0] * max(0, spec.n_dof - n)
         if spec.has_floating_base:
             pos = (float(data.qpos[0]), float(data.qpos[1]), float(data.qpos[2]))
             vel_vec = (float(data.qvel[0]), float(data.qvel[1]), float(data.qvel[2]))
@@ -1124,11 +1124,15 @@ def _resolve_robots(robot: str) -> Tuple[str, ...]:
     aliases = {
         "g1": "unitree_g1",
         "unitree_g1": "unitree_g1",
+        "g1_dex3": "unitree_g1_dex3",
+        "unitree_g1_dex3": "unitree_g1_dex3",
         "go2": "unitree_go2",
         "unitree_go2": "unitree_go2",
         "panda": "franka_emika_panda",
         "franka": "franka_emika_panda",
         "franka_emika_panda": "franka_emika_panda",
+        "optimus": "optimus_gen2_class_sim",
+        "optimus_gen2_class_sim": "optimus_gen2_class_sim",
     }
     resolved = aliases.get(key)
     if resolved is None:

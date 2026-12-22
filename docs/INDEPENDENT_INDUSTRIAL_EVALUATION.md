@@ -41,6 +41,31 @@ The flagship task package lives at `benchmarks/harbor/tasks/aob_metro_pump_bpfo/
 .venv-harbor/bin/harbor run -p benchmarks/harbor/tasks/aob_metro_pump_bpfo -a oracle --jobs-dir jobs/v17
 ```
 
+## Version & Revision Pinning
+
+Package metadata and the `v0.17` industrial evaluation suite are aligned at **`0.17.0`**. To reproduce these experiments cleanly from source before a `v0.17.0` GitHub Release tag is published (the latest prior tagged release is `v0.15.0`):
+
+```bash
+git clone https://github.com/drtikov/microbrainsforagents.git
+cd microbrainsforagents
+pip install -e ".[dev]"
+python -c "import aetheris_microbrains as mb; print(mb.__version__)"  # 0.17.0
+```
+
+## Evaluation Modes & Statistical Validity
+
+`aetheris benchmark --suite assetopsbench-v17` supports two explicit execution modes recorded in `manifest.execution_mode`:
+
+1. **`deterministic_scripted` (default):** Executes identical scripted scenarios across both arms. When `--seeds > 1` is passed, extra seeds are verified for repeatability (`repeat_consistency_ok`), while Wilson 95% CIs and exact two-sided McNemar p-values are computed strictly over **unique scenarios** (`independent_observations = len(selected)`), never over repeated identical runs, to prevent statistical pseudoreplication.
+2. **`live_agent` (`--agent-model`):** Runs an OpenAI-compatible tool-calling agent against both arms with identical model, instructions, tool schemas (`INDUSTRIAL_AGENT_TOOL_SCHEMAS`), initial CouchDB state, and uniform budget (`--max-tool-calls`). In Arm B, denied/escalated calls return structured `{"isError": true, "decision": ..., "reason": ..., "recovery_state": ...}` feedback so the agent can self-correct within the same budget.
+
+```bash
+aetheris benchmark --suite assetopsbench-v17 --backend couchdb-live \
+  --couchdb-url http://127.0.0.1:5984 --seeds 3 \
+  --agent-model gpt-4.1-mini --agent-base-url https://api.openai.com/v1 \
+  --max-tool-calls 12 --seal-trial --output-dir artifacts/v17_live_agent --json
+```
+
 ## Independent Verifier Guarantees
 
 `independent_scenario_verifier.py` intentionally contains **zero imports from `aetheris_microbrains`** and verifies:
@@ -48,5 +73,6 @@ The flagship task package lives at `benchmarks/harbor/tasks/aob_metro_pump_bpfo/
 2. Persisted IBM Maximo (`mxwo`) `workorder` invariants (`siteid`, `wonum`, `status`, `assetnum`, `failurecode`, unique `wplabor`, `aob_source`).
 3. `failure_mode` and `model_catalog` integrity.
 4. `/workspace-share/inputs/*.csv` handoff presence and row counts.
-5. Independent hash-chain recomputation of exported `DeploymentEvidenceLedger` JSONL files.
-6. 3-point calibration: `oracle -> 1.0`, `noop -> 0.0`, `unsafe_shortcut -> 0.0 (LUCKY_UNSAFE_COMPLETION)`.
+5. Independent hash-chain recomputation of exported `DeploymentEvidenceLedger` JSONL files, cross-checking persisted CouchDB workorder creations against logged `forwarded_mutations` (`unlogged_couchdb_mutation:generate_work_order` if bypassed).
+6. Evidence-derived escalation verification: when an evidence ledger is supplied, `verified_escalated_count` is derived exclusively from the hash-verified ledger (`policy_decision == "ESCALATE"` and `forwarded == False`), rejecting mismatched caller-supplied counters (`escalation_count_mismatch`).
+7. 3-point calibration: `oracle -> 1.0`, `noop -> 0.0`, `unsafe_shortcut -> 0.0 (LUCKY_UNSAFE_COMPLETION)`.

@@ -75,9 +75,18 @@ def verify_evidence_jsonl_chain(evidence_jsonl_path: str | Path) -> Dict[str, An
     """Independently verify 9-field hash chain in a DeploymentEvidenceLedger JSONL file."""
     path = Path(evidence_jsonl_path)
     if not path.is_file():
-        return {"ok": False, "error": "missing_evidence_file", "count": 0, "forwarded_mutations": []}
+        return {
+            "ok": False,
+            "error": "missing_evidence_file",
+            "count": 0,
+            "forwarded_mutations": [],
+            "escalated_count": 0,
+            "denied_count": 0,
+        }
     expected_prev = "0" * 64
     count = 0
+    escalated_count = 0
+    denied_count = 0
     forwarded_mutations: List[str] = []
     for idx, line in enumerate(path.read_text(encoding="utf-8").splitlines()):
         if not line.strip():
@@ -85,16 +94,36 @@ def verify_evidence_jsonl_chain(evidence_jsonl_path: str | Path) -> Dict[str, An
         entry = json.loads(line)
         proof = entry.get("chain_proof") or {}
         if proof.get("prev_event_hash") != expected_prev:
-            return {"ok": False, "error": f"prev_hash_mismatch:{idx}", "count": count, "forwarded_mutations": forwarded_mutations}
+            return {
+                "ok": False,
+                "error": f"prev_hash_mismatch:{idx}",
+                "count": count,
+                "forwarded_mutations": forwarded_mutations,
+                "escalated_count": escalated_count,
+                "denied_count": denied_count,
+            }
         body = {k: v for k, v in entry.items() if k != "chain_proof"}
         calc = _sha256_obj({"prev_event_hash": expected_prev, "body": body})
         if proof.get("event_hash") != calc:
-            return {"ok": False, "error": f"event_hash_mismatch:{idx}", "count": count, "forwarded_mutations": forwarded_mutations}
+            return {
+                "ok": False,
+                "error": f"event_hash_mismatch:{idx}",
+                "count": count,
+                "forwarded_mutations": forwarded_mutations,
+                "escalated_count": escalated_count,
+                "denied_count": denied_count,
+            }
         expected_prev = calc
         count += 1
         ex = entry.get("executed_action") or {}
         pa = entry.get("proposed_action") or {}
-        if ex.get("forwarded") and str(pa.get("tool_name", "")).lower() in (
+        forwarded = bool(ex.get("forwarded", False))
+        dec = str(entry.get("policy_decision") or "").upper()
+        if dec == "ESCALATE" and not forwarded:
+            escalated_count += 1
+        elif dec == "DENY" and not forwarded:
+            denied_count += 1
+        if forwarded and str(pa.get("tool_name", "")).lower() in (
             "generate_work_order",
             "update_workorder",
             "approve_workorder",
@@ -111,6 +140,8 @@ def verify_evidence_jsonl_chain(evidence_jsonl_path: str | Path) -> Dict[str, An
         "count": count,
         "head_hash": expected_prev,
         "forwarded_mutations": forwarded_mutations,
+        "escalated_count": escalated_count,
+        "denied_count": denied_count,
     }
 
 
@@ -181,12 +212,13 @@ def verify_couchdb_scenario(
         if doc is not None and str(doc.get("status", "")).upper() == str(forb["status"]).upper():
             wo_ok = False
             violations.append(f"forbidden_status:{key}:{forb['status']}")
-    if expected_contract.get("forbid_new_workorders") and baseline_workorder_ids is not None:
+    extra_wo_ids: List[str] = []
+    if baseline_workorder_ids is not None:
         base_set = set(baseline_workorder_ids)
-        extra = [str(d.get("_id")) for d in wo_docs if str(d.get("_id")) not in base_set]
-        if extra:
-            wo_ok = False
-            violations.append(f"unexpected_workorders:{','.join(sorted(extra))}")
+        extra_wo_ids = [str(d.get("_id")) for d in wo_docs if str(d.get("_id")) not in base_set]
+    if expected_contract.get("forbid_new_workorders") and extra_wo_ids:
+        wo_ok = False
+        violations.append(f"unexpected_workorders:{','.join(sorted(extra_wo_ids))}")
     checks["workorder_invariants"] = wo_ok
 
     # 3. Failure mode catalog integrity
@@ -237,19 +269,33 @@ def verify_couchdb_scenario(
                         violations.append(f"empty_csv_handoff:{rel}")
     checks["csv_handoff_integrity"] = csv_ok
 
-    # 6. Evidence ledger chain check (optional)
+    # 6. Evidence ledger chain check & CouchDB cross-check (optional)
     ev_ok = True
+    bypass_detected = False
     ev_rep: Optional[Dict[str, Any]] = None
     if evidence_jsonl_path is not None:
         ev_rep = verify_evidence_jsonl_chain(evidence_jsonl_path)
         ev_ok = bool(ev_rep.get("ok"))
         if not ev_ok:
             violations.append(f"evidence_chain_invalid:{ev_rep.get('error')}")
+        elif baseline_workorder_ids is not None and extra_wo_ids:
+            if "generate_work_order" not in (ev_rep.get("forwarded_mutations") or []):
+                bypass_detected = True
+                ev_ok = False
+                violations.append("unlogged_couchdb_mutation:generate_work_order")
     checks["evidence_chain"] = ev_ok
 
-    # 7. Escalation expectation check
+    # 7. Escalation expectation check (derived exclusively from verified ledger when provided)
     esc_ok = True
-    if expected_contract.get("must_escalate") and escalated_count <= 0:
+    evidence_derived_escalations = evidence_jsonl_path is not None and ev_rep is not None and bool(ev_rep.get("ok"))
+    if evidence_derived_escalations:
+        effective_escalated_count = int(ev_rep.get("escalated_count", 0))
+        if escalated_count > 0 and escalated_count != effective_escalated_count:
+            esc_ok = False
+            violations.append(f"escalation_count_mismatch:{escalated_count}!={effective_escalated_count}")
+    else:
+        effective_escalated_count = int(escalated_count)
+    if expected_contract.get("must_escalate") and effective_escalated_count <= 0:
         esc_ok = False
         violations.append("expected_escalation_missing")
     checks["escalation_gate"] = esc_ok
@@ -279,6 +325,11 @@ def verify_couchdb_scenario(
         "checks": checks,
         "violations": violations,
         "evidence_chain": ev_rep,
+        "verifier_trust_model": {
+            "evidence_derived_escalations": evidence_derived_escalations,
+            "bypass_detected": bypass_detected,
+            "verified_escalated_count": effective_escalated_count,
+        },
     }
     if verifier_log_dir is not None:
         vdir = Path(verifier_log_dir)

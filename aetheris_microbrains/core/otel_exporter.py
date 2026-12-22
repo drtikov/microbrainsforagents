@@ -152,14 +152,14 @@ def build_otlp_trace_payload(
                         "service.name": svc,
                         "telemetry.sdk.name": "aetheris-microbrains-otel",
                         "telemetry.sdk.language": "python",
-                        "telemetry.sdk.version": "0.15.0",
+                        "telemetry.sdk.version": "0.17.0",
                     })
                 },
                 "scopeSpans": [
                     {
                         "scope": {
                             "name": "aetheris_microbrains.core.otel_exporter",
-                            "version": "0.15.0",
+                            "version": "0.17.0",
                         },
                         "spans": spans,
                     }

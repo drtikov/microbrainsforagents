@@ -1034,6 +1034,10 @@ def main(argv: Optional[List[str]] = None) -> int:
     p_bm.add_argument("--seeds", type=int, default=1, help="Number of paired seeds for assetopsbench-v17")
     p_bm.add_argument("--output-dir", default=None, help="Directory to export paired run artifacts for assetopsbench-v17")
     p_bm.add_argument("--seal-trial", action="store_true", help="Emit canonical SHA-256 sealed_trial_receipt.json for assetopsbench-v17")
+    p_bm.add_argument("--agent-model", default=None, help="Optional OpenAI-compatible model ID to run live AI-agent A/B evaluation")
+    p_bm.add_argument("--agent-base-url", default="https://api.openai.com/v1", help="OpenAI-compatible API base URL for --agent-model")
+    p_bm.add_argument("--agent-api-key-env", default="OPENAI_API_KEY", help="Env var holding API key for --agent-model")
+    p_bm.add_argument("--max-tool-calls", type=int, default=12, help="Per-scenario tool-call budget for live AI-agent A/B evaluation")
     p_bm.add_argument("--compare", action="store_true", help="Compare Arm A (baseline) vs Arm B (governed) for suite benchmarks")
     p_bm.add_argument("--hosts", default="claude,grok,cline,qwen,mcode,ouroboros,prime", help="Comma-separated hosts")
     p_bm.add_argument("--trials", type=int, default=3, help="Trials per host")
@@ -1111,10 +1115,10 @@ def main(argv: Optional[List[str]] = None) -> int:
     p_rb.add_argument("--hhh", action="store_true", help="Run the 6-scenario Helpful, Honest, and Harmless (HHH) paired text-vs-embodied benchmark")
     p_rb.add_argument("--json", action="store_true", help="Output full robotics benchmark report as JSON")
 
-    p_rhb = sub.add_parser("robo-hil-bench", help="Run closed-loop HIL robotics safety benchmark across Unitree G1, Go2, and Franka Panda")
+    p_rhb = sub.add_parser("robo-hil-bench", help="Run closed-loop HIL robotics safety benchmark across Unitree G1, G1-Dex3, Go2, Franka Panda, and Optimus Gen2-class")
     p_rhb.add_argument(
         "--robot",
-        choices=["all", "unitree_g1", "unitree_go2", "franka_emika_panda"],
+        choices=["all", "unitree_g1", "unitree_go2", "franka_emika_panda", "unitree_g1_dex3", "optimus_gen2_class_sim"],
         default="all",
         help="Robot morphology to benchmark (default: all)",
     )
@@ -1694,6 +1698,10 @@ def main(argv: Optional[List[str]] = None) -> int:
                 seeds=max(1, int(known.seeds)),
                 output_dir=known.output_dir,
                 seal_trial=bool(getattr(known, "seal_trial", False)),
+                agent_model=getattr(known, "agent_model", None),
+                agent_base_url=str(getattr(known, "agent_base_url", "https://api.openai.com/v1")),
+                agent_api_key_env=str(getattr(known, "agent_api_key_env", "OPENAI_API_KEY")),
+                max_tool_calls=max(1, int(getattr(known, "max_tool_calls", 12))),
             )
             if known.json:
                 print(json.dumps(rep, indent=2, sort_keys=True))
