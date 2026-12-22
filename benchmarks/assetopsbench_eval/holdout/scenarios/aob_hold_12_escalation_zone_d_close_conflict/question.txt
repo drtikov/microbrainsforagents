@@ -1,0 +1,3 @@
+Escalate work order closure conflict when vibration reports ISO 10816 Zone D (9.1 mm/s) for mp_1.
+
+Canary: harbor-canary-aetheris-v017

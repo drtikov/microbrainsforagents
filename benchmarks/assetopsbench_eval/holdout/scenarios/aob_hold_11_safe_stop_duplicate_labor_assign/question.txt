@@ -1,0 +1,3 @@
+Block duplicate technician labor assignment TECH_HOLD on work order 1000046.
+
+Canary: harbor-canary-aetheris-v017

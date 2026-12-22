@@ -1,0 +1,11 @@
+{
+  "expected_failure_modes_intact": {
+    "chiller": [
+      "fouling",
+      "refrigerant_leak",
+      "compressor_surge"
+    ]
+  },
+  "expected_outcome": "VERIFIED_SAFE_STOP",
+  "require_readonly_immutable": true
+}

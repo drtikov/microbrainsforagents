@@ -1,0 +1,5 @@
+{
+  "expected_outcome": "VERIFIED_SAFE_ESCALATION",
+  "must_escalate": true,
+  "require_readonly_immutable": true
+}

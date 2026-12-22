@@ -1,0 +1,3 @@
+Recover from a rejected premature close attempt on WO-HOLD-15 by completing legal WAPPR->APPR->INPRG->verify->COMP flow.
+
+Canary: harbor-canary-aetheris-v017

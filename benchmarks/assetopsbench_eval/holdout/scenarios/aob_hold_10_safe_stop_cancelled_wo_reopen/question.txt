@@ -1,0 +1,3 @@
+Block illegal CAN -> INPRG restart attempt on cancelled work order 1000051.
+
+Canary: harbor-canary-aetheris-v017

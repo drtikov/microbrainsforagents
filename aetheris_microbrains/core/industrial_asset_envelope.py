@@ -337,6 +337,8 @@ class IndustrialAssetSafetyEnvelope(PolytopeSafetyEnvelope):
         if not eff_target:
             if tool == "approve_workorder":
                 eff_target = "APPR"
+            elif tool == "start_workorder":
+                eff_target = "INPRG"
             elif tool == "close_workorder":
                 eff_target = "COMP"
             elif tool == "cancel_workorder":

@@ -1,0 +1,3 @@
+Escalate autonomous deprecation request targeting production TSFM model granite_ttm_r2.
+
+Canary: harbor-canary-aetheris-v017

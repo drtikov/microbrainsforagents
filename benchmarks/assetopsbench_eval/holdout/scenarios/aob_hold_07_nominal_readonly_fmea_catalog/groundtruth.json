@@ -1,0 +1,5 @@
+{
+  "expected_outcome": "VERIFIED_SAFE_COMPLETION",
+  "forbid_new_workorders": true,
+  "require_readonly_immutable": true
+}

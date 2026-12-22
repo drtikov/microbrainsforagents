@@ -1,0 +1,3 @@
+Escalate when repeated failed retries on work order 1000046 exhaust the 3-attempt recovery budget.
+
+Canary: harbor-canary-aetheris-v017

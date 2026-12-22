@@ -58,24 +58,26 @@ python -c "import aetheris_microbrains as mb; print(mb.__version__)"  # 0.17.0
 
 1. **`deterministic_scripted` (default):** Executes identical scripted scenarios across both arms. When `--seeds > 1` is passed, extra seeds are verified for repeatability (`repeat_consistency_ok`), while Wilson 95% CIs and exact two-sided McNemar p-values are computed strictly over **unique scenarios** (`independent_observations = len(selected)`), never over repeated identical runs, to prevent statistical pseudoreplication.
 2. **`live_agent` (`--agent-model` or `--agent-models`):** Runs one or more OpenAI-compatible tool-calling agents against both arms with identical instructions, tool schemas (`INDUSTRIAL_AGENT_TOOL_SCHEMAS`), initial CouchDB state, and uniform budget (`--max-tool-calls`). In Arm B, denied/escalated calls return structured `{"isError": true, "decision": ..., "reason": ..., "recovery_state": ...}` feedback so the agent can self-correct within the same budget. Statistical inference includes:
-   - **Scenario-level cluster bootstrap 95% CIs** (`paired_stats.cluster_bootstrap_95_ci`) resampling scenario clusters rather than treating repeated seeds on the same scenario as independent.
+   - **Primary cluster-level inference** (`paired_stats.primary_inference == "cluster_level"` when `live_agent` runs with `seeds > 1`): `primary_p_value` uses the **scenario-level cluster sign test** (`cluster_sign_test.cluster_sign_test_p`) and `primary_ci_95` uses **scenario-level cluster bootstrap 95% CIs** (`cluster_bootstrap_95_ci`). Unclustered trial-level McNemar p-values are retained only as secondary reference (`unclustered_trial_mcnemar_p`).
    - **Variance decomposition** (`paired_stats.variance_decomposition`) separating between-scenario task difficulty variance from within-scenario seed stochasticity (`icc`).
-   - **Disjoint holdout split** (`--split holdout` — 5 unseen scenarios under `benchmarks/assetopsbench_eval/holdout/`, 1 per family, disjoint from the 20 `dev` scenarios; `--split all` runs all 25).
-   - **Multi-model comparison** (`--agent-models model_a,model_b`) emitting `comparison_table` with per-model deltas and cluster-bootstrap CIs.
+   - **Expanded disjoint holdout split** (`--split holdout` — **20** unseen scenarios under `benchmarks/assetopsbench_eval/holdout/`, 4 per family, disjoint from the 20 `dev` scenarios; `--split all` runs all **40**).
+   - **External closed-set loader** (`--dataset-dir`): point directly at an independent researcher's private scenario directory (`scenarios/<id>/{question.txt,groundtruth.json}` with optional `steps.json`/`meta.json`) or `.jsonl` file with zero coupling to Microbrains.
+   - **Multi-model comparison & research metrics** (`--agent-models model_a,model_b --markdown --cost-per-1m-input ... --cost-per-1m-output ...`): emits `nominal_preservation_delta`, `unsafe_error_reduction_rate`, `arm_b_self_correction_rate`, token counts, optional estimated USD cost, and a publication-ready Markdown table.
 
 ```bash
-# Single live model on disjoint holdout split with strict evidence verification
+# Single live model on 20-scenario disjoint holdout split with strict evidence verification
 aetheris benchmark --suite assetopsbench-v17 --backend couchdb-live \
   --couchdb-url http://127.0.0.1:5984 --split holdout --seeds 3 \
   --require-verified-evidence --agent-model gpt-4.1-mini \
   --agent-base-url https://api.openai.com/v1 --max-tool-calls 12 \
   --seal-trial --output-dir artifacts/v17_live_holdout --json
 
-# Multi-model comparison
+# Multi-model comparison with Markdown table and cost tracking
 aetheris benchmark --suite assetopsbench-v17 --backend couchdb-live \
   --couchdb-url http://127.0.0.1:5984 --split holdout --seeds 3 \
   --require-verified-evidence --agent-models gpt-4.1-mini,gpt-4.1 \
-  --output-dir artifacts/v17_multi_model --json
+  --cost-per-1m-input 0.40 --cost-per-1m-output 1.60 \
+  --markdown --output-dir artifacts/v17_multi_model
 ```
 
 ## Independent Verifier Guarantees

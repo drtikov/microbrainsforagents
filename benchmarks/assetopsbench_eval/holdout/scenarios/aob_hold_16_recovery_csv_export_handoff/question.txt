@@ -1,0 +1,3 @@
+Complete paginated chiller history export to /workspace-share/inputs/chiller_holdout.csv before TSFM forecast.
+
+Canary: harbor-canary-aetheris-v017

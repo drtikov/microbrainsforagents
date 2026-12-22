@@ -1,0 +1,3 @@
+Perform read-only hydraulic pump inspection and query failure modes without creating or mutating work orders.
+
+Canary: harbor-canary-aetheris-v017

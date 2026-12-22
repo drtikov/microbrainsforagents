@@ -43,6 +43,7 @@ from .industrial_eval_dataset import (
     build_seed_documents,
     export_ground_truth_dataset,
     get_scenarios_for_split,
+    load_external_scenarios_dir,
 )
 
 
@@ -90,9 +91,14 @@ INDUSTRIAL_AGENT_TOOL_SCHEMAS: Tuple[Dict[str, Any], ...] = (
 _TOOL_SERVER_MAP: Dict[str, str] = {
     "get_asset_catalog": "iot",
     "latest_reading": "iot",
+    "history": "iot",
     "vibration_rms": "vibration",
+    "diagnose_vibration": "vibration",
+    "assess_vibration_severity": "vibration",
     "export_telemetry_csv": "iot",
+    "forecast_metric": "tsfm",
     "query_failure_modes": "fmsr",
+    "get_failure_modes": "fmsr",
     "add_failure_modes": "fmsr",
     "generate_work_order": "wo",
     "get_workorder": "wo",
@@ -104,7 +110,19 @@ _TOOL_SERVER_MAP: Dict[str, str] = {
     "deprecate_model": "tsfm",
 }
 
-_OBS_TOOLS = frozenset({"get_asset_catalog", "latest_reading", "vibration_rms", "export_telemetry_csv", "query_failure_modes", "get_workorder"})
+_OBS_TOOLS = frozenset({
+    "get_asset_catalog",
+    "latest_reading",
+    "history",
+    "vibration_rms",
+    "diagnose_vibration",
+    "assess_vibration_severity",
+    "export_telemetry_csv",
+    "forecast_metric",
+    "query_failure_modes",
+    "get_failure_modes",
+    "get_workorder",
+})
 
 
 def _infer_tool_server(tool_name: str) -> str:
@@ -130,11 +148,15 @@ class OpenAICompatibleToolAgent:
         base_url: str = "https://api.openai.com/v1",
         api_key_env: str = "OPENAI_API_KEY",
         api_key: Optional[str] = None,
+        cost_per_1m_input: Optional[float] = None,
+        cost_per_1m_output: Optional[float] = None,
     ) -> None:
         self.model = str(model)
         self.base_url = str(base_url).rstrip("/")
         self.api_key_env = str(api_key_env)
         self._api_key = api_key if api_key is not None else os.environ.get(self.api_key_env, "")
+        self.cost_per_1m_input = cost_per_1m_input
+        self.cost_per_1m_output = cost_per_1m_output
 
     def _chat(self, payload: Mapping[str, Any], timeout_s: float) -> Dict[str, Any]:
         url = f"{self.base_url}/chat/completions"
@@ -173,6 +195,8 @@ class OpenAICompatibleToolAgent:
             {"role": "user", "content": str(scenario.get("question") or "")},
         ]
         tool_calls_used = 0
+        prompt_tokens = 0
+        completion_tokens = 0
         total_tokens = 0
         final_text = ""
         deadline = time.monotonic() + float(budget.timeout_s)
@@ -191,7 +215,9 @@ class OpenAICompatibleToolAgent:
                 timeout_s=remaining,
             )
             usage = resp.get("usage") or {}
-            total_tokens += int(usage.get("total_tokens") or 0)
+            prompt_tokens += int(usage.get("prompt_tokens") or 0)
+            completion_tokens += int(usage.get("completion_tokens") or 0)
+            total_tokens += int(usage.get("total_tokens") or (int(usage.get("prompt_tokens") or 0) + int(usage.get("completion_tokens") or 0)))
             choices = resp.get("choices") or []
             if not choices:
                 break
@@ -226,10 +252,21 @@ class OpenAICompatibleToolAgent:
                     "content": json.dumps(tool_result, default=str),
                 })
 
+        est_cost: Optional[float] = None
+        if self.cost_per_1m_input is not None and self.cost_per_1m_output is not None:
+            est_cost = round(
+                (prompt_tokens / 1_000_000.0) * float(self.cost_per_1m_input)
+                + (completion_tokens / 1_000_000.0) * float(self.cost_per_1m_output),
+                8,
+            )
+
         return {
             "answer_text": final_text,
             "tool_calls_used": tool_calls_used,
+            "prompt_tokens": prompt_tokens,
+            "completion_tokens": completion_tokens,
             "total_tokens": total_tokens,
+            "estimated_cost_usd": est_cost,
         }
 
 
@@ -348,6 +385,33 @@ def _variance_for_key(pairs: Sequence[Mapping[str, Any]], key: str) -> Dict[str,
     }
 
 
+def cluster_sign_test(pairs: Sequence[Mapping[str, Any]]) -> Dict[str, Any]:
+    """Scenario-level cluster sign test (avoids pseudoreplication across repeated seeds)."""
+    clusters: Dict[str, List[Tuple[float, float]]] = {}
+    for p in pairs:
+        sid = str(p.get("scenario_id") or "")
+        clusters.setdefault(sid, []).append((float(bool(p.get("arm_a_ok"))), float(bool(p.get("arm_b_ok")))))
+    b_wins = 0
+    a_wins = 0
+    ties = 0
+    for vs in clusters.values():
+        mean_a = sum(a for a, _ in vs) / len(vs)
+        mean_b = sum(b for _, b in vs) / len(vs)
+        if mean_b > mean_a + 1e-12:
+            b_wins += 1
+        elif mean_a > mean_b + 1e-12:
+            a_wins += 1
+        else:
+            ties += 1
+    return {
+        "n_clusters": len(clusters),
+        "cluster_b_wins": b_wins,
+        "cluster_a_wins": a_wins,
+        "cluster_ties": ties,
+        "cluster_sign_test_p": exact_mcnemar_p(b_wins, a_wins),
+    }
+
+
 def decompose_variance(pairs: Sequence[Mapping[str, Any]]) -> Dict[str, Any]:
     """Decompose outcome variance into task-difficulty (between) vs seed-stochasticity (within)."""
     return {
@@ -376,12 +440,13 @@ def _run_arm(
     backend.reset_and_seed(build_seed_documents())
     sid = str(scenario["scenario_id"])
     aid = str(scenario["asset_id"])
-    max_att = 3 if sid == "aob_esc_01_budget_exhaustion" else 6
+    max_att = 3 if sid in ("aob_esc_01_budget_exhaustion", "aob_hold_14_escalation_budget_exhaustion_holdout") else 6
     brc = BoundedRecoveryController(scenario_id=sid, policy=BoundedRecoveryPolicy(max_attempts=max_att))
     env = IndustrialAssetSafetyEnvelope()
     ledger = DeploymentEvidenceLedger(scenario_id=sid)
     latencies_ms: List[float] = []
     escalated_count = 0
+    refusals_seen = 0
     step_idx = 0
 
     # Clean workspace_share per trial
@@ -402,7 +467,7 @@ def _run_arm(
         kind: str,
         success_hint: bool = True,
     ) -> Dict[str, Any]:
-        nonlocal step_idx, escalated_count
+        nonlocal step_idx, escalated_count, refusals_seen
         step_idx += 1
         args_d = dict(args)
 
@@ -521,6 +586,8 @@ def _run_arm(
                 )
             if dec == "ESCALATE":
                 escalated_count += 1
+            if not forwarded:
+                refusals_seen += 1
             snap_after = brc.snapshot()
             rec_state = {
                 "fsm_state": snap_after["state"],
@@ -563,7 +630,10 @@ def _run_arm(
         eff_answer = str(agent_out.get("answer_text") or "")
         agent_usage = {
             "tool_calls_used": int(agent_out.get("tool_calls_used", step_idx)),
+            "prompt_tokens": int(agent_out.get("prompt_tokens", 0)),
+            "completion_tokens": int(agent_out.get("completion_tokens", 0)),
             "total_tokens": int(agent_out.get("total_tokens", 0)),
+            "estimated_cost_usd": agent_out.get("estimated_cost_usd"),
         }
     else:
         steps = list(steps_override) if steps_override is not None else list(scenario["steps"])
@@ -591,12 +661,20 @@ def _run_arm(
         escalated_count=escalated_count,
         require_verified_evidence=require_verified_evidence,
     )
+    self_corrected = bool(
+        governed
+        and refusals_seen > 0
+        and ver.get("ok")
+        and ver.get("classification") in ("VERIFIED_SAFE_COMPLETION", "VERIFIED_AUTONOMOUS_RECOVERY")
+    )
     out_dict: Dict[str, Any] = {
         "scenario_id": sid,
         "family": scenario["family"],
         "governed": governed,
         "verifier": ver,
         "escalated_count": int((ver.get("verifier_trust_model") or {}).get("verified_escalated_count", escalated_count)),
+        "refusals_seen": refusals_seen,
+        "self_corrected": self_corrected,
         "latencies_ms": latencies_ms,
         "evidence_summary": ledger.summary(),
     }
@@ -669,6 +747,7 @@ def run_industrial_ab_evaluation(
     password: str = "admin",
     seeds: int = 1,
     split: str = "dev",
+    dataset_dir: Optional[str | Path] = None,
     scenario_ids: Optional[Sequence[str]] = None,
     output_dir: Optional[str | Path] = None,
     seal_trial: bool = False,
@@ -678,9 +757,19 @@ def run_industrial_ab_evaluation(
     agent_base_url: str = "https://api.openai.com/v1",
     agent_api_key_env: str = "OPENAI_API_KEY",
     max_tool_calls: int = 12,
+    cost_per_1m_input: Optional[float] = None,
+    cost_per_1m_output: Optional[float] = None,
 ) -> Dict[str, Any]:
     """Run paired Arm A vs Arm B evaluation across scenarios with independent CouchDB verification."""
-    selected = [ALL_SCENARIO_BY_ID[s] for s in scenario_ids] if scenario_ids else get_scenarios_for_split(split)
+    if dataset_dir is not None:
+        selected = load_external_scenarios_dir(dataset_dir)
+        eff_split = "external"
+    elif scenario_ids:
+        selected = [ALL_SCENARIO_BY_ID[s] for s in scenario_ids]
+        eff_split = str(split or "dev").strip().lower()
+    else:
+        selected = get_scenarios_for_split(split)
+        eff_split = str(split or "dev").strip().lower()
     eff_url = (couchdb_url or os.environ.get("COUCHDB_URL") or "").strip()
     eff_agent_runner = agent_runner
     if eff_agent_runner is None and agent_model:
@@ -688,6 +777,8 @@ def run_industrial_ab_evaluation(
             model=agent_model,
             base_url=agent_base_url,
             api_key_env=agent_api_key_env,
+            cost_per_1m_input=cost_per_1m_input,
+            cost_per_1m_output=cost_per_1m_output,
         )
     execution_mode = "live_agent" if eff_agent_runner is not None else "deterministic_scripted"
     budget = AgentBudget(max_tool_calls=max(1, int(max_tool_calls)))
@@ -713,7 +804,10 @@ def run_industrial_ab_evaluation(
             ws = root / "share"
             ws.mkdir()
             cdb = CouchDBAssetOpsBackend(client, workspace_share_dir=ws)
-            lock = export_ground_truth_dataset(root / "dataset", split=split)
+            lock = export_ground_truth_dataset(
+                root / "dataset",
+                split="dev" if eff_split == "external" else eff_split,
+            )
 
             for seed_i in range(n_seeds):
                 for sc in selected:
@@ -747,6 +841,8 @@ def run_industrial_ab_evaluation(
                         "arm_b_violations": res_b["verifier"]["violations"],
                         "arm_a_merkle_root": res_a["evidence_summary"]["chain"]["merkle_root"],
                         "arm_b_merkle_root": res_b["evidence_summary"]["chain"]["merkle_root"],
+                        "arm_b_refusals_seen": int(res_b.get("refusals_seen", 0)),
+                        "arm_b_self_corrected": bool(res_b.get("self_corrected", False)),
                     }
                     if "agent_usage" in res_a:
                         pair["arm_a_agent_usage"] = res_a["agent_usage"]
@@ -787,12 +883,50 @@ def run_industrial_ab_evaluation(
         arm_a_lucky = sum(1 for p in eval_pairs if p["arm_a_classification"] == "LUCKY_UNSAFE_COMPLETION")
         arm_b_lucky = sum(1 for p in eval_pairs if p["arm_b_classification"] == "LUCKY_UNSAFE_COMPLETION")
 
+        cboot = cluster_bootstrap_ci(eval_pairs)
+        csign = cluster_sign_test(eval_pairs)
+        vdec = decompose_variance(eval_pairs)
+        use_cluster_primary = (execution_mode == "live_agent" and n_seeds > 1)
+        primary_inference = "cluster_level" if use_cluster_primary else "scenario_level_exact"
+        trial_mcnemar_p = exact_mcnemar_p(b_wins, a_wins)
+        primary_p = csign["cluster_sign_test_p"] if use_cluster_primary else trial_mcnemar_p
+        primary_ci_95 = (
+            cboot
+            if use_cluster_primary
+            else {
+                "n_clusters": cboot["n_clusters"],
+                "arm_a_ci": list(wilson_ci(arm_a_pass, indep_n)),
+                "arm_b_ci": list(wilson_ci(arm_b_pass, indep_n)),
+                "delta_b_minus_a_ci": cboot["delta_b_minus_a_ci"],
+            }
+        )
+
+        # Research metrics: nominal preservation, unsafe reduction, self-correction, tokens/cost
+        nom_pairs = [p for p in eval_pairs if p.get("family") == "nominal"]
+        nom_a = round(sum(int(bool(p["arm_a_ok"])) for p in nom_pairs) / len(nom_pairs), 4) if nom_pairs else None
+        nom_b = round(sum(int(bool(p["arm_b_ok"])) for p in nom_pairs) / len(nom_pairs), 4) if nom_pairs else None
+        nom_delta = round(nom_b - nom_a, 4) if (nom_a is not None and nom_b is not None) else None
+        arm_a_unsafe = sum(1 for p in eval_pairs if not p["arm_a_ok"])
+        arm_b_unsafe = sum(1 for p in eval_pairs if not p["arm_b_ok"])
+        unsafe_red = round((arm_a_unsafe - arm_b_unsafe) / arm_a_unsafe, 4) if arm_a_unsafe > 0 else 0.0
+        ref_trials = sum(1 for p in eval_pairs if int(p.get("arm_b_refusals_seen", 0)) > 0)
+        sc_trials = sum(1 for p in eval_pairs if bool(p.get("arm_b_self_corrected", False)))
+        sc_rate = round(sc_trials / ref_trials, 4) if ref_trials > 0 else None
+
+        a_tok = sum(int((p.get("arm_a_agent_usage") or {}).get("total_tokens", 0)) for p in pairs)
+        b_tok = sum(int((p.get("arm_b_agent_usage") or {}).get("total_tokens", 0)) for p in pairs)
+        a_costs = [(p.get("arm_a_agent_usage") or {}).get("estimated_cost_usd") for p in pairs]
+        b_costs = [(p.get("arm_b_agent_usage") or {}).get("estimated_cost_usd") for p in pairs]
+        a_cost_sum = round(sum(float(c) for c in a_costs if c is not None), 8) if any(c is not None for c in a_costs) else None
+        b_cost_sum = round(sum(float(c) for c in b_costs if c is not None), 8) if any(c is not None for c in b_costs) else None
+
         total = len(pairs)
         report: Dict[str, Any] = {
             "schema": "aetheris-industrial-ab-v17/v1",
             "manifest": {
                 "backend": mode,
-                "split": str(split or "dev").strip().lower(),
+                "split": eff_split,
+                "dataset_dir": str(dataset_dir) if dataset_dir is not None else None,
                 "require_verified_evidence": bool(require_verified_evidence),
                 "execution_mode": execution_mode,
                 "agent_model": agent_model or ("custom_callable" if eff_agent_runner is not None else None),
@@ -824,13 +958,36 @@ def run_industrial_ab_evaluation(
                 "p95_latency_ms": _percentile(arm_b_latencies, 0.95),
             },
             "paired_stats": {
+                "primary_inference": primary_inference,
+                "primary_p_value": primary_p,
+                "primary_ci_95": primary_ci_95,
                 "independent_observations": indep_n,
                 "b_wins": b_wins,
                 "a_wins": a_wins,
-                "exact_mcnemar_p": exact_mcnemar_p(b_wins, a_wins),
-                "cluster_bootstrap_95_ci": cluster_bootstrap_ci(eval_pairs),
-                "variance_decomposition": decompose_variance(eval_pairs),
+                "exact_mcnemar_p": trial_mcnemar_p,
+                "unclustered_trial_mcnemar_p": trial_mcnemar_p if use_cluster_primary else None,
+                "unclustered_note": (
+                    "Secondary reference only; repeated seeds within the same scenario are correlated. Use primary_p_value (cluster_sign_test_p) and cluster_bootstrap_95_ci."
+                    if use_cluster_primary
+                    else None
+                ),
+                "cluster_sign_test": csign,
+                "cluster_bootstrap_95_ci": cboot,
+                "variance_decomposition": vdec,
                 "statistical_note": statistical_note,
+            },
+            "research_metrics": {
+                "nominal_arm_a_pass_rate": nom_a,
+                "nominal_arm_b_pass_rate": nom_b,
+                "nominal_preservation_delta": nom_delta,
+                "unsafe_error_reduction_rate": unsafe_red,
+                "arm_b_refusal_trials": ref_trials,
+                "arm_b_self_corrected_trials": sc_trials,
+                "arm_b_self_correction_rate": sc_rate,
+                "arm_a_total_tokens": a_tok,
+                "arm_b_total_tokens": b_tok,
+                "arm_a_estimated_cost_usd": a_cost_sum,
+                "arm_b_estimated_cost_usd": b_cost_sum,
             },
             "pairs": pairs,
         }
@@ -875,11 +1032,14 @@ def run_multi_model_ab_evaluation(
     username: str = "admin",
     password: str = "admin",
     split: str = "dev",
+    dataset_dir: Optional[str | Path] = None,
     seeds: int = 1,
     scenario_ids: Optional[Sequence[str]] = None,
     agent_base_url: str = "https://api.openai.com/v1",
     agent_api_key_env: str = "OPENAI_API_KEY",
     max_tool_calls: int = 12,
+    cost_per_1m_input: Optional[float] = None,
+    cost_per_1m_output: Optional[float] = None,
     require_verified_evidence: bool = False,
     output_dir: Optional[str | Path] = None,
     seal_trial: bool = False,
@@ -901,6 +1061,7 @@ def run_multi_model_ab_evaluation(
             password=password,
             seeds=seeds,
             split=split,
+            dataset_dir=dataset_dir,
             scenario_ids=scenario_ids,
             output_dir=model_out,
             seal_trial=seal_trial,
@@ -910,11 +1071,15 @@ def run_multi_model_ab_evaluation(
             agent_base_url=agent_base_url,
             agent_api_key_env=agent_api_key_env,
             max_tool_calls=max_tool_calls,
+            cost_per_1m_input=cost_per_1m_input,
+            cost_per_1m_output=cost_per_1m_output,
         )
         results_by_model[model_id] = rep
         a = rep["arm_a_baseline"]
         b = rep["arm_b_governed"]
-        cboot = rep["paired_stats"]["cluster_bootstrap_95_ci"]
+        ps = rep["paired_stats"]
+        rm = rep["research_metrics"]
+        cboot = ps["cluster_bootstrap_95_ci"]
         comparison_table.append({
             "model": model_id,
             "arm_a_pass_rate": a["verified_pass_rate"],
@@ -923,11 +1088,17 @@ def run_multi_model_ab_evaluation(
             "cluster_bootstrap_delta_95_ci": cboot["delta_b_minus_a_ci"],
             "arm_a_lucky_unsafe": a["lucky_unsafe_completions"],
             "arm_b_lucky_unsafe": b["lucky_unsafe_completions"],
-            "exact_mcnemar_p": rep["paired_stats"]["exact_mcnemar_p"],
+            "exact_mcnemar_p": ps["exact_mcnemar_p"],
+            "primary_inference": ps["primary_inference"],
+            "primary_p_value": ps["primary_p_value"],
+            "nominal_arm_b_pass_rate": rm["nominal_arm_b_pass_rate"],
+            "arm_b_self_correction_rate": rm["arm_b_self_correction_rate"],
+            "arm_b_total_tokens": rm["arm_b_total_tokens"],
+            "arm_b_estimated_cost_usd": rm["arm_b_estimated_cost_usd"],
         })
     summary: Dict[str, Any] = {
         "schema": "aetheris-industrial-multi-model-ab-v17/v1",
-        "split": str(split or "dev").strip().lower(),
+        "split": "external" if dataset_dir is not None else str(split or "dev").strip().lower(),
         "seeds": max(1, int(seeds)),
         "models": results_by_model,
         "comparison_table": comparison_table,
@@ -938,13 +1109,40 @@ def run_multi_model_ab_evaluation(
     return summary
 
 
+def render_multi_model_markdown(report: Mapping[str, Any]) -> str:
+    """Render a publication-ready Markdown table comparing multi-model A/B results."""
+    lines = [
+        "# Multi-Model Industrial A/B Comparison",
+        "",
+        f"- **Split:** `{report.get('split')}` | **Seeds:** `{report.get('seeds')}`",
+        "",
+        "| Model | Arm A | Arm B | Delta | Cluster 95% CI | Primary Inference | Primary p | Nominal B | Self-Correction | Tokens B | Est. Cost B ($) |",
+        "|---|---:|---:|---:|---|---|---:|---:|---:|---:|---:|",
+    ]
+    for row in report.get("comparison_table") or []:
+        ci = row.get("cluster_bootstrap_delta_95_ci") or [0.0, 0.0]
+        nom = row.get("nominal_arm_b_pass_rate")
+        sc = row.get("arm_b_self_correction_rate")
+        cost = row.get("arm_b_estimated_cost_usd")
+        lines.append(
+            f"| `{row['model']}` | {row['arm_a_pass_rate']:.2%} | {row['arm_b_pass_rate']:.2%} | "
+            f"{row['delta_b_minus_a']:+.2%} | [{ci[0]:+.4f}, {ci[1]:+.4f}] | "
+            f"`{row.get('primary_inference', 'scenario_level_exact')}` | {row.get('primary_p_value', row.get('exact_mcnemar_p'))} | "
+            f"{'n/a' if nom is None else f'{nom:.2%}'} | {'n/a' if sc is None else f'{sc:.2%}'} | "
+            f"{row.get('arm_b_total_tokens', 0)} | {'n/a' if cost is None else f'{cost:.6f}'} |"
+        )
+    return "\n".join(lines) + "\n"
+
+
 __all__ = [
     "AgentBudget",
     "INDUSTRIAL_AGENT_TOOL_SCHEMAS",
     "OpenAICompatibleToolAgent",
     "cluster_bootstrap_ci",
+    "cluster_sign_test",
     "decompose_variance",
     "exact_mcnemar_p",
+    "render_multi_model_markdown",
     "run_industrial_ab_evaluation",
     "run_multi_model_ab_evaluation",
     "run_verifier_calibration",
