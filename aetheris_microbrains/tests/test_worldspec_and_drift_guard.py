@@ -195,6 +195,40 @@ def test_articulated_contact_guard_and_drift_verifier():
     sev = dv.evaluate_tick({"o1": {"aabb": b1, "vel": (0.0, 0.0, 0.0)}}, {"o1": {"aabb": ((2.0, 0.0, 0.0), (3.0, 1.0, 1.0)), "vel": (1.5, 0.0, 0.0)}})
     assert sev["ok"] is False and sev["action"] == "SAFE_HOLD" and sev["recommended_margin_scale"] == 3.0
 
+    # Fail-closed on simultaneous empty streams unless independently confirmed + fresh + healthy
+    unconfirmed_empty = dv.evaluate_tick({}, {})
+    assert unconfirmed_empty["ok"] is False
+    assert unconfirmed_empty["action"] == "SAFE_HOLD"
+    assert unconfirmed_empty["min_iou_3d"] == 0.0
+    assert unconfirmed_empty["reason"] == "unconfirmed_empty_streams_possible_blackout"
+
+    confirmed_empty = dv.evaluate_tick(
+        {},
+        {},
+        empty_scene_confirmed=True,
+        sensor_healthy=True,
+        predictor_healthy=True,
+        observed_at_s=100.0,
+        now_s=100.05,
+    )
+    assert confirmed_empty["ok"] is True and confirmed_empty["action"] == "ALLOW"
+
+    stale_obs = dv.evaluate_tick(
+        {"o1": {"aabb": b1, "vel": (0.0, 0.0, 0.0)}},
+        {"o1": {"aabb": b1, "vel": (0.0, 0.0, 0.0)}},
+        observed_at_s=95.0,
+        now_s=100.0,
+        max_staleness_s=0.25,
+    )
+    assert stale_obs["ok"] is False and stale_obs["action"] == "SAFE_HOLD"
+    assert "stale_observation" in stale_obs["reason"]
+
+    missing_expected = dv.evaluate_tick({}, {}, empty_scene_confirmed=True, expected_min_objects=2)
+    assert missing_expected["ok"] is False and missing_expected["action"] == "SAFE_HOLD"
+
+    unhealthy = dv.evaluate_tick({}, {}, empty_scene_confirmed=True, sensor_healthy=False)
+    assert unhealthy["ok"] is False and unhealthy["action"] == "SAFE_HOLD"
+
 
 def test_worldspec_cli_smoke(tmp_path: Path):
     valid_p = tmp_path / "valid.xml"

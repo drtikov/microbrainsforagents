@@ -1746,7 +1746,8 @@ def main(argv: Optional[List[str]] = None) -> int:
             out["ok"] = out["ok"] and bool(res["allowed"])
         if "predicted" in data and "observed" in data:
             dv = SpatiotemporalDriftVerifier()
-            dres = dv.evaluate_tick(data["predicted"], data["observed"])
+            dmeta = dict(data.get("drift_meta") or {})
+            dres = dv.evaluate_tick(data["predicted"], data["observed"], **dmeta)
             out["drift"] = dres
             out["ok"] = out["ok"] and bool(dres["ok"])
         print(json.dumps(out, indent=2, sort_keys=True))

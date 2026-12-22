@@ -153,12 +153,117 @@ class SpatiotemporalDriftVerifier:
         self,
         predicted_tracks: Mapping[str, Mapping[str, Any]],
         observed_tracks: Mapping[str, Mapping[str, Any]],
+        *,
+        observed_at_s: Optional[float] = None,
+        predicted_at_s: Optional[float] = None,
+        now_s: Optional[float] = None,
+        max_staleness_s: float = 0.25,
+        sensor_healthy: bool = True,
+        predictor_healthy: bool = True,
+        expected_min_objects: int = 0,
+        empty_scene_confirmed: bool = False,
     ) -> Dict[str, Any]:
+        if not sensor_healthy or not predictor_healthy:
+            return {
+                "ok": False,
+                "action": "SAFE_HOLD",
+                "reason": "sensor_or_predictor_unhealthy",
+                "min_iou_3d": 0.0,
+                "max_vel_residual_mps": None,
+                "drift_score": 1.0,
+                "recommended_margin_scale": 3.0,
+                "per_track": {},
+            }
+
+        if now_s is not None:
+            if not math.isfinite(float(now_s)):
+                return {
+                    "ok": False,
+                    "action": "SAFE_HOLD",
+                    "reason": "non_finite_clock",
+                    "min_iou_3d": 0.0,
+                    "max_vel_residual_mps": None,
+                    "drift_score": 1.0,
+                    "recommended_margin_scale": 3.0,
+                    "per_track": {},
+                }
+            if observed_at_s is None or not math.isfinite(float(observed_at_s)):
+                return {
+                    "ok": False,
+                    "action": "SAFE_HOLD",
+                    "reason": "missing_or_invalid_observation_timestamp",
+                    "min_iou_3d": 0.0,
+                    "max_vel_residual_mps": None,
+                    "drift_score": 1.0,
+                    "recommended_margin_scale": 3.0,
+                    "per_track": {},
+                }
+            obs_age = float(now_s) - float(observed_at_s)
+            if obs_age > float(max_staleness_s) or obs_age < -1.0:
+                return {
+                    "ok": False,
+                    "action": "SAFE_HOLD",
+                    "reason": f"stale_observation:{obs_age:.4f}s",
+                    "min_iou_3d": 0.0,
+                    "max_vel_residual_mps": None,
+                    "drift_score": 1.0,
+                    "recommended_margin_scale": 3.0,
+                    "per_track": {},
+                }
+            if predicted_at_s is not None:
+                if not math.isfinite(float(predicted_at_s)):
+                    return {
+                        "ok": False,
+                        "action": "SAFE_HOLD",
+                        "reason": "invalid_prediction_timestamp",
+                        "min_iou_3d": 0.0,
+                        "max_vel_residual_mps": None,
+                        "drift_score": 1.0,
+                        "recommended_margin_scale": 3.0,
+                        "per_track": {},
+                    }
+                pred_age = float(now_s) - float(predicted_at_s)
+                if pred_age > float(max_staleness_s) or pred_age < -1.0:
+                    return {
+                        "ok": False,
+                        "action": "SAFE_HOLD",
+                        "reason": f"stale_prediction:{pred_age:.4f}s",
+                        "min_iou_3d": 0.0,
+                        "max_vel_residual_mps": None,
+                        "drift_score": 1.0,
+                        "recommended_margin_scale": 3.0,
+                        "per_track": {},
+                    }
+
+        if int(expected_min_objects) > 0 and len(observed_tracks) < int(expected_min_objects):
+            return {
+                "ok": False,
+                "action": "SAFE_HOLD",
+                "reason": f"missing_expected_objects:{len(observed_tracks)}<{int(expected_min_objects)}",
+                "min_iou_3d": 0.0,
+                "max_vel_residual_mps": None,
+                "drift_score": 1.0,
+                "recommended_margin_scale": 3.0,
+                "per_track": {},
+            }
+
         track_ids = sorted(set(predicted_tracks.keys()) | set(observed_tracks.keys()))
         if not track_ids:
+            if not empty_scene_confirmed:
+                return {
+                    "ok": False,
+                    "action": "SAFE_HOLD",
+                    "reason": "unconfirmed_empty_streams_possible_blackout",
+                    "min_iou_3d": 0.0,
+                    "max_vel_residual_mps": None,
+                    "drift_score": 1.0,
+                    "recommended_margin_scale": 3.0,
+                    "per_track": {},
+                }
             return {
                 "ok": True,
                 "action": "ALLOW",
+                "reason": "empty_scene_confirmed",
                 "min_iou_3d": 1.0,
                 "max_vel_residual_mps": 0.0,
                 "drift_score": 0.0,
