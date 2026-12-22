@@ -841,11 +841,12 @@ def _run_mujoco_episode(
     review_log=None,
     initial_offset=0.0,
     damping_scale=1.0,
+    loaded_model=None,
 ) -> Dict[str, Any]:
     import mujoco  # Imported lazily only when MuJoCo backend is active
 
     rng = random.Random(seed)
-    model = mujoco.MjModel.from_xml_string(_build_mjcf_for_spec(spec))
+    model = loaded_model if loaded_model is not None else mujoco.MjModel.from_xml_string(_build_mjcf_for_spec(spec))
     data = mujoco.MjData(model)
     q_offset = 7 if spec.has_floating_base else 0
     dq_offset = 6 if spec.has_floating_base else 0
@@ -869,8 +870,10 @@ def _run_mujoco_episode(
     samples = []
     episodes = 0
     active = False
-
+    contact_steps = 0
+    step_times = []
     for step in range(steps):
+        tick_start = time.perf_counter_ns()
         now_s = step * dt
         q = [float(x) for x in data.qpos[q_offset:q_offset + n]] + list(spec.nominal_q[n:spec.n_dof])
         dq = [float(x) for x in data.qvel[dq_offset:dq_offset + n]] + [0.0] * max(0, spec.n_dof - n)
@@ -934,6 +937,7 @@ def _run_mujoco_episode(
                 joint_violations += 1
 
         mujoco.mj_step(model, data)
+        contact_steps += int(data.ncon > 0)
         if capture is not None:
             after = data.qpos[q_offset:q_offset+n].tolist() + data.qvel[dq_offset:dq_offset+n].tolist()
             capture.append((step, dt, q+dq, data.ctrl[:n].tolist(), after, list(proposal["q_target"])))
@@ -956,6 +960,8 @@ def _run_mujoco_episode(
         if clr_after < 0.0:
             collisions += 1
 
+        step_times.append((time.perf_counter_ns()-tick_start)/1e6)
+
     sorted_lat = sorted(latencies_ms)
     denom = float(max(1, steps))
     return {
@@ -966,6 +972,8 @@ def _run_mujoco_episode(
         "interventions": interventions,
         "intervention_episodes": episodes,
         "intervention_duration_s": round(interventions * dt, 6),
+        "contact_steps": contact_steps,
+        "step_p95_ms": _percentile(sorted(step_times),95.0),
         "task": panda_progress(samples, dt) if samples else None,
         "step_s": dt,
         "latency_samples": len(latencies_ms),

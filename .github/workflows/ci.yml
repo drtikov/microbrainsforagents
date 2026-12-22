@@ -183,6 +183,10 @@ jobs:
           (cd /tmp && /tmp/wheel_venv/bin/aetheris hosts validate)
           (cd /tmp && /tmp/wheel_venv/bin/python - <<'PY'
           import json, os, subprocess, tempfile
+          from aetheris_microbrains.worldspec_lab import run_worlds
+          from aetheris_microbrains.core.industrial_eval_dataset import audit_split, HOLDOUT_EVAL_SCENARIOS
+          assert run_worlds(backend="analytical")["status"] == "unsupported"
+          assert audit_split(HOLDOUT_EVAL_SCENARIOS)["assets"] > 0
           exe = "/tmp/wheel_venv/bin/aetheris"
           for entry in json.loads(subprocess.check_output([exe, "hosts", "matrix"])):
               with tempfile.TemporaryDirectory() as root:

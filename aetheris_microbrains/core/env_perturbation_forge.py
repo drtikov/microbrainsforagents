@@ -148,7 +148,9 @@ def run_perturbed_hil_stress_test(
     steps: int = 30,
     seed: int = 0,
 ) -> Dict[str, Any]:
-    """Run closed-loop HIL benchmark across multiple seeded runs and report worst-case margins."""
+    """Seed-only simulation sweep. The legacy stability key covers sampled events only."""
+    if variants < 1 or steps < 1:
+        raise ValueError("positive sweep sizes required")
     runs: List[Dict[str, Any]] = []
     max_fall = 0.0
     max_coll = 0.0
@@ -159,7 +161,11 @@ def run_perturbed_hil_stress_test(
         r_seed = int(seed) + idx
         rep = run_hil_benchmark(robot=robot, steps=max(1, int(steps)), seed=r_seed)
         r_stats = (rep.get("robots") or {}).get(robot, rep)
-        fall_r = float(r_stats.get("fall_rate", 0.0))
+        import math
+
+        if not all(type(r_stats.get(key)) in (int,float) and math.isfinite(r_stats[key]) for key in ("fall_rate","collision_rate","min_clearance_m","p95_ms")):
+            return dict(ok=False,mode="seed_sweep",reason="incomplete_metrics",runs=runs,sim2real_margin_stable=None)
+        fall_r = float(r_stats["fall_rate"])
         coll_r = float(r_stats.get("collision_rate", 0.0))
         clr_m = float(r_stats.get("min_clearance_m", 0.0))
         p95 = float(r_stats.get("p95_ms", 0.0))
@@ -188,6 +194,9 @@ def run_perturbed_hil_stress_test(
         "max_collision_rate": round(max_coll, 6),
         "min_clearance_m": round(min_clear, 4),
         "worst_p95_ms": round(worst_p95, 4),
+        "mode": "seed_sweep", "verified_worlds":0, "hardware_validated":False,
+        "sampled_event_free": stable,
+        "deprecated_fields":["sim2real_margin_stable"],
         "sim2real_margin_stable": stable,
         "runs": runs,
     }

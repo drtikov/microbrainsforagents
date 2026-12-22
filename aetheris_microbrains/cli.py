@@ -1033,6 +1033,7 @@ def main(argv: Optional[List[str]] = None) -> int:
     p_bm.add_argument("--couchdb-url", default=None, help="Live Apache CouchDB 3.5 URL for assetopsbench-v17")
     p_bm.add_argument("--seeds", type=int, default=1, help="Number of paired seeds for assetopsbench-v17")
     p_bm.add_argument("--split", choices=["dev", "holdout", "all"], default="dev", help="Dataset split for assetopsbench-v17 (default: dev)")
+    p_bm.add_argument("--asset-plan",help="Pinned asset-disjoint external evaluation plan JSON")
     p_bm.add_argument("--dataset-dir", default=None, help="External third-party scenario directory or JSONL file for assetopsbench-v17")
     p_bm.add_argument("--cost-per-1m-input", type=float, default=None, help="Optional USD cost per 1M input tokens for live-agent cost reporting")
     p_bm.add_argument("--cost-per-1m-output", type=float, default=None, help="Optional USD cost per 1M output tokens for live-agent cost reporting")
@@ -1079,8 +1080,34 @@ def main(argv: Optional[List[str]] = None) -> int:
     p_ws_pert.add_argument("--count", type=int, default=5)
     p_ws_pert.add_argument("--seed", type=int, default=42)
     p_ws_pert.add_argument("--json", action="store_true")
-    p_ws_grd = ws_sub.add_parser("drift-check", help="Evaluate articulated fixture contact and 4D spatiotemporal drift JSON payload")
-    p_ws_grd.add_argument("payload_json", help="Path to JSON file with optional 'fixture'/'interaction' and 'predicted'/'observed' keys")
+    worlds = ws_sub.add_parser(
+        "simulate", help="Compare physics variants with a matched MuJoCo control"
+    )
+    worlds.add_argument(
+        "--robot", choices=["hinge", "franka_emika_panda"], default="franka_emika_panda"
+    )
+    worlds.add_argument("--variants", type=int, default=3)
+    worlds.add_argument("--steps", type=int, default=240)
+    worlds.add_argument("--seed", type=int, default=0)
+    worlds.add_argument("--backend", choices=["mujoco", "analytical"], default="mujoco")
+    shadow = ws_sub.add_parser(
+        "shadow", help="Replay drift and contact decisions offline"
+    )
+    shadow.add_argument("episode", help="JSON episode path")
+    split_audit = sub.add_parser(
+        "industrial-split-audit",
+        help="Inspect asset and task overlap before running paired trials",
+    )
+    split_audit.add_argument("--dataset-dir")
+    p_ws_grd = ws_sub.add_parser(
+        "drift-check",
+        help="Evaluate articulated fixture contact and 4D spatiotemporal drift JSON payload",
+    )
+    p_ws_grd.add_argument(
+        "payload_json",
+        help="Path to JSON file with optional 'fixture'/'interaction' and 'predicted'/'observed' keys",
+    )
+    p_ws_grd.add_argument("--strict", action="store_true", help="Require frame and clock identity and complete telemetry")
     p_ws_grd.add_argument("--json", action="store_true")
 
     p_vi = sub.add_parser("verify-industrial", help="Run standalone zero-trust CouchDB 3.5 verifier & 3-point calibration (v0.17)")
@@ -1697,6 +1724,30 @@ def main(argv: Optional[List[str]] = None) -> int:
             print(f"harbor_valid={rep['ok']} task={rep.get('task_name')} errors={rep['errors']}")
         return 0 if (rep["ok"] or not known.strict) else 2
 
+    if known.command == "industrial-split-audit":
+        from .core.industrial_eval_dataset import (
+            audit_split,
+            load_external_scenarios_dir,
+            get_scenarios_for_split,
+        )
+
+        rows = (
+            load_external_scenarios_dir(known.dataset_dir)
+            if known.dataset_dir
+            else get_scenarios_for_split("holdout")
+        )
+        print(
+            json.dumps(
+                audit_split(
+                    rows,
+                    reference=get_scenarios_for_split("all")
+                    if known.dataset_dir
+                    else None,
+                ),
+                indent=2,
+            )
+        )
+        return 0
     if known.command == "worldspec":
         from .core.articulated_drift_guard import (
             ArticulatedContactGuard,
@@ -1704,9 +1755,23 @@ def main(argv: Optional[List[str]] = None) -> int:
             SpatiotemporalDriftVerifier,
         )
         from .core.env_perturbation_forge import generate_perturbed_worldspecs
-        from .core.worldspec_physics_auditor import ClosedLoopAssetHealer, audit_worldspec_xml
+        from .core.worldspec_physics_auditor import (
+            ClosedLoopAssetHealer,
+            audit_worldspec_xml,
+        )
 
         wc = known.worldspec_command
+        if wc in ("simulate", "shadow"):
+            from .worldspec_lab import run_worlds, shadow_replay
+
+            try:
+                rep=(run_worlds(known.robot,variants=known.variants,steps=known.steps,seed=known.seed,backend=known.backend)
+                     if wc=="simulate" else shadow_replay(json.loads(Path(known.episode).read_bytes())))
+                print(json.dumps(rep,allow_nan=False))
+                return 0 if rep["ok"] else 2
+            except (TypeError,KeyError,ValueError,OSError,OverflowError,RecursionError):
+                print(json.dumps(dict(ok=False,status="invalid_input")))
+                return 2
         if wc == "audit":
             rep = audit_worldspec_xml(known.path, probe_mujoco=bool(known.probe_mujoco))
             if known.json:
@@ -1718,6 +1783,9 @@ def main(argv: Optional[List[str]] = None) -> int:
             raw_xml = Path(known.path).read_text(encoding="utf-8")
             healer = ClosedLoopAssetHealer(max_attempts=max(1, int(known.max_attempts)), probe_mujoco=bool(known.probe_mujoco))
             rep = healer.heal(raw_xml)
+            if known.out and (Path(known.out).resolve()==Path(known.path).resolve() or (Path(known.out).exists() and Path(known.out).samefile(known.path))):
+                print(json.dumps({"ok":False,"reason":"source_overwrite"}))
+                return 2
             if known.out and rep["ok"]:
                 Path(known.out).parent.mkdir(parents=True, exist_ok=True)
                 Path(known.out).write_text(rep["repaired_xml"], encoding="utf-8")
@@ -1736,21 +1804,56 @@ def main(argv: Optional[List[str]] = None) -> int:
             else:
                 print(f"perturb_ok={rep['ok']} valid={rep['valid_count']}/{rep['requested']} rejected={rep['rejected_count']}")
             return 0 if rep["ok"] else 2
-        data = json.loads(Path(known.payload_json).read_text(encoding="utf-8"))
-        out: Dict[str, Any] = {"ok": True}
-        if "fixture" in data and "interaction" in data:
-            spec = ArticulatedFixtureSpec(**data["fixture"])
-            guard = ArticulatedContactGuard({spec.fixture_id: spec})
-            res = guard.evaluate_interaction(spec.fixture_id, **data["interaction"])
-            out["contact"] = res
-            out["ok"] = out["ok"] and bool(res["allowed"])
-        if "predicted" in data and "observed" in data:
-            dv = SpatiotemporalDriftVerifier()
-            dmeta = dict(data.get("drift_meta") or {})
-            dres = dv.evaluate_tick(data["predicted"], data["observed"], **dmeta)
-            out["drift"] = dres
-            out["ok"] = out["ok"] and bool(dres["ok"])
-        print(json.dumps(out, indent=2, sort_keys=True))
+        try:
+            data = json.loads(Path(known.payload_json).read_text(encoding="utf-8"))
+            if (
+                not isinstance(data, dict)
+                or not (
+                    {"fixture", "interaction"} <= data.keys()
+                    or {"predicted", "observed"} <= data.keys()
+                )
+                or (known.strict and "predicted" not in data)
+                or ("fixture" in data) != ("interaction" in data)
+                or ("predicted" in data) != ("observed" in data)
+            ):
+                raise ValueError
+            out: Dict[str, Any] = {"ok": True}
+            if "fixture" in data and "interaction" in data:
+                spec = ArticulatedFixtureSpec(**data["fixture"])
+                guard = ArticulatedContactGuard({spec.fixture_id: spec})
+                res = guard.evaluate_interaction(spec.fixture_id, **data["interaction"])
+                out["contact"] = res
+                out["ok"] = out["ok"] and bool(res["allowed"])
+            if "predicted" in data and "observed" in data:
+                dv = SpatiotemporalDriftVerifier()
+                if not isinstance(data.get("drift_meta", {}), dict):
+                    raise ValueError
+                dmeta = dict(data.get("drift_meta", {}))
+                if known.strict:
+                    dmeta["strict"] = True
+                dres = dv.evaluate_tick(data["predicted"], data["observed"], **dmeta)
+                out["drift"] = dres
+                out["ok"] = out["ok"] and bool(dres["ok"])
+            print(json.dumps(out, indent=2, sort_keys=True, allow_nan=False))
+        except (
+            ValueError,
+            KeyError,
+            TypeError,
+            OverflowError,
+            OSError,
+            RecursionError,
+        ):
+            print(
+                json.dumps(
+                    dict(
+                        ok=False,
+                        drift=dict(
+                            ok=False, action="SAFE_HOLD", reason="invalid_payload"
+                        ),
+                    )
+                )
+            )
+            return 2
         return 0 if out["ok"] else 2
 
     if known.command == "verify-industrial":
@@ -1776,6 +1879,8 @@ def main(argv: Optional[List[str]] = None) -> int:
         if getattr(known, "suite", "harness") == "assetopsbench-v17":
             raw_models = str(getattr(known, "agent_models", "") or "").strip()
             if raw_models:
+                if known.asset_plan:
+                    raise ValueError("asset plan requires one pinned model")
                 from .core.industrial_ab_runner import render_multi_model_markdown, run_multi_model_ab_evaluation
 
                 model_list = [m.strip() for m in raw_models.split(",") if m.strip()]
@@ -1810,6 +1915,7 @@ def main(argv: Optional[List[str]] = None) -> int:
             from .core.industrial_ab_runner import run_industrial_ab_evaluation
 
             rep = run_industrial_ab_evaluation(
+                asset_plan=known.asset_plan,
                 backend=str(known.backend or "couchdb-wire"),
                 couchdb_url=known.couchdb_url,
                 seeds=max(1, int(known.seeds)),

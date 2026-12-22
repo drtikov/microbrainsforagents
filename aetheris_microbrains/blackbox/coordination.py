@@ -72,7 +72,56 @@ class Coordinator:
                     ).fetchone()
                     if row is None or row[0] != self.policy:
                         raise ValueError("run or policy changed")
+                    if create:
+                        self._install_totals(db)
+                    if (
+                        db.execute(
+                            "SELECT COUNT(*) FROM sqlite_master WHERE type='trigger' AND tbl_name='hv_requests' AND name IN ('hv_INSERT','hv_UPDATE')"
+                        ).fetchone()[0]
+                        != 2
+                    ):
+                        raise ValueError("reservation triggers missing")
                     yield db, ledger
+
+    def _install_totals(self, db):
+        # Reconstruct legacy databases once. Triggers also cover older concurrent clients.
+        if db.execute("SELECT 1 FROM sqlite_master WHERE name='hv_totals'").fetchone():
+            for agent in self.agents:
+                if self._usage(db, agent) != self._recompute(db, agent):
+                    raise ValueError("reservation totals mismatch")
+            return
+        db.execute(
+            "CREATE TABLE hv_totals(agent TEXT, unit TEXT, used INTEGER NOT NULL CHECK(typeof(used)='integer' AND used>=0), PRIMARY KEY(agent,unit))"
+        )
+        db.execute(
+            "INSERT INTO hv_totals SELECT agent, j.key, SUM(j.value) FROM hv_requests,json_each(COALESCE(actual,bound)) j GROUP BY agent,j.key"
+        )
+        for action in ("INSERT", "UPDATE OF actual"):
+            # On settlement apply only the difference to the previous reservation.
+            if action == "INSERT":
+                body = "INSERT INTO hv_totals SELECT NEW.agent,j.key,j.value FROM json_each(NEW.bound) j WHERE 1 ON CONFLICT(agent,unit) DO UPDATE SET used=used+excluded.used;"
+            else:
+                body = "UPDATE hv_totals SET used=used-json_extract(COALESCE(OLD.actual,OLD.bound),'$.'||unit)+json_extract(NEW.actual,'$.'||unit) WHERE agent=NEW.agent;"
+            db.execute(
+                f"CREATE TRIGGER hv_{action.split()[0]} AFTER {action} ON hv_requests BEGIN {body} END"
+            )
+        db.execute(
+            "CREATE INDEX IF NOT EXISTS hv_pending ON hv_requests(actual) WHERE actual IS NULL"
+        )
+
+    def _usage(self, db, agent):
+        parent = dict.fromkeys(self.units, 0)
+        own = parent.copy()
+        for who, k, n in db.execute("SELECT agent,unit,used FROM hv_totals"):
+            if who not in self.agents or k not in parent or type(n) is not int or n < 0:
+                raise ValueError("invalid totals")
+            parent[k] += n
+            if who == agent:
+                own[k] = n
+        holds = db.execute(
+            "SELECT COUNT(*) FROM hv_requests WHERE actual IS NULL"
+        ).fetchone()[0]
+        return dict(parent=parent, agent=own, outstanding=holds)
 
     def _key(self, agent, generation, request):
         if agent not in self.agents:
@@ -81,7 +130,7 @@ class Coordinator:
             canonical_json([self.run, agent, identity(generation), identity(request)])
         )
 
-    def _usage(self, db, agent):
+    def _recompute(self, db, agent):
         parent = dict.fromkeys(self.units, 0)
         own = parent.copy()
         holds = 0
@@ -99,7 +148,10 @@ class Coordinator:
         if agent not in self.agents:
             raise ValueError("unknown agent")
         with self.transaction() as (db, _):
-            return self._usage(db, agent)
+            result = self._usage(db, agent)
+            if result != self._recompute(db, agent):
+                raise ValueError("reservation totals mismatch")
+            return result
 
     def reserve(self, agent, generation, request, intent, bound):
         """True alone permits dispatch. Identical retries never dispatch again."""

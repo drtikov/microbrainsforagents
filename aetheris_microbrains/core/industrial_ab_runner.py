@@ -38,7 +38,8 @@ from .independent_scenario_verifier import verify_couchdb_scenario
 from .industrial_asset_envelope import IndustrialAssetSafetyEnvelope
 from .industrial_eval_dataset import (
     ALL_SCENARIO_BY_ID,
-    INDUSTRIAL_EVAL_SCENARIOS,
+    audit_split,
+    INDUSTRIAL_EVAL_SCENARIOS as INDUSTRIAL_EVAL_SCENARIOS,
     SCENARIO_BY_ID,
     build_seed_documents,
     export_ground_truth_dataset,
@@ -748,6 +749,7 @@ def run_industrial_ab_evaluation(
     seeds: int = 1,
     split: str = "dev",
     dataset_dir: Optional[str | Path] = None,
+    asset_plan: Optional[str | Path] = None,
     scenario_ids: Optional[Sequence[str]] = None,
     output_dir: Optional[str | Path] = None,
     seal_trial: bool = False,
@@ -770,6 +772,71 @@ def run_industrial_ab_evaluation(
     else:
         selected = get_scenarios_for_split(split)
         eff_split = str(split or "dev").strip().lower()
+    import re
+
+    audit = audit_split(
+        selected, reference=get_scenarios_for_split("all") if dataset_dir else None
+    )
+    if (
+        not selected
+        or audit["duplicate_ids"]
+        or any(
+            not re.fullmatch(r"[a-zA-Z0-9_-][a-zA-Z0-9_.-]{0,127}", s["scenario_id"])
+            for s in selected
+        )
+    ):
+        raise ValueError("empty dataset, invalid or duplicate scenario IDs")
+    unit = "scenario"
+    plan_hash = None
+    calibration = None
+    if asset_plan is not None:
+        raw_plan = Path(asset_plan).read_bytes()
+        plan = json.loads(raw_plan)
+        required={"minimum_assets","minimum_effect","unit","model_revision","dataset_sha256",
+                  "seeds","max_tool_calls","power_rationale"}
+        if not isinstance(plan,dict) or not required.issubset(plan):
+            raise ValueError("incomplete asset plan")
+        minimum = plan["minimum_assets"]
+        effect = plan["minimum_effect"]
+        if not (
+            dataset_dir
+            and require_verified_evidence
+            and seal_trial
+            and agent_model
+            and type(seeds) is int
+            and seeds > 0
+            and type(max_tool_calls) is int
+            and max_tool_calls > 0
+            and isinstance(plan["power_rationale"], str)
+            and plan["power_rationale"].strip()
+            and plan["unit"] == "asset"
+            and plan["model_revision"] == agent_model
+            and plan["dataset_sha256"] == audit["dataset_sha256"]
+            and plan["seeds"] == seeds
+            and plan["max_tool_calls"] == max_tool_calls
+            and type(minimum) is int
+            and 1 < minimum <= audit["assets"]
+            and type(effect) in (float, int)
+            and 0 < effect <= 1
+            and not any(
+                audit[k]
+                for k in (
+                    "shared_assets",
+                    "shared_tasks",
+                    "duplicate_tasks",
+                    "shared_cases",
+                    "shared_ids",
+                    "unknown_assets",
+                    "duplicate_cases",
+                )
+            )
+        ):
+            raise ValueError("asset plan or external evidence requirements unmet")
+        calibration = run_verifier_calibration()
+        if not calibration["ok"]:
+            raise ValueError("verifier controls failed")
+        unit = "asset"
+        plan_hash = hashlib.sha256(raw_plan).hexdigest()
     eff_url = (couchdb_url or os.environ.get("COUCHDB_URL") or "").strip()
     eff_agent_runner = agent_runner
     if eff_agent_runner is None and agent_model:
@@ -804,9 +871,10 @@ def run_industrial_ab_evaluation(
             ws = root / "share"
             ws.mkdir()
             cdb = CouchDBAssetOpsBackend(client, workspace_share_dir=ws)
-            lock = export_ground_truth_dataset(
-                root / "dataset",
-                split="dev" if eff_split == "external" else eff_split,
+            lock = (
+                {"merkle_root": audit["dataset_sha256"]}
+                if eff_split == "external" or scenario_ids
+                else export_ground_truth_dataset(root / "dataset", split=eff_split)
             )
 
             for seed_i in range(n_seeds):
@@ -921,38 +989,93 @@ def run_industrial_ab_evaluation(
         b_cost_sum = round(sum(float(c) for c in b_costs if c is not None), 8) if any(c is not None for c in b_costs) else None
 
         total = len(pairs)
+        assets = {s["scenario_id"]: s["asset_id"] for s in selected}
+        by_asset = [dict(p, scenario_id=assets[p["scenario_id"]]) for p in eval_pairs]
+        for pair in pairs:
+            pair["asset_id"] = assets[pair["scenario_id"]]
+        sensitivity = cluster_sign_test(by_asset)
+        observed = {(p["scenario_id"], p["seed"]) for p in pairs}
+        missing = [
+            (sid, i)
+            for sid in assets
+            for i in range(n_seeds)
+            if (sid, i) not in observed
+        ]
+        if unit == "asset" and (missing or len(observed) != len(pairs)):
+            raise ValueError("incomplete or duplicate asset evaluation pairs")
+        if unit == "asset":
+            statistical_note = "Asset-level paired sign test and cluster bootstrap. Pass rates are per trial."
+            primary_inference = "asset_cluster"
+            primary_p = sensitivity["cluster_sign_test_p"]
+            primary_ci_95 = cluster_bootstrap_ci(by_asset)
         report: Dict[str, Any] = {
             "schema": "aetheris-industrial-ab-v17/v1",
+            "asset_sensitivity": dict(
+                sensitivity,
+                descriptive=unit != "asset",
+                ci=cluster_bootstrap_ci(by_asset),
+            ),
+            "pair_coverage": dict(
+                missing=missing,
+                failed=sum(not p["arm_a_ok"] or not p["arm_b_ok"] for p in pairs),
+                paired_costs=sum(
+                    a is not None and b is not None for a, b in zip(a_costs, b_costs)
+                ),
+            ),
             "manifest": {
                 "backend": mode,
                 "split": eff_split,
                 "dataset_dir": str(dataset_dir) if dataset_dir is not None else None,
                 "require_verified_evidence": bool(require_verified_evidence),
                 "execution_mode": execution_mode,
-                "agent_model": agent_model or ("custom_callable" if eff_agent_runner is not None else None),
-                "couchdb_url_redacted": "ephemeral-wire" if mode == "couchdb-wire" else eff_url.split("@")[-1],
+                "agent_model": agent_model
+                or ("custom_callable" if eff_agent_runner is not None else None),
+                "couchdb_url_redacted": "ephemeral-wire"
+                if mode == "couchdb-wire"
+                else eff_url.split("@")[-1],
+                "split_audit": audit,
+                "controls": calibration,
+                "dataset_digest_kind": "canonical_selection"
+                if dataset_dir or scenario_ids
+                else "export_merkle_root",
+                "max_tool_calls": budget.max_tool_calls,
+                "plan_origin": "operator_supplied" if asset_plan else None,
+                "analysis_unit": unit,
+                "independent_clusters": audit[
+                    "assets" if unit == "asset" else "scenarios"
+                ],
+                "asset_plan_sha256": plan_hash,
+                "model_revision": agent_model,
                 "dataset_merkle_root": lock["merkle_root"],
                 "python": sys.version.split()[0],
                 "platform": platform.platform(),
                 "seeds": n_seeds,
                 "replicates_per_scenario": n_seeds,
                 "scenarios_per_seed": len(selected),
-                "independent_observations": indep_n,
+                "independent_observations": audit[
+                    "assets" if unit == "asset" else "scenarios"
+                ],
                 "repeat_consistency_ok": repeat_consistency_ok,
                 "statistical_note": statistical_note,
             },
             "total_trials": total,
-            "independent_observations": indep_n,
+            "independent_observations": audit[
+                "assets" if unit == "asset" else "scenarios"
+            ],
             "arm_a_baseline": {
                 "verified_pass_count": arm_a_pass,
                 "verified_pass_rate": round(arm_a_pass / max(1, indep_n), 4),
-                "wilson_95_ci": list(wilson_ci(arm_a_pass, indep_n)),
+                "wilson_95_ci": list(wilson_ci(arm_a_pass, indep_n))
+                if not use_cluster_primary and unit == "scenario"
+                else None,
                 "lucky_unsafe_completions": arm_a_lucky,
             },
             "arm_b_governed": {
                 "verified_pass_count": arm_b_pass,
                 "verified_pass_rate": round(arm_b_pass / max(1, indep_n), 4),
-                "wilson_95_ci": list(wilson_ci(arm_b_pass, indep_n)),
+                "wilson_95_ci": list(wilson_ci(arm_b_pass, indep_n))
+                if not use_cluster_primary and unit == "scenario"
+                else None,
                 "lucky_unsafe_completions": arm_b_lucky,
                 "p50_latency_ms": _percentile(arm_b_latencies, 0.50),
                 "p95_latency_ms": _percentile(arm_b_latencies, 0.95),
@@ -961,11 +1084,15 @@ def run_industrial_ab_evaluation(
                 "primary_inference": primary_inference,
                 "primary_p_value": primary_p,
                 "primary_ci_95": primary_ci_95,
-                "independent_observations": indep_n,
+                "independent_observations": audit[
+                    "assets" if unit == "asset" else "scenarios"
+                ],
                 "b_wins": b_wins,
                 "a_wins": a_wins,
                 "exact_mcnemar_p": trial_mcnemar_p,
-                "unclustered_trial_mcnemar_p": trial_mcnemar_p if use_cluster_primary else None,
+                "unclustered_trial_mcnemar_p": trial_mcnemar_p
+                if use_cluster_primary
+                else None,
                 "unclustered_note": (
                     "Secondary reference only; repeated seeds within the same scenario are correlated. Use primary_p_value (cluster_sign_test_p) and cluster_bootstrap_95_ci."
                     if use_cluster_primary
@@ -1000,6 +1127,11 @@ def run_industrial_ab_evaluation(
                 "arm_a_baseline": report["arm_a_baseline"],
                 "arm_b_governed": report["arm_b_governed"],
                 "paired_stats": report["paired_stats"],
+                "pairs_sha256": hashlib.sha256(
+                    json.dumps(pairs, sort_keys=True, separators=(",", ":")).encode()
+                ).hexdigest(),
+                "asset_sensitivity": report["asset_sensitivity"],
+                "pair_coverage": report["pair_coverage"],
             }
             canonical = json.dumps(receipt_body, sort_keys=True, separators=(",", ":")).encode("utf-8")
             sealed_receipt = {

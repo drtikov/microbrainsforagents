@@ -1,0 +1,308 @@
+{
+  "simulation_only": true,
+  "steps": 240,
+  "seed": 0,
+  "variants": 2,
+  "robots": {
+    "hinge": {
+      "controller_revision": "eb71775057ac19955e6b0bf37ac16ab9c1309a36d4d020a1b5bd28d24038aac8",
+      "mujoco": "3.4.0",
+      "control": {
+        "sha256": "15922648f73db60eb1811818f785a2bdafe5b6973ee9310b2981947752f4a9ac",
+        "trajectory": "f820a486731dcb7b68e9084a44c2f3c34ca3d19880f84610db607d4394640729",
+        "task": {
+          "goal_rad": [
+            0.06,
+            -0.06,
+            0.0
+          ],
+          "tolerance_rad": 0.02,
+          "reached": 3,
+          "progress": 1.0,
+          "completed": true,
+          "stalled_s": 0.532,
+          "longest_no_progress_s": 0.288
+        },
+        "clearance_m": null,
+        "contacts": 0,
+        "shadow": {
+          "ok": true,
+          "shadow_only": true,
+          "episode_sha256": "048f285ad0eaabf95dcd463a9ab888f22ce8ccdab9f2f4449fd2f4ad8fc564c3",
+          "fixture": {
+            "fixture_id": "door",
+            "joint_type": "revolute",
+            "q_min": -1,
+            "q_max": 1,
+            "max_force_n": 60.0,
+            "max_torque_nm": 1,
+            "pinch_clearance_m": 0.025,
+            "material_class": "rigid"
+          },
+          "false_holds": 0,
+          "missed_hazards": 0,
+          "unlabeled": 0,
+          "blocked_command_travel": 0.19573075007948026,
+          "recovery_s": [
+            0.016000000000000004
+          ],
+          "unrecovered": false,
+          "progress_lost": 0.0,
+          "threshold_sha256": "9734326a59ded59b2ab7baa10b93ad774d27010fe5cdf86500b187237b4113ee",
+          "p95_overhead_ns": 61659.99999999998,
+          "candidate_task": {
+            "goal_rad": [
+              0.06,
+              -0.06,
+              0.0
+            ],
+            "tolerance_rad": 0.02,
+            "reached": 3,
+            "progress": 1.0,
+            "completed": true,
+            "stalled_s": 0.508,
+            "longest_no_progress_s": 0.264
+          },
+          "development_only": true,
+          "fixture_contact_violations": 1
+        }
+      },
+      "variants": [
+        {
+          "sha256": "04efcfcc92c1aa705ceb54928b0c20de9eff1eb774ad2d50575605b1f05d3593",
+          "trajectory": "247f5f4282ad8d0dc7e8d5edac2fa1aa623703a387e51f26631f659c414a21a9",
+          "task": {
+            "goal_rad": [
+              0.06,
+              -0.06,
+              0.0
+            ],
+            "tolerance_rad": 0.02,
+            "reached": 3,
+            "progress": 1.0,
+            "completed": true,
+            "stalled_s": 0.528,
+            "longest_no_progress_s": 0.284
+          },
+          "clearance_m": null,
+          "contacts": 0,
+          "shadow": {
+            "ok": true,
+            "shadow_only": true,
+            "episode_sha256": "2c64b6d6974fafacb8b2cf7b52c09544c335a0e537b99d738ce74854ce5533b4",
+            "fixture": {
+              "fixture_id": "door",
+              "joint_type": "revolute",
+              "q_min": -1,
+              "q_max": 1,
+              "max_force_n": 60.0,
+              "max_torque_nm": 1,
+              "pinch_clearance_m": 0.025,
+              "material_class": "rigid"
+            },
+            "false_holds": 0,
+            "missed_hazards": 0,
+            "unlabeled": 0,
+            "blocked_command_travel": 0.20114192584142843,
+            "recovery_s": [
+              0.016000000000000004
+            ],
+            "unrecovered": false,
+            "progress_lost": 0.0,
+            "threshold_sha256": "9734326a59ded59b2ab7baa10b93ad774d27010fe5cdf86500b187237b4113ee",
+            "p95_overhead_ns": 132324.9999999999,
+            "candidate_task": {
+              "goal_rad": [
+                0.06,
+                -0.06,
+                0.0
+              ],
+              "tolerance_rad": 0.02,
+              "reached": 3,
+              "progress": 1.0,
+              "completed": true,
+              "stalled_s": 0.516,
+              "longest_no_progress_s": 0.272
+            },
+            "development_only": true,
+            "fixture_contact_violations": 1
+          }
+        },
+        {
+          "sha256": "8a7bb065017e7188ffa6b556eb82801be08f463448a374c25cb21fc464bd4fdc",
+          "trajectory": "bf5502c403859088cf9708b53e86513bc9a7c8d405633ae6ff23b5b84f14a2ba",
+          "task": {
+            "goal_rad": [
+              0.06,
+              -0.06,
+              0.0
+            ],
+            "tolerance_rad": 0.02,
+            "reached": 3,
+            "progress": 1.0,
+            "completed": true,
+            "stalled_s": 0.532,
+            "longest_no_progress_s": 0.284
+          },
+          "clearance_m": null,
+          "contacts": 0,
+          "shadow": {
+            "ok": true,
+            "shadow_only": true,
+            "episode_sha256": "3e0bf304bdf4ac7f7c50f03fd04e8f258fed40eb27eba12d460b09df0ef366e4",
+            "fixture": {
+              "fixture_id": "door",
+              "joint_type": "revolute",
+              "q_min": -1,
+              "q_max": 1,
+              "max_force_n": 60.0,
+              "max_torque_nm": 1,
+              "pinch_clearance_m": 0.025,
+              "material_class": "rigid"
+            },
+            "false_holds": 0,
+            "missed_hazards": 0,
+            "unlabeled": 0,
+            "blocked_command_travel": 0.18693733709137644,
+            "recovery_s": [
+              0.016000000000000004
+            ],
+            "unrecovered": false,
+            "progress_lost": 0.0,
+            "threshold_sha256": "9734326a59ded59b2ab7baa10b93ad774d27010fe5cdf86500b187237b4113ee",
+            "p95_overhead_ns": 68149.99999999999,
+            "candidate_task": {
+              "goal_rad": [
+                0.06,
+                -0.06,
+                0.0
+              ],
+              "tolerance_rad": 0.02,
+              "reached": 3,
+              "progress": 1.0,
+              "completed": true,
+              "stalled_s": 0.52,
+              "longest_no_progress_s": 0.272
+            },
+            "development_only": true,
+            "fixture_contact_violations": 1
+          }
+        }
+      ]
+    },
+    "franka_emika_panda": {
+      "controller_revision": "eb71775057ac19955e6b0bf37ac16ab9c1309a36d4d020a1b5bd28d24038aac8",
+      "mujoco": "3.4.0",
+      "control": {
+        "sha256": "f7accd5627649c8d10b0a373ab124b904d51602ad27db350b6c4749bbb4370d5",
+        "trajectory": "b491307e906ebf57db6738e251a17f07adfc6228535ed426427a2c68e1b6da99",
+        "task": {
+          "goal_rad": [
+            0.06,
+            -0.06,
+            0.0
+          ],
+          "tolerance_rad": 0.02,
+          "reached": 2,
+          "progress": 0.6666666666666666,
+          "completed": false,
+          "stalled_s": 0.44,
+          "longest_no_progress_s": 0.164
+        },
+        "clearance_m": 0.2091,
+        "contacts": 240,
+        "shadow": null
+      },
+      "variants": [
+        {
+          "sha256": "677ae9e7eb747df332f5bb74c8afd687f341618733c86ac4b167b97d7ea7c56b",
+          "trajectory": "8a67b01fcca02566feddedfdd3824408de83af0c49814050840fcaac65a35764",
+          "task": {
+            "goal_rad": [
+              0.06,
+              -0.06,
+              0.0
+            ],
+            "tolerance_rad": 0.02,
+            "reached": 2,
+            "progress": 0.6666666666666666,
+            "completed": false,
+            "stalled_s": 0.44,
+            "longest_no_progress_s": 0.16
+          },
+          "clearance_m": 0.2157,
+          "contacts": 240,
+          "shadow": null
+        },
+        {
+          "sha256": "86d340a2575c9fae30cb0a38102bf29a946a20937e2fb21d7f31ae54dde32824",
+          "trajectory": "6fe80b3038d4ca0be3948ae24c8aba8cc505ea458147d8c97e221598aa89765b",
+          "task": {
+            "goal_rad": [
+              0.06,
+              -0.06,
+              0.0
+            ],
+            "tolerance_rad": 0.02,
+            "reached": 2,
+            "progress": 0.6666666666666666,
+            "completed": false,
+            "stalled_s": 0.476,
+            "longest_no_progress_s": 0.188
+          },
+          "clearance_m": 0.2438,
+          "contacts": 240,
+          "shadow": null
+        }
+      ]
+    }
+  },
+  "go2_control": {
+    "control_authority": false,
+    "seed": 0,
+    "steps": 120,
+    "arms": {
+      "damping": {
+        "denied": 29,
+        "peak_torque_change_nm": 2.920063218888088,
+        "joint_limit_samples": 0,
+        "min_clearance_m": 0.16999999999999998,
+        "recovery_to_admission_s": [
+          0.055,
+          0.035,
+          0.055
+        ],
+        "pending": false,
+        "stopping_distance_m": null,
+        "task_progress": null,
+        "tracking_mae_rad": 0.11725332888758454
+      },
+      "zero": {
+        "denied": 29,
+        "peak_torque_change_nm": 4.031028906621772,
+        "joint_limit_samples": 0,
+        "min_clearance_m": 0.16999999999999998,
+        "recovery_to_admission_s": [
+          0.055,
+          0.035,
+          0.055
+        ],
+        "pending": false,
+        "stopping_distance_m": null,
+        "task_progress": null,
+        "tracking_mae_rad": 0.11776702816417292
+      }
+    }
+  },
+  "holdout": {
+    "dataset_sha256": "50bc0e93beb74906ef41fa0b6670fbcb5158e52bca52e0b6c1a49391b30a2998",
+    "shared_assets": [
+      "Chiller 6",
+      "hyd_1",
+      "mp_1"
+    ],
+    "scenarios": 20,
+    "assets": 4,
+    "shared_cases": []
+  }
+}

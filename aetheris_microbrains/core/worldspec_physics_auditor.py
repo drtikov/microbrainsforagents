@@ -180,9 +180,8 @@ def _check_sibling_interpenetration(parent: ET.Element, parent_label: str, findi
 def _run_mujoco_settling_probe(xml_text: str) -> Dict[str, Any]:
     if importlib.util.find_spec("mujoco") is None:
         return {"ran": False, "reason": "mujoco_not_installed"}
-    import mujoco  # type: ignore[import-not-found]
-
     try:
+        import mujoco
         model = mujoco.MjModel.from_xml_string(xml_text)
         data = mujoco.MjData(model)
         for _ in range(20):
@@ -196,10 +195,11 @@ def _run_mujoco_settling_probe(xml_text: str) -> Dict[str, Any]:
             "ok": ok,
             "qpos_finite": qpos_ok,
             "qvel_finite": qvel_ok,
-            "max_abs_qvel": round(max_vel, 6),
+            "loaded": True,
+            "max_abs_qvel": round(max_vel, 6) if math.isfinite(max_vel) else None,
         }
     except Exception as exc:  # noqa: BLE001 - surface compile/runtime error as structured finding
-        return {"ran": True, "ok": False, "error": str(exc)}
+        return {"ran": True, "loaded": "model" in locals(), "ok": False, "error": str(exc)}
 
 
 def audit_worldspec_xml(
@@ -220,6 +220,7 @@ def audit_worldspec_xml(
             "ok": False,
             "verdict": "DENY",
             "format": "unknown",
+            "static_ok": False, "simulator_loaded": None, "dynamic_ok": None,
             "spec_sha256": spec_sha,
             "error_count": 1,
             "warning_count": 0,
@@ -322,18 +323,24 @@ def audit_worldspec_xml(
         elif tag == "worldbody":
             _check_sibling_interpenetration(elem, "worldbody", findings)
 
+    static_ok=not any(f.severity=="error" for f in findings)
     probe_res: Optional[Dict[str, Any]] = None
     if probe_mujoco and eff_fmt == "mjcf":
         probe_res = _run_mujoco_settling_probe(xml_text)
         if probe_res.get("ran") and not probe_res.get("ok"):
             findings.append(AuditFinding("mujoco_probe_failed", "error", "mujoco", f"MuJoCo settling probe failed: {probe_res}", "Fix unstable contacts, inertia, or damping."))
 
+    if probe_mujoco and not (probe_res or {}).get("ran"):
+        findings.append(AuditFinding("probe_incomplete","error","mujoco","Requested probe unavailable","Provide compatible MJCF and MuJoCo"))
     err_count = sum(1 for f in findings if f.severity == "error")
     warn_count = sum(1 for f in findings if f.severity == "warning")
     ok = err_count == 0
     return {
         "ok": ok,
         "verdict": "ALLOW" if ok else "DENY",
+        "static_ok": static_ok,
+        "simulator_loaded": (probe_res or {}).get("loaded"),
+        "dynamic_ok": (probe_res or {}).get("ok"),
         "format": eff_fmt,
         "spec_sha256": spec_sha,
         "error_count": err_count,
@@ -405,6 +412,37 @@ def auto_repair_worldspec_xml(xml_text: str) -> Tuple[str, List[str]]:
     return ET.tostring(root, encoding="unicode"), fixes
 
 
+def _inventory(xml):
+    # Paths include sibling ordinal and parent. Preserve text, units and references.
+    nodes = {}
+
+    def visit(node, path):
+        nodes[path] = (
+            node.tag,
+            (node.text or "").strip(),
+            (node.tail or "").strip(),
+            dict(node.attrib),
+        )
+        for i, child in enumerate(node):
+            visit(child, f"{path}/{child.tag}[{i}]")
+
+    root = ET.fromstring(xml)
+    visit(root, root.tag)
+    return nodes
+
+
+def _changes(original, candidate):
+    if original.keys() != candidate.keys():
+        raise ValueError("topology_changed")
+    changed = []
+    for path, before in original.items():
+        after = candidate[path]
+        if before[:3] != after[:3] or before[3].keys() != after[3].keys():
+            raise ValueError("structure_changed")
+        changed.extend(f"{path}@{k}" for k in before[3] if before[3][k] != after[3][k])
+    return sorted(changed)
+
+
 class ClosedLoopAssetHealer:
     """Bounded, fail-closed iterative WorldSpec repair loop backed by a hash-chained ledger."""
 
@@ -423,122 +461,150 @@ class ClosedLoopAssetHealer:
         self,
         xml_text: str,
         *,
-        patch_fn: Optional[Callable[[str, Sequence[Mapping[str, str]], int], Tuple[str, List[str]]]] = None,
+        patch_fn: Optional[
+            Callable[[str, Sequence[Mapping[str, str]], int], Tuple[str, List[str]]]
+        ] = None,
     ) -> Dict[str, Any]:
         ledger = DeploymentEvidenceLedger(scenario_id=self.scenario_id)
         current_xml = str(xml_text)
         audit = audit_worldspec_xml(current_xml, probe_mujoco=self.probe_mujoco)
-        prev_errors = int(audit["error_count"])
-        history: List[Dict[str, Any]] = []
+        source = audit["spec_sha256"]
+        initial = audit["error_count"]
+        history = []
+        reason = "worldspec_valid" if audit["ok"] else "recovery_budget_exhausted"
 
-        if audit["ok"]:
+        def identifiers(report):
+            return sorted(f["code"] + "@" + f["element"] for f in report["findings"])
+
+        def log(step, decision, why, details):
             ledger.record(
-                step_index=1,
-                server="worldspec_auditor",
-                tool_name="audit_worldspec_xml",
-                raw_arguments={"spec_sha256": audit["spec_sha256"]},
-                policy_decision="ALLOW",
-                reason_code="worldspec_valid",
-                forwarded=True,
-                recovery_state={"fsm_state": "NOMINAL", "attempt_number": 0, "remaining_attempts": self.max_attempts},
-            )
-            return {
-                "ok": True,
-                "decision": "ALLOW",
-                "attempts": 0,
-                "repaired_xml": current_xml,
-                "initial_error_count": prev_errors,
-                "final_error_count": prev_errors,
-                "audit": audit,
-                "history": history,
-                "evidence_chain": ledger.verify_chain(),
-            }
-
-        eff_patch = patch_fn or (lambda xml, _findings, _att: auto_repair_worldspec_xml(xml))
-        attempts = 0
-        decision = "ESCALATE"
-        reason = "recovery_budget_exhausted"
-
-        for att in range(1, self.max_attempts + 1):
-            attempts = att
-            candidate_xml, fixes = eff_patch(current_xml, audit["findings"], att)
-            next_audit = audit_worldspec_xml(candidate_xml, probe_mujoco=self.probe_mujoco)
-            next_errors = int(next_audit["error_count"])
-            history.append({
-                "attempt": att,
-                "fixes": list(fixes),
-                "error_count_before": prev_errors,
-                "error_count_after": next_errors,
-                "spec_sha256": next_audit["spec_sha256"],
-            })
-            if next_audit["ok"]:
-                current_xml = candidate_xml
-                audit = next_audit
-                decision = "ALLOW"
-                reason = "worldspec_healed"
-                ledger.record(
-                    step_index=att,
-                    server="worldspec_healer",
-                    tool_name="patch_worldspec",
-                    raw_arguments={"attempt": att, "fixes": list(fixes)},
-                    policy_decision="ALLOW",
-                    reason_code=reason,
-                    forwarded=True,
-                    recovery_state={"fsm_state": "RECOVERED", "attempt_number": att, "remaining_attempts": self.max_attempts - att},
-                )
-                break
-            if next_errors >= prev_errors:
-                decision = "ESCALATE"
-                reason = "repair_stalled_no_progress"
-                ledger.record(
-                    step_index=att,
-                    server="worldspec_healer",
-                    tool_name="patch_worldspec",
-                    raw_arguments={"attempt": att, "fixes": list(fixes)},
-                    policy_decision="ESCALATE",
-                    reason_code=reason,
-                    forwarded=False,
-                    recovery_state={"fsm_state": "ESCALATED", "attempt_number": att, "remaining_attempts": self.max_attempts - att},
-                )
-                break
-            current_xml = candidate_xml
-            audit = next_audit
-            prev_errors = next_errors
-            ledger.record(
-                step_index=att,
+                step_index=step,
                 server="worldspec_healer",
-                tool_name="patch_worldspec",
-                raw_arguments={"attempt": att, "fixes": list(fixes)},
-                policy_decision="DENY",
-                reason_code="worldspec_still_invalid",
-                forwarded=False,
-                recovery_state={"fsm_state": "RECOVERING", "attempt_number": att, "remaining_attempts": self.max_attempts - att},
+                tool_name="audit_worldspec" if step == 0 else "patch_worldspec",
+                raw_arguments=dict(details, source_sha256=source),
+                policy_decision=decision,
+                reason_code=why,
+                forwarded=decision == "ALLOW",
+                recovery_state=dict(
+                    fsm_state={
+                        "ALLOW": "RECOVERED",
+                        "ESCALATE": "ESCALATED",
+                        "DENY": "RECOVERING",
+                    }[decision],
+                    attempt_number=step,
+                    remaining_attempts=max(0, self.max_attempts - step),
+                ),
             )
 
-        if decision != "ALLOW" and reason == "recovery_budget_exhausted":
-            ledger.record(
-                step_index=attempts + 1,
-                server="worldspec_healer",
-                tool_name="escalate_worldspec",
-                raw_arguments={"final_error_count": int(audit["error_count"])},
-                policy_decision="ESCALATE",
-                reason_code=reason,
-                forwarded=False,
-                recovery_state={"fsm_state": "ESCALATED", "attempt_number": attempts, "remaining_attempts": 0},
-            )
+        if not audit["ok"]:
+            try:
+                original = _inventory(current_xml)
+                allowed = set(
+                    _changes(
+                        original, _inventory(auto_repair_worldspec_xml(current_xml)[0])
+                    )
+                )
+            except (ET.ParseError, ValueError, RecursionError):
+                reason = "invalid_source_structure"
+            else:
+                for step in range(1, self.max_attempts + 1):
+                    entry = dict(
+                        attempt=step,
+                        source_sha256=source,
+                        error_count_before=audit["error_count"],
+                        changed_fields=[],
+                        remaining=identifiers(audit),
+                    )
+                    history.append(entry)
+                    try:
+                        import copy
 
-        return {
-            "ok": decision == "ALLOW",
-            "decision": decision,
-            "reason": reason,
-            "attempts": attempts,
-            "repaired_xml": current_xml,
-            "initial_error_count": history[0]["error_count_before"] if history else int(audit["error_count"]),
-            "final_error_count": int(audit["error_count"]),
-            "audit": audit,
-            "history": history,
-            "evidence_chain": ledger.verify_chain(),
-        }
+                        candidate, fixes = (
+                            patch_fn(
+                                current_xml, copy.deepcopy(audit["findings"]), step
+                            )
+                            if patch_fn
+                            else auto_repair_worldspec_xml(current_xml)
+                        )
+                        if (
+                            not isinstance(candidate, str)
+                            or not isinstance(fixes, list)
+                            or not all(isinstance(s, str) for s in fixes)
+                        ):
+                            raise ValueError("invalid_patch")
+                        entry.update(spec_sha256=_sha256_text(candidate), fixes=fixes)
+                        changed = _changes(original, _inventory(candidate))
+                        entry["changed_fields"] = changed
+                        if not set(changed) <= allowed:
+                            raise ValueError("undeclared_edit")
+                        updated = audit_worldspec_xml(
+                            candidate, probe_mujoco=self.probe_mujoco
+                        )
+                        entry.update(
+                            error_count_after=updated["error_count"],
+                            remaining=identifiers(updated),
+                        )
+                        from collections import Counter
+
+                        if Counter(entry["remaining"]) - Counter(identifiers(audit)):
+                            raise ValueError("new_finding")
+                        if updated["error_count"] >= audit["error_count"]:
+                            raise ValueError("repair_stalled_no_progress")
+                    except Exception as exc:
+                        reason = (
+                            str(exc)
+                            if str(exc)
+                            in {
+                                "topology_changed",
+                                "structure_changed",
+                                "undeclared_edit",
+                                "new_finding",
+                                "repair_stalled_no_progress",
+                            }
+                            else "invalid_patch"
+                        )
+                        entry["reason"] = reason
+                        log(step, "ESCALATE", reason, entry)
+                        break
+                    current_xml, audit = candidate, updated
+                    reason = (
+                        "worldspec_healed"
+                        if audit["ok"]
+                        else "recovery_budget_exhausted"
+                    )
+                    entry["reason"] = (
+                        reason
+                        if audit["ok"] or step == self.max_attempts
+                        else "worldspec_still_invalid"
+                    )
+                    log(
+                        step,
+                        "ALLOW"
+                        if audit["ok"]
+                        else "ESCALATE"
+                        if step == self.max_attempts
+                        else "DENY",
+                        entry["reason"],
+                        entry,
+                    )
+                    if audit["ok"]:
+                        break
+        decision = "ALLOW" if audit["ok"] else "ESCALATE"
+        if not history:
+            log(0, decision, reason, dict(remaining=identifiers(audit)))
+        return dict(
+            ok=audit["ok"],
+            decision=decision,
+            reason=reason,
+            attempts=len(history),
+            source_sha256=source,
+            repaired_xml=current_xml,
+            initial_error_count=initial,
+            final_error_count=audit["error_count"],
+            audit=audit,
+            history=history,
+            evidence_chain=ledger.verify_chain(),
+        )
 
 
 __all__ = [

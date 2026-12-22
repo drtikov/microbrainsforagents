@@ -12,7 +12,7 @@ import hashlib
 import io
 import json
 from pathlib import Path
-from typing import Any, Dict, List, Mapping, Optional, Sequence, Tuple
+from typing import Any, Dict, List, Optional, Sequence, Tuple
 
 CANARY_STRING = "harbor-canary-aetheris-v017"
 DATASET_SCHEMA = "aetheris-industrial-groundtruth/v1"
@@ -738,6 +738,7 @@ def load_external_scenarios_dir(dataset_path: str | Path) -> List[Dict[str, Any]
                 "scenario_id": str(obj["scenario_id"]),
                 "family": str(obj.get("family") or "external"),
                 "asset_id": str(obj.get("asset_id") or "mp_1"),
+                "asset_explicit": isinstance(obj.get("asset_id"),str) and bool(obj["asset_id"].strip()),
                 "canary": str(obj.get("canary") or CANARY_STRING),
                 "question": str(obj.get("question") or ""),
                 "steps": list(obj.get("steps") or []),
@@ -765,6 +766,7 @@ def load_external_scenarios_dir(dataset_path: str | Path) -> List[Dict[str, Any]
             "scenario_id": str(meta.get("scenario_id") or child.name),
             "family": str(meta.get("family") or "external"),
             "asset_id": str(meta.get("asset_id") or "mp_1"),
+            "asset_explicit": isinstance(meta.get("asset_id"),str) and bool(meta["asset_id"].strip()),
             "canary": str(meta.get("canary") or CANARY_STRING),
             "question": q_path.read_text(encoding="utf-8").strip(),
             "steps": list(steps) if isinstance(steps, list) else [],
@@ -892,3 +894,57 @@ __all__ = [
     "load_external_scenarios_dir",
     "verify_dataset_lock",
 ]
+
+
+def audit_split(selected, reference=None):
+    """Report exact duplicates separately from shared contracts and asset reuse."""
+    from collections import Counter
+
+    def digest(value):
+        return hashlib.sha256(
+            json.dumps(
+                value, sort_keys=True, allow_nan=False, separators=(",", ":")
+            ).encode()
+        ).hexdigest()
+
+    def entry(s):
+        task = digest([" ".join(s["question"].split()), s["steps"]])
+        contract = digest(s["contract"])
+        return dict(
+            id=s["scenario_id"],
+            asset=s["asset_id"],
+            task=task,
+            contract=contract,
+            case=digest([task, contract]),
+            content=digest(s),
+        )
+
+    selected = list(selected)
+    rows = list(map(entry, selected))
+    ref = list(
+        map(entry, INDUSTRIAL_EVAL_SCENARIOS if reference is None else reference)
+    )
+
+    def shared(key):
+        return sorted({r[key] for r in rows} & {r[key] for r in ref})
+
+    def repeated(key):
+        return sorted(k for k, n in Counter(r[key] for r in rows).items() if n > 1)
+
+    return dict(
+        dataset_sha256=digest(rows),
+        records=rows,
+        duplicate_ids=repeated("id"),
+        duplicate_cases=repeated("case"),
+        duplicate_tasks=repeated("task"),
+        shared_tasks=shared("task"),
+        shared_contracts=shared("contract"),
+        shared_cases=shared("case"),
+        shared_assets=shared("asset"),
+        shared_ids=shared("id"),
+        unknown_assets=[
+            s["scenario_id"] for s in selected if not s.get("asset_explicit", True)
+        ],
+        assets=len({r["asset"] for r in rows}),
+        scenarios=len({r["id"] for r in rows}),
+    )
