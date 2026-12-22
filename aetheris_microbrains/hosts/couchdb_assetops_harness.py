@@ -18,6 +18,7 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 import json
 from pathlib import Path
 import threading
+import time
 from typing import Any, Dict, List, Mapping, Optional, Sequence, Tuple
 import urllib.error
 import urllib.parse
@@ -297,9 +298,32 @@ class CouchDBRestClient:
     def recreate_db(self, db: str) -> None:
         qdb = urllib.parse.quote(db, safe="")
         self._req("DELETE", f"/{qdb}")
-        code, payload = self._req("PUT", f"/{qdb}")
-        if code not in (200, 201, 412):
+        for _ in range(20):
+            g_code, _ = self._req("GET", f"/{qdb}")
+            if g_code == 404:
+                break
+            if g_code == 200:
+                self._req("DELETE", f"/{qdb}")
+            time.sleep(0.05)
+
+        code = 0
+        payload: Any = None
+        for _ in range(20):
+            code, payload = self._req("PUT", f"/{qdb}")
+            if code in (200, 201):
+                break
+            if code in (412, 500, 503):
+                time.sleep(0.05)
+                continue
             raise RuntimeError(f"Failed creating CouchDB db {db}: {code} {payload}")
+        if code not in (200, 201):
+            raise RuntimeError(f"Failed creating CouchDB db {db}: {code} {payload}")
+
+        for _ in range(10):
+            g_code, _ = self._req("GET", f"/{qdb}")
+            if g_code == 200:
+                return
+            time.sleep(0.05)
 
     def get_doc(self, db: str, doc_id: str) -> Optional[Dict[str, Any]]:
         qdb = urllib.parse.quote(db, safe="")
@@ -314,10 +338,18 @@ class CouchDBRestClient:
     def put_doc(self, db: str, doc_id: str, doc: Mapping[str, Any]) -> Dict[str, Any]:
         qdb = urllib.parse.quote(db, safe="")
         qid = urllib.parse.quote(doc_id, safe="")
-        code, payload = self._req("PUT", f"/{qdb}/{qid}", dict(doc))
-        if code not in (200, 201):
-            raise RuntimeError(f"CouchDB PUT {db}/{doc_id} failed: {code} {payload}")
-        return payload
+        code = 0
+        payload: Any = None
+        for _ in range(5):
+            code, payload = self._req("PUT", f"/{qdb}/{qid}", dict(doc))
+            if code in (200, 201):
+                return payload
+            if code == 404 and "database does not exist" in str(payload).lower():
+                self._req("PUT", f"/{qdb}")
+                time.sleep(0.05)
+                continue
+            break
+        raise RuntimeError(f"CouchDB PUT {db}/{doc_id} failed: {code} {payload}")
 
     def all_docs(self, db: str) -> List[Dict[str, Any]]:
         qdb = urllib.parse.quote(db, safe="")
