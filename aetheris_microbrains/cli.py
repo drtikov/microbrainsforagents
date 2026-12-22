@@ -1062,6 +1062,27 @@ def main(argv: Optional[List[str]] = None) -> int:
     p_hb_val.add_argument("--strict", action="store_true")
     p_hb_val.add_argument("--json", action="store_true")
 
+    p_ws = sub.add_parser("worldspec", help="Audit, heal, perturb MJCF/URDF simulation specs and evaluate articulated/4D drift guards")
+    ws_sub = p_ws.add_subparsers(dest="worldspec_command", required=True)
+    p_ws_aud = ws_sub.add_parser("audit", help="Deterministically audit MJCF/URDF XML for physical validity")
+    p_ws_aud.add_argument("path", help="Path to MJCF or URDF XML file")
+    p_ws_aud.add_argument("--probe-mujoco", action="store_true", help="Run 20-step MuJoCo settling probe if installed")
+    p_ws_aud.add_argument("--json", action="store_true")
+    p_ws_heal = ws_sub.add_parser("heal", help="Run bounded, hash-chained closed-loop WorldSpec repair")
+    p_ws_heal.add_argument("path", help="Path to defective MJCF or URDF XML file")
+    p_ws_heal.add_argument("--max-attempts", type=int, default=4)
+    p_ws_heal.add_argument("--out", default=None, help="Optional output path for repaired XML")
+    p_ws_heal.add_argument("--probe-mujoco", action="store_true")
+    p_ws_heal.add_argument("--json", action="store_true")
+    p_ws_pert = ws_sub.add_parser("perturb", help="Generate seeded, physics-audited perturbed world variants")
+    p_ws_pert.add_argument("path", help="Path to base MJCF or URDF XML file")
+    p_ws_pert.add_argument("--count", type=int, default=5)
+    p_ws_pert.add_argument("--seed", type=int, default=42)
+    p_ws_pert.add_argument("--json", action="store_true")
+    p_ws_grd = ws_sub.add_parser("drift-check", help="Evaluate articulated fixture contact and 4D spatiotemporal drift JSON payload")
+    p_ws_grd.add_argument("payload_json", help="Path to JSON file with optional 'fixture'/'interaction' and 'predicted'/'observed' keys")
+    p_ws_grd.add_argument("--json", action="store_true")
+
     p_vi = sub.add_parser("verify-industrial", help="Run standalone zero-trust CouchDB 3.5 verifier & 3-point calibration (v0.17)")
     p_vi.add_argument("--couchdb-url", default=None, help="Live CouchDB 3.5 URL (omit to use ephemeral HTTP wire server)")
     p_vi.add_argument("--username", default="admin")
@@ -1675,6 +1696,61 @@ def main(argv: Optional[List[str]] = None) -> int:
         else:
             print(f"harbor_valid={rep['ok']} task={rep.get('task_name')} errors={rep['errors']}")
         return 0 if (rep["ok"] or not known.strict) else 2
+
+    if known.command == "worldspec":
+        from .core.articulated_drift_guard import (
+            ArticulatedContactGuard,
+            ArticulatedFixtureSpec,
+            SpatiotemporalDriftVerifier,
+        )
+        from .core.env_perturbation_forge import generate_perturbed_worldspecs
+        from .core.worldspec_physics_auditor import ClosedLoopAssetHealer, audit_worldspec_xml
+
+        wc = known.worldspec_command
+        if wc == "audit":
+            rep = audit_worldspec_xml(known.path, probe_mujoco=bool(known.probe_mujoco))
+            if known.json:
+                print(json.dumps(rep, indent=2, sort_keys=True))
+            else:
+                print(f"worldspec_ok={rep['ok']} verdict={rep['verdict']} fmt={rep['format']} errors={rep['error_count']} warnings={rep['warning_count']}")
+            return 0 if rep["ok"] else 2
+        if wc == "heal":
+            raw_xml = Path(known.path).read_text(encoding="utf-8")
+            healer = ClosedLoopAssetHealer(max_attempts=max(1, int(known.max_attempts)), probe_mujoco=bool(known.probe_mujoco))
+            rep = healer.heal(raw_xml)
+            if known.out and rep["ok"]:
+                Path(known.out).parent.mkdir(parents=True, exist_ok=True)
+                Path(known.out).write_text(rep["repaired_xml"], encoding="utf-8")
+            if known.json:
+                out_rep = {k: v for k, v in rep.items() if k != "repaired_xml"}
+                print(json.dumps(out_rep, indent=2, sort_keys=True))
+            else:
+                print(f"heal_ok={rep['ok']} decision={rep['decision']} attempts={rep['attempts']} errors={rep['initial_error_count']}->{rep['final_error_count']}")
+            return 0 if rep["ok"] else 2
+        if wc == "perturb":
+            raw_xml = Path(known.path).read_text(encoding="utf-8")
+            rep = generate_perturbed_worldspecs(raw_xml, count=max(1, int(known.count)), seed=int(known.seed))
+            if known.json:
+                slim = {**rep, "variants": [{k: v for k, v in vobj.items() if k != "xml"} for vobj in rep["variants"]]}
+                print(json.dumps(slim, indent=2, sort_keys=True))
+            else:
+                print(f"perturb_ok={rep['ok']} valid={rep['valid_count']}/{rep['requested']} rejected={rep['rejected_count']}")
+            return 0 if rep["ok"] else 2
+        data = json.loads(Path(known.payload_json).read_text(encoding="utf-8"))
+        out: Dict[str, Any] = {"ok": True}
+        if "fixture" in data and "interaction" in data:
+            spec = ArticulatedFixtureSpec(**data["fixture"])
+            guard = ArticulatedContactGuard({spec.fixture_id: spec})
+            res = guard.evaluate_interaction(spec.fixture_id, **data["interaction"])
+            out["contact"] = res
+            out["ok"] = out["ok"] and bool(res["allowed"])
+        if "predicted" in data and "observed" in data:
+            dv = SpatiotemporalDriftVerifier()
+            dres = dv.evaluate_tick(data["predicted"], data["observed"])
+            out["drift"] = dres
+            out["ok"] = out["ok"] and bool(dres["ok"])
+        print(json.dumps(out, indent=2, sort_keys=True))
+        return 0 if out["ok"] else 2
 
     if known.command == "verify-industrial":
         from .core.industrial_ab_runner import run_verifier_calibration

@@ -305,6 +305,17 @@ _LAZY_EXPORTS: Dict[str, Tuple[str, str]] = {
     "export_harbor_task": (".hosts.harbor_task_builder", "export_harbor_task"),
     "validate_harbor_task": (".hosts.harbor_task_builder", "validate_harbor_task"),
     "EphemeralCouchDB3WireServer": (".hosts.couchdb_assetops_harness", "EphemeralCouchDB3WireServer"),
+    # WorldSpec Physics Auditor, Closed-Loop Healer, Env Perturbation Forge, Articulated Contact Guard & Drift Verifier
+    "audit_worldspec_xml": (".core.worldspec_physics_auditor", "audit_worldspec_xml"),
+    "auto_repair_worldspec_xml": (".core.worldspec_physics_auditor", "auto_repair_worldspec_xml"),
+    "ClosedLoopAssetHealer": (".core.worldspec_physics_auditor", "ClosedLoopAssetHealer"),
+    "PerturbationProfile": (".core.env_perturbation_forge", "PerturbationProfile"),
+    "generate_perturbed_worldspecs": (".core.env_perturbation_forge", "generate_perturbed_worldspecs"),
+    "run_perturbed_hil_stress_test": (".core.env_perturbation_forge", "run_perturbed_hil_stress_test"),
+    "ArticulatedFixtureSpec": (".core.articulated_drift_guard", "ArticulatedFixtureSpec"),
+    "ArticulatedContactGuard": (".core.articulated_drift_guard", "ArticulatedContactGuard"),
+    "SpatiotemporalDriftVerifier": (".core.articulated_drift_guard", "SpatiotemporalDriftVerifier"),
+    "aabb_iou_3d": (".core.articulated_drift_guard", "aabb_iou_3d"),
 }
 
 __all__ = ["__version__", *list(_LAZY_EXPORTS.keys())]

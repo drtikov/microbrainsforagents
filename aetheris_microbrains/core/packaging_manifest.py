@@ -181,6 +181,9 @@ CORE_SECURITY_MODULES: Tuple[str, ...] = (
     "core/evidence_comparison",
     "hosts/couchdb_assetops_harness",
     "hosts/harbor_task_builder",
+    "core/worldspec_physics_auditor",
+    "core/env_perturbation_forge",
+    "core/articulated_drift_guard",
 )
 
 LAB_RESEARCH_MODULES: Tuple[str, ...] = (
