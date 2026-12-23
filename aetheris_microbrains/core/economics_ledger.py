@@ -386,7 +386,14 @@ class TokenSavingsLedger:
         return format_statusline(self.summarize(session_id=session_id), as_json=as_json)
 
 
-def record_decision_estimate(comparison, *, ledger_path=None):
+def record_decision_estimate(
+    comparison,
+    *,
+    ledger_path=None,
+    decision_id=None,
+    price_revision=None,
+    probability_source=None,
+):
     """Keep predictions distinct from realized spend, savings and training outcomes."""
     entry = dict(
         timestamp=time.time(),
@@ -398,6 +405,15 @@ def record_decision_estimate(comparison, *, ledger_path=None):
         excluded=comparison["excluded"],
         authority=False,
     )
+    link = dict(
+        decision_id=decision_id,
+        price_revision=price_revision,
+        probability_source=probability_source,
+    )
+    if any(v is not None for v in link.values()):
+        if not all(isinstance(v, str) and v.strip() for v in link.values()):
+            raise ValueError("incomplete estimate identity")
+        entry.update(link)
     append_jsonl_bounded(
         _resolve_ledger_path(ledger_path), json.dumps(entry, allow_nan=False)
     )

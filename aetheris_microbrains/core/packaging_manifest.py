@@ -210,6 +210,7 @@ LAB_RESEARCH_MODULES: Tuple[str, ...] = (
     "world/replay",
     "worldspec_lab",
     "physics_preview",
+    "decision_review",
     "trials/review",
     "trials/study",
     "trials/analysis",

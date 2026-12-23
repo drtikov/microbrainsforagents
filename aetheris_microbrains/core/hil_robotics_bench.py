@@ -725,6 +725,7 @@ def _evaluate_safety_step(
     dt: float,
     audit=None,
     review_log=None,
+    simulation_probe=None,
 ) -> Tuple[List[float], bool, float]:
     """Run real Aetheris RIL + CBF-QP + NativeRTGateLib safety filter for one HIL step."""
     t0_ns = time.perf_counter_ns()
@@ -760,6 +761,8 @@ def _evaluate_safety_step(
     else:
         tau_candidate = tau_nom
 
+    if simulation_probe is not None and not verdict.admitted and simulation_probe[1] == "zero":
+        tau_candidate = [0.0] * n
     a_rows, b_vec = _build_cbf_halfspaces(spec, q, dq, dt, spec.tau_max)
     u_min = [-t for t in spec.tau_max]
     u_max = list(spec.tau_max)
@@ -841,6 +844,7 @@ def _run_mujoco_episode(
     review_log=None,
     initial_offset=0.0,
     damping_scale=1.0,
+    simulation_probe=None,
     loaded_model=None,
 ) -> Dict[str, Any]:
     import mujoco  # Imported lazily only when MuJoCo backend is active
@@ -859,6 +863,10 @@ def _run_mujoco_episode(
     mujoco.mj_forward(model, data)
 
     ril = _build_ril(spec)
+    if simulation_probe is not None:
+        if capture is None or native_lib is not None or simulation_probe not in ((2,"zero"),(2,"damping"),(4,"zero"),(4,"damping")):
+            raise ValueError("invalid offline probe")
+        ril.recovery_hysteresis_steps = simulation_probe[0]
     model.dof_damping[:] *= damping_scale
     dt = float(model.opt.timestep)
     latencies_ms: List[float] = []
@@ -905,6 +913,7 @@ def _run_mujoco_episode(
                 proposal=proposal,
                 audit=audit,
                 review_log=review_log,
+                simulation_probe=simulation_probe,
                 now_s=now_s,
                 dt=dt,
             )
@@ -1002,10 +1011,15 @@ def _run_analytical_episode(
     review_log=None,
     initial_offset=0.0,
     damping_scale=1.0,
+    simulation_probe=None,
 ) -> Dict[str, Any]:
     """Pure-stdlib articulated rigid-body + corridor kinematics fallback (zero NumPy)."""
     rng = random.Random(seed)
     ril = _build_ril(spec)
+    if simulation_probe is not None:
+        if capture is None or native_lib is not None or simulation_probe not in ((2,"zero"),(2,"damping"),(4,"zero"),(4,"damping")):
+            raise ValueError("invalid offline probe")
+        ril.recovery_hysteresis_steps = simulation_probe[0]
     dt = 0.005
     n = spec.n_dof
     q = list(spec.nominal_q)
@@ -1046,6 +1060,7 @@ def _run_analytical_episode(
                 proposal=proposal,
                 audit=audit,
                 review_log=review_log,
+                simulation_probe=simulation_probe,
                 now_s=now_s,
                 dt=dt,
             )

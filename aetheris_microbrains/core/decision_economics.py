@@ -37,6 +37,8 @@ def expected_cost(estimate):
     )
     return dict(
         components=parts,
+        failure_probability=p,
+        failure_upper=upper,
         expected=math.fsum(v for k, v in parts.items() if k != "uncertainty"),
         conservative=math.fsum(parts.values()),
     )

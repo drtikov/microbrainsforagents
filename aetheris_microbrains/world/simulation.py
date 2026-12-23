@@ -53,6 +53,7 @@ def collect(
     guarded=True,
     offset=0.0,
     damping_scale=1.0,
+    simulation_probe=None,
 ):
     if not math.isfinite(damping_scale) or damping_scale <= 0:
         raise ValueError("invalid simulated damping")
@@ -88,6 +89,7 @@ def collect(
         review_log=review_log,
         initial_offset=offset,
         damping_scale=damping_scale,
+        simulation_probe=simulation_probe,
     )
     n = spec.n_dof
     joints = [f"joint{i}" for i in range(n)]
@@ -134,6 +136,9 @@ def collect(
         },
     )
     family = ("disturbed" if disturbed else "healthy") + f"-offset-{offset}"
+    if simulation_probe is not None:
+        family += f"-dwell-{simulation_probe[0]}-{simulation_probe[1]}"
+        ts[0].info["scenario"]["probe"] = list(simulation_probe)
     if damping_scale != 1.0:
         family += f"-damping-{damping_scale}"
         ts[0].info["scenario"]["damping_scale"] = damping_scale

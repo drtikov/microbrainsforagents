@@ -1,0 +1,146 @@
+{
+  "estimates": {
+    "idle": {
+      "compute": 1,
+      "tokens": 2,
+      "delay": 3,
+      "human": 4,
+      "downtime": 5,
+      "failure": 50,
+      "recovery": 50,
+      "failure_probability": 0.1,
+      "failure_upper": 0.2
+    },
+    "move": {
+      "compute": 2,
+      "tokens": 2,
+      "delay": 3,
+      "human": 4,
+      "downtime": 5,
+      "failure": 50,
+      "recovery": 50,
+      "failure_probability": 0.1,
+      "failure_upper": 0.15
+    }
+  },
+  "unit": "USD",
+  "experiment": {
+    "state": {
+      "source": "fixture",
+      "agents": [
+        {
+          "agent_id": "a",
+          "position": [
+            0,
+            0
+          ],
+          "velocity": [
+            0,
+            0
+          ],
+          "radius": 0.1,
+          "u_min": [
+            -1,
+            -1
+          ],
+          "u_max": [
+            1,
+            1
+          ]
+        },
+        {
+          "agent_id": "b",
+          "position": [
+            1,
+            0
+          ],
+          "velocity": [
+            0,
+            0
+          ],
+          "radius": 0.1,
+          "u_min": [
+            -1,
+            -1
+          ],
+          "u_max": [
+            1,
+            1
+          ]
+        }
+      ],
+      "clock": "test",
+      "mode": "simulation",
+      "received_at_s": 1,
+      "observed_at_s": 1,
+      "recorded_at_s": 1
+    },
+    "actions": {
+      "idle": {
+        "a": [
+          0,
+          0
+        ],
+        "b": [
+          0,
+          0
+        ]
+      },
+      "move": {
+        "a": [
+          0,
+          1
+        ],
+        "b": [
+          0,
+          1
+        ]
+      },
+      "outside": {
+        "a": [
+          0,
+          0
+        ],
+        "b": [
+          0,
+          0
+        ]
+      }
+    },
+    "allowed": [
+      "idle",
+      "move"
+    ],
+    "gate_decision": "allow",
+    "cutoff_s": 1,
+    "max_age_s": 1,
+    "clock": "test",
+    "mode": "simulation",
+    "baseline": "idle",
+    "goals": {
+      "a": [
+        0,
+        1
+      ],
+      "b": [
+        1,
+        1
+      ]
+    },
+    "min_progress": 0.025
+  },
+  "regimes": [
+    {
+      "delay_steps": 5
+    },
+    {
+      "saturation": 0.2
+    },
+    {
+      "dropout_steps": [
+        2,
+        3
+      ]
+    }
+  ]
+}

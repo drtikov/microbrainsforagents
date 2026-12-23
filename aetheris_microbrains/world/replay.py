@@ -249,6 +249,8 @@ def go2(record):
                     ):
                         cause = "recovery_dwell"
         comparison.update(
+            controller_mode=full["rta_mode"],
+            power_limited=full["power_limited"],
             action_difference_kind=cause,
             probe_reasons={k: v["execution"]["reason"] for k, v in probes_out.items()},
             stages=stages,
@@ -436,13 +438,18 @@ def panda(backend):
     )
 
 
-def run(robot, backend, tick=None):
+def run(robot, backend, tick=None, *, explain=False):
     if robot == "panda":
         if tick is not None:
             raise ValueError("tick explanation requires go2")
         result = panda(backend)
+        if explain:
+            result["ablation"] = panda_ablation(backend)
     else:
-        result = go2(sim.collect("go2", 0, 120, backend=backend))
+        record = sim.collect("go2", 0, 120, backend=backend)
+        result = go2(record)
+        if explain:
+            result["divergence"] = divergence(record, result)
         if tick is None:
             result["fallback_trial"] = fallback_trial(backend)
         if tick is not None:
@@ -555,3 +562,132 @@ def fallback_trial(backend, seed=0, steps=120):
             tracking_mae_rad=float(np.mean(errors)),
         )
     return dict(control_authority=False, seed=seed, steps=steps, arms=results)
+
+
+def divergence(record, report):
+    """Isolate fallback selection downstream of a frozen admission decision."""
+    spec = sim.hil.HIL_ROBOT_SPECS["unitree_go2"]
+    history = ""
+    counts = Counter()
+    for row in report["traces"]:
+        shared = row["shared_review"]
+        bench = row["benchmark"]
+        stages = shared["stages"]
+        history = digest(
+            encode([history, row["q"], row["dq"], row["target"], row["age_s"], bench])
+        )
+        outcome = "matched"
+        probe = None
+        if stages["final_action"]["status"] != "matched":
+            outcome = "unresolved"
+            if not bench["admitted"]:
+                a, b = sim.hil._build_cbf_halfspaces(
+                    spec, row["q"], row["dq"], record.contract.dt, spec.tau_max
+                )
+
+                def project(u):
+                    return sim.hil._stdlib_dykstra_cbf_or_brake(
+                        a,
+                        b,
+                        u,
+                        u_min=[-x for x in spec.tau_max],
+                        u_max=list(spec.tau_max),
+                        dq=row["dq"],
+                        kd=2.5,
+                    )["u_filtered"]
+
+                zero = [0.0] * spec.n_dof
+                reference = project(bench["candidate"])
+                alternate = project(zero)
+                probe = dict(control=reference, zero_fallback=alternate)
+                if (
+                    shared["stack_action"] == zero
+                    and shared["stack_execution_reason"] == bench["reason"]
+                    and vector_match(reference, row["filtered"]) == "matched"
+                    and vector_match(alternate, shared["stack_action"]) == "matched"
+                ):
+                    outcome = "fallback_reproduced"
+        row["controlled_review"] = dict(
+            history_sha256=history,
+            first_difference=shared["first_mismatch"],
+            factor="fallback_only",
+            probe=probe,
+            status=outcome,
+            units="Nm",
+            packet_fresh=bench["packet_fresh"],
+            benchmark_dwell=shared["benchmark_recovery_steps"],
+            stack_dwell=shared["stack_recovery_steps"],
+            arbiter_reason=shared["stack_execution_reason"],
+        )
+        counts[outcome] += 1
+    return dict(
+        counts=dict(counts),
+        ticks=sum(counts.values()),
+        source=record.source,
+        authority=False,
+    )
+
+
+def panda_ablation(backend, steps=1500):
+    """Paired closed-loop runs. Failed segments stay in the denominator."""
+    results = []
+    for seed, offset in enumerate((0.0, -0.025, 0.025)):
+        for disturbed in (False, True):
+            pin = None
+            for dwell in (2, 4):
+                for fallback in ("damping", "zero"):
+                    trial = sim.collect(
+                        "panda",
+                        seed,
+                        steps,
+                        backend=backend,
+                        disturbed=disturbed,
+                        guarded=True,
+                        offset=offset,
+                        simulation_probe=(dwell, fallback),
+                    )
+                    ts = trial.episode.transitions
+                    initial = digest(
+                        encode([ts[0].obs.vector, [t.info["target"] for t in ts]])
+                    )
+                    if pin is not None and pin != initial:
+                        raise ValueError("unmatched panda inputs")
+                    pin = initial
+                    report = progress(trial)
+                    segment = (
+                        report["segments"][1] if len(report["segments"]) >= 2 else None
+                    )
+                    results.append(
+                        dict(
+                            seed=seed,
+                            offset=offset,
+                            disturbed=disturbed,
+                            dwell=dwell,
+                            fallback=fallback,
+                            completed=report["reached"] == 3,
+                            blocked=report["blocked"],
+                            violations={
+                                k: report[k]
+                                for k in (
+                                    "falls",
+                                    "collisions",
+                                    "joint_limit_violations",
+                                )
+                            },
+                            pass_without_violation=report["reached"] == 3
+                            and not report["blocked"],
+                            segment_two=segment,
+                            segment_two_reached=report["reached"] >= 2,
+                            clearance_m=report["min_clearance_m"],
+                            stall_s=sum(
+                                abs(t.obs.vector[0] - t.next_obs.vector[0]) < 1e-6
+                                for t in ts
+                            )
+                            * trial.contract.dt,
+                            peak_effort_nm=max(
+                                abs(v) for t in ts for v in t.action.vector
+                            ),
+                            input_sha256=pin,
+                        )
+                    )
+    return results

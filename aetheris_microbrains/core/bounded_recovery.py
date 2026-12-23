@@ -237,8 +237,16 @@ class BoundedRecoveryController:
         scenario_id: str = "default",
         state_path: Optional[Path | str] = None,
         policy: Optional[BoundedRecoveryPolicy] = None,
+        strict_close=None,
+        evidence_provider=None,
     ) -> None:
         self.scenario_id = str(scenario_id or "default").strip() or "default"
+        self._strict_close = None
+        if strict_close is not None:
+            from copy import deepcopy
+
+            self._strict_close = deepcopy(strict_close)
+        self._evidence_provider = evidence_provider
         self.policy = policy or BoundedRecoveryPolicy()
         if state_path is not None:
             self.state_path: Optional[Path] = Path(state_path)
@@ -581,6 +589,47 @@ class BoundedRecoveryController:
                     obs_report=obs_report,
                 )
 
+            closure = None
+            if self._strict_close is not None and is_terminal_close:
+                from .temporal_evidence import review_closure
+
+                try:
+                    profile = self._strict_close
+                    if (
+                        not aid
+                        or st.get("closure_identity") != [aid, profile["scope"]]
+                        or args.get("operation_id") != profile["scope"]
+                        or args.get("asset_id") != aid
+                    ):
+                        raise ValueError("operation mismatch")
+                    ledger, head, external = self._evidence_provider()
+                    if ledger.scenario_id != self.scenario_id:
+                        raise ValueError("scenario mismatch")
+                    closure = review_closure(
+                        ledger,
+                        **profile,
+                        subject=aid,
+                        expected_head=head,
+                        external_observation=external,
+                        after_s=st["last_mutation_at_s"],
+                        cutoff_s=eff_now,
+                        max_age_s=self.policy.max_observation_age_s,
+                    )
+                except Exception:
+                    closure = {"closure_supported": False, "invalid": 1}
+                if not closure["closure_supported"]:
+                    return dict(
+                        self._result(
+                            st,
+                            allowed=False,
+                            decision="escalate",
+                            reason_code="unverified_strict_closure",
+                            elapsed_s=elapsed,
+                            human_required=True,
+                            obs_report=obs_report,
+                        ),
+                        timeline=closure,
+                    )
             if temporal is not None and is_terminal_close:
                 from .temporal_evidence import recovery_timeline
 
@@ -629,7 +678,7 @@ class BoundedRecoveryController:
                         ),
                         review=review,
                     )
-            return self._result(
+            result=self._result(
                 st,
                 allowed=True,
                 decision="allow",
@@ -637,6 +686,8 @@ class BoundedRecoveryController:
                 elapsed_s=elapsed,
                 obs_report=obs_report,
             )
+
+            return dict(result,timeline=closure) if closure else result
 
         return self._mutate(_do)
 
@@ -729,6 +780,12 @@ class BoundedRecoveryController:
                     st["started_at_s"] = eff_now
                 st["attempts"] = int(st.get("attempts") or 0) + 1
                 st["last_mutation_at_s"] = eff_now
+                if self._strict_close is not None:
+                    st["closure_identity"] = (
+                        [args.get("asset_id"), args.get("operation_id")]
+                        if success and not is_terminal_close
+                        else None
+                    )
                 fp = _action_fingerprint(tool_name, args)
                 fps = list(st.get("mutation_fingerprints") or [])
                 if fp not in fps:

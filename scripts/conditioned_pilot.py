@@ -30,19 +30,37 @@ def warning_gate(rows, candidate="ensemble"):
         m: {k: sum(r[m][k] for r in rows) for k in ("missed", "false_alarms", "stalls")}
         for m in methods
     }
+    paired_gain = {
+        m: median(t[2] - t[i] for t in shared) if shared else None
+        for i, m in enumerate(methods[:2])
+    }
     passed = bool(shared) and all(
-        lead[candidate] > lead[m]
+        paired_gain[m] > 0
+        and lead[candidate] > lead[m]
         and all(
             counts[candidate][k] <= counts[m][k] for k in ("missed", "false_alarms")
         )
         for m in methods[:2]
     )
     return dict(
-        shared_stalls=len(shared), median_lead_s=lead, counts=counts, passed=passed
+        paired_gain_s=paired_gain,
+        shared_stalls=len(shared),
+        median_lead_s=lead,
+        counts=counts,
+        passed=passed,
     )
 
 
-def evaluate(robot, backend, size, regimes=False):
+def evaluate(
+    robot,
+    backend,
+    size,
+    regimes=False,
+    *,
+    held_damping=1.25,
+    held_offset=0.02,
+    held_seed=200,
+):
     with tempfile.TemporaryDirectory() as work:
         root = Path(work)
         if regimes:
@@ -51,7 +69,7 @@ def evaluate(robot, backend, size, regimes=False):
             for lane, start, damping, disturbed, origin in [
                 ("train", 0, 1.0, False, -0.04),
                 ("calibration", 100, 0.95, False, -0.02),
-                ("evaluation", 200, 1.25, True, 0.02),
+                ("evaluation", held_seed, held_damping, True, held_offset),
             ]:
                 groups[lane] = [
                     simulation.collect(
@@ -138,13 +156,61 @@ def evaluate(robot, backend, size, regimes=False):
         )
 
 
+def stress_warnings(backend):
+    """Fixed simulation screen only. Repeats within a regime are correlated."""
+    results = []
+    held = set()
+    for damping, offset, seed in ((1.25, 0.02, 200), (0.75, 0.045, 300)):
+        report = evaluate(
+            "panda",
+            backend,
+            10,
+            True,
+            held_damping=damping,
+            held_offset=offset,
+            held_seed=seed,
+        )
+        if held.intersection(report["evaluation"]):
+            raise ValueError("held family overlap")
+        held.update(report["evaluation"])
+        results.append(
+            dict(
+                damping=damping,
+                offset=offset,
+                seed=seed,
+                gate=report["warning_gate"],
+                manifests=report["manifests"],
+                families=report["evaluation"],
+            )
+        )
+    return dict(
+        authority=False,
+        regimes=results,
+        passed=all((r["gate"] or {}).get("passed") for r in results),
+    )
+
+
 if __name__ == "__main__":
     import argparse
 
     parser = argparse.ArgumentParser()
     parser.add_argument("--out", type=Path, required=True)
     parser.add_argument("--regimes", action="store_true")
+    parser.add_argument("--stress-warnings", action="store_true")
     args = parser.parse_args()
+    if args.stress_warnings:
+        args.out.write_text(
+            json.dumps(
+                {
+                    backend: stress_warnings(backend)
+                    for backend in ("analytical", "mujoco")
+                },
+                allow_nan=False,
+                indent=2,
+            ),
+            encoding="utf8",
+        )
+        raise SystemExit(0)
     reports = {}
     for backend in ("analytical", "mujoco"):
         for robot in ("go2", "panda"):

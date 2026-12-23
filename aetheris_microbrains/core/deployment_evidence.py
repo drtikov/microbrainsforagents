@@ -130,6 +130,23 @@ class DeploymentEvidenceLedger:
         from .claim_evidence_verifier import verify_claims
         return verify_claims(self, claims, expected_head=expected_head, trusted_sources=trusted_sources, now_s=now_s, max_age_s=max_age_s)
 
+    def pinned_prefix(self, expected_head: str) -> "DeploymentEvidenceLedger":
+        """Reconstruct the original evidence for offline review after later appends."""
+        from copy import deepcopy
+
+        prefix = DeploymentEvidenceLedger(
+            scenario_id=self.scenario_id, policy_bundle_sha256=self.policy_bundle_sha256
+        )
+        for record in self._records:
+            row = deepcopy(record)
+            prefix._records.append(row)
+            if row["chain_proof"]["event_hash"] == expected_head:
+                if not prefix.verify_chain()["ok"]:
+                    break
+                prefix._prev_hash = expected_head
+                return prefix
+        raise ValueError("unverified historical prefix")
+
     def verify_chain(self) -> Dict[str, Any]:
         """Verify every hash-chain link and compute an RFC-6962 Merkle root over the ledger."""
         expected_prev = GENESIS_HASH

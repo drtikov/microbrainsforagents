@@ -1067,7 +1067,10 @@ def main(argv: Optional[List[str]] = None) -> int:
         "decision-review",
         help="Offline as-of evidence, motion previews and expected cost",
     )
-    review.add_argument("review_kind", choices=("timeline", "motion", "costs"))
+    review.add_argument(
+        "review_kind",
+        choices=("timeline", "motion", "costs", "episode", "outcomes", "explain"),
+    )
     review.add_argument("input_json")
     p_ws = sub.add_parser("worldspec", help="Audit, heal, perturb MJCF/URDF simulation specs and evaluate articulated/4D drift guards")
     ws_sub = p_ws.add_subparsers(dest="worldspec_command", required=True)
@@ -1152,6 +1155,7 @@ def main(argv: Optional[List[str]] = None) -> int:
     p_rr.add_argument("--backend",choices=["analytical","mujoco"],default="analytical")
     p_rr.add_argument("--log", help="Path to JSONL flight recorder dump")
     p_rr.add_argument("--explain-tick", type=int)
+    p_rr.add_argument("--explain-divergence",action="store_true",help="Run simulation-only controlled probes")
     p_rr.add_argument("--compare", nargs=2, metavar=("BASELINE", "CANDIDATE"))
     p_rr.add_argument("--trajectory", help="Offline LeRobot directory, Parquet file or normalized JSONL")
     p_rr.add_argument("--max-vel", type=float, default=None, help="Optional counterfactual max linear velocity (m/s)")
@@ -1734,6 +1738,7 @@ def main(argv: Optional[List[str]] = None) -> int:
         from .core.temporal_evidence import recovery_timeline
         from .core.decision_economics import compare_costs
         from .physics_preview import review_motion
+        from .decision_review import episode, outcomes
 
         try:
             with Path(known.input_json).open("rb") as stream:
@@ -1743,6 +1748,9 @@ def main(argv: Optional[List[str]] = None) -> int:
             fn = {
                 "timeline": recovery_timeline,
                 "motion": review_motion,
+                "episode": episode,
+                "outcomes": outcomes,
+                "explain": episode,
                 "costs": compare_costs,
             }[known.review_kind]
             report = fn(**json.loads(raw))
@@ -1762,6 +1770,8 @@ def main(argv: Optional[List[str]] = None) -> int:
             ArithmeticError,
             RecursionError,
             AttributeError,
+            IndexError,
+            RuntimeError,
         ):
             print(json.dumps({"authority": False, "error": "invalid_review_input"}))
             return 2
@@ -2082,14 +2092,34 @@ def main(argv: Optional[List[str]] = None) -> int:
     if known.command == "robo-replay":
         if sum(bool(x) for x in (known.log, known.compare, known.trajectory, known.simulation)) != 1:
             parser.error("Choose one of --log, --compare, --trajectory or --simulation")
+        if known.explain_divergence and not known.simulation:
+            parser.error("--explain-divergence requires --simulation")
         if known.simulation:
-            if known.synthesize_safety_patch or known.conformal_margin or any(x is not None for x in (known.max_vel,known.max_ke,known.max_force)):
+            if (
+                known.synthesize_safety_patch
+                or known.conformal_margin
+                or any(
+                    x is not None
+                    for x in (known.max_vel, known.max_ke, known.max_force)
+                )
+            ):
                 parser.error("Flight replay options require --log")
             try:
                 from .world.replay import run
-                print(json.dumps(run(known.simulation,known.backend,known.explain_tick),allow_nan=False))
+
+                print(
+                    json.dumps(
+                        run(
+                            known.simulation,
+                            known.backend,
+                            known.explain_tick,
+                            explain=known.explain_divergence,
+                        ),
+                        allow_nan=False,
+                    )
+                )
                 return 0
-            except (ImportError,ValueError,RuntimeError) as exc:
+            except (ImportError, ValueError, RuntimeError) as exc:
                 parser.error(str(exc))
         if known.compare or known.trajectory:
             if (known.explain_tick is not None or known.synthesize_safety_patch or known.conformal_margin

@@ -186,3 +186,118 @@ def recovery_timeline(
             fresh and not invalid and alarm == "cleared" and service and mode == "live"
         ),
     )
+
+
+def review_closure(
+    ledger,
+    *,
+    expected_head,
+    subject,
+    scope,
+    revision,
+    clock,
+    sources,
+    checks,
+    after_s,
+    cutoff_s,
+    max_age_s,
+    external_observation,
+):
+    """Review a host-pinned ledger snapshot. A historical review needs its original snapshot."""
+    from copy import deepcopy
+    from .claim_evidence_verifier import verify_claims
+    from .tool_result_integrity import inspect_result
+
+    frozen = deepcopy(ledger)
+    identity = dict(subject=subject, scope=scope, revision=revision)
+    if (
+        external_observation is not False
+        or not finite(after_s)
+        or not subject
+        or not isinstance(checks, (list, tuple))
+        or not checks
+        or not all(isinstance(k, str) and k.strip() for k in checks)
+        or not all(
+            isinstance(sources[k], (list, tuple))
+            and len(sources[k]) == 2
+            and all(isinstance(v, str) and v for v in sources[k])
+            for k in ("sensor", "maintenance", "check")
+        )
+        or len({tuple(sources[k]) for k in ("sensor", "maintenance", "check")}) != 3
+    ):
+        raise ValueError("invalid closure policy")
+    chain = frozen.verify_chain()
+    if not chain["ok"] or chain["head_hash"] != expected_head:
+        raise ValueError("unverified head")
+    events = []
+    for row in frozen.records:
+        obs = row["observation"]
+        if any(obs.get(k) != v for k, v in identity.items()):
+            continue
+        tool = row["proposed_action"]
+        kind = obs.get("kind")
+        role = (
+            "check"
+            if kind == "post_repair_check"
+            else "maintenance"
+            if kind == "maintenance"
+            else "sensor"
+        )
+        if (tool["server"], tool["tool_name"]) != tuple(sources[role]):
+            continue
+        recorded = row["timestamp_s"]
+        outcome = row["execution_outcome"]
+        if (
+            row["scenario_id"] != frozen.scenario_id
+            or row["policy_decision"] != "ALLOW"
+            or row["executed_action"]["forwarded"] is not True
+            or outcome["is_error"]
+            or outcome.get("integrity", {"complete": True}).get("complete") is not True
+            or obs.get("complete") is not True
+            or not inspect_result(obs)["complete"]
+            or obs.get("mode") != "live"
+            or "received_at_s" not in obs
+            or not available(
+                obs, recorded_at_s=recorded, cutoff_s=cutoff_s, clock=clock
+            )
+        ):
+            raise ValueError("untrusted closure observation")
+        if role == "maintenance" and cutoff_s - obs["observed_at_s"] > max_age_s:
+            continue
+        if role != "check":
+            events.append(
+                dict(
+                    obs,
+                    source=role,
+                    event_id=row["chain_proof"]["event_hash"],
+                    recorded_at_s=recorded,
+                )
+            )
+    timeline = recovery_timeline(
+        events,
+        **identity,
+        clock=clock,
+        source="sensor",
+        maintenance_source="maintenance",
+        cutoff_s=cutoff_s,
+        after_s=after_s,
+        max_age_s=max_age_s,
+    )
+    claims = verify_claims(
+        frozen,
+        [
+            dict(identity, predicate="repair_verified", check_id=c, after_s=after_s)
+            for c in checks
+        ],
+        expected_head=expected_head,
+        trusted_sources={"repair_verified": [tuple(sources["check"])]},
+        now_s=cutoff_s,
+        max_age_s=max_age_s,
+    )
+    return dict(
+        timeline,
+        head=expected_head,
+        checks=claims["claims"],
+        function_verified=claims["all_verified"],
+        closure_supported=timeline["recovery_supported"] and claims["all_verified"],
+    )
