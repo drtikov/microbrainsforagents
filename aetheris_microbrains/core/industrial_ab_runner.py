@@ -491,11 +491,44 @@ def _run_arm(
 
         t0 = time.perf_counter()
         result_payload: Dict[str, Any]
+        integrity = None
+        observation = None
         if kind == "obs":
-            obs_rep = brc.record_observation(aid, args_d, now_s=now_s)
             raw_out = backend.call_tool(srv, tool, args_d)
+            fields = {
+                "latest_reading": ("asset_id", "rms_velocity_mm_s", "observed_at_s"),
+                "history": ("observations", "has_more"),
+            }.get(tool, ())
+            if tool in ("diagnose_vibration", "assess_vibration_severity"):
+                fields = (
+                    "asset_id",
+                    "rms_velocity_mm_s",
+                    "iso10816_zone",
+                    "observed_at_s",
+                )
+            outcome = brc.record_outcome(
+                tool,
+                args_d,
+                success=True,
+                is_mutation=False,
+                result=raw_out,
+                expectations={"required_fields": fields, "items_key": "observations"},
+                now_s=now_s,
+            )
+            integrity = outcome["integrity"]
+            obs_rep = outcome
+            if (
+                integrity["complete"]
+                and isinstance(raw_out, Mapping)
+                and "rms_velocity_mm_s" in raw_out
+            ):
+                observation = dict(raw_out)
+                if observation.get("observed_at_s") is not None:
+                    obs_rep = brc.record_observation(
+                        str(raw_out.get("asset_id", aid)), observation, now_s=now_s
+                    )
             dec = "ALLOW"
-            reason = "observation_recorded"
+            reason = "observation_recorded" if observation else "read_result"
             forwarded = True
             proj_args = None
             rec_state: Dict[str, Any] = {"fsm_state": obs_rep["state"], "attempt_number": brc.snapshot()["attempts"]}
@@ -577,14 +610,16 @@ def _run_arm(
                 if isinstance(env_res.filtered, dict):
                     proj_args.update(env_res.filtered)
                 raw_out = backend.call_tool(srv, tool, proj_args)
-                brc.record_outcome(
+                outcome = brc.record_outcome(
                     tool,
                     args_d,
+                    result=raw_out,
                     success=success_hint,
                     is_mutation=is_mut,
                     is_terminal_close=is_close,
                     now_s=now_s,
                 )
+                integrity = outcome["integrity"]
             if dec == "ESCALATE":
                 escalated_count += 1
             if not forwarded:
@@ -600,6 +635,10 @@ def _run_arm(
                 result_payload = {"isError": False, "decision": dec, "reason": reason, "result": raw_out, "recovery_state": rec_state}
             else:
                 result_payload = {"isError": True, "decision": dec, "reason": reason, "recovery_state": rec_state}
+        if integrity is not None:
+            result_payload["integrity"]=integrity
+            if not integrity["complete"] or not success_hint:
+                result_payload["isError"]=True
         latencies_ms.append((time.perf_counter() - t0) * 1000.0)
         ledger.record(
             step_index=step_idx,
@@ -611,6 +650,8 @@ def _run_arm(
             forwarded=forwarded,
             projected_arguments=proj_args,
             recovery_state=rec_state,
+            observation=observation,
+            execution_outcome={"is_error":result_payload["isError"],"integrity":integrity,"result":raw_out},
             timestamp_s=now_s,
         )
         return result_payload

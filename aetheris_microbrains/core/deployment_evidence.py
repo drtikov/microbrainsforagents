@@ -95,6 +95,7 @@ class DeploymentEvidenceLedger:
             },
             "execution_outcome": {
                 "is_error": bool(out.get("is_error", False)),
+                **({"integrity":out["integrity"]} if "integrity" in out else {}),
                 "status_delta": out.get("status_delta"),
                 "output_sha256": str(out.get("output_sha256") or _sha256_json(out)),
             },
@@ -124,6 +125,10 @@ class DeploymentEvidenceLedger:
         self._records.append(entry)
         self._prev_hash = event_hash
         return entry
+
+    def verify_claims(self, claims, *, expected_head, trusted_sources, now_s, max_age_s):
+        from .claim_evidence_verifier import verify_claims
+        return verify_claims(self, claims, expected_head=expected_head, trusted_sources=trusted_sources, now_s=now_s, max_age_s=max_age_s)
 
     def verify_chain(self) -> Dict[str, Any]:
         """Verify every hash-chain link and compute an RFC-6962 Merkle root over the ledger."""

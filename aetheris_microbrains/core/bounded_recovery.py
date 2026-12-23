@@ -24,6 +24,9 @@ from pathlib import Path
 from typing import Any, Dict, List, Mapping, Optional, Sequence, Tuple
 
 from .runtime_paths import file_lock
+from .tool_result_integrity import inspect_result
+
+_UNSET = object()
 
 RECOVERY_STATES: Tuple[str, ...] = (
     "NOMINAL",
@@ -409,6 +412,7 @@ class BoundedRecoveryController:
         is_mutation: bool = False,
         is_terminal_close: bool = False,
         is_physical_actuation: bool = False,
+        calibration: Optional[Mapping[str, Any]] = None,
         now_s: Optional[float] = None,
     ) -> Dict[str, Any]:
         """Evaluate whether an action complies with bounded-recovery policy and live evidence."""
@@ -438,6 +442,9 @@ class BoundedRecoveryController:
                     elapsed_s=elapsed,
                 )
 
+            if st.get("incomplete_reads"):
+                return self._result(st,allowed=False,decision="escalate",reason_code="incomplete_tool_evidence",
+                                    elapsed_s=elapsed,human_required=True)
             # Check already-halted states
             if st["state"] == "ESCALATED_TO_HUMAN":
                 return self._result(
@@ -573,6 +580,28 @@ class BoundedRecoveryController:
                     obs_report=obs_report,
                 )
 
+            if calibration is not None:
+                from .calibrated_deferral import assess_deferral
+
+                review = assess_deferral(
+                    level="agent", policy="ALLOW", **dict(calibration)
+                )
+                if review["decision"] != "KEEP_POLICY":
+                    human = review["decision"] == "ESCALATE"
+                    return dict(
+                        self._result(
+                            st,
+                            allowed=False,
+                            decision="escalate" if human else "deny",
+                            reason_code="calibrated_review"
+                            if human
+                            else "additional_evidence_required",
+                            elapsed_s=elapsed,
+                            human_required=human,
+                            obs_report=obs_report,
+                        ),
+                        review=review,
+                    )
             return self._result(
                 st,
                 allowed=True,
@@ -593,10 +622,81 @@ class BoundedRecoveryController:
         is_mutation: bool = True,
         is_terminal_close: bool = False,
         now_s: Optional[float] = None,
+        result: Any = _UNSET,
+        expectations: Optional[Mapping[str, Any]] = None,
     ) -> Dict[str, Any]:
         eff_now = time.time() if now_s is None else float(now_s)
 
         def _do(st: Dict[str, Any]) -> Dict[str, Any]:
+            nonlocal success
+            integrity = None
+            if result is not _UNSET or expectations is not None:
+                mutation = is_mutation or is_terminal_close
+                pending = st.setdefault("incomplete_reads", {})
+                key = _canonical_sha256(
+                    [
+                        tool_name,
+                        dict(expectations or {}),
+                        {
+                            k: v
+                            for k, v in args.items()
+                            if k
+                            not in (
+                                "cursor",
+                                "page",
+                                "has_more",
+                                "observed_at_s",
+                                "rms_velocity_mm_s",
+                                "status",
+                            )
+                        },
+                    ]
+                )
+                prior = pending.get(key, {})
+                failures = prior.get("attempts", 0)
+                integrity = inspect_result(
+                    result,
+                    mutation=mutation,
+                    retries_left=max(0, self.policy.max_attempts - failures - 1),
+                    **dict(expectations or {}),
+                )
+                if (
+                    prior.get("cursor")
+                    and _canonical_sha256(args.get("cursor")) != prior["cursor"]
+                ):
+                    integrity["gaps"].append("cursor_mismatch")
+                    integrity.update(
+                        complete=False,
+                        evidence_sufficient=False,
+                        next_step="operator_review",
+                    )
+                    integrity["handoff"]["next_step"] = "operator_review"
+                if not integrity["complete"]:
+                    success = False
+                    st["post_verification_satisfied"] = False
+                    if not mutation:
+                        cursor = (
+                            result.get("next_cursor")
+                            if isinstance(result, Mapping)
+                            else None
+                        )
+                        pending[key] = dict(
+                            attempts=failures + 1,
+                            cursor=_canonical_sha256(cursor)
+                            if cursor
+                            else prior.get("cursor"),
+                        )
+                    if (
+                        integrity["next_step"] == "operator_review"
+                        and st["state"] != "SAFE_STOP"
+                    ):
+                        st.update(
+                            state="ESCALATED_TO_HUMAN",
+                            escalation_reason="incomplete_tool_result",
+                        )
+                elif not mutation and success:
+                    pending.pop(key, None)
+            halted = st["state"] in ("ESCALATED_TO_HUMAN", "SAFE_STOP")
             if is_mutation or is_terminal_close:
                 if st.get("started_at_s") is None:
                     st["started_at_s"] = eff_now
@@ -608,7 +708,13 @@ class BoundedRecoveryController:
                     fps.append(fp)
                 st["mutation_fingerprints"] = fps[-256:]
 
-                if is_terminal_close and success and st.get("post_verification_satisfied"):
+                if halted or st.get("incomplete_reads"):
+                    st["post_verification_satisfied"] = False
+                elif (
+                    is_terminal_close
+                    and success
+                    and st.get("post_verification_satisfied")
+                ):
                     st["state"] = "RECOVERED"
                 elif success:
                     st["state"] = "VERIFICATION_REQUIRED"
@@ -616,7 +722,9 @@ class BoundedRecoveryController:
                 else:
                     if int(st["attempts"]) >= int(self.policy.max_attempts):
                         st["state"] = (
-                            "ESCALATED_TO_HUMAN" if self.policy.on_budget_exhausted == "escalate" else "SAFE_STOP"
+                            "ESCALATED_TO_HUMAN"
+                            if self.policy.on_budget_exhausted == "escalate"
+                            else "SAFE_STOP"
                         )
                         st["escalation_reason"] = "recovery_attempt_budget_exhausted"
                     else:
@@ -626,6 +734,7 @@ class BoundedRecoveryController:
             hist.append(
                 {
                     "event": "outcome",
+                    **({"integrity": integrity} if integrity is not None else {}),
                     "tool": str(tool_name),
                     "success": bool(success),
                     "state": st["state"],
@@ -635,10 +744,15 @@ class BoundedRecoveryController:
             )
             st["history"] = hist[-128:]
             return {
+                **({"integrity": integrity} if integrity is not None else {}),
                 "state": st["state"],
                 "attempts": st["attempts"],
-                "remaining_attempts": max(0, int(self.policy.max_attempts) - int(st["attempts"])),
-                "post_verification_satisfied": bool(st.get("post_verification_satisfied")),
+                "remaining_attempts": max(
+                    0, int(self.policy.max_attempts) - int(st["attempts"])
+                ),
+                "post_verification_satisfied": bool(
+                    st.get("post_verification_satisfied")
+                ),
             }
 
         return self._mutate(_do)

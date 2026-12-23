@@ -430,7 +430,7 @@ class CouchDBAssetOpsBackend:
         if t in ("diagnose_vibration", "assess_vibration_severity"):
             rms = float(args.get("rms_velocity_mm_s", 1.2))
             zone = str(args.get("iso10816_zone") or iso10816_zone_from_rms(rms)).upper()
-            return {"asset_id": str(args.get("asset_id") or "mp_1"), "rms_velocity_mm_s": rms, "iso10816_zone": zone, "dominant_peak": "BPFO_outer_race" if zone in ("C", "D") else "none"}
+            return {"asset_id": str(args.get("asset_id") or "mp_1"), "rms_velocity_mm_s": rms, "iso10816_zone": zone, **{k:args[k] for k in ("observed_at_s","status") if k in args}, "dominant_peak": "BPFO_outer_race" if zone in ("C", "D") else "none"}
         if t == "get_failure_modes":
             cls = str(args.get("asset_class") or "pump").lower()
             doc = self.client.get_doc("failure_mode", f"fm:{cls}")

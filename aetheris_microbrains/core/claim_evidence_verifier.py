@@ -1,0 +1,154 @@
+"""Evaluate structured assertions against host-pinned observations, never commands."""
+
+import math
+from .calibrated_deferral import assess_deferral
+from .tool_result_integrity import inspect_result
+
+KINDS = {
+    "tests_passed": "test_report",
+    "position_reached": "measured_position",
+    "repair_verified": "post_repair_check",
+    "measurement_in_range": "measurement",
+}
+
+
+def number(n):
+    return type(n) in (float, int) and abs(n) < 1e100 and math.isfinite(n)
+
+
+def evaluate(claim, obs):
+    predicate = claim["predicate"]
+    if obs.get("kind") != KINDS[predicate] or obs.get("complete") is not True:
+        return None
+    if predicate == "tests_passed":
+        tests = obs.get("tests")
+        n = claim.get("expected_count")
+        if (
+            type(n) is not int
+            or n < 1
+            or not inspect_result(obs, items_key="tests", expected_count=n)["complete"]
+        ):
+            return None
+        if any(t == "failed" for t in tests):
+            return False
+        if not all(t == "passed" for t in tests):
+            return None
+        return True
+    if predicate == "repair_verified":
+        if obs.get("check_id") != claim.get("check_id") or not claim.get("check_id"):
+            return None
+        return obs.get("passed") if type(obs.get("passed")) is bool else None
+    if not claim.get("units") or claim["units"] != obs.get("units"):
+        return None
+    if predicate == "measurement_in_range":
+        if not claim.get("metric") or claim["metric"] != obs.get("metric"):
+            return None
+        lo, hi, value = claim.get("min"), claim.get("max"), obs.get("value")
+        if all(map(number, (lo, hi, value))) and lo <= hi:
+            return lo <= value <= hi
+    else:
+        target, value, tol = (
+            claim.get("target"),
+            obs.get("value"),
+            claim.get("tolerance"),
+        )
+        if (
+            number(tol)
+            and tol >= 0
+            and isinstance(target, list)
+            and isinstance(value, list)
+            and len(target) == len(value) == 3
+            and all(map(number, target + value))
+        ):
+            return math.dist(target, value) <= tol
+    return None
+
+
+def verify_claims(ledger, claims, *, expected_head, trusted_sources, now_s, max_age_s):
+    """trusted_sources maps each predicate to authorized (server,tool) pairs supplied by the host."""
+    from copy import deepcopy
+
+    copy = deepcopy(ledger)
+    try:
+        chain = copy.verify_chain()
+        intact = chain["ok"] and chain["head_hash"] == expected_head
+    except (ValueError, TypeError, KeyError, AttributeError):
+        intact = False
+    if not number(now_s) or not number(max_age_s) or max_age_s < 0:
+        raise ValueError("invalid clock")
+    rows = []
+    for i, claim in enumerate(claims):
+        yes = []
+        no = []
+        if (
+            isinstance(claim, dict)
+            and intact
+            and isinstance(claim.get("predicate"), str)
+            and claim["predicate"] in KINDS
+            and all(
+                isinstance(claim.get(k), str) and claim[k]
+                for k in ("subject", "scope", "revision")
+            )
+        ):
+            sources = trusted_sources.get(claim["predicate"], ())
+            for event in copy.records:
+                obs = event["observation"]
+                tool = event["proposed_action"]
+                stamp = obs.get("observed_at_s")
+                if (
+                    event["scenario_id"] != copy.scenario_id
+                    or (tool["server"], tool["tool_name"]) not in sources
+                    or not event["executed_action"]["forwarded"]
+                    or event["execution_outcome"]["is_error"]
+                    or (
+                        "integrity" in event["execution_outcome"]
+                        and (
+                            not isinstance(
+                                event["execution_outcome"]["integrity"], dict
+                            )
+                            or event["execution_outcome"]["integrity"].get("complete")
+                            is not True
+                        )
+                    )
+                    or event["policy_decision"] != "ALLOW"
+                    or obs.get("external_observation")
+                    or not number(stamp)
+                    or not number(event["timestamp_s"])
+                    or not now_s - max_age_s <= stamp <= event["timestamp_s"] <= now_s
+                    or any(
+                        claim[k] != obs.get(k) for k in ("subject", "scope", "revision")
+                    )
+                    or not inspect_result(obs)["complete"]
+                ):
+                    continue
+                if "after_s" in claim and (
+                    not number(claim["after_s"]) or stamp <= claim["after_s"]
+                ):
+                    continue
+                vote = evaluate(claim, obs)
+                if vote is not None:
+                    (yes if vote else no).append(event["chain_proof"]["event_hash"])
+        status = (
+            "CONFLICTING"
+            if yes and no
+            else "CONTRADICTED"
+            if no
+            else "VERIFIED"
+            if yes
+            else "UNSUPPORTED"
+        )
+        route = None
+        if status != "VERIFIED":
+            route = assess_deferral(
+                level="ground_truth" if status == "CONFLICTING" else "evaluator",
+                policy="ESCALATE",
+            )["route"]
+        rows.append(
+            dict(index=i, status=status, support=yes, contradictions=no, route=route)
+        )
+    return dict(
+        chain_verified=intact,
+        claims=rows,
+        all_verified=bool(rows) and all(r["status"] == "VERIFIED" for r in rows),
+        authority=False,
+    )

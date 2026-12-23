@@ -306,6 +306,9 @@ _LAZY_EXPORTS: Dict[str, Tuple[str, str]] = {
     "validate_harbor_task": (".hosts.harbor_task_builder", "validate_harbor_task"),
     "EphemeralCouchDB3WireServer": (".hosts.couchdb_assetops_harness", "EphemeralCouchDB3WireServer"),
     # WorldSpec Physics Auditor, Closed-Loop Healer, Env Perturbation Forge, Articulated Contact Guard & Drift Verifier
+    "assess_deferral": (".core.calibrated_deferral", "assess_deferral"),
+    "inspect_result": (".core.tool_result_integrity", "inspect_result"),
+    "verify_claims": (".core.claim_evidence_verifier", "verify_claims"),
     "audit_worldspec_xml": (".core.worldspec_physics_auditor", "audit_worldspec_xml"),
     "auto_repair_worldspec_xml": (".core.worldspec_physics_auditor", "auto_repair_worldspec_xml"),
     "ClosedLoopAssetHealer": (".core.worldspec_physics_auditor", "ClosedLoopAssetHealer"),
