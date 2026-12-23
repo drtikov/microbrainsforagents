@@ -1063,6 +1063,12 @@ def main(argv: Optional[List[str]] = None) -> int:
     p_hb_val.add_argument("--strict", action="store_true")
     p_hb_val.add_argument("--json", action="store_true")
 
+    review = sub.add_parser(
+        "decision-review",
+        help="Offline as-of evidence, motion previews and expected cost",
+    )
+    review.add_argument("review_kind", choices=("timeline", "motion", "costs"))
+    review.add_argument("input_json")
     p_ws = sub.add_parser("worldspec", help="Audit, heal, perturb MJCF/URDF simulation specs and evaluate articulated/4D drift guards")
     ws_sub = p_ws.add_subparsers(dest="worldspec_command", required=True)
     p_ws_aud = ws_sub.add_parser("audit", help="Deterministically audit MJCF/URDF XML for physical validity")
@@ -1724,6 +1730,41 @@ def main(argv: Optional[List[str]] = None) -> int:
             print(f"harbor_valid={rep['ok']} task={rep.get('task_name')} errors={rep['errors']}")
         return 0 if (rep["ok"] or not known.strict) else 2
 
+    if known.command == "decision-review":
+        from .core.temporal_evidence import recovery_timeline
+        from .core.decision_economics import compare_costs
+        from .physics_preview import review_motion
+
+        try:
+            with Path(known.input_json).open("rb") as stream:
+                raw = stream.read((1 << 20) + 1)
+            if len(raw) > (1 << 20):
+                raise ValueError("input too large")
+            fn = {
+                "timeline": recovery_timeline,
+                "motion": review_motion,
+                "costs": compare_costs,
+            }[known.review_kind]
+            report = fn(**json.loads(raw))
+            print(json.dumps(report, allow_nan=False, sort_keys=True))
+            return (
+                2
+                if report.get("invalid")
+                or report.get("preview", {}).get("status")
+                in ("unsupported", "unavailable_state", "missing_allowed_baseline")
+                else 0
+            )
+        except (
+            ValueError,
+            KeyError,
+            TypeError,
+            OSError,
+            ArithmeticError,
+            RecursionError,
+            AttributeError,
+        ):
+            print(json.dumps({"authority": False, "error": "invalid_review_input"}))
+            return 2
     if known.command == "industrial-split-audit":
         from .core.industrial_eval_dataset import (
             audit_split,

@@ -413,6 +413,7 @@ class BoundedRecoveryController:
         is_terminal_close: bool = False,
         is_physical_actuation: bool = False,
         calibration: Optional[Mapping[str, Any]] = None,
+        temporal: Optional[Mapping[str, Any]] = None,
         now_s: Optional[float] = None,
     ) -> Dict[str, Any]:
         """Evaluate whether an action complies with bounded-recovery policy and live evidence."""
@@ -580,6 +581,32 @@ class BoundedRecoveryController:
                     obs_report=obs_report,
                 )
 
+            if temporal is not None and is_terminal_close:
+                from .temporal_evidence import recovery_timeline
+
+                try:
+                    timeline = recovery_timeline(
+                        **dict(temporal),
+                        subject=aid,
+                        cutoff_s=eff_now,
+                        after_s=st.get("last_mutation_at_s"),
+                        max_age_s=self.policy.max_observation_age_s,
+                    )
+                except (TypeError, ValueError, OverflowError):
+                    timeline = {"recovery_supported": False, "invalid": 1}
+                if not timeline["recovery_supported"]:
+                    return dict(
+                        self._result(
+                            st,
+                            allowed=False,
+                            decision="escalate",
+                            reason_code="unconfirmed_temporal_recovery",
+                            elapsed_s=elapsed,
+                            human_required=True,
+                            obs_report=obs_report,
+                        ),
+                        timeline=timeline,
+                    )
             if calibration is not None:
                 from .calibrated_deferral import assess_deferral
 

@@ -96,6 +96,32 @@ class MetaComputeRouter:
         return a / (a + b)
 
     # ---------------------------------------------------------------- API
+    def compare_costs(self, context, *, risk, gate_decision, estimates, min_tier=None):
+        """Read-only alternative to exploration. Estimates use the router's relative cost unit."""
+        from .decision_economics import compare_costs
+
+        if gate_decision != "allow":
+            return compare_costs(
+                {}, gate_decision=gate_decision, allowed=[], unit="relative"
+            )
+        tiers = self.allowed_tiers(risk)
+        if min_tier is not None:
+            tiers = [
+                t for t in tiers if self.order.index(t) >= self.order.index(min_tier)
+            ]
+        full = {}
+        for tier, estimate in estimates.items():
+            if tier not in tiers or not isinstance(estimate, dict):
+                full[tier] = None
+                continue
+            a, b = self._post.get((context, tier), self.prior)
+            full[tier] = dict(
+                estimate, compute=self.tiers[tier], failure_probability=b / (a + b)
+            )
+        return compare_costs(
+            full, gate_decision=gate_decision, allowed=tiers, unit="relative"
+        )
+
     def route(
         self,
         context: str,

@@ -195,7 +195,7 @@ def summarize_savings(
     for ev in events:
         if since_timestamp is not None and (not isinstance(ev.get("timestamp"), (float, int)) or ev["timestamp"] < since_timestamp):
             continue
-        if ev.get("event_kind") == "router_outcome":
+        if ev.get("event_kind") in ("router_outcome","decision_estimate"):
             continue
         if ev.get("event_kind") == "accepted_change":
             accepted_changes += 1
@@ -384,3 +384,21 @@ class TokenSavingsLedger:
 
     def statusline(self, session_id: Optional[str] = None, as_json: bool = False) -> str:
         return format_statusline(self.summarize(session_id=session_id), as_json=as_json)
+
+
+def record_decision_estimate(comparison, *, ledger_path=None):
+    """Keep predictions distinct from realized spend, savings and training outcomes."""
+    entry = dict(
+        timestamp=time.time(),
+        event_kind="decision_estimate",
+        selected=comparison["selected"],
+        decision=comparison["decision"],
+        unit=comparison["unit"],
+        costs=comparison["candidates"],
+        excluded=comparison["excluded"],
+        authority=False,
+    )
+    append_jsonl_bounded(
+        _resolve_ledger_path(ledger_path), json.dumps(entry, allow_nan=False)
+    )
+    return entry

@@ -67,6 +67,7 @@ def evaluate(claim, obs):
 def verify_claims(ledger, claims, *, expected_head, trusted_sources, now_s, max_age_s):
     """trusted_sources maps each predicate to authorized (server,tool) pairs supplied by the host."""
     from copy import deepcopy
+    from .temporal_evidence import available
 
     copy = deepcopy(ledger)
     try:
@@ -112,6 +113,9 @@ def verify_claims(ledger, claims, *, expected_head, trusted_sources, now_s, max_
                     )
                     or event["policy_decision"] != "ALLOW"
                     or obs.get("external_observation")
+                    or not available(
+                        obs, recorded_at_s=event["timestamp_s"], cutoff_s=now_s
+                    )
                     or not number(stamp)
                     or not number(event["timestamp_s"])
                     or not now_s - max_age_s <= stamp <= event["timestamp_s"] <= now_s

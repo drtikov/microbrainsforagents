@@ -1,0 +1,32 @@
+{
+  "estimates": {
+    "idle": {
+      "compute": 1,
+      "tokens": 2,
+      "delay": 3,
+      "human": 4,
+      "downtime": 5,
+      "failure": 50,
+      "recovery": 50,
+      "failure_probability": 0.1,
+      "failure_upper": 0.2
+    },
+    "move": {
+      "compute": 2,
+      "tokens": 2,
+      "delay": 3,
+      "human": 4,
+      "downtime": 5,
+      "failure": 50,
+      "recovery": 50,
+      "failure_probability": 0.1,
+      "failure_upper": 0.15
+    }
+  },
+  "unit": "USD",
+  "allowed": [
+    "idle",
+    "move"
+  ],
+  "gate_decision": "allow"
+}

@@ -1,0 +1,84 @@
+{
+  "subject": "asset",
+  "scope": "episode",
+  "revision": "r1",
+  "source": "sensor",
+  "maintenance_source": "reviewer",
+  "clock": "utc",
+  "events": [
+    {
+      "subject": "asset",
+      "scope": "episode",
+      "revision": "r1",
+      "event_id": "0",
+      "kind": "alarm",
+      "clock": "utc",
+      "mode": "live",
+      "observed_at_s": 0,
+      "received_at_s": 0,
+      "source": "sensor"
+    },
+    {
+      "subject": "asset",
+      "scope": "episode",
+      "revision": "r1",
+      "event_id": "1",
+      "kind": "disconnect",
+      "clock": "utc",
+      "mode": "live",
+      "observed_at_s": 60,
+      "received_at_s": 60,
+      "source": "sensor"
+    },
+    {
+      "subject": "asset",
+      "scope": "episode",
+      "revision": "r1",
+      "event_id": "2",
+      "kind": "connect",
+      "clock": "utc",
+      "mode": "live",
+      "observed_at_s": 120,
+      "received_at_s": 120,
+      "source": "sensor"
+    },
+    {
+      "subject": "asset",
+      "scope": "episode",
+      "revision": "r1",
+      "event_id": "3",
+      "kind": "normal",
+      "clock": "utc",
+      "mode": "live",
+      "observed_at_s": 180,
+      "received_at_s": 180,
+      "source": "sensor"
+    },
+    {
+      "subject": "asset",
+      "scope": "episode",
+      "revision": "r1",
+      "event_id": "4",
+      "kind": "normal",
+      "clock": "utc",
+      "mode": "live",
+      "observed_at_s": 240,
+      "received_at_s": 240,
+      "source": "sensor"
+    },
+    {
+      "subject": "asset",
+      "scope": "episode",
+      "revision": "r1",
+      "event_id": "5",
+      "kind": "maintenance",
+      "clock": "utc",
+      "mode": "live",
+      "observed_at_s": 300,
+      "received_at_s": 300,
+      "source": "reviewer",
+      "document_id": "doc"
+    }
+  ],
+  "cutoff_s": 300
+}
