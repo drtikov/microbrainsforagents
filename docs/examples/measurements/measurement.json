@@ -39,7 +39,8 @@
       39
     ],
     "tolerance": 0.2,
-    "max_skew_s": 0.1
+    "max_skew_s": 0.1,
+    "uncertainty": 0.05
   },
   "recorded_at_s": 10,
   "cutoff_s": 10,
@@ -84,7 +85,8 @@
         100
       ],
       "tolerance": 0.2,
-      "max_skew_s": 0.1
+      "max_skew_s": 0.1,
+      "uncertainty": 0.05
     },
     "recorded_at_s": 10
   }

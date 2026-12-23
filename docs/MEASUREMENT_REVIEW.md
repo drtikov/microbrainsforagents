@@ -14,6 +14,8 @@ aetheris lab measurements degradation docs/examples/measurements/degradation.jso
 
 Decision review reads up to 1 MiB. The lab accepts one local JSON document up to 16 MiB and returns its canonical digest. An exit code of zero means the report was computed. Check eligibility, status, exclusions and uncertainty separately. The examples establish interface behavior only.
 
+See the [0.18.0 migration guide](INDUSTRIAL_RELEASE.md) before relying on paired measurements. A positive receipt requires two bounded intervals, a matching predicate and a pinned context for strict closure.
+
 ## 1. Bind measurements to claims
 
 The host owns the profile, current time, evidence source and calibration registry. A CLI input containing its own profile is useful for exploration only. The profile pins the channel, physical quantity, source and calibration revisions, clock, lineage, expected input unit, output unit and maximum age. Optional fields bind frame, axis, polarity, maximum input resolution and an acceptable normalized range. Use separate scalar channels for each vector axis. Profiles do not perform frame rotation.

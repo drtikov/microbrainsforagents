@@ -7,6 +7,7 @@ from bisect import bisect_right
 import json
 import math
 import random
+import zipfile
 from pathlib import Path
 from .core.measurement_contract import digest
 from .core.temporal_evidence import finite
@@ -19,7 +20,16 @@ def study(kind, path):
             raw = f.read((16 << 20) + 1)
         require(len(raw) <= 16 << 20)
         data = json.loads(raw)
+        from .diagnostic_episode import sequence, calibrate
+        from .process_archive import inventory
+        from .diagnostic_adapters import isolated
+
         output = dict(
+            archive=inventory,
+            sequence=sequence,
+            calibrate=calibrate,
+            information=lambda **kw: isolated("information", kw),
+            electrical=lambda **kw: isolated("electrical", kw),
             window=window,
             transfer=transfer,
             channels=channels,
@@ -30,6 +40,9 @@ def study(kind, path):
         json.dumps(output, allow_nan=False)
         return output
     except (
+        zipfile.BadZipFile,
+        RuntimeError,
+        ImportError,
         ValueError,
         TypeError,
         ArithmeticError,

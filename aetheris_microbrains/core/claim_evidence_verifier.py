@@ -174,6 +174,10 @@ def verify_claims(
                         cutoff_s=now_s,
                         after_s=claim.get("after_s"),
                         receipts=receipts,
+                        prefix=expected_head,
+                        band=(claim.get("min"), claim.get("max"))
+                        if claim["predicate"] == "measurement_in_range"
+                        else None,
                     )
                     if not report["eligible"]:
                         rejected.append(

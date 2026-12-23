@@ -4,6 +4,14 @@ All notable changes to `aetheris-microbrains` are documented in this file.
 
 ## [Unreleased]
 
+## [0.18.0] - Industrial diagnostics
+
+- Require joint interval support for paired normal evidence. Reissue legacy reference receipts with explicit uncertainty and a pinned evidence prefix.
+- Add a standalone decimal judge, synthetic industrial demo and interactive offline report.
+- Inspect local pinned process archives, plan bounded inspections and evaluate risk calibration on held-out outcomes.
+- Add opt-in subprocess adapters for channel contributions and three-phase diagnostic review. No automatic promotion, equipment commands or network service.
+
+
 - **Robotics Physical Depth & 5 New Domains 31–35 (Dec 2026):**
   - *Robotics:* Added `DelayCompensatedDOBCBF` and `ContactImpedanceSlipCBF` (`core/state_cbf_filter.py`), `SensorInnovationSpoofingGate` and `DCMSafeCrouchSupervisor` (`core/mode_crossfade_supervisor.py`), and `build_robotics_stpa_safety_case` (`core/hil_robotics_bench.py`), exported in top-level lazy facade (`aetheris_microbrains/__init__.py`).
   - *New Physical Domains (31–35):* Added `datacenter_cooling`, `additive_manufacturing`, `subsea_rov`, `semiconductor_fab`, and `rehab_exoskeleton` cartridges (`core/domain_cartridges.py`, `core/domain_gateway.py`), expanding strict domain conformance to 15 cartridge domains / 35 total domains.

@@ -279,6 +279,7 @@ def review_closure(
                 cutoff_s=cutoff_s,
                 after_s=after_s,
                 receipts=receipts,
+                prefix=expected_head,
             )
             if not check["eligible"]:
                 rejected.append(
@@ -308,6 +309,11 @@ def review_closure(
         after_s=after_s,
         max_age_s=max_age_s,
     )
+    # A rejected sample breaks continuity for this entire review window.
+    if rejected:
+        timeline.update(normal_events=[], recovery_supported=False)
+        if timeline["alarm"] in ("cleared", "pending"):
+            timeline["alarm"] = "unknown"
     claims = verify_claims(
         frozen,
         [

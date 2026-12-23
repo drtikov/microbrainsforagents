@@ -1,0 +1,10 @@
+{
+  "table": "mb-press.csv",
+  "archive": "mb-press.zip",
+  "simulation_table": "mb-sim.csv",
+  "pins": {
+    "table": "67cfcb846dc3245b70a10c0d2efed40e07198cb154f02848e6972bc722d92977",
+    "archive": "7a870f43c180f4cde08c38ce8596ee9d077a66633281594794a035e093877bd4",
+    "simulation_table": "2cf53a0316f4240dd87b163be574169b8376f7f7274389d8b596826bea04bff0"
+  }
+}

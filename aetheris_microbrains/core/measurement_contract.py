@@ -52,7 +52,7 @@ def binding(obs):
     }
 
 
-def assess(
+def _single(
     observation, profile, *, recorded_at_s, cutoff_s, after_s=None, receipts=None
 ):
     """Receipts must come from the trusted host, never from the observation."""
@@ -175,25 +175,6 @@ def assess(
                     or (after_s is not None and start <= after_s)
                 ):
                     reasons.append("invalid_window")
-        if profile.get("require_reference"):
-            ref = (receipts or {}).get("reference:" + digest(binding(o)))
-            if (
-                not ref
-                or ref.get("agrees") is not True
-                or ref.get("binding") != digest(binding(o))
-                or ref.get("lineage") != profile["reference_lineage"]
-                or not finite(ref["observed_at_s"])
-                or (after_s is not None and ref["observed_at_s"] <= after_s)
-                or not finite(profile["max_skew_s"])
-                or abs(ref["observed_at_s"] - o["observed_at_s"])
-                > profile["max_skew_s"]
-                or ref.get("profile") != digest(profile)
-                or not finite(ref["available_s"])
-                or not o["observed_at_s"] <= ref["available_s"] <= recorded_at_s
-                or not ref.get("lineage")
-                or ref["lineage"] == profile["lineage"]
-            ):
-                reasons.append("independent_reference_required")
         result["eligible"] = not reasons
     except (
         ValueError,
@@ -207,71 +188,238 @@ def assess(
     return result
 
 
-def review(
-    *, observation, profile, recorded_at_s, cutoff_s, reference=None, receipts=None
-):
-    """Compare two independently sourced readings without changing either."""
-    args = dict(recorded_at_s=recorded_at_s, cutoff_s=cutoff_s, receipts=receipts)
-    r = assess(observation, profile, **args)
-    r.update(asset="unresolved", mapping="unresolved", alternatives={})
-    if not reference:
-        return r
+def _bounds(value, profile, unit):
+    u = profile.get("uncertainty")
+    if u is None and profile.get("exact") is True:
+        u = 0
+    if not finite(u) or u < 0 or (u == 0 and profile.get("exact") is not True):
+        return None
+    d = convert(u, profile["quantity"], profile["unit"], unit)
+    if d == 0:
+        return [value, value] if u == 0 else None
+    return [math.nextafter(value - d, -math.inf), math.nextafter(value + d, math.inf)]
+
+
+def _classify(intervals, band):
+    low, high = band
+    if (
+        not finite(low)
+        or not finite(high)
+        or low > high
+        or any(x is None for x in intervals)
+    ):
+        return "insufficient"
+    if all(low <= a <= b <= high for a, b in intervals):
+        return "within_range"
+    if all(b < low for _, b in intervals) or all(a > high for a, _ in intervals):
+        return "outside_range"
+    return "boundary_uncertain"
+
+
+def _pair(o, p, recorded, cutoff, reference, after, receipts, band=None, prefix=None):
+    from decimal import Decimal
+
     other = reference["observation"]
     ref = reference["profile"]
-    check = assess(
-        other,
-        ref,
-        recorded_at_s=reference["recorded_at_s"],
-        cutoff_s=cutoff_s,
-        receipts=receipts,
+    rt = reference["recorded_at_s"]
+    primary = _single(
+        o, p, recorded_at_s=recorded, cutoff_s=cutoff, after_s=after, receipts=receipts
+    )
+    secondary = _single(
+        other, ref, recorded_at_s=rt, cutoff_s=cutoff, after_s=after, receipts=receipts
+    )
+    r = dict(
+        primary,
+        eligible=False,
+        asset="unresolved",
+        mapping="unresolved",
+        alternatives={},
+        classification="insufficient",
+        readings=[o, other],
+        reference_reasons=secondary["reasons"],
     )
     if (
-        not check["eligible"]
-        or set(r["reasons"])
-        - {
-            "outside_range",
-            "unexpected_unit",
-            "source_revision",
-            "independent_reference_required",
-        }
-        or profile["lineage"] == ref["lineage"]
-        or profile.get("reference_lineage", ref["lineage"]) != ref["lineage"]
-        or profile["quantity"] != ref["quantity"]
-        or any(
-            observation[k] != other[k]
-            for k in ("subject", "scope", "revision", "clock")
-        )
-        or not finite(profile["max_skew_s"])
-        or abs(observation["observed_at_s"] - other["observed_at_s"])
-        > profile["max_skew_s"]
+        set(primary["reasons"])
+        - {"outside_range", "unexpected_unit", "source_revision"}
+        or set(secondary["reasons"]) - {"outside_range"}
+        or ref.get("require_reference")
+        or p["lineage"] == ref["lineage"]
+        or p.get("reference_lineage", ref["lineage"]) != ref["lineage"]
+        or p["quantity"] != ref["quantity"]
+        or any(o[k] != other[k] for k in ("subject", "scope", "revision", "clock"))
+        or any(p.get(k) != ref.get(k) for k in ("frame", "axis", "polarity"))
+        or not finite(p["max_skew_s"])
+        or abs(o["observed_at_s"] - other["observed_at_s"]) > p["max_skew_s"]
     ):
         r["reasons"].append("reference_unusable")
-        r["eligible"] = False
         return r
-    q = profile["quantity"]
-    actual = convert(check["normalized"], q, ref["unit"], profile["unit"])
-    tol = profile["tolerance"]
-    low, high = profile["range"]
-    if not finite(tol) or tol < 0:
-        raise ValueError("invalid tolerance")
-    r["asset"] = "within_range" if low <= actual <= high else "outside_range"
-    if abs(r["normalized"] - actual) > tol:
+    q = p["quantity"]
+    x = primary["normalized"]
+    y = convert(secondary["normalized"], q, ref["unit"], p["unit"])
+    tol = p["tolerance"]
+    low, high = p["range"]
+    if not finite(tol) or tol < 0 or not finite(low) or not finite(high) or low > high:
+        raise ValueError
+    if band is not None:
+        a, b = band
+        if not finite(a) or not finite(b) or not low <= a <= b <= high:
+            raise ValueError
+        low, high = a, b
+    intervals = [_bounds(x, p, p["unit"]), _bounds(y, ref, p["unit"])]
+    agrees = abs(Decimal(str(x)) - Decimal(str(y))) <= Decimal(str(tol))
+    state = _classify(intervals, (low, high))
+    if state == "insufficient" and ((low <= x <= high) != (low <= y <= high)):
+        state = "boundary_uncertain"
+    r.update(
+        agreement=agrees,
+        intervals=intervals,
+        classification=state,
+        asset=state,
+        mapping="consistent",
+    )
+    if not agrees:
         r["alternatives"] = {
-            u: convert(r["raw"], q, u, profile["unit"])
+            u: convert(r["raw"], q, u, p["unit"])
             for u in UNITS[q]
-            if abs(convert(r["raw"], q, u, profile["unit"]) - actual) <= tol
+            if abs(convert(r["raw"], q, u, p["unit"]) - y) <= tol
         }
-        r["mapping"] = "suspect_scale" if r["alternatives"] else "disagreement"
-        r["eligible"] = False
+        r.update(
+            mapping="suspect_scale" if r["alternatives"] else "disagreement",
+            classification="disagreement",
+            asset=_classify([intervals[1]], (low, high)),
+        )
         r["reasons"].append("independent_disagreement")
-    else:
-        r["mapping"] = "consistent"
+    elif state != "within_range":
+        r["reasons"].append(state)
+        r["next_review"] = (
+            "repeat_measurement" if state == "boundary_uncertain" else "inspect"
+        )
+    elif primary["eligible"] and secondary["eligible"]:
+        r["eligible"] = True
         r["reference_receipt"] = dict(
-            agrees=True,
+            version=2,
+            binding=digest(binding(o)),
+            primary_hash=digest(o),
+            reference_hash=digest(other),
+            reference=reference,
+            profile=digest(p),
+            reference_profile=digest(ref),
             observed_at_s=other["observed_at_s"],
             lineage=ref["lineage"],
-            profile=digest(profile),
-            available_s=max(recorded_at_s, reference["recorded_at_s"]),
-            binding=digest(binding(observation)),
+            available_s=float(max(recorded, rt)),
+            recorded_at_s=float(recorded),
+            after_s=float(after) if after is not None else None,
+            band=[float(low), float(high)],
+            intervals=intervals,
+            prefix=prefix,
         )
     return r
+
+
+def assess(
+    observation,
+    profile,
+    *,
+    recorded_at_s,
+    cutoff_s,
+    after_s=None,
+    receipts=None,
+    band=None,
+    prefix=None,
+):
+    """Only trusted host receipts may supply the linked observations."""
+    r = _single(
+        observation,
+        profile,
+        recorded_at_s=recorded_at_s,
+        cutoff_s=cutoff_s,
+        after_s=after_s,
+        receipts=receipts,
+    )
+    try:
+        if not r["eligible"]:
+            return r
+        if band is not None and "range" in profile:
+            low, high = profile["range"]
+            if not all(map(finite, band)) or not low <= band[0] <= band[1] <= high:
+                raise ValueError
+        key = "reference:" + digest(binding(observation))
+        ref = (receipts or {}).get(key)
+        if (
+            profile.get("require_reference")
+            or profile.get("reference_lineage")
+            or key in (receipts or {})
+        ):
+            if not ref or ref.get("version") != 2 or ref.get("available_s") > cutoff_s:
+                raise ValueError
+            pair = _pair(
+                observation,
+                profile,
+                recorded_at_s,
+                cutoff_s,
+                ref["reference"],
+                after_s,
+                receipts,
+                band,
+                prefix,
+            )
+            if not pair["eligible"] or digest(pair["reference_receipt"]) != digest(ref):
+                raise ValueError
+            r["classification"] = "within_range"
+        elif "uncertainty" in profile or "exact" in profile:
+            bounds = _bounds(r["normalized"], profile, profile["unit"])
+            for limit in (profile.get("range"), band):
+                if limit is not None:
+                    state = _classify([bounds], limit)
+                    if state != "within_range":
+                        r.update(eligible=False, classification=state)
+                        r["reasons"].append(state)
+                        break
+    except (
+        ValueError,
+        TypeError,
+        KeyError,
+        AttributeError,
+        ArithmeticError,
+        RecursionError,
+    ):
+        r["eligible"] = False
+        r["reasons"].append("independent_reference_required")
+    return r
+
+
+def review(
+    *,
+    observation,
+    profile,
+    recorded_at_s,
+    cutoff_s,
+    reference=None,
+    receipts=None,
+    after_s=None,
+    band=None,
+    prefix=None,
+):
+    """Compare a pinned pair. Never mint normal evidence from proximity alone."""
+    if reference is not None:
+        return _pair(
+            observation,
+            profile,
+            recorded_at_s,
+            cutoff_s,
+            reference,
+            after_s,
+            receipts,
+            band,
+            prefix,
+        )
+    return assess(
+        observation,
+        profile,
+        recorded_at_s=recorded_at_s,
+        cutoff_s=cutoff_s,
+        after_s=after_s,
+        receipts=receipts,
+        band=band,
+        prefix=prefix,
+    )

@@ -1,0 +1,426 @@
+{
+  "synthetic": true,
+  "authority": false,
+  "cases": {
+    "complement": {
+      "authority": false,
+      "causation_established": false,
+      "version": "1.3.0",
+      "baseline": {
+        "authority": false,
+        "causation_established": false,
+        "horizon_s": 1,
+        "pair": [
+          "a",
+          "b"
+        ],
+        "shift": 1,
+        "episodes": {
+          "1": {
+            "loss": {
+              "base": 1.0,
+              "first": 1.0027168990512345,
+              "second": 1.0006154347370677,
+              "both": 0.0221024155012106,
+              "noise": 1.001588218760937,
+              "shifted": 1.007285915556023
+            },
+            "first_increment": 0.9785130192358571,
+            "second_increment": 0.9806144835500239,
+            "joint_gain": 0.9785130192358571,
+            "interaction": 0.9812299182870916
+          },
+          "2": {
+            "loss": {
+              "base": 1.0,
+              "first": 0.9998492110983324,
+              "second": 1.0052075307197375,
+              "both": 0.02212857935161701,
+              "noise": 0.9980511798645813,
+              "shifted": 1.0126882134190003
+            },
+            "first_increment": 0.9830789513681204,
+            "second_increment": 0.9777206317467153,
+            "joint_gain": 0.9777206317467153,
+            "interaction": 0.9829281624664528
+          }
+        },
+        "joint_gain_bits": 0.9781168254912862,
+        "paired_interval": [
+          0.9777206317467153,
+          0.9785130192358571
+        ],
+        "controls_pass": true
+      },
+      "observed_range": [
+        0.9823200170522159,
+        0.9974144694946503
+      ],
+      "episodes": {
+        "1": {
+          "current": {
+            "first_bits": 0.008470572381861188,
+            "second_bits": 0.0,
+            "overlap_bits": 0.0005627207810973394,
+            "joint_bits": 0.9823200170522159,
+            "mutual_bits": 0.9913533102151746,
+            "residual_fraction": 1.853221290750054e-12
+          },
+          "shifted": {
+            "first_bits": 0.0008135520075519543,
+            "second_bits": 0.0,
+            "overlap_bits": 0.0018865460923493528,
+            "joint_bits": 0.00859330155121114,
+            "mutual_bits": 0.011293399651112448,
+            "residual_fraction": 0.9886080981071821
+          },
+          "samples": 256
+        },
+        "2": {
+          "current": {
+            "first_bits": 0.0,
+            "second_bits": 0.001982309599216628,
+            "overlap_bits": 0.00020693659114355073,
+            "joint_bits": 0.9974144694946503,
+            "mutual_bits": 0.9996037156850104,
+            "residual_fraction": 1.8385918000531346e-12
+          },
+          "shifted": {
+            "first_bits": 0.0,
+            "second_bits": 0.000667547354558947,
+            "overlap_bits": 2.9194922871072766e-05,
+            "joint_bits": 0.00430542148261823,
+            "mutual_bits": 0.0050021637600482505,
+            "residual_fraction": 0.9949958531750642
+          },
+          "samples": 256
+        }
+      },
+      "input_digest": "9e6de9395fe329c7c828604e33ecb524c5e839751715aba069134ee678d99f21"
+    },
+    "clones": {
+      "authority": false,
+      "causation_established": false,
+      "version": "1.3.0",
+      "baseline": {
+        "authority": false,
+        "causation_established": false,
+        "horizon_s": 1,
+        "pair": [
+          "a",
+          "b"
+        ],
+        "shift": 1,
+        "episodes": {
+          "1": {
+            "loss": {
+              "base": 1.0006976883946017,
+              "first": 0.01114724906434245,
+              "second": 0.01114724906434245,
+              "both": 0.01114724906434245,
+              "noise": 1.0014926645333107,
+              "shifted": 0.9987129513886619
+            },
+            "first_increment": 0.0,
+            "second_increment": 0.0,
+            "joint_gain": 0.0,
+            "interaction": -0.9895504393302593
+          },
+          "2": {
+            "loss": {
+              "base": 0.9991248570161347,
+              "first": 0.011135148444571046,
+              "second": 0.011135148444571046,
+              "both": 0.011135148444571046,
+              "noise": 1.0022697100409625,
+              "shifted": 0.9987846083869909
+            },
+            "first_increment": 0.0,
+            "second_increment": 0.0,
+            "joint_gain": 0.0,
+            "interaction": -0.9879897085715638
+          }
+        },
+        "joint_gain_bits": 0.0,
+        "paired_interval": [
+          0.0,
+          0.0
+        ],
+        "controls_pass": false
+      },
+      "observed_range": [
+        8.589370534273222e-13,
+        8.5896827844989e-13
+      ],
+      "episodes": {
+        "1": {
+          "current": {
+            "first_bits": 0.0,
+            "second_bits": 0.0,
+            "overlap_bits": 0.9996037156850103,
+            "joint_bits": 8.589370534273222e-13,
+            "mutual_bits": 0.9996037156858693,
+            "residual_fraction": 9.792717108293154e-13
+          },
+          "shifted": {
+            "first_bits": 0.0,
+            "second_bits": 0.0,
+            "overlap_bits": 0.0035002678597670853,
+            "joint_bits": 1.2796296140760169e-16,
+            "mutual_bits": 0.0035002678597672128,
+            "residual_fraction": 0.9964983444890839
+          },
+          "samples": 256
+        },
+        "2": {
+          "current": {
+            "first_bits": 0.0,
+            "second_bits": 0.0,
+            "overlap_bits": 0.9984144269356092,
+            "joint_bits": 8.5896827844989e-13,
+            "mutual_bits": 0.9984144269364681,
+            "residual_fraction": 9.8043819720699e-13
+          },
+          "shifted": {
+            "first_bits": 0.0,
+            "second_bits": 0.0,
+            "overlap_bits": 0.00031594697099369745,
+            "joint_bits": 9.610097006368405e-17,
+            "mutual_bits": 0.00031594697099379356,
+            "residual_fraction": 0.9996835512764344
+          },
+          "samples": 256
+        }
+      },
+      "input_digest": "c42f95146e9145ed97235205edab0fbf2702af6735407a34d4eca4a4b5e8c4e0"
+    },
+    "hidden": {
+      "authority": false,
+      "causation_established": false,
+      "version": "1.3.0",
+      "baseline": {
+        "authority": false,
+        "causation_established": false,
+        "horizon_s": 1,
+        "pair": [
+          "a",
+          "b"
+        ],
+        "shift": 1,
+        "episodes": {
+          "1": {
+            "loss": {
+              "base": 1.0122307172552392,
+              "first": 1.0110266374399612,
+              "second": 1.0122220626039549,
+              "both": 1.016007128887484,
+              "noise": 1.0122764436496723,
+              "shifted": 1.0342783517947711
+            },
+            "first_increment": -0.003785066283529037,
+            "second_increment": -0.004980491447522661,
+            "joint_gain": -0.004980491447522661,
+            "interaction": -0.0049891460988071845
+          },
+          "2": {
+            "loss": {
+              "base": 1.0060904577662935,
+              "first": 1.002270458972521,
+              "second": 1.0064223948734707,
+              "both": 1.0122100483690712,
+              "noise": 1.005965373042516,
+              "shifted": 1.0140666016452247
+            },
+            "first_increment": -0.005787653495600509,
+            "second_increment": -0.009939589396550153,
+            "joint_gain": -0.009939589396550153,
+            "interaction": -0.009607652289372659
+          }
+        },
+        "joint_gain_bits": -0.007460040422036407,
+        "paired_interval": [
+          -0.009939589396550153,
+          -0.004980491447522661
+        ],
+        "controls_pass": false
+      },
+      "observed_range": [
+        0.0015061755825221356,
+        0.007974132823107034
+      ],
+      "episodes": {
+        "1": {
+          "current": {
+            "first_bits": 0.0010371832359076702,
+            "second_bits": 0.0,
+            "overlap_bits": 5.5205048888685195e-06,
+            "joint_bits": 0.0015061755825221356,
+            "mutual_bits": 0.0025488793233186743,
+            "residual_fraction": 0.9974501101953509
+          },
+          "shifted": {
+            "first_bits": 0.0,
+            "second_bits": 0.012601410410817878,
+            "overlap_bits": 0.004278325621146333,
+            "joint_bits": 0.0077831107850318375,
+            "mutual_bits": 0.02466284681699605,
+            "residual_fraction": 0.9753273758090732
+          },
+          "samples": 256
+        },
+        "2": {
+          "current": {
+            "first_bits": 0.007663111439828686,
+            "second_bits": 0.0,
+            "overlap_bits": 0.0011226277805539736,
+            "joint_bits": 0.007974132823107034,
+            "mutual_bits": 0.016759872043489693,
+            "residual_fraction": 0.9832371757314646
+          },
+          "shifted": {
+            "first_bits": 0.0008301787577763353,
+            "second_bits": 0.0,
+            "overlap_bits": 0.004437153612251404,
+            "joint_bits": 0.008613021387781566,
+            "mutual_bits": 0.013880353757809306,
+            "residual_fraction": 0.9861172012397527
+          },
+          "samples": 256
+        }
+      },
+      "input_digest": "a511f382802ffe82b990feed2018155ca070806f9ec3dbf544c6dd5c31237ae0"
+    },
+    "noise": {
+      "authority": false,
+      "causation_established": false,
+      "version": "1.3.0",
+      "baseline": {
+        "authority": false,
+        "causation_established": false,
+        "horizon_s": 1,
+        "pair": [
+          "a",
+          "b"
+        ],
+        "shift": 1,
+        "episodes": {
+          "1": {
+            "loss": {
+              "base": 1.0153411780705637,
+              "first": 1.0315370819551495,
+              "second": 1.0149482731199273,
+              "both": 1.032239595569564,
+              "noise": 1.0128085299533123,
+              "shifted": 1.0289631490521085
+            },
+            "first_increment": -0.017291322449636715,
+            "second_increment": -0.000702513614414535,
+            "joint_gain": -0.017291322449636715,
+            "interaction": -0.0010954185650511317
+          },
+          "2": {
+            "loss": {
+              "base": 0.9993852181436904,
+              "first": 1.0053612266347178,
+              "second": 0.9991544039964024,
+              "both": 1.0055031062481117,
+              "noise": 1.00230162492832,
+              "shifted": 1.0046263501220083
+            },
+            "first_increment": -0.006348702251709248,
+            "second_increment": -0.00014187961339384714,
+            "joint_gain": -0.006348702251709248,
+            "interaction": -0.00037269376068183035
+          }
+        },
+        "joint_gain_bits": -0.011820012350672982,
+        "paired_interval": [
+          -0.017291322449636715,
+          -0.006348702251709248
+        ],
+        "controls_pass": false
+      },
+      "observed_range": [
+        0.0003959180516871426,
+        0.0007443383424152494
+      ],
+      "episodes": {
+        "1": {
+          "current": {
+            "first_bits": 0.011636646018325257,
+            "second_bits": 0.0,
+            "overlap_bits": 0.00029110056626914727,
+            "joint_bits": 0.0003959180516871426,
+            "mutual_bits": 0.012323664636281546,
+            "residual_fraction": 0.9876496780954567
+          },
+          "shifted": {
+            "first_bits": 0.0,
+            "second_bits": 0.0026722987983029967,
+            "overlap_bits": 0.0005795334936959007,
+            "joint_bits": 0.0025990488081865945,
+            "mutual_bits": 0.005850881100185492,
+            "residual_fraction": 0.9941364628829835
+          },
+          "samples": 256
+        },
+        "2": {
+          "current": {
+            "first_bits": 0.0,
+            "second_bits": -8.416119363918692e-17,
+            "overlap_bits": 0.00036909763307701527,
+            "joint_bits": 0.0007443383424152494,
+            "mutual_bits": 0.0011134359754921804,
+            "residual_fraction": 0.9988841555557313
+          },
+          "shifted": {
+            "first_bits": 0.00036790835404777977,
+            "second_bits": 0.0,
+            "overlap_bits": 1.1892790292354888e-06,
+            "joint_bits": 0.000603069543710958,
+            "mutual_bits": 0.0009721671767879733,
+            "residual_fraction": 0.9990257299323927
+          },
+          "samples": 256
+        }
+      },
+      "input_digest": "90d4d209f8a19578518153fc94174c96af1908f1cf0451082434ca0cb08abc75"
+    },
+    "(None, 0.0)": {
+      "authority": false,
+      "acquisition_ok": true,
+      "blocks": 9,
+      "regime": "synthetic",
+      "calibration": "fixture",
+      "version": "0.3.0",
+      "status": "inconclusive",
+      "flags": 0,
+      "input_digest": "3f0c3251dd4b5fefaf3326a09af34772e5f61b012f415e3fdb2eb9c0e9a6b3a9"
+    },
+    "(None, 5e-05)": {
+      "authority": false,
+      "status": "repeat_measurement",
+      "acquisition_ok": false,
+      "reason": "nonmonotone_clock",
+      "input_digest": "3c6d9ad2cc8ae8c45102c7ede777dc164981056378c29ec673e4325e924fadfb"
+    },
+    "(-38, 0.0)": {
+      "authority": false,
+      "acquisition_ok": true,
+      "blocks": 9,
+      "regime": "synthetic",
+      "calibration": "fixture",
+      "version": "0.3.0",
+      "status": "inspection",
+      "flags": 1,
+      "input_digest": "98ee7c35b44036132a5c10ca4ac2abb6d3eeddbd990ed679d44bdd8126e619d5"
+    },
+    "(-38, 5e-05)": {
+      "authority": false,
+      "status": "repeat_measurement",
+      "acquisition_ok": false,
+      "reason": "nonmonotone_clock",
+      "input_digest": "156185a7f3a797d684833dfe59b98fcb9f44583f1eaa757469793c1cf5b034eb"
+    }
+  }
+}

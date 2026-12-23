@@ -262,12 +262,29 @@ def register_analysis(sub):
             actions = p.add_subparsers(dest="action", required=True)
             from .trials.cli import register as register_trials
             register_trials(actions)
+            demo = actions.add_parser(
+                "industrial-demo", help="Verify the frozen industrial fixture"
+            )
+            demo.add_argument("--html", type=Path)
+            demo.add_argument("--physical-report", type=Path)
+            demo.add_argument("--calibration-report", type=Path)
             physical = actions.add_parser(
                 "measurements", help="Review local physical evidence offline"
             )
             physical.add_argument(
                 "study_kind",
-                choices=("window", "transfer", "channels", "structure", "degradation"),
+                choices=(
+                    "window",
+                    "transfer",
+                    "channels",
+                    "structure",
+                    "degradation",
+                    "archive",
+                    "information",
+                    "electrical",
+                    "sequence",
+                    "calibrate",
+                ),
             )
             physical.add_argument("input_json", type=Path)
             actions.add_parser("tournament").add_argument(
@@ -319,6 +336,31 @@ def register_analysis(sub):
 
 
 def analysis(args):
+    if args.command == "lab" and args.action == "industrial-demo":
+        from .diagnostic_episode import pilot
+
+        report = pilot()
+        if args.html and report["ok"]:
+            from .diagnostic_report import render
+            import json as report_json
+
+            def summary(path):
+                if not path:
+                    return None
+                with path.open("rb") as source:
+                    data = source.read((1 << 20) + 1)
+                if len(data) > 1 << 20:
+                    raise ValueError("report exceeds byte limit")
+                return report_json.loads(data)
+
+            page = render(
+                report,
+                physical=summary(args.physical_report),
+                calibration=summary(args.calibration_report),
+            )
+            with args.html.open("x", encoding="utf-8") as stream:
+                stream.write(page)
+        return report
     if args.command == "lab" and args.action == "measurements":
         from .physical_studies import study
 

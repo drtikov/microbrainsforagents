@@ -36,6 +36,7 @@ PROFILE = dict(
     max_age_s=20,
     range=[33, 39],
     tolerance=0.2,
+    exact=True,
     max_skew_s=0.5,
 )
 
@@ -392,6 +393,7 @@ def test_reference_replay():
     r = review(
         observation=obs(),
         profile=p,
+        after_s=4,
         recorded_at_s=5,
         cutoff_s=5,
         reference=dict(

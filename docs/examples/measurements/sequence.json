@@ -1,0 +1,78 @@
+{
+  "initial": {
+    "required": [
+      "reading"
+    ],
+    "models": {
+      "mapping": {
+        "reading": [
+          7,
+          11
+        ]
+      },
+      "process": {
+        "reading": [
+          5,
+          15
+        ]
+      },
+      "combined": {
+        "reading": [
+          6,
+          9
+        ]
+      }
+    },
+    "effects": {
+      "reading": [
+        33,
+        39
+      ]
+    },
+    "readings": [
+      {
+        "eligible": true,
+        "metric": "reading",
+        "interval": [
+          7.9,
+          8.1
+        ],
+        "lineage": "primary"
+      }
+    ],
+    "options": {
+      "reference": {
+        "available": true,
+        "read_only": true,
+        "lineage": "independent",
+        "outcomes": {
+          "mapping": {
+            "normal": 1
+          },
+          "process": {
+            "very_low": 1
+          },
+          "combined": {
+            "low": 1
+          }
+        },
+        "price": 2,
+        "duration_s": 1
+      }
+    },
+    "allowed": [
+      "reference"
+    ],
+    "gate_decision": "allow"
+  },
+  "events": [
+    {
+      "choice": "reference",
+      "outcome": "low",
+      "time_s": 3
+    }
+  ],
+  "budget": 3,
+  "deadline_s": 5,
+  "start_s": 1
+}
