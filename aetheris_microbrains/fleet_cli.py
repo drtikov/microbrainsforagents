@@ -262,6 +262,14 @@ def register_analysis(sub):
             actions = p.add_subparsers(dest="action", required=True)
             from .trials.cli import register as register_trials
             register_trials(actions)
+            physical = actions.add_parser(
+                "measurements", help="Review local physical evidence offline"
+            )
+            physical.add_argument(
+                "study_kind",
+                choices=("window", "transfer", "channels", "structure", "degradation"),
+            )
+            physical.add_argument("input_json", type=Path)
             actions.add_parser("tournament").add_argument(
                 "domain", nargs="?", default="error_diagnosis",
                 choices=["error_diagnosis", "tool_routing", "task_decomposer", "all"],
@@ -311,6 +319,10 @@ def register_analysis(sub):
 
 
 def analysis(args):
+    if args.command == "lab" and args.action == "measurements":
+        from .physical_studies import study
+
+        return study(args.study_kind, args.input_json)
     if args.command=="lab" and args.action=="trial":
         from .trials.cli import run as run_trial
         return run_trial(args)

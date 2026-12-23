@@ -202,6 +202,8 @@ def review_closure(
     cutoff_s,
     max_age_s,
     external_observation,
+    measurement_profiles=None,
+    receipts=None,
 ):
     """Review a host-pinned ledger snapshot. A historical review needs its original snapshot."""
     from copy import deepcopy
@@ -230,6 +232,7 @@ def review_closure(
     if not chain["ok"] or chain["head_hash"] != expected_head:
         raise ValueError("unverified head")
     events = []
+    rejected = []
     for row in frozen.records:
         obs = row["observation"]
         if any(obs.get(k) != v for k, v in identity.items()):
@@ -262,6 +265,28 @@ def review_closure(
             )
         ):
             raise ValueError("untrusted closure observation")
+        if (
+            measurement_profiles is not None
+            and kind == "normal"
+            and obs["observed_at_s"] > after_s
+        ):
+            from .measurement_contract import assess
+
+            check = assess(
+                obs,
+                measurement_profiles.get("normal", {}),
+                recorded_at_s=recorded,
+                cutoff_s=cutoff_s,
+                after_s=after_s,
+                receipts=receipts,
+            )
+            if not check["eligible"]:
+                rejected.append(
+                    dict(
+                        hash=row["chain_proof"]["event_hash"], reasons=check["reasons"]
+                    )
+                )
+                continue
         if role == "maintenance" and cutoff_s - obs["observed_at_s"] > max_age_s:
             continue
         if role != "check":
@@ -290,6 +315,8 @@ def review_closure(
             for c in checks
         ],
         expected_head=expected_head,
+        measurement_profiles=measurement_profiles,
+        receipts=receipts,
         trusted_sources={"repair_verified": [tuple(sources["check"])]},
         now_s=cutoff_s,
         max_age_s=max_age_s,
@@ -299,5 +326,12 @@ def review_closure(
         head=expected_head,
         checks=claims["claims"],
         function_verified=claims["all_verified"],
-        closure_supported=timeline["recovery_supported"] and claims["all_verified"],
+        **(
+            {"rejected_measurements": rejected}
+            if measurement_profiles is not None
+            else {}
+        ),
+        closure_supported=not rejected
+        and timeline["recovery_supported"]
+        and claims["all_verified"],
     )

@@ -126,9 +126,29 @@ class DeploymentEvidenceLedger:
         self._prev_hash = event_hash
         return entry
 
-    def verify_claims(self, claims, *, expected_head, trusted_sources, now_s, max_age_s):
+    def verify_claims(
+        self,
+        claims,
+        *,
+        expected_head,
+        trusted_sources,
+        now_s,
+        max_age_s,
+        measurement_profiles=None,
+        receipts=None,
+    ):
         from .claim_evidence_verifier import verify_claims
-        return verify_claims(self, claims, expected_head=expected_head, trusted_sources=trusted_sources, now_s=now_s, max_age_s=max_age_s)
+
+        return verify_claims(
+            self,
+            claims,
+            expected_head=expected_head,
+            trusted_sources=trusted_sources,
+            now_s=now_s,
+            max_age_s=max_age_s,
+            measurement_profiles=measurement_profiles,
+            receipts=receipts,
+        )
 
     def pinned_prefix(self, expected_head: str) -> "DeploymentEvidenceLedger":
         """Reconstruct the original evidence for offline review after later appends."""

@@ -602,7 +602,12 @@ class BoundedRecoveryController:
                         or args.get("asset_id") != aid
                     ):
                         raise ValueError("operation mismatch")
-                    ledger, head, external = self._evidence_provider()
+                    snapshot = self._evidence_provider()
+                    if len(snapshot) == 4:
+                        ledger, head, external, receipts = snapshot
+                        profile = dict(profile, receipts=receipts)
+                    else:
+                        ledger, head, external = snapshot
                     if ledger.scenario_id != self.scenario_id:
                         raise ValueError("scenario mismatch")
                     closure = review_closure(

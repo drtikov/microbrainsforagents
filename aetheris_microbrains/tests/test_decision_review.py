@@ -205,6 +205,7 @@ def record(path, *, external=False):
                 evidence=["obs"],
                 policy_revision="v",
                 probability_source="fixture",
+                purpose="inspection",
                 rejections={"c": "policy"},
             )
             if status == "cancelled":
@@ -219,6 +220,7 @@ def record(path, *, external=False):
                 at_s=3,
                 status="failure" if status == "conflict" else status,
                 handoff_ok=True,
+                resolved=i == 0,
                 unit="USD",
                 price_revision="p1",
                 actual=dict.fromkeys(COMPONENTS, 1) if i == 0 else {},
@@ -270,6 +272,10 @@ def test_episodes(tmp_path, capsys):
         and g["completion_rate"] == 0.5
         and g["handoff_rate"] == 1
     )
+    assert (
+        g["inspections"]["resolution_rate"] == 0.5
+        and g["inspections"]["completed"] == 2
+    )
     assert r["verified_savings"] is None
     p = tmp_path / "query.json"
     p.write_text(json.dumps(kw))
@@ -291,5 +297,8 @@ def test_probes():
         matched=91, unresolved=13, fallback_reproduced=16
     )
     assert r["explanation"]["controlled_review"]["units"] == "Nm"
+    signatures = r["explanation"]["admission_signatures"]
+    assert len(signatures["effort_diff"]) == 4 and len(signatures["stack"]) == 1
+    assert not signatures["causation_established"]
     rows = replay.panda_ablation("analytical", steps=12)
     assert len(rows) == 24 and not any(x["completed"] for x in rows)

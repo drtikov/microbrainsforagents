@@ -1,0 +1,117 @@
+{
+  "observation": {
+    "subject": "pump",
+    "scope": "work-1",
+    "revision": "v1",
+    "clock": "utc",
+    "mode": "live",
+    "observed_at_s": 10,
+    "received_at_s": 10,
+    "measurement": {
+      "channel": "outlet",
+      "quantity": "volume_rate",
+      "source_revision": "g1",
+      "lineage": "primary",
+      "calibration_revision": "c1",
+      "measurement_version": 1,
+      "value": 36,
+      "unit": "m3/h",
+      "window_ref": "recent"
+    }
+  },
+  "profile": {
+    "channel": "outlet",
+    "quantity": "volume_rate",
+    "source_revision": "g1",
+    "lineage": "primary",
+    "calibration_revision": "c1",
+    "clock": "utc",
+    "task": "trend",
+    "calibration_s": [
+      0,
+      100
+    ],
+    "max_age_s": 1,
+    "input_unit": "m3/h",
+    "unit": "m3/h",
+    "range": [
+      33,
+      39
+    ],
+    "tolerance": 0.2,
+    "max_skew_s": 0.1,
+    "period_s": 0.25,
+    "rails": [
+      0,
+      60
+    ],
+    "limits": {
+      "trend": {
+        "duration_s": 1,
+        "rate_hz": 4,
+        "gap_s": 0.26,
+        "missing": 0,
+        "clip": 0,
+        "jitter": 0.01
+      },
+      "frequency": {
+        "duration_s": 1,
+        "rate_hz": 4,
+        "gap_s": 0.26,
+        "missing": 0,
+        "clip": 0,
+        "jitter": 0.01,
+        "leakage": 0.1,
+        "noise_ratio": 0.1
+      }
+    }
+  },
+  "samples": [
+    [
+      8.0,
+      36,
+      10
+    ],
+    [
+      8.25,
+      36,
+      10
+    ],
+    [
+      8.5,
+      36,
+      10
+    ],
+    [
+      8.75,
+      36,
+      10
+    ],
+    [
+      9.0,
+      36,
+      10
+    ],
+    [
+      9.25,
+      36,
+      10
+    ],
+    [
+      9.5,
+      36,
+      10
+    ],
+    [
+      9.75,
+      36,
+      10
+    ],
+    [
+      10.0,
+      36,
+      10
+    ]
+  ],
+  "available_s": 10
+}

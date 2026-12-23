@@ -138,6 +138,7 @@ def go2(record):
         full = run_stack(full_stack)
         probes_out = {key: run_stack(stack) for key, stack in probes.items()}
         comparison = dict(
+            stack_admitted=full["allowed"],
             stack_execution_reason=full["execution"]["reason"],
             stack_execution_stage=full["execution"]["decision_stage"],
             stack_action=full["action"],
@@ -607,6 +608,38 @@ def divergence(record, report):
                     and vector_match(alternate, shared["stack_action"]) == "matched"
                 ):
                     outcome = "fallback_reproduced"
+        if outcome != "matched":
+            from ..measurement_lab import alternatives
+
+            # Admission signatures deliberately omit diagnostic labels and probe outcomes.
+            signatures = {
+                name: dict(effort_diff=[1, 1], benchmark=[a, a], stack=[b, b])
+                for name, a, b in (
+                    ("both_rejected", 0, 0),
+                    ("both_admitted", 1, 1),
+                    ("benchmark_only", 1, 0),
+                    ("stack_only", 0, 1),
+                )
+            }
+            readings = []
+            projections = {}
+            for metric, bit in (
+                ("effort_diff", 1),
+                ("benchmark", int(bench["admitted"])),
+                ("stack", int(shared["stack_admitted"])),
+            ):
+                readings.append(dict(metric=metric, eligible=True, interval=[bit, bit]))
+                if metric != "benchmark":
+                    projections[metric] = alternatives(
+                        models=signatures, readings=readings, required=["effort_diff"]
+                    )["candidates"]
+            row["admission_signatures"] = dict(
+                projections,
+                causation_established=False,
+                unavailable=[
+                    k for k, v in stages.items() if v["status"] == "unavailable"
+                ],
+            )
         row["controlled_review"] = dict(
             history_sha256=history,
             first_difference=shared["first_mismatch"],

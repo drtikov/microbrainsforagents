@@ -1,0 +1,91 @@
+{
+  "observation": {
+    "subject": "pump",
+    "scope": "work-1",
+    "revision": "v1",
+    "clock": "utc",
+    "mode": "live",
+    "observed_at_s": 10,
+    "received_at_s": 10,
+    "measurement": {
+      "channel": "outlet",
+      "quantity": "volume_rate",
+      "source_revision": "g1",
+      "lineage": "primary",
+      "calibration_revision": "c1",
+      "measurement_version": 1,
+      "value": 8,
+      "unit": "m3/h",
+      "window_ref": "recent"
+    }
+  },
+  "profile": {
+    "channel": "outlet",
+    "quantity": "volume_rate",
+    "source_revision": "g1",
+    "lineage": "primary",
+    "calibration_revision": "c1",
+    "clock": "utc",
+    "task": "scalar",
+    "calibration_s": [
+      0,
+      100
+    ],
+    "max_age_s": 1,
+    "input_unit": "m3/h",
+    "unit": "m3/h",
+    "range": [
+      33,
+      39
+    ],
+    "tolerance": 0.2,
+    "max_skew_s": 0.1
+  },
+  "recorded_at_s": 10,
+  "cutoff_s": 10,
+  "reference": {
+    "observation": {
+      "subject": "pump",
+      "scope": "work-1",
+      "revision": "v1",
+      "clock": "utc",
+      "mode": "live",
+      "observed_at_s": 10,
+      "received_at_s": 10,
+      "measurement": {
+        "channel": "outlet",
+        "quantity": "volume_rate",
+        "source_revision": "g1",
+        "lineage": "secondary",
+        "calibration_revision": "c1",
+        "measurement_version": 1,
+        "value": 28.8,
+        "unit": "m3/h",
+        "window_ref": "recent"
+      }
+    },
+    "profile": {
+      "channel": "outlet",
+      "quantity": "volume_rate",
+      "source_revision": "g1",
+      "lineage": "secondary",
+      "calibration_revision": "c1",
+      "clock": "utc",
+      "task": "scalar",
+      "calibration_s": [
+        0,
+        100
+      ],
+      "max_age_s": 1,
+      "input_unit": "m3/h",
+      "unit": "m3/h",
+      "range": [
+        0,
+        100
+      ],
+      "tolerance": 0.2,
+      "max_skew_s": 0.1
+    },
+    "recorded_at_s": 10
+  }
+}

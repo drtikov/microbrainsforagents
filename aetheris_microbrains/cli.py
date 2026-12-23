@@ -1069,7 +1069,16 @@ def main(argv: Optional[List[str]] = None) -> int:
     )
     review.add_argument(
         "review_kind",
-        choices=("timeline", "motion", "costs", "episode", "outcomes", "explain"),
+        choices=(
+            "timeline",
+            "motion",
+            "costs",
+            "episode",
+            "outcomes",
+            "explain",
+            "measurement",
+            "alternatives",
+        ),
     )
     review.add_argument("input_json")
     p_ws = sub.add_parser("worldspec", help="Audit, heal, perturb MJCF/URDF simulation specs and evaluate articulated/4D drift guards")
@@ -1739,6 +1748,8 @@ def main(argv: Optional[List[str]] = None) -> int:
         from .core.decision_economics import compare_costs
         from .physics_preview import review_motion
         from .decision_review import episode, outcomes
+        from .measurement_lab import alternatives
+        from .core.measurement_contract import review as measurement
 
         try:
             with Path(known.input_json).open("rb") as stream:
@@ -1747,6 +1758,8 @@ def main(argv: Optional[List[str]] = None) -> int:
                 raise ValueError("input too large")
             fn = {
                 "timeline": recovery_timeline,
+                "measurement": measurement,
+                "alternatives": alternatives,
                 "motion": review_motion,
                 "episode": episode,
                 "outcomes": outcomes,

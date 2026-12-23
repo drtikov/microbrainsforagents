@@ -213,6 +213,13 @@ def outcomes(*, root, expected_sha256):
         errors = defaultdict(list)
         counts = Counter(r["status"] for r in batch)
         scored = counts["success"] + counts["failure"]
+        inspections = [r for r in batch if r["decision"].get("purpose") == "inspection"]
+        completed = [r for r in inspections if r["status"] in ("success", "failure")]
+        assessed = [
+            r["outcome"]["resolved"]
+            for r in completed
+            if type(r["outcome"].get("resolved")) is bool
+        ]
         handoff = []
         probabilities = []
         losses = []
@@ -256,6 +263,13 @@ def outcomes(*, root, expected_sha256):
                 statuses=dict(counts),
                 followup_coverage=scored / len(batch),
                 completion_rate=counts["success"] / scored if scored else None,
+                inspections=dict(
+                    requested=len(inspections),
+                    completed=len(completed),
+                    resolution_observed=len(assessed),
+                    resolution_rate=mean(assessed) if assessed else None,
+                    followup=len(completed) / len(inspections) if inspections else None,
+                ),
                 handoff_count=len(handoff),
                 handoff_rate=mean(handoff) if handoff else None,
                 recommendation_matches=matches,

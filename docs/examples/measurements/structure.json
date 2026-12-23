@@ -1,0 +1,68 @@
+{
+  "expected": {
+    "solver_revision": "fixture",
+    "frame": "frame",
+    "unit": "strain",
+    "geometry_digest": "e6c67f7247161354cd7e1d34d5149f373a433fa472a7e957dfdc60dfa66e162e",
+    "material_digest": "1d576f473e30e1b5828ea271d2a25598d6c7db12c47112c1ade052e2a6293fac",
+    "boundary_digest": "c100f95c1913f9c72fc1f4ef0847e1e723ffe0bde0b36e5f36c13f81fe8c26ed",
+    "load_digest": "fbdc9072aa3d1b97bdde1b18d5babeedfa1c3519d5e51a5f90567ce7bdd86589",
+    "mesh_limit": 0.1,
+    "load_range": [
+      0,
+      10
+    ],
+    "states_sha256": "14707a3f3e486bb2b68293ccfc8ba1917ad0a01de0cf879ac8105201e140048c"
+  },
+  "manifest": {
+    "solver_revision": "fixture",
+    "frame": "frame",
+    "unit": "strain",
+    "geometry_digest": "e6c67f7247161354cd7e1d34d5149f373a433fa472a7e957dfdc60dfa66e162e",
+    "material_digest": "1d576f473e30e1b5828ea271d2a25598d6c7db12c47112c1ade052e2a6293fac",
+    "boundary_digest": "c100f95c1913f9c72fc1f4ef0847e1e723ffe0bde0b36e5f36c13f81fe8c26ed",
+    "load_digest": "fbdc9072aa3d1b97bdde1b18d5babeedfa1c3519d5e51a5f90567ce7bdd86589",
+    "converged": true,
+    "reference_checked": true,
+    "mesh": 0.1,
+    "mesh_delta": 0.01,
+    "load": 2
+  },
+  "observed": [
+    0.1,
+    0.2
+  ],
+  "strain_limit": 0.15,
+  "states": [
+    {
+      "id": "0",
+      "surface": [
+        0,
+        0.2
+      ],
+      "internal": [
+        0,
+        0
+      ],
+      "projected": [
+        0,
+        1
+      ]
+    },
+    {
+      "id": "1",
+      "surface": [
+        0,
+        0.2
+      ],
+      "internal": [
+        1,
+        1
+      ],
+      "projected": [
+        1,
+        2
+      ]
+    }
+  ]
+}

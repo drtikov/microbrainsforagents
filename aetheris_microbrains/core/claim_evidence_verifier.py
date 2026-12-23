@@ -64,7 +64,17 @@ def evaluate(claim, obs):
     return None
 
 
-def verify_claims(ledger, claims, *, expected_head, trusted_sources, now_s, max_age_s):
+def verify_claims(
+    ledger,
+    claims,
+    *,
+    expected_head,
+    trusted_sources,
+    now_s,
+    max_age_s,
+    measurement_profiles=None,
+    receipts=None,
+):
     """trusted_sources maps each predicate to authorized (server,tool) pairs supplied by the host."""
     from copy import deepcopy
     from .temporal_evidence import available
@@ -79,6 +89,7 @@ def verify_claims(ledger, claims, *, expected_head, trusted_sources, now_s, max_
         raise ValueError("invalid clock")
     rows = []
     for i, claim in enumerate(claims):
+        rejected = []
         yes = []
         no = []
         if (
@@ -129,12 +140,59 @@ def verify_claims(ledger, claims, *, expected_head, trusted_sources, now_s, max_
                     not number(claim["after_s"]) or stamp <= claim["after_s"]
                 ):
                     continue
+                if (
+                    measurement_profiles is not None
+                    and claim["predicate"]
+                    in ("measurement_in_range", "repair_verified")
+                    and obs.get("kind") == KINDS[claim["predicate"]]
+                ):
+                    from .measurement_contract import assess
+
+                    key = (
+                        claim.get("metric")
+                        if claim["predicate"] == "measurement_in_range"
+                        else claim.get("check_id")
+                    )
+                    if (
+                        obs.get(
+                            "metric"
+                            if claim["predicate"] == "measurement_in_range"
+                            else "check_id"
+                        )
+                        != key
+                    ):
+                        continue
+                    profile = (
+                        measurement_profiles.get(key, {})
+                        if isinstance(key, str)
+                        else {}
+                    )
+                    report = assess(
+                        obs,
+                        profile,
+                        recorded_at_s=event["timestamp_s"],
+                        cutoff_s=now_s,
+                        after_s=claim.get("after_s"),
+                        receipts=receipts,
+                    )
+                    if not report["eligible"]:
+                        rejected.append(
+                            dict(
+                                hash=event["chain_proof"]["event_hash"],
+                                reasons=report["reasons"],
+                            )
+                        )
+                        continue
+                    if claim["predicate"] == "measurement_in_range":
+                        obs = dict(
+                            obs, value=report["normalized"], units=report["unit"]
+                        )
                 vote = evaluate(claim, obs)
                 if vote is not None:
                     (yes if vote else no).append(event["chain_proof"]["event_hash"])
         status = (
             "CONFLICTING"
-            if yes and no
+            if yes and (no or rejected)
             else "CONTRADICTED"
             if no
             else "VERIFIED"
@@ -148,7 +206,14 @@ def verify_claims(ledger, claims, *, expected_head, trusted_sources, now_s, max_
                 policy="ESCALATE",
             )["route"]
         rows.append(
-            dict(index=i, status=status, support=yes, contradictions=no, route=route)
+            dict(
+                index=i,
+                status=status,
+                support=yes,
+                contradictions=no,
+                route=route,
+                **({"rejected": rejected} if measurement_profiles is not None else {}),
+            )
         )
     return dict(
         chain_verified=intact,

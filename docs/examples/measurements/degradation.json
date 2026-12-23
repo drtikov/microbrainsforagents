@@ -1,0 +1,132 @@
+{
+  "histories": [
+    {
+      "asset": "fixture-0-0",
+      "split": "train",
+      "independent": true,
+      "endpoint_ref": "r-0-0",
+      "history": [
+        [
+          0,
+          0,
+          1
+        ],
+        [
+          1,
+          0,
+          1
+        ]
+      ],
+      "end_s": 4,
+      "endpoint": "observed",
+      "interventions": []
+    },
+    {
+      "asset": "fixture-0-1",
+      "split": "train",
+      "independent": true,
+      "endpoint_ref": "r-0-1",
+      "history": [
+        [
+          0,
+          0,
+          1
+        ],
+        [
+          1,
+          1,
+          1
+        ]
+      ],
+      "end_s": 4,
+      "endpoint": "failure",
+      "interventions": []
+    },
+    {
+      "asset": "fixture-1-0",
+      "split": "calibration",
+      "independent": true,
+      "endpoint_ref": "r-1-0",
+      "history": [
+        [
+          10,
+          0,
+          1
+        ],
+        [
+          11,
+          0,
+          1
+        ]
+      ],
+      "end_s": 14,
+      "endpoint": "observed",
+      "interventions": []
+    },
+    {
+      "asset": "fixture-1-1",
+      "split": "calibration",
+      "independent": true,
+      "endpoint_ref": "r-1-1",
+      "history": [
+        [
+          10,
+          0,
+          1
+        ],
+        [
+          11,
+          1,
+          1
+        ]
+      ],
+      "end_s": 14,
+      "endpoint": "failure",
+      "interventions": []
+    },
+    {
+      "asset": "fixture-2-0",
+      "split": "evaluation",
+      "independent": true,
+      "endpoint_ref": "r-2-0",
+      "history": [
+        [
+          20,
+          0,
+          1
+        ],
+        [
+          21,
+          0,
+          1
+        ]
+      ],
+      "end_s": 24,
+      "endpoint": "observed",
+      "interventions": []
+    },
+    {
+      "asset": "fixture-2-1",
+      "split": "evaluation",
+      "independent": true,
+      "endpoint_ref": "r-2-1",
+      "history": [
+        [
+          20,
+          0,
+          1
+        ],
+        [
+          21,
+          1,
+          1
+        ]
+      ],
+      "end_s": 24,
+      "endpoint": "failure",
+      "interventions": []
+    }
+  ],
+  "horizon_s": 3,
+  "threshold": 1
+}
