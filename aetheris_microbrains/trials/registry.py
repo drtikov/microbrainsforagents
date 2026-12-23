@@ -148,7 +148,21 @@ def workspace(path):
 def install(db, row):
     plan_id = row["plan_id"]
     body = encode(row)
-    if row["type"] == "plan":
+    if row["type"] in ("group_plan", "group_terminal"):
+        if row["type"] == "group_plan":
+            require(
+                digest(encode(row["sealed"])) == plan_id, "group study digest mismatch"
+            )
+        else:
+            require(
+                db.execute(
+                    "SELECT 1 FROM grouped WHERE plan=? AND kind='group_plan'",
+                    (plan_id,),
+                ).fetchone(),
+                "unknown group study",
+            )
+        db.execute("INSERT INTO grouped VALUES(?,?,?)", (plan_id, row["type"], body))
+    elif row["type"] == "plan":
         require(digest(encode(row["sealed"])) == plan_id, "plan digest mismatch")
         spec = row["sealed"]["plan"]
         db.execute("INSERT INTO plans VALUES(?,?,?)", (plan_id, spec["name"], body))
@@ -215,16 +229,26 @@ def ledger(root, *, readonly=False):
         db.execute(
             "CREATE TABLE IF NOT EXISTS attempts(plan TEXT,task TEXT,arm TEXT,event TEXT UNIQUE,PRIMARY KEY(plan,task,arm))"
         )
+        db.execute(
+            "CREATE TABLE IF NOT EXISTS grouped(plan TEXT,kind TEXT,body BLOB,PRIMARY KEY(plan,kind))"
+        )
         # Projection only. A complete receipt survives a crash before SQLite commit.
         files = sorted(receipts.glob("*.json"))
         require(
             len(files)
             >= db.execute(
-                "SELECT (SELECT count(*) FROM plans)+(SELECT count(*) FROM decisions)+(SELECT count(*) FROM reservations)"
+                "SELECT (SELECT count(*) FROM plans)+(SELECT count(*) FROM decisions)+(SELECT count(*) FROM reservations)+(SELECT count(*) FROM grouped)"
             ).fetchone()[0],
             "missing receipt",
         )
-        for table in ("attempts", "decisions", "reservations", "samples", "plans"):
+        for table in (
+            "grouped",
+            "attempts",
+            "decisions",
+            "reservations",
+            "samples",
+            "plans",
+        ):
             db.execute("DELETE FROM " + table)
         prev = None
         for seq, f in enumerate(files):
@@ -392,6 +416,9 @@ def collect(root, registration, cases):
                             "stale",
                             "citations",
                             "negative_hit",
+                            "selector_digest",
+                            "proposed_digest",
+                            "evidence_digest",
                             "failed_context",
                             "incident_context",
                             "displaced",
@@ -422,6 +449,19 @@ def collect(root, registration, cases):
                         ),
                         "invalid study usage",
                     )
+                    for field in (
+                        "evidence_digest",
+                        "proposed_digest",
+                        "selector_digest",
+                    ):
+                        if field in metrics[key]:
+                            val = metrics[key][field]
+                            require(
+                                isinstance(val, str)
+                                and len(val) == 64
+                                and all(c in "0123456789abcdef" for c in val),
+                                "invalid study citation",
+                            )
                 if e.kind == EventKind.RUN_END:
                     require(e.payload["status"] == "completed", "failed evidence run")
                 if e.kind == EventKind.MODEL_RESPONSE:

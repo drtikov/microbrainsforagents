@@ -397,6 +397,9 @@ def attempt(root, registration, task, arm):
                 result, added, displaced = augment(result, history, spec["tokens"])
             tokens = result["estimated_tokens"]
             telemetry = dict(
+                evidence_digest=digest(
+                    encode(dict(hits=result["hits"], context=result["context"]))
+                ),
                 search_ms=round(1000 * (time.monotonic() - search_start), 3),
                 preparation_ms=round(1000 * (search_start - started), 3),
                 stale=result["invalid"],
@@ -465,6 +468,17 @@ def attempt(root, registration, task, arm):
                             (tests / name).write_bytes(inside(work, name).read_bytes())
                         (tests / "check.py").write_bytes(
                             read_checked(root, case["test"], pins["test"])
+                        )
+                        telemetry.update(
+                            proposed_digest=digest(
+                                encode(
+                                    {
+                                        name: digest((tests / name).read_bytes())
+                                        for name in case["files"]
+                                    }
+                                )
+                            ),
+                            selector_digest=pins["test"],
                         )
                         code = execute_script(tests, "check.py", deadline)
                         success = code == 0

@@ -284,7 +284,11 @@ def review_closure(
             if not check["eligible"]:
                 rejected.append(
                     dict(
-                        hash=row["chain_proof"]["event_hash"], reasons=check["reasons"]
+                        hash=row["chain_proof"]["event_hash"],
+                        reasons=check["reasons"],
+                        observed_at_s=obs["observed_at_s"],
+                        recorded_at_s=recorded,
+                        classification=check.get("classification", "unconfirmed"),
                     )
                 )
                 continue
@@ -314,6 +318,15 @@ def review_closure(
         timeline.update(normal_events=[], recovery_supported=False)
         if timeline["alarm"] in ("cleared", "pending"):
             timeline["alarm"] = "unknown"
+        timeline["transitions"].append(
+            dict(
+                event_id=None,
+                connection=timeline["connection"],
+                alarm=timeline["alarm"],
+                reason="review_window_contains_rejection",
+                rejected_events=[item["hash"] for item in rejected],
+            )
+        )
     claims = verify_claims(
         frozen,
         [

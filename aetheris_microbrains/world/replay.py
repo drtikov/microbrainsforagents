@@ -19,6 +19,42 @@ def vector_match(left, right, tolerance=1e-6):
     )
 
 
+def stage_summary(stages, left, right):
+    """Only compare efforts on the same clock, joint order and tick."""
+    keys = ("clock", "joint_order", "time_s", "units", "mode")
+    unavailable = [k for k in keys if left.get(k) is None or right.get(k) is None]
+    changed = [k for k in keys if k not in unavailable and left[k] != right[k]]
+    first = None
+    gaps = []
+    for name in (
+        "measured_state",
+        "target_input",
+        "shared_target_review",
+        "recovery_aligned",
+        "chunk",
+        "cbf",
+        "final_action",
+    ):
+        stage = stages.get(name, {})
+        if "mismatched" in (stage.get("status"), stage.get("dq")):
+            first = name
+            break
+        if (
+            stage.get("status", "unavailable") == "unavailable"
+            or stage.get("dq") == "unavailable"
+        ):
+            gaps.append(name)
+    return dict(
+        first_comparable_difference=first if not (unavailable or changed) else None,
+        earlier_unavailable=gaps,
+        missing_metadata=unavailable,
+        alignment_errors=changed,
+        final_status="unavailable"
+        if unavailable or changed
+        else stages.get("final_action", {}).get("status", "unavailable"),
+    )
+
+
 def go2(record):
     spec = sim.hil.HIL_ROBOT_SPECS["unitree_go2"]
     n = spec.n_dof
@@ -249,7 +285,37 @@ def go2(record):
                         and probes_out["tube"]["allowed"]
                     ):
                         cause = "recovery_dwell"
+        # The fixture maps ordinal columns onto this particular Go2 layout.
+        slots = [f"joint{i}" for i in range(n)]
+        names = [
+            leg + "_" + axis
+            for leg in ("FR", "FL", "RR", "RL")
+            for axis in ("hip", "thigh", "calf")
+        ]
+        order = list(full_stack.joint_order)
+        frame = dict(
+            joint_order=list(record.contract.joints),
+            clock=record.contract.clock,
+            time_s=info["time"],
+            mode="effort",
+            units="Nm",
+        )
+        stack_frame = dict(
+            joint_order=slots if order == names else order,
+            clock="sim_s" if execution["clock"] == "monotonic" else None,
+            time_s=envelope.now,
+            mode="effort",
+            units=execution["units"].split(",")[-1],
+        )
         comparison.update(
+            replay_frame=frame,
+            stack_frame=stack_frame,
+            stack_joint_names=order,
+            stack_clock_offset_s=1,
+            alignment=stage_summary(stages, frame, stack_frame),
+            backend=record.episode.env,
+            packet_fresh=review["packet_fresh"],
+            obstacle_context=dict(position=info["pos"], velocity=review["velocity"]),
             controller_mode=full["rta_mode"],
             power_limited=full["power_limited"],
             action_difference_kind=cause,
@@ -294,6 +360,9 @@ def go2(record):
         )
     return dict(
         traces=rows,
+        final_status_counts=dict(
+            Counter(r["shared_review"]["alignment"]["final_status"] for r in rows)
+        ),
         action_difference_counts=dict(
             Counter(
                 r["shared_review"]["action_difference_kind"]
@@ -353,8 +422,15 @@ def progress(record):
     ):
         part = ts[start:end]
         active = [bool(t.info.get("intervened", False)) for t in part]
+        longest = streak = 0
+        for t in part:
+            streak = (
+                streak + 1 if abs(t.obs.vector[0] - t.next_obs.vector[0]) < 1e-6 else 0
+            )
+            longest = max(streak, longest)
         segments.append(
             dict(
+                longest_stall_s=round(longest * dt, 6),
                 waypoint=len(segments) + 1,
                 duration_s=round(len(part) * dt, 6),
                 intervention_s=round(sum(active) * dt, 6),

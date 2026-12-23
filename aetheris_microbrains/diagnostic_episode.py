@@ -391,7 +391,10 @@ def exercise(row, logs):
         )
     pin = ledger.verify_chain()["head_hash"]
     logs.append(dict(events=ledger.records, head=pin))
+    from .episode_review import attempt_record
+
     receipts = {}
+    attempts = []
     for event in ledger.records:
         obs = event["observation"]
         if obs["kind"] == "maintenance":
@@ -415,6 +418,22 @@ def exercise(row, logs):
             reference=dict(
                 observation=refobs, profile=ref, recorded_at_s=event["timestamp_s"]
             ),
+        )
+        attempts.append(
+            attempt_record(
+                comparison,
+                obs,
+                profile,
+                dict(
+                    observation=refobs, profile=ref, recorded_at_s=event["timestamp_s"]
+                ),
+                dict(
+                    recorded_at_s=event["timestamp_s"],
+                    cutoff_s=6,
+                    after_s=1,
+                    prefix=pin,
+                ),
+            )
         )
         if "reference_receipt" in comparison:
             receipts["reference:" + digest(binding(obs))] = comparison[
@@ -492,6 +511,7 @@ def exercise(row, logs):
     return dict(
         history=history,
         index=row["index"],
+        attempts=attempts,
         eligible=comparison["eligible"],
         classification=comparison["classification"],
         asset=comparison["asset"],

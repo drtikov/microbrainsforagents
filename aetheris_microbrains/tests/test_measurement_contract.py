@@ -181,6 +181,11 @@ def strict(bad=0):
 def test_separate_votes():
     assert strict()["closure_supported"]
     assert not strict(2)["closure_supported"]
+    rejected = strict(2)
+    assert rejected["transitions"][-1]["alarm"] == rejected["alarm"]
+    assert rejected["transitions"][-1]["rejected_events"] == [
+        rejected["rejected_measurements"][0]["hash"]
+    ]
     assert not strict(5)["closure_supported"]
     assert strict(5)["checks"][0]["rejected"]
 

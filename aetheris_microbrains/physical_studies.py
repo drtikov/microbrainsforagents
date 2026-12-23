@@ -7,6 +7,7 @@ from bisect import bisect_right
 import json
 import math
 import random
+import sqlite3
 import zipfile
 from pathlib import Path
 from .core.measurement_contract import digest
@@ -14,18 +15,30 @@ from .core.temporal_evidence import finite
 from .measurement_lab import require, interval, window
 
 
-def study(kind, path):
+def study(kind, path, *, write_receipt=False):
     try:
         with Path(path).open("rb") as f:
             raw = f.read((16 << 20) + 1)
         require(len(raw) <= 16 << 20)
         data = json.loads(raw)
+        require(isinstance(data, dict) and "host" not in data)
+        if kind == "grouped":
+            require(data["operation"] in ("read", "preview") or write_receipt)
+            require(Path(data["workspace"]).resolve() == Path.cwd().resolve())
         from .diagnostic_episode import sequence, calibrate
-        from .process_archive import inventory
+        from .process_archive import inventory, mapping
+        from .episode_review import explain, attempt
+        from .grouped_calibration import grouped
+        from .outcome_panels import panels
         from .diagnostic_adapters import isolated
 
         output = dict(
             archive=inventory,
+            explain=explain,
+            attempt=attempt,
+            grouped=grouped,
+            mapping=mapping,
+            panels=panels,
             sequence=sequence,
             calibrate=calibrate,
             information=lambda **kw: isolated("information", kw),
@@ -41,6 +54,7 @@ def study(kind, path):
         return output
     except (
         zipfile.BadZipFile,
+        sqlite3.Error,
         RuntimeError,
         ImportError,
         ValueError,

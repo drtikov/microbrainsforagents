@@ -1,0 +1,7 @@
+{
+  "robot": {
+    "backend": "analytical",
+    "trace_digest": "6122981b3fb19964002a2538e768dce73a7e573d0828318dc147e590d9c8c198"
+  },
+  "expected_digest": "4f85247d7d30fe8f77c786072c92eb75d3e54f0da0b4009c0bb1d94e6f8cc980"
+}

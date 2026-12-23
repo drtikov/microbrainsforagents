@@ -148,3 +148,130 @@ def inventory(*, table, archive, pins, simulation_table=None, include_curves=Fal
         units=["mm", "N"],
         rows=rows,
     )
+
+
+def mapping(*, inputs, manifest, expected_sha256, curves):
+    """Select from pinned parameter metadata before opening any force curves."""
+    from .core.temporal_evidence import finite
+    from .physical_studies import curve
+    from statistics import mean
+    import json
+
+    require(digest(manifest) == expected_sha256 and manifest["pins"] == inputs["pins"])
+    require(manifest["version"] == 1 and manifest["revision"] and len(curves) <= 4096)
+    table = metadata(inputs["simulation_table"], inputs["pins"]["simulation_table"])
+    archive = inventory(**inputs, include_curves=True)
+    index = {}
+    for sid, row in table.items():
+        if row["rddac"] == "True":
+            index.setdefault(
+                (row["geometry"], float(row["blankholder_force"])), []
+            ).append((sid, row))
+    selected = []
+    for r in archive["rows"]:
+        rule = manifest["conditions"].get(r["condition"])
+        choices = index.get((r["geometry"], 1000 * r["holder_kn"]), [])
+        if rule is not None:
+            require(
+                rule["geometry"] == r["geometry"]
+                and rule["holder_kn"] == r["holder_kn"]
+            )
+            for name in ("sheet_metal_thickness", "friction_coefficient"):
+                if name not in rule:
+                    continue
+                spec = rule[name]
+                require(
+                    spec["source_kind"]
+                    in ("independent_measurement", "supplier_record")
+                    and re.fullmatch("[0-9a-f]{64}", spec["source_digest"])
+                    and spec["source_digest"]
+                    not in (r["curve_sha256"], inputs["pins"]["archive"])
+                    and finite(spec["value"])
+                    and finite(spec["tolerance"])
+                    and spec["tolerance"] >= 0
+                )
+                choices = [
+                    (sid, v)
+                    for sid, v in choices
+                    if abs(float(v[name]) - spec["value"]) <= spec["tolerance"]
+                ]
+        selected.append((r, [str(k) for k, _ in choices], rule or {}))
+    grid = manifest["grid_mm"]
+    require(
+        2 <= len(grid) <= 512
+        and all(map(finite, grid))
+        and all(a < b for a, b in zip(grid, grid[1:]))
+    )
+    cache = {}
+
+    def load(sid):
+        if sid not in cache:
+            with Path(curves[sid]).open("rb") as f:
+                verify(f, manifest["curve_pins"][sid], 1 << 20)
+                c = json.load(f)
+            require(str(c["id"]) == sid and c["units"] == ["mm", "N"])
+            cache[sid] = curve(c["points"], grid)
+        return cache[sid]
+
+    def metrics(values, real):
+        residuals = [v - y for v, y in zip(values, real)]
+        area = 0.0
+        for i, (a, b) in enumerate(zip(residuals, residuals[1:])):
+            height = (
+                (a * a + b * b) / (abs(a) + abs(b)) if a * b < 0 else abs(a) + abs(b)
+            )
+            area += height * (grid[i + 1] - grid[i]) / 2
+        return dict(
+            residual_n=residuals,
+            peak_error_n=max(values) - max(real),
+            mean_absolute_n=area / (grid[-1] - grid[0]),
+        )
+
+    rows = []
+    for r, ids, rule in selected:
+        item = dict(
+            condition=r["condition"], experiment=r["index"], candidates=len(ids)
+        )
+        rows.append(item)
+        if not ids:
+            item.update(status="unmatched")
+            continue
+        if not all(i in curves for i in ids):
+            item.update(status="metadata_only")
+            continue
+        try:
+            values = [load(i) for i in ids]
+            real = curve(r["measured"], grid)
+            require(real and all(values))
+        except (OSError, ValueError, TypeError, KeyError, IndexError):
+            item.update(status="invalid_curve_or_support")
+            continue
+        if (
+            len(ids) > 1
+            or not {"sheet_metal_thickness", "friction_coefficient"} <= rule.keys()
+        ):
+            lo, hi = [list(map(fn, zip(*values))) for fn in (min, max)]
+            item.update(
+                status="descriptive_envelope",
+                lower_n=lo,
+                upper_n=hi,
+                mean_width_n=mean(b - a for a, b in zip(lo, hi)),
+            )
+            continue
+        item.update(status="paired", simulation_id=ids[0], **metrics(values[0], real))
+        if "baseline_n" in rule:
+            require(
+                finite(rule["baseline_n"])
+                and r["geometry"] not in rule["baseline_training_geometries"]
+            )
+            item["baseline"] = metrics([rule["baseline_n"]] * len(grid), real)
+    return dict(
+        authority=False,
+        external_observation=True,
+        confirmation_eligible=False,
+        provenance="supplied_mapping",
+        manifest_digest=expected_sha256,
+        counts=dict(Counter(r["status"] for r in rows)),
+        rows=rows,
+        repeats=len(rows) - len({r["condition"] for r in rows}),
+    )

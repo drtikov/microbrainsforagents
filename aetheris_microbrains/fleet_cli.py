@@ -268,6 +268,7 @@ def register_analysis(sub):
             demo.add_argument("--html", type=Path)
             demo.add_argument("--physical-report", type=Path)
             demo.add_argument("--calibration-report", type=Path)
+            demo.add_argument("--panels-input", type=Path)
             physical = actions.add_parser(
                 "measurements", help="Review local physical evidence offline"
             )
@@ -284,9 +285,11 @@ def register_analysis(sub):
                     "electrical",
                     "sequence",
                     "calibrate",
+                    "explain", "grouped", "mapping", "panels", "attempt",
                 ),
             )
             physical.add_argument("input_json", type=Path)
+            physical.add_argument("--write-receipt",action="store_true")
             actions.add_parser("tournament").add_argument(
                 "domain", nargs="?", default="error_diagnosis",
                 choices=["error_diagnosis", "tool_routing", "task_decomposer", "all"],
@@ -351,20 +354,27 @@ def analysis(args):
                     data = source.read((1 << 20) + 1)
                 if len(data) > 1 << 20:
                     raise ValueError("report exceeds byte limit")
-                return report_json.loads(data)
+                value = report_json.loads(data)
+                if not isinstance(value, dict):
+                    raise ValueError("invalid report object")
+                return value
 
-            page = render(
-                report,
-                physical=summary(args.physical_report),
-                calibration=summary(args.calibration_report),
-            )
-            with args.html.open("x", encoding="utf-8") as stream:
-                stream.write(page)
+            try:
+                page = render(
+                    report,
+                    physical=summary(args.physical_report),
+                    calibration=summary(args.calibration_report),
+                    panel_inputs=summary(args.panels_input),
+                )
+                with args.html.open("x", encoding="utf-8") as stream:
+                    stream.write(page)
+            except (ValueError, TypeError, KeyError, AttributeError, ArithmeticError, OSError, RecursionError, RuntimeError, ImportError, IndexError) as exc:
+                return dict(ok=False,authority=False,error="invalid_report_or_destination",reason=type(exc).__name__)
         return report
     if args.command == "lab" and args.action == "measurements":
         from .physical_studies import study
 
-        return study(args.study_kind, args.input_json)
+        return study(args.study_kind, args.input_json,write_receipt=getattr(args,"write_receipt",False))
     if args.command=="lab" and args.action=="trial":
         from .trials.cli import run as run_trial
         return run_trial(args)

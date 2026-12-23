@@ -10,6 +10,10 @@ def test_matched_go2():
     report = replay.go2(record)
     assert report == replay.go2(record)
     assert len(report["traces"]) == 120
+    assert report["final_status_counts"] == {"matched": 91, "mismatched": 29}
+    record.contract.joints.reverse()
+    assert replay.go2(record)["final_status_counts"] == {"unavailable": 120}
+    record.contract.joints.reverse()
     assert [
         r["tick"] for r in report["traces"] if r["shared_review"]["disagreement"]
     ] == [31, 47, 71]

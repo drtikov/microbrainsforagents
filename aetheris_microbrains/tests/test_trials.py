@@ -470,6 +470,14 @@ def test_study(tmp_path, with_history):
             == 1
         )
         assert stats["recall"]["microusd"] == 15
+    from aetheris_microbrains.outcome_panels import repairs
+
+    panel = repairs(tmp_path, pid)
+    assert (
+        panel["linked"] == 2
+        and panel["families"] == 1
+        and not panel["review_candidate"]
+    )
     assert all(a["success"] for a in reg.explain(tmp_path, pid)["decision"]["attempts"])
     (tmp_path / "test.py").write_text("pass")
     assert reg.preview(tmp_path, pid)["live"] == "invalid"
@@ -487,6 +495,7 @@ def test_scoring_revision_tracks_evidence_modules(monkeypatch):
         (pkg / "evidence_snapshot.py").resolve(),
         (pkg / "recall" / "evidence.py").resolve(),
     ):
+
         def fake_read(self, _target=target):
             data = orig_read(self)
             return data + b"\n# drift" if self.resolve() == _target else data

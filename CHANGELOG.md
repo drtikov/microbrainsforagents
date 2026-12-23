@@ -4,6 +4,15 @@ All notable changes to `aetheris-microbrains` are documented in this file.
 
 ## [Unreleased]
 
+## [0.19.0rc1] - Outcome review
+
+- Render insufficient calibration support and rejected observations without inferring recovery.
+- Inspect pinned decision histories, distinguish execution from recommendation and record family-weighted studies in the trial ledger.
+- Compare independently mapped force curves and report ambiguous candidate envelopes separately.
+- Check Go2 joint ordering and stage availability. Report the longest contiguous Panda stall by segment.
+- Link repair studies to retrieved evidence, proposed files and held-out checks. Replay aggregate panels offline.
+- The trial scoring implementation changed. Keep the original scorer for open studies pinned to an earlier revision. See [migration and usage](docs/OUTCOME_REVIEW.md).
+
 ## [0.18.0] - Industrial diagnostics
 
 - Require joint interval support for paired normal evidence. Reissue legacy reference receipts with explicit uncertainty and a pinned evidence prefix.

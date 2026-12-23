@@ -55,6 +55,10 @@ def decisions(root, expected_sha256):
     events, sha, _ = snapshot(Path(root), max_bytes=64 << 20)
     if sha != expected_sha256:
         raise ValueError("snapshot pin mismatch")
+    return decision_rows(events)
+
+
+def decision_rows(events):
     rows = {}
     roles = {
         "decision": (EventKind.GATE_DECISION, Actor.SYSTEM),
