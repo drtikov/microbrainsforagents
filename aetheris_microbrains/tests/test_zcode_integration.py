@@ -5,6 +5,7 @@ from __future__ import annotations
 import json
 import logging
 import os
+import re
 import subprocess
 import sys
 from pathlib import Path
@@ -24,15 +25,39 @@ def _make_fixture_token(parts: tuple[str, ...]) -> str:
     return "_".join(parts)
 
 
+def _manifest_version(python_version: str) -> str:
+    """Translate the project's PEP 440 release candidate to its SemVer spelling."""
+    return re.sub(r"^(\d+\.\d+\.\d+)rc(\d+)$", r"\1-rc.\2", python_version)
+
+
+def test_release_manifest_versions():
+    assert _manifest_version("1.2.3") == "1.2.3"
+    assert _manifest_version("1.2.3rc12") == "1.2.3-rc.12"
+    expected = _manifest_version(MB_VERSION)
+    bundles = REPO_ROOT / "aetheris_microbrains" / "host_bundles"
+    manifests = [
+        REPO_ROOT / ".antigravity-plugin/plugin.json",
+        REPO_ROOT / ".codex-plugin/plugin.json",
+        REPO_ROOT / "kimi.plugin.json",
+        REPO_ROOT / "wasm-sdk/package.json",
+        bundles / "openclaw-aetheris-microbrains/openclaw.plugin.json",
+        *(bundles / f"{host}-aetheris-microbrains/package.json"
+          for host in ("kilocode", "omp", "openclaw", "opencode", "pi")),
+    ]
+    for path in manifests:
+        assert json.loads(path.read_text(encoding="utf-8"))["version"] == expected, path
+
+
 def test_zcode_manifests_and_bundle_valid():
+    expected = _manifest_version(MB_VERSION)
     mkt = json.loads((REPO_ROOT / "marketplace.json").read_text(encoding="utf-8"))
     assert mkt["name"] == "aetheris-microbrains"
     assert mkt["plugins"][0]["source"] == "."
-    assert mkt["plugins"][0]["version"] == MB_VERSION
+    assert mkt["plugins"][0]["version"] == expected
 
     plugin = json.loads((ZCODE_PLUGIN_DIR / "plugin.json").read_text(encoding="utf-8"))
     assert plugin["name"] == "aetheris-microbrains"
-    assert plugin["version"] == MB_VERSION
+    assert plugin["version"] == expected
 
     hooks_doc = json.loads((ZCODE_PLUGIN_DIR / "hooks" / "hooks.json").read_text(encoding="utf-8"))
     for event_name in ("PreToolUse", "PostToolUse"):
