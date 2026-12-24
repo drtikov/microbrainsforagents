@@ -1,0 +1,63 @@
+{
+  "catalog": [
+    {
+      "id": "p",
+      "tenant": "a",
+      "site": "b",
+      "generation": 2,
+      "start_s": 0,
+      "end_s": 9
+    },
+    {
+      "id": "q",
+      "tenant": "a",
+      "site": "b",
+      "generation": 2,
+      "start_s": 0,
+      "end_s": 9
+    }
+  ],
+  "tenant": "a",
+  "site": "b",
+  "revision": "r",
+  "observations": {
+    "x": [
+      {
+        "lineage": "a",
+        "observed_s": 0,
+        "available_s": 1,
+        "expires_s": 8,
+        "usable": true,
+        "ids": [
+          "p",
+          "q"
+        ]
+      }
+    ],
+    "y": [
+      {
+        "lineage": "a",
+        "observed_s": 0,
+        "available_s": 1,
+        "expires_s": 8,
+        "usable": true,
+        "ids": [
+          "p"
+        ]
+      }
+    ]
+  },
+  "links": [],
+  "at_s": 2,
+  "checks": [
+    {
+      "name": "read_serial",
+      "cost": 1,
+      "permitted": true,
+      "values": {
+        "p": "serial1",
+        "q": "serial2"
+      }
+    }
+  ]
+}

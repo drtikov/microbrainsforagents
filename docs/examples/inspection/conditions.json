@@ -1,0 +1,45 @@
+{
+  "reference": [
+    {
+      "time": 0,
+      "healthy": true,
+      "quality": true,
+      "ambient": 0,
+      "value": 10,
+      "regime": "idle"
+    },
+    {
+      "time": 1,
+      "healthy": true,
+      "quality": true,
+      "ambient": 1,
+      "value": 11,
+      "regime": "idle"
+    },
+    {
+      "time": 2,
+      "healthy": true,
+      "quality": true,
+      "ambient": 2,
+      "value": 12,
+      "regime": "idle"
+    }
+  ],
+  "observations": [
+    {
+      "time": 4,
+      "ambient": 1,
+      "regime": "idle",
+      "quality": true,
+      "value": 13
+    }
+  ],
+  "limits": [
+    10,
+    12
+  ],
+  "bias": 0.1,
+  "slope_error": 0.1,
+  "tolerance": 0.3,
+  "revision": "x"
+}

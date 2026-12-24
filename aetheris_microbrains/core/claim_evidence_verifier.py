@@ -17,6 +17,11 @@ def number(n):
 
 
 def evaluate(claim, obs):
+    if "derived" in obs or (
+        isinstance(obs.get("measurement"), dict) and "derived" in obs["measurement"]
+    ):
+        # Derived claims require the profiled path in verify_claims.
+        return None
     predicate = claim["predicate"]
     if obs.get("kind") != KINDS[predicate] or obs.get("complete") is not True:
         return None
@@ -187,6 +192,15 @@ def verify_claims(
                             )
                         )
                         continue
+                    if "derived" in obs["measurement"]:
+                        obs = dict(
+                            obs,
+                            measurement={
+                                k: v
+                                for k, v in obs["measurement"].items()
+                                if k != "derived"
+                            },
+                        )
                     if claim["predicate"] == "measurement_in_range":
                         obs = dict(
                             obs, value=report["normalized"], units=report["unit"]

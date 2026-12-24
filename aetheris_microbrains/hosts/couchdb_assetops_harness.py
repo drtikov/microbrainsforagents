@@ -508,3 +508,102 @@ class CouchDBAssetOpsBackend:
             self.client.put_doc("workorder", did, doc)
             return doc
         return {"ok": True, "tool": t}
+
+
+def probe_creation(call, read_all, *, marker, explicit_id=None):
+    """Use one isolated disposable work-order namespace. Never auto-retry a write."""
+    from hashlib import sha256
+
+    request = {"description": marker, "site_id": "MAIN", "asset_num": "MP_1"}
+    if explicit_id is not None:
+        request["wonum"] = explicit_id
+    raw = json.dumps(request, sort_keys=True).encode()
+    report = dict(
+        authority=False,
+        explicit=explicit_id is not None,
+        request_digest=sha256(raw).hexdigest(),
+        attempts=0,
+    )
+
+    def snapshot():
+        docs = read_all()
+        if not isinstance(docs, list) or len({d["_id"] for d in docs}) != len(docs):
+            raise ValueError("invalid persistence inventory")
+        return {d["_id"]: d for d in docs}
+
+    try:
+        before = snapshot()
+        if before:
+            return dict(report, status="setup_not_empty")
+    except (ValueError, RuntimeError, OSError, KeyError, TypeError):
+        return dict(report, status="setup_failure")
+    report["attempts"] = 1
+    try:
+        result = call("wo", "generate_work_order", request)
+        response = (
+            "service_error"
+            if not isinstance(result, dict)
+            or result.get("error")
+            or result.get("isError")
+            else "acknowledged"
+        )
+    except (OSError, RuntimeError, ValueError) as exc:
+        response = (
+            "authorization_rejected"
+            if getattr(exc, "code", None) == 403
+            else "transport_failure"
+        )
+    try:
+        after = snapshot()
+    except (ValueError, RuntimeError, OSError, KeyError, TypeError):
+        return dict(report, status="unknown_commit", response=response)
+    matches = [
+        d
+        for d in after.values()
+        if d.get("description") == marker
+        and d.get("assetnum") == "MP_1"
+        and d.get("siteid") == "MAIN"
+        and d.get("wonum")
+        and (explicit_id is None or d["wonum"] == explicit_id)
+    ]
+    status = (
+        ("persisted" if response == "acknowledged" else "committed_after_error")
+        if len(matches) == len(after) == 1
+        else (
+            "unexpected_effects"
+            if after
+            else "missing_effect"
+            if response == "acknowledged"
+            else response
+        )
+    )
+    return dict(
+        report,
+        status=status,
+        response=response,
+        records=len(after),
+        matching=len(matches),
+    )
+
+
+def probe_protocol(rpc, read_all, *, marker, explicit_id=None):
+    """Accept an initialized host-owned JSON-RPC session and independent inventory."""
+
+    def call(server, name, args):
+        response = rpc(
+            dict(
+                jsonrpc="2.0",
+                method="tools/call",
+                id=1,
+                params=dict(name=name, arguments=args),
+            )
+        )
+        if response.get("id") != 1 or response.get("jsonrpc") != "2.0":
+            raise ValueError("unmatched response")
+        return (
+            response.get("result")
+            if "error" not in response
+            else {"error": response["error"]}
+        )
+
+    return probe_creation(call, read_all, marker=marker, explicit_id=explicit_id)

@@ -33,6 +33,8 @@ def _manifest_version(python_version: str) -> str:
 def test_release_manifest_versions():
     assert _manifest_version("1.2.3") == "1.2.3"
     assert _manifest_version("1.2.3rc12") == "1.2.3-rc.12"
+    project = (REPO_ROOT / "pyproject.toml").read_text(encoding="utf-8")
+    assert re.search(r'^version = "([^"]+)"', project, re.MULTILINE).group(1) == MB_VERSION
     expected = _manifest_version(MB_VERSION)
     bundles = REPO_ROOT / "aetheris_microbrains" / "host_bundles"
     manifests = [

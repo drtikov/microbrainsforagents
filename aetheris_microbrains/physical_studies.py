@@ -27,12 +27,29 @@ def study(kind, path, *, write_receipt=False):
             require(Path(data["workspace"]).resolve() == Path.cwd().resolve())
         from .diagnostic_episode import sequence, calibrate
         from .process_archive import inventory, mapping
+        from .inspection_review import resolve, audit, passage, history
+        from .inspection_physics import revisit, conditions, cycles, compare_traces
+        from .inspection_study import readiness, demonstrate
+        from .core.measurement_contract import metric_support
+        from .task_view import project
         from .episode_review import explain, attempt
         from .grouped_calibration import grouped
         from .outcome_panels import panels
         from .diagnostic_adapters import isolated
 
         output = dict(
+            metric=metric_support,
+            traces=compare_traces,
+            resolve=resolve,
+            audit=audit,
+            history=history,
+            passage=passage,
+            view=project,
+            revisit=revisit,
+            conditions=conditions,
+            cycles=cycles,
+            inspection=readiness,
+            **{"context-trial": demonstrate},
             archive=inventory,
             explain=explain,
             attempt=attempt,

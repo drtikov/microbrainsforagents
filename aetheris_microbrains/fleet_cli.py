@@ -286,6 +286,8 @@ def register_analysis(sub):
                     "sequence",
                     "calibrate",
                     "explain", "grouped", "mapping", "panels", "attempt",
+                    "metric", "traces", "resolve", "audit", "history", "passage", "view", "conditions",
+                    "revisit", "cycles", "inspection", "context-trial",
                 ),
             )
             physical.add_argument("input_json", type=Path)

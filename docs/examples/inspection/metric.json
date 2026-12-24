@@ -1,0 +1,32 @@
+{
+  "descriptor": {
+    "version": 1,
+    "subject": "pump",
+    "sources": [
+      "instrument-7"
+    ],
+    "clock": "sim",
+    "quantity": "volume_rate",
+    "unit": "m3/h",
+    "profile": "p",
+    "start_s": 0,
+    "end_s": 5,
+    "available_s": 5,
+    "valid": 10,
+    "expected": 10,
+    "largest_gap_s": 0,
+    "steps": [
+      {
+        "operation": "standardize",
+        "revision": "r",
+        "parameters": {
+          "spread": 2
+        }
+      }
+    ]
+  },
+  "claim": "level",
+  "subject": "pump",
+  "expected_digest": "4339130b1d239fd3fb04fccf219cfd8f74a5f1879d00e281bef889e4bdf36518",
+  "cutoff_s": 5
+}

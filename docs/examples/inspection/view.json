@@ -1,0 +1,38 @@
+{
+  "state": {
+    "goal": "inspect",
+    "acceptance": "fresh",
+    "generation": 3,
+    "prefix": "p",
+    "policy": "h",
+    "catalog": 1,
+    "target": "a",
+    "constraints": [
+      "verify"
+    ],
+    "pending": [],
+    "conflicts": [],
+    "verified": [],
+    "remaining": 1,
+    "deadline": 10,
+    "now": 1,
+    "budget": 2
+  },
+  "observations": [
+    {
+      "contradicts": true,
+      "observed": 0,
+      "available": 1,
+      "expires": 5,
+      "relevance": 0,
+      "citation": "q",
+      "lineage": "m",
+      "content": "warning"
+    }
+  ],
+  "capacity": 2000,
+  "reserve": 10,
+  "tools": [
+    "check"
+  ]
+}

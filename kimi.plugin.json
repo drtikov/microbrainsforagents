@@ -1,6 +1,6 @@
 {
   "name": "aetheris-microbrains",
-  "version": "0.19.0-rc.1",
+  "version": "0.23.0-rc.1",
   "description": "Deterministic pre-flight shell, edit, secret and MCP safety gate for Kimi Code",
   "skills": "./.kimi-plugin/skills/",
   "hooks": [

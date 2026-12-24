@@ -476,4 +476,4 @@ jobs:
           python -m aetheris_microbrains.cli verify-industrial --couchdb-url "$COUCHDB_URL" --calibrate --json
           python -m aetheris_microbrains.cli benchmark --suite assetopsbench-v17 --backend couchdb-live --couchdb-url "$COUCHDB_URL" --seeds 1 --output-dir artifacts/v17_ci --json
           python -m aetheris_microbrains.cli evidence compare artifacts/v17_ci/arm_a_baseline artifacts/v17_ci/arm_b_governed --format markdown
-          python -m pytest aetheris_microbrains/tests/test_v017_independent_industrial_eval.py -q
+          python -m pytest aetheris_microbrains/tests/test_v017_independent_industrial_eval.py aetheris_microbrains/tests/test_inspection.py::test_backend_parity -q

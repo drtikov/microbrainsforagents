@@ -4,6 +4,13 @@ All notable changes to `aetheris-microbrains` are documented in this file.
 
 ## [Unreleased]
 
+## [0.23.0rc1] - Inspection and task context
+
+- Check transform applicability before accepting a derived measurement. Preserve raw measurements and pinned legacy receipts.
+- Add offline target selection, change-history review, trajectory checks and bounded host requests with durable pending operations.
+- Compare two context treatments on four simulated cases. Export separate task directories and probe work-order persistence with explicit and omitted identifiers.
+- Add matched-condition residuals, paired landmark comparisons and offline cycle-history evaluation. See [the lab guide](docs/INSPECTION_LAB.md).
+
 ## [0.19.0rc1] - Outcome review
 
 - Render insufficient calibration support and rejected observations without inferring recovery.

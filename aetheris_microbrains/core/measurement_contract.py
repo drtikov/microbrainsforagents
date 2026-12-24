@@ -52,6 +52,91 @@ def binding(obs):
     }
 
 
+# Properties retained by a documented transformation. Unknown steps fail closed.
+_LOST = {
+    "convert": set(),
+    "center": {"level", "peak", "mean"},
+    "standardize": {"level", "peak", "mean", "scale"},
+    "mean": {"shape", "peak", "level", "scale"},
+    "similarity": {"level", "peak", "mean", "scale"},
+    "confidence": {"level", "peak", "mean", "scale", "shape"},
+}
+
+
+def metric_support(descriptor, *, claim, expected_digest, subject, cutoff_s):
+    """The host pins the descriptor. Applicability by itself never proves a claim."""
+    unit = None
+    lost = set()
+    reasons = []
+    try:
+        d = descriptor
+        if (
+            digest(d) != expected_digest
+            or d["subject"] != subject
+            or type(d["version"]) is not int
+            or d["version"] != 1
+        ):
+            reasons.append("unbound_metric")
+        if not (
+            d["sources"]
+            and isinstance(d["sources"], list)
+            and all(isinstance(s, str) and s.strip() for s in d["sources"])
+            and all(
+                isinstance(d[k], str) and d[k].strip()
+                for k in ("quantity", "unit", "profile", "clock")
+            )
+        ):
+            reasons.append("missing_lineage")
+        if not (
+            all(
+                finite(t)
+                for t in (d["start_s"], d["end_s"], d["available_s"], cutoff_s)
+            )
+            and d["start_s"] < d["end_s"] <= d["available_s"] <= cutoff_s
+        ):
+            reasons.append("unavailable_window")
+        if not (
+            type(d["valid"]) is int
+            and type(d["expected"]) is int
+            and d["valid"] == d["expected"] > 0
+            and finite(d["largest_gap_s"])
+            and d["largest_gap_s"] == 0
+        ):
+            reasons.append("incomplete_window")
+        if not isinstance(d["steps"], list) or not 1 <= len(d["steps"]) <= 32:
+            raise ValueError
+        unit = d["unit"]
+        for step in d["steps"]:
+            op = step["operation"]
+            if not step["revision"] or not isinstance(step["parameters"], dict):
+                raise ValueError
+            lost.update(_LOST[op])
+            if op == "convert":
+                target = step["parameters"]["to"]
+                convert(1, d["quantity"], unit, target)
+                unit = target
+            if op in ("standardize", "similarity"):
+                spread = step["parameters"]["spread"]
+                if not finite(spread) or spread <= 0:
+                    reasons.append("degenerate_signal")
+        if claim not in ("level", "scale", "shape", "mean", "peak") or claim in lost:
+            reasons.append("inapplicable_metric")
+    except (ValueError, TypeError, KeyError, ArithmeticError, RecursionError):
+        reasons.append("invalid_metric")
+    return dict(
+        authority=False,
+        output_unit=unit,
+        applicable=not reasons,
+        reasons=reasons,
+        lost=sorted(lost),
+        needed=None
+        if not reasons
+        else "fresh_absolute_samples"
+        if claim in ("level", "peak", "mean", "scale")
+        else "complete_raw_window",
+    )
+
+
 def _single(
     observation, profile, *, recorded_at_s, cutoff_s, after_s=None, receipts=None
 ):
@@ -62,6 +147,27 @@ def _single(
         o = observation
         m = o["measurement"]
         task = profile["task"]
+        if "derived" in m or "derived" in o or "metric_digest" in profile:
+            d = m["derived"]
+            support = metric_support(
+                d,
+                claim="level",
+                expected_digest=profile["metric_digest"],
+                subject=o["subject"],
+                cutoff_s=cutoff_s,
+            )
+            reasons.extend(support["reasons"])
+            if not support["applicable"]:
+                return result
+            if (
+                "derived" in o
+                or d["quantity"] != profile["quantity"]
+                or d["clock"] != o["clock"]
+                or d["end_s"] != o["observed_at_s"]
+                or d["available_s"] > recorded_at_s
+                or support["output_unit"] != m["unit"]
+            ):
+                reasons.append("metric_identity_mismatch")
         if "value" in o and (not finite(o["value"]) or o["value"] != m["value"]):
             reasons.append("scalar_conflict")
         if "units" in o and o["units"] != m["unit"]:

@@ -1,0 +1,9 @@
+{
+  "path": "docs/examples/inspection/cycle-data.json",
+  "sha256": "0ef20e37644a0f709a48d1c767f0188d50d9e86722824a9058dfa7d2f3c90d12",
+  "onset": 0.25,
+  "intervention": 0.7,
+  "max_gap": 1,
+  "forecast_horizon": 2,
+  "reference_cycle": 2.5
+}

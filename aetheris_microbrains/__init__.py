@@ -14,13 +14,10 @@ load the stdlib decision engine without pulling in OpenCL or all ~30 modules.
 from __future__ import annotations
 
 import importlib
-from importlib import metadata as _importlib_metadata
 from typing import Any, Dict, Tuple
 
-try:
-    __version__ = _importlib_metadata.version("aetheris-microbrains")
-except _importlib_metadata.PackageNotFoundError:
-    __version__ = "0.19.0rc1"
+# Report the imported code's version even when an older installation is on sys.path.
+__version__ = "0.23.0rc1"
 
 _LAZY_EXPORTS: Dict[str, Tuple[str, str]] = {
     # Hook

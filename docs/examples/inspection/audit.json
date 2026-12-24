@@ -1,0 +1,85 @@
+{
+  "before": {
+    "a": {
+      "value": 1
+    },
+    "b": {
+      "value": 1
+    }
+  },
+  "after": {
+    "a": {
+      "value": 2
+    },
+    "b": {
+      "value": 1
+    }
+  },
+  "actor": "x",
+  "operation": "p",
+  "complete": true,
+  "expected_count": 3,
+  "expected": {
+    "a": {
+      "value": 2
+    }
+  },
+  "claimed": true,
+  "events": [
+    {
+      "actor": "x",
+      "operation": "p",
+      "attempt_id": "1",
+      "seq": 1,
+      "resource": "a",
+      "verb": "update",
+      "committed": true,
+      "before": {
+        "value": 1
+      },
+      "after": {
+        "value": 2
+      }
+    },
+    {
+      "actor": "x",
+      "operation": "p",
+      "attempt_id": "2",
+      "seq": 2,
+      "resource": "b",
+      "verb": "update",
+      "committed": true,
+      "before": {
+        "value": 1
+      },
+      "after": {
+        "value": 2
+      }
+    },
+    {
+      "actor": "x",
+      "operation": "p",
+      "attempt_id": "3",
+      "seq": 3,
+      "resource": "b",
+      "verb": "update",
+      "committed": true,
+      "before": {
+        "value": 2
+      },
+      "after": {
+        "value": 1
+      }
+    }
+  ],
+  "scope": {
+    "max_effects": 3,
+    "resources": {
+      "a": {
+        "update": [
+          "value"
+        ]
+      }
+    }
+  }
+}
