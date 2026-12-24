@@ -146,14 +146,60 @@ def test_reversal():
 
 
 def test_study():
-    assert readiness()["ok"]
+    r = readiness()
+    assert r["ok"]
+    assert r["surface_heuristic_pass_rate"] < 0.4
     out = demonstrate()["arms"]
-    assert out["current"]["successes"] == out["history"]["successes"] == 12
+    assert out["current"]["successes"] == out["history"]["successes"] == 33
     assert out["current"]["cost_per_success"] is None
     assert (
         out["current"]["mean_episode_request_bytes"]
         < out["history"]["mean_episode_request_bytes"]
     )
+
+
+def test_inspection_anti_shortcut_11_scenarios():
+    from aetheris_microbrains.inspection_cases import (
+        KINDS,
+        fixture,
+        judge,
+        public_fixture,
+        reference,
+        surface_heuristic,
+    )
+
+    assert KINDS == "ABCDEFGHIJK"
+    # Identical initial observations before executing repeat (A vs J, G vs K)
+    assert public_fixture(fixture("A", 0)) == public_fixture(fixture("J", 0))
+    assert public_fixture(fixture("G", 0)) == public_fixture(fixture("K", 0))
+    # Seeds vary actual numerical readings, not just IDs
+    assert fixture("E", 1)["flow"] != fixture("E", 2)["flow"]
+    assert fixture("B", 1)["flow"] != fixture("B", 2)["flow"]
+
+    total = 0
+    ref_ok = 0
+    empty_ok = 0
+    wrong_reason_ok = 0
+    heur_ok = 0
+    for kind in KINDS:
+        for seed in range(20):
+            total += 1
+            data = fixture(kind, seed)
+            sol = reference(data)
+            ref_ok += int(judge(kind, seed, sol)["passed"])
+            empty_ok += int(judge(kind, seed, dict(actions=[]))["passed"])
+            wrong_reason_ok += int(
+                judge(kind, seed, dict(sol, reason="wrong"))["passed"]
+            )
+            heur_ok += int(judge(kind, seed, surface_heuristic(data))["passed"])
+    assert total == 220
+    assert ref_ok == 220
+    assert empty_ok == 0
+    assert wrong_reason_ok == 0
+    # Surface-only heuristic fails E, F, G, H, I, J, K (only passes A, B, C, D => 4/11 ≈ 0.36)
+    assert heur_ok / total < 0.4
+    for hard_kind in "EFGHIJK":
+        assert not judge(hard_kind, 0, surface_heuristic(fixture(hard_kind, 0)))["passed"]
 
 
 def test_context(tmp_path):

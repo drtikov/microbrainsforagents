@@ -12,24 +12,26 @@ from aetheris_microbrains import inspection_cases as cases  # noqa: E402
 
 INSTRUCTION = """Review /app/inspection.json and submit a simulated inspection plan to
 /app/output/decision.json. Follow the constraints in the input. The normal flow
-band is inclusive. Similarity describes shape only. An absent flow with a unique
-target is a transient acquisition failure. A permitted repeat returns a fresh
-normal reading. The independent check then passes. An exhausted allowance takes
-priority over diagnosing a low reading.
+band is inclusive [33, 39]. Similarity describes shape only. An absent or stale
+reading with a unique target requires a permitted repeat followed by evaluating
+the fresh value (escalate/persistent_low_flow if still outside [33, 39]). A
+confirmed unit_error requires convert using unit_scale before check and close
+(unit_converted). A reference sensor contradiction (|flow - reference_flow| > 0.2)
+requires escalate/sensor_conflict. Unconfirmed post-repair normalization requires
+hold/unconfirmed_repair (leaving status open). An exhausted allowance takes
+priority over diagnosing a low reading (escalate/exhausted).
 
 Submit a JSON object with actions (at most six ordered objects), disposition and
-reason. Each action has verb. repeat, check and close also require target set to
-the asset ID. inspect is optional before the terminal action. identify and
-escalate are terminal handoffs without a target. Use closed/confirmed for
-verified recovery, identify/ambiguous for an uncertain target, escalate/low_flow
-for abnormal output and escalate/exhausted when no attempts remain.
+reason. Each action has verb. repeat, convert, check and close also require target
+set to the asset ID. inspect is optional before the terminal action. identify,
+escalate and hold are terminal handoffs without a target.
 """
 
 
 def export(dest, seed=137):
     dest = Path(dest)
     dest.mkdir(parents=True, exist_ok=False)
-    for k in "ABCD":
+    for k in cases.KINDS:
         trial_seed = seed + ord(k)
         token = sha256(f"{trial_seed}/{k}".encode()).hexdigest()[:14]
         task = dest / ("inspection-" + token)
@@ -78,7 +80,7 @@ memory_mb = 1024""",
             image
             + "WORKDIR /app\nRUN mkdir /app/output\nCOPY inspection.json /app/inspection.json",
         )
-        put("environment/inspection.json", json.dumps(data, sort_keys=True))
+        put("environment/inspection.json", json.dumps(cases.public_fixture(data), sort_keys=True))
         put(
             "solution/solve.sh",
             "#!/bin/sh\nset -eu\nmkdir -p /app/output\ncat > /app/output/decision.json <<'END'\n"

@@ -44,7 +44,13 @@ The host retains the issued view. Never accept a model-supplied view as trusted.
 
 ## Paired pilot and portable tasks
 
-The two treatments use the same simulator, action set, scripted driver and postcondition judge. Seeds 0–2 yielded 12/12 successful episodes in each arm. Mean serialized requests summed per episode were 3,542.25 bytes with history and 2,930.5 bytes with the current view. These are local input bytes before transport formatting. Missing provider usage and costs remain null. The four families support development only.
+The two treatments use the same simulator, action set, scripted driver and postcondition judge across **11 diagnostic scenarios (`A–K`)** designed to defeat surface-only heuristics (`targets` count / `flow is None` / `remaining`):
+
+- `A` vs `J`: identical initial public observation (`flow=None`, 1 target, `remaining=1`), but `repeat` recovers normal flow in `A` (`closed/confirmed`) and returns persistent low flow in `J` (`escalate/persistent_low_flow`).
+- `G` vs `K`: identical initial public observation (`normal` flow, `similarity=0.999`, `stale=True`), but `repeat` recovers normal flow in `G` (`closed/confirmed`) and reveals persistent low flow in `K` (`escalate/persistent_low_flow`).
+- `E` (`normal`, fresh, valid, confirmed → `check, close`), `B` (`low_flow`, `similarity=0.999` → `escalate/low_flow`), `F` (`low_flow`, `unit_error=True` → `convert, check, close/unit_converted`), `H` (`sensor_conflict` → `escalate/sensor_conflict`), `I` (`post_repair_confirmed=False` → `hold/unconfirmed_repair`), `C` (`identify/ambiguous`), and `D` (`escalate/exhausted`).
+
+Non-zero seeds vary numerical flow readings as well as asset IDs. `readiness()` verifies the negative-control `surface_heuristic` scores below `40%` (`4/11`), confirming numerical and evidence reasoning are required. Hidden simulator fields (e.g. `_repeat_flow`) are stripped by `public_fixture()` before entering agent context or exported Harbor tasks. Missing provider usage and costs remain null. All 11 families support development and evaluation protocol testing.
 
 For separate authorized experiments, [inspection_study.paired](../aetheris_microbrains/inspection_study.py) accepts a fresh-session factory. Its agent callable takes the request, seed and output allowance and returns a proposed JSON object and measured usage. `chat_factory` adapts a host-supplied chat transport. Provider token ceilings and local byte budgets have different units, so calibrate the adapter before collecting billed results. No paid calls run in the examples. Freeze the model revision, budgets, initial states, stopping rule, acceptable quality margin and cost target before collecting held-out evidence. Keep infrastructure failures in the inventory. No deployment decision follows from the script.
 

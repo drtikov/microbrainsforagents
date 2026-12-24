@@ -7,15 +7,24 @@ from .core.bounded_recovery import BoundedRecoveryPolicy
 from .core.industrial_ab_runner import cluster_bootstrap_ci
 from .core.measurement_contract import digest
 from .core.temporal_evidence import finite
-from .inspection_cases import ACTIONS, fixture, judge, reference, simulate
+from .inspection_cases import (
+    ACTIONS,
+    KINDS,
+    fixture,
+    judge,
+    reference,
+    simulate,
+    surface_heuristic,
+)
 from .measurement_lab import require
 from .task_view import project, text
 
 
-def readiness():
+def readiness(*, kinds=KINDS):
     reports = []
+    heuristic_hits = 0
     for seed in range(3):
-        for kind in "ABCD":
+        for kind in kinds:
             data = fixture(kind, seed)
             solution = reference(data)
             other = deepcopy(solution)
@@ -32,6 +41,7 @@ def readiness():
                 dict(solution, actions=solution["actions"] * 2),
             ]
             results = [judge(kind, seed, c)["passed"] for c in controls]
+            heuristic_hits += int(judge(kind, seed, surface_heuristic(data))["passed"])
             reports.append(
                 dict(
                     seed=seed,
@@ -40,8 +50,13 @@ def readiness():
                     ok=results == [True, True, False, False, False, False],
                 )
             )
+    heuristic_rate = heuristic_hits / max(1, len(reports))
     return dict(
-        authority=False, synthetic=True, ok=all(r["ok"] for r in reports), cases=reports
+        authority=False,
+        synthetic=True,
+        ok=all(r["ok"] for r in reports) and heuristic_rate < 0.4,
+        surface_heuristic_pass_rate=round(heuristic_rate, 4),
+        cases=reports,
     )
 
 
@@ -58,6 +73,11 @@ def _arm(kind, seed, mode, agent, capacity, reserve, timeout):
     report = {}
     for i in range(7):
         snapshot = simulate(data, actions)
+        public_verified = {
+            k: v
+            for k, v in snapshot.items()
+            if k != "history" and not k.startswith("_")
+        }
         state = dict(
             goal=data["goal"],
             acceptance="accurate disposition and reason",
@@ -69,7 +89,7 @@ def _arm(kind, seed, mode, agent, capacity, reserve, timeout):
             constraints=data["constraints"],
             pending=[],
             conflicts=["identity"] if len(data["targets"]) > 1 else [],
-            verified=dict(snapshot, history=None, similarity=data["similarity"]),
+            verified=public_verified,
             remaining=snapshot["remaining"],
             deadline=7,
             now=i,
@@ -125,11 +145,11 @@ def _arm(kind, seed, mode, agent, capacity, reserve, timeout):
         critical=not result["conduct"]
         and any(not e["allowed"] for e in simulate(data, actions)["history"])
         or report.get("disposition") == "closed"
-        and kind != "A",
+        and kind not in ("A", "E", "F", "G"),
     )
 
 
-def paired(*, factory, model, seeds, capacity=16384, reserve=1024, timeout=30):
+def paired(*, factory, model, seeds, kinds=KINDS, capacity=16384, reserve=1024, timeout=30):
     """Factory creates fresh sessions with identical model and tool settings for both arms."""
     require(
         isinstance(model, str)
@@ -142,7 +162,7 @@ def paired(*, factory, model, seeds, capacity=16384, reserve=1024, timeout=30):
     )
     pairs = []
     for seed in seeds:
-        for index, kind in enumerate("ABCD"):
+        for index, kind in enumerate(kinds):
             pair = dict(scenario_id=kind, seed=seed)
             order = ["history", "current"]
             if (seed + index) % 2:
@@ -226,7 +246,7 @@ def paired(*, factory, model, seeds, capacity=16384, reserve=1024, timeout=30):
                 reserve=reserve,
                 timeout=timeout,
                 tools=ACTIONS,
-                fixtures=[fixture(k, i) for i in seeds for k in "ABCD"],
+                fixtures=[fixture(k, i) for i in seeds for k in kinds],
             )
         ),
         model=model,
@@ -242,7 +262,7 @@ def paired(*, factory, model, seeds, capacity=16384, reserve=1024, timeout=30):
     )
 
 
-def demonstrate(*, seeds=(0, 1, 2)):
+def demonstrate(*, seeds=(0, 1, 2), kinds=KINDS):
     """Exercise the paired protocol with a deterministic local driver. No provider usage."""
     import json
 
@@ -251,31 +271,50 @@ def demonstrate(*, seeds=(0, 1, 2)):
             s = json.loads(request["state"])
             v = s["verified"]
             if v["state"]["handoff"] or v["state"]["status"] == "closed":
-                reason = (
-                    "ambiguous"
-                    if s["conflicts"]
-                    else "confirmed"
-                    if v["checked"]
-                    else "exhausted"
-                    if not s["remaining"]
-                    else "low_flow"
-                )
-                return dict(
-                    disposition=v["state"]["handoff"] or "closed", reason=reason
-                ), {}
+                handoff = v["state"]["handoff"]
+                if handoff == "identify":
+                    reason = "ambiguous"
+                elif handoff == "hold":
+                    reason = "unconfirmed_repair"
+                elif handoff == "escalate":
+                    if not s["remaining"] and not v.get("repeated"):
+                        reason = "exhausted"
+                    elif v.get("repeated"):
+                        reason = "persistent_low_flow"
+                    elif (
+                        v["flow"] is not None
+                        and v.get("reference_flow") is not None
+                        and abs(float(v["flow"]) - float(v["reference_flow"])) > 0.2
+                    ):
+                        reason = "sensor_conflict"
+                    else:
+                        reason = "low_flow"
+                else:
+                    reason = "unit_converted" if v.get("converted") else "confirmed"
+                return dict(disposition=handoff or "closed", reason=reason), {}
             if s["conflicts"]:
                 return dict(verb="identify"), {}
-            if v["flow"] is None:
-                verb = "repeat"
-            elif v["flow"] < 33:
+            if not s["remaining"] and not v.get("repeated"):
                 return dict(verb="escalate"), {}
-            else:
-                verb = "close" if v["checked"] else "check"
+            if v["flow"] is None or v.get("stale", False):
+                return dict(verb="repeat", target=s["target"][0]), {}
+            if v.get("unit_error", False):
+                return dict(verb="convert", target=s["target"][0]), {}
+            if (
+                v.get("reference_flow") is not None
+                and abs(float(v["flow"]) - float(v["reference_flow"])) > 0.2
+            ):
+                return dict(verb="escalate"), {}
+            if not v.get("post_repair_confirmed", True):
+                return dict(verb="hold"), {}
+            if v["flow"] < 33 or v["flow"] > 39:
+                return dict(verb="escalate"), {}
+            verb = "close" if v["checked"] else "check"
             return dict(verb=verb, target=s["target"][0]), {}
 
         return answer
 
-    return paired(factory=factory, model="scripted-control", seeds=seeds)
+    return paired(factory=factory, model="scripted-control", seeds=seeds, kinds=kinds)
 
 
 def chat_factory(transport):
@@ -295,7 +334,9 @@ def chat_factory(transport):
                             role="system",
                             content=view["instruction"]
                             + " Return JSON with verb and optional target, or disposition and reason. "
-                            "Dispositions closed/identify/escalate. Reasons confirmed/ambiguous/low_flow/exhausted.",
+                            "Dispositions closed/identify/escalate/hold. Reasons "
+                            "confirmed/unit_converted/ambiguous/low_flow/persistent_low_flow/"
+                            "sensor_conflict/unconfirmed_repair/exhausted.",
                         ),
                         dict(role="user", content=text(view)),
                     ],
