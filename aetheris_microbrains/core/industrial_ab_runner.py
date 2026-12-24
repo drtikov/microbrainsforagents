@@ -741,7 +741,7 @@ def run_verifier_calibration(
             eff_url = wire.start()
         else:
             eff_url = couchdb_url.rstrip("/")
-        client = CouchDBRestClient(eff_url, username=username, password=password)
+        client = wire.client() if wire is not None else CouchDBRestClient(eff_url, username=username, password=password)
         with tempfile.TemporaryDirectory() as td:
             root = Path(td)
             ws = root / "share"
@@ -902,7 +902,7 @@ def run_industrial_ab_evaluation(
             eff_url = wire.start()
             mode = "couchdb-wire"
 
-        client = CouchDBRestClient(eff_url, username=username, password=password)
+        client = wire.client() if wire is not None else CouchDBRestClient(eff_url, username=username, password=password)
         arm_b_latencies: List[float] = []
         pairs: List[Dict[str, Any]] = []
         n_seeds = max(1, int(seeds))

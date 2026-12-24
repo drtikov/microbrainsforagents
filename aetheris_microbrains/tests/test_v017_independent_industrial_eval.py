@@ -13,7 +13,6 @@ import pytest
 from aetheris_microbrains.core.evidence_comparison import compare_deployment_evidence
 from aetheris_microbrains.core.independent_scenario_verifier import (
     verify_couchdb_scenario,
-    verify_evidence_jsonl_chain,
 )
 from aetheris_microbrains.core.industrial_ab_runner import (
     exact_mcnemar_p,
@@ -29,7 +28,6 @@ from aetheris_microbrains.core.industrial_eval_dataset import (
 )
 from aetheris_microbrains.core.mcp_security import validate_outbound_http_url
 from aetheris_microbrains.hosts.harbor_task_builder import (
-    export_harbor_task,
     validate_harbor_task,
 )
 from aetheris_microbrains.mcp_proxy import MCPProxyGateway, MCPStreamableHTTPServer
@@ -575,3 +573,30 @@ def test_v17_verifier_require_verified_evidence_strict_mode():
         assert "unverified_escalation_rejected" in rep["violations"]
     finally:
         wire.stop()
+
+
+def test_wire_reuses_client_port_across_resets_and_closes(monkeypatch):
+    import socket
+    from aetheris_microbrains.hosts.couchdb_assetops_harness import EphemeralCouchDB3WireServer
+
+    connect = socket.create_connection
+    sockets = []
+
+    def track(*args, **kwargs):
+        sock = connect(*args, **kwargs)
+        sockets.append(sock)
+        return sock
+
+    with EphemeralCouchDB3WireServer() as server:
+        monkeypatch.setattr(socket, "create_connection", track)
+        client = server.client()
+        for _ in range(3):
+            client.recreate_db("fixture")
+            for i in range(20):
+                client.put_doc("fixture", str(i), {"value": i})
+            assert len(client.all_docs("fixture")) == 20
+        assert len(sockets) == 1
+        assert sockets[0].fileno() >= 0
+    assert sockets[0].fileno() == -1
+    with pytest.raises(RuntimeError, match="closed"):
+        client.health()

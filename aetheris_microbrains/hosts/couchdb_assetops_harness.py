@@ -14,6 +14,7 @@ from __future__ import annotations
 import base64
 import csv
 import hashlib
+from http.client import HTTPConnection
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 import json
 from pathlib import Path
@@ -58,6 +59,7 @@ class EphemeralCouchDB3WireServer:
         self._security: Dict[str, Dict[str, Any]] = {}
         self._httpd: Optional[ThreadingHTTPServer] = None
         self._thread: Optional[threading.Thread] = None
+        self._client: Optional[CouchDBRestClient] = None
 
     @property
     def url(self) -> str:
@@ -80,6 +82,7 @@ class EphemeralCouchDB3WireServer:
 
         class _Handler(BaseHTTPRequestHandler):
             protocol_version = "HTTP/1.1"
+            disable_nagle_algorithm = True
 
             def log_message(self, format: str, *args: Any) -> None:  # noqa: A002
                 return
@@ -241,7 +244,20 @@ class EphemeralCouchDB3WireServer:
         self._thread.start()
         return self.url
 
+    def client(self) -> "CouchDBRestClient":
+        """One persistent connection per emulator, including repeated fixture resets."""
+        if self._client is None:
+            self._client = CouchDBRestClient(
+                self.url, username=self.admin_user, password=self.admin_password
+            )
+            host, port = self._httpd.server_address[:2]
+            self._client._wire = HTTPConnection(host, port, timeout=self._client.timeout)
+        return self._client
+
     def stop(self) -> None:
+        if self._client is not None:
+            self._client.close()
+            self._client = None
         if self._httpd is not None:
             try:
                 self._httpd.shutdown()
@@ -271,6 +287,16 @@ class CouchDBRestClient:
         self.timeout = float(timeout)
         tok = base64.b64encode(f"{self.username}:{self.password}".encode("utf-8")).decode("ascii")
         self._auth = f"Basic {tok}"
+        self._wire: Optional[HTTPConnection] = None
+        self._wire_lock = threading.Lock()
+        self._closed = False
+
+    def close(self) -> None:
+        with self._wire_lock:
+            self._closed = True
+            if self._wire is not None:
+                self._wire.close()
+                self._wire = None
 
     def _req(self, method: str, path: str, body: Optional[Any] = None, *, auth: bool = True) -> Tuple[int, Any]:
         url = f"{self.base_url}{path}"
@@ -280,6 +306,22 @@ class CouchDBRestClient:
             headers["Content-Type"] = "application/json"
         if auth:
             headers["Authorization"] = self._auth
+        if self._closed:
+            raise RuntimeError("emulator closed")
+        if self._wire is not None:
+            # Drain even non-2xx bodies before reusing the socket. Never replay a
+            # failed write automatically since it may already have committed.
+            with self._wire_lock:
+                conn = self._wire
+                if conn is None:
+                    raise RuntimeError("emulator closed")
+                try:
+                    conn.request(method, path, body=data, headers=headers)
+                    with conn.getresponse() as resp:
+                        return resp.status, json.loads(resp.read().decode("utf-8"))
+                except Exception:
+                    conn.close()
+                    raise
         req = urllib.request.Request(url, data=data, headers=headers, method=method)
         try:
             with urllib.request.urlopen(req, timeout=self.timeout) as resp:
