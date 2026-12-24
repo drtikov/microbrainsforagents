@@ -492,13 +492,38 @@ def verify_compositional_trace_refinement(trace: Sequence[Mapping[str, Any]]) ->
     }
 
 
+from .conditional_plan_verifier import (
+    ConditionalActionPlan,
+    ConditionalBranch,
+    ConditionalPlanInfrastructureError,
+    ConditionalPlanValidationError,
+    NumericBandSpec,
+    OnProbePolicy,
+    PlanAction,
+    PredicateClause,
+    compile_to_apir_v2,
+    execute_conditional_plan,
+    verify_semantic_bounds,
+)
+
 __all__ = [
     "CisaPlan",
     "CisaPlanError",
     "CognitiveOp",
     "CognitiveOpKind",
+    "ConditionalActionPlan",
+    "ConditionalBranch",
+    "ConditionalPlanInfrastructureError",
+    "ConditionalPlanValidationError",
     "ExecutionEnvelope",
+    "NumericBandSpec",
+    "OnProbePolicy",
+    "PlanAction",
+    "PredicateClause",
     "VerificationReceipt",
     "authorize_cisa_commit",
+    "compile_to_apir_v2",
+    "execute_conditional_plan",
     "verify_compositional_trace_refinement",
+    "verify_semantic_bounds",
 ]

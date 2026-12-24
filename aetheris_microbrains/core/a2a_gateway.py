@@ -530,6 +530,8 @@ class A2ASecurityProxyServer:
         allow_loopback_upstream: bool = True,
         require_https_upstream: bool = False,
         ifc_lattice: Optional[IFCTaintLattice] = None,
+        require_verified_completion: bool = False,
+        state_dir: Optional[Any] = None,
     ) -> None:
         self.host = str(host or "127.0.0.1")
         self.port = int(port)
@@ -541,6 +543,8 @@ class A2ASecurityProxyServer:
         self.allow_loopback_upstream = bool(allow_loopback_upstream)
         self.require_https_upstream = bool(require_https_upstream)
         self.ifc_lattice = ifc_lattice
+        self.require_verified_completion = bool(require_verified_completion)
+        self.state_dir = state_dir
         self._client = A2AHTTPClient()
         self._httpd: Optional[ThreadingHTTPServer] = None
         self._thread: Optional[threading.Thread] = None
@@ -672,6 +676,34 @@ class A2ASecurityProxyServer:
                         ifc_lattice=parent.ifc_lattice,
                     )
                     result = out_chk["sanitized"]
+                    if parent.require_verified_completion:
+                        st_obj = result.get("status") if isinstance(result.get("status"), Mapping) else {}
+                        st_state = str(st_obj.get("state") or result.get("state") or "").strip().lower()
+                        if st_state in {"completed", "complete", "succeeded"}:
+                            from .epistemic_runtime import EpistemicSessionLedger
+
+                            txt_parts: List[str] = []
+                            _extract_a2a_parts_strings(result, txt_parts)
+                            ep_v = EpistemicSessionLedger(sid, state_dir=parent.state_dir).evaluate_completion(
+                                claimed_success=True,
+                                final_message="\n".join(txt_parts),
+                                strict_override=True,
+                            )
+                            if ep_v.get("should_block"):
+                                self._send_json(
+                                    HTTPStatus.CONFLICT,
+                                    {
+                                        "jsonrpc": "2.0",
+                                        "id": req_id,
+                                        "error": {
+                                            "code": -32007,
+                                            "message": f"A2A completion handback blocked ({ep_v.get('reason')})",
+                                            "data": ep_v,
+                                        },
+                                    },
+                                )
+                                return
+                            result = {**result, "epistemic_completion": ep_v}
                 self._send_json(HTTPStatus.OK, {"jsonrpc": "2.0", "id": req_id, "result": result})
 
         return _A2AHandler

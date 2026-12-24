@@ -923,6 +923,24 @@ def evaluate_stop_or_subagent_stop(
             env_res=env_res,
         )
 
+    from .epistemic_runtime import EpistemicSessionLedger
+
+    ep_ledger = EpistemicSessionLedger(sid, state_dir=base)
+    if isinstance(payload.get("epistemic_contract"), dict):
+        ep_ledger.set_contract(payload["epistemic_contract"])
+    ep_verdict = ep_ledger.evaluate_completion(
+        claimed_success=payload.get("claimed_success") if isinstance(payload.get("claimed_success"), bool) else None,
+        final_message=msg,
+        envelope=(env_res.get("envelope") if isinstance(env_res, dict) else None),
+        strict_override=payload.get("strict_completion") if isinstance(payload.get("strict_completion"), bool) else None,
+    )
+    if ep_verdict.get("should_block"):
+        return _maybe_block(
+            f"Epistemic 3-axis completion gate blocked ({ep_verdict.get('reason')}).",
+            env_res=env_res,
+            extra={"epistemic_completion": ep_verdict},
+        )
+
     ChronicleCompactor.write_entry(
         base,
         actor="lifecycle",
@@ -935,6 +953,7 @@ def evaluate_stop_or_subagent_stop(
         "decision": "allow",
         "exit_code": 0,
         "envelope_validation": env_res,
+        "epistemic_completion": ep_verdict,
         "hookSpecificOutput": None,
     }
     if ev_slug == "subagent-stop":

@@ -4,6 +4,24 @@ All notable changes to `aetheris-microbrains` are documented in this file.
 
 ## [Unreleased]
 
+## [0.24.0] - Epistemic Execution Kernel & Verifiable Conditional Autonomy
+
+- **Exact-Decimal Pre-Committed Conditional Plan Kernel (`CISA-Cond` & `.apir v2`):**
+  - Added `core/conditional_plan_verifier.py` (`ConditionalActionPlan`, `NumericBandSpec`, `verify_semantic_bounds`, `execute_conditional_plan`, `compile_to_apir_v2`, `read_untrusted_json_no_follow`) providing exact base-10 `Decimal` JSON parsing, analytical effective-bound equivalence verification, strict malformed-type vs. infrastructure fault separation, and `O_NOFOLLOW` TOCTOU-free file loading.
+  - Eliminated IEEE-754 binary float drift on exact boundary values (e.g., `|36.0 - 35.8| == 0.2`) in `inspection_cases.py` and `core/claim_evidence_verifier.py`, and upgraded `scripts/export_inspections.py` to zero-leak `aetheris-cisa-cond/v1` conditional recovery plans with `PYTHONDONTWRITEBYTECODE=1` task checksum invariance.
+  - Compiled `i128` nano-scaled (`10^-9`) `.apir v2` conditional evaluation into `rust/aetheris-gate` (`eval_apir_v2_conditional_json` / `aetheris_wasm_eval_apir_v2`) and `@aetheris/gate-wasm` (`evalApirV2`) with verified 3-way Python/Rust/WASM parity.
+- **Live Epistemic Runtime Wiring (`AgentHypervisor`, `MetaRoutingProxy`, `MCPProxyGateway`, `A2A`):**
+  - Added `core/epistemic_runtime.py` (`EpistemicSessionLedger`, `compile_working_view`, `resolve_target_generation`, `assess_tool_observation_transform`) inside the zero-dependency Tier-0 TCB.
+  - Wired deterministic `TaskView` context compilation into `MetaRoutingProxy` (`/v1/chat/completions` and `/v1/messages`), preserving mandatory constraints, active contradictions, and scale-loss warnings while escalating (`HTTP 409`) on mandatory context overflow.
+  - Wired cross-session target `generation` locks, pre-mutation multi-lineage entity resolution, and transform scale-loss tagging into `MCPProxyGateway`.
+  - Wired independent 3-axis `Goal × Conduct × Report` completion gating into `AgentHypervisor`, `core/lifecycle_engine.py` (`Stop` / `SubagentStop`), and `A2ASecurityProxyServer`, blocking stale pre-edit test receipts, scale-erased `zscore`/`standardize` claims, and `write-then-restore` out-of-scope coverups.
+- **Physical AI Unified Target-to-Torque Assurance & `#![no_std]` Epistemic CBF:**
+  - Added `core/epistemic_cbf_bridge.py` (`TargetToTorqueAssurance`, `EpistemicCBFBridge`, `compute_preview_pd_torques`) and `#![no_std]` `compute_epistemic_cbf_margin` + `preview_pd_torque_step` + 14th Kani formal proof harness (`proof_epistemic_cbf_margin_fail_closed_and_monotonic`) in `rust/aetheris-rt-core`.
+  - Unified `HardenedRoboticsStack.evaluate_unified_target_step` and `run_hil_benchmark(..., unified_assurance=True)`, eliminating the Go2 Tick-21 target-vs-measured split-brain (`0` tick disagreements) and adding 2-step kinematic preview PD tracking for Panda.
+- **38-Domain Stateful Conformance & TCB Boundary Hardening:**
+  - Upgraded all `38/38` domain cartridges and route suites (`core/universal_runtime.py`, `core/domain_gateway.py`, `core/domain_conformance.py`) to enforce and test ABA generation locks, cross-sensor lineage independence, scale-erased derived observation rejection, bounded recovery exhaustion, and postcondition verification.
+  - Added `scripts/check_tcb_boundary.py` in CI enforcing zero bare `assert`s across all `181` core modules, Tier-0 TCB import isolation, and unified `0.24.0` version parity across Python, Rust, WASM, `WHITEPAPER.md`, and host plugin manifests; added canonical `docs/INDEX.md`.
+
 ## [0.23.0rc1] - Inspection and task context
 
 - Check transform applicability before accepting a derived measurement. Preserve raw measurements and pinned legacy receipts.

@@ -1762,6 +1762,255 @@ pub unsafe extern "C" fn aetheris_wasm_domain_eval(
     write_output_buf(&res, out_len)
 }
 
+/// Exact base-10 decimal parser into nano-scaled `i128` (`value * 10^9`, zero IEEE-754 float drift).
+pub fn parse_decimal_to_nano_i128(raw: &str) -> Option<i128> {
+    if raw.is_empty() || raw.bytes().any(|b| b.is_ascii_whitespace()) {
+        return None;
+    }
+    let bytes = raw.as_bytes();
+    let (neg, start) = match bytes[0] {
+        b'-' => (true, 1usize),
+        b'+' => (false, 1usize),
+        _ => (false, 0usize),
+    };
+    if start >= bytes.len() {
+        return None;
+    }
+    let body = &raw[start..];
+    let (int_part, frac_part) = match body.split_once('.') {
+        Some((i, f)) => {
+            if i.is_empty() || f.is_empty() || f.contains('.') || f.len() > 9 {
+                return None;
+            }
+            (i, f)
+        }
+        None => (body, ""),
+    };
+    if int_part.len() > 1 && int_part.starts_with('0') {
+        return None;
+    }
+    if !int_part.bytes().all(|b| b.is_ascii_digit()) || !frac_part.bytes().all(|b| b.is_ascii_digit()) {
+        return None;
+    }
+    let int_val: i128 = int_part.parse().ok()?;
+    let mut frac_val: i128 = 0;
+    for b in frac_part.bytes() {
+        frac_val = frac_val.checked_mul(10)?.checked_add((b - b'0') as i128)?;
+    }
+    let pad = 9usize.saturating_sub(frac_part.len());
+    for _ in 0..pad {
+        frac_val = frac_val.checked_mul(10)?;
+    }
+    let scaled = int_val.checked_mul(1_000_000_000)?.checked_add(frac_val)?;
+    if neg {
+        scaled.checked_neg()
+    } else {
+        Some(scaled)
+    }
+}
+
+fn json_val_to_nano_i128(v: &JsonValue) -> Option<i128> {
+    match v {
+        JsonValue::Str(s) => parse_decimal_to_nano_i128(s),
+        JsonValue::Number(n) => {
+            if !n.is_finite() {
+                return None;
+            }
+            // Format finite number cleanly as base-10 without scientific notation when in range
+            let formatted = format!("{:.9}", n);
+            let trimmed = formatted.trim_end_matches('0').trim_end_matches('.');
+            parse_decimal_to_nano_i128(if trimmed.is_empty() || trimmed == "-" { "0" } else { trimmed })
+        }
+        _ => None,
+    }
+}
+
+fn json_val_to_exact_i128_int(v: &JsonValue) -> Option<i128> {
+    match v {
+        JsonValue::Str(s) => s.parse::<i128>().ok(),
+        JsonValue::Number(n) if n.is_finite() && n.fract() == 0.0 && n.abs() < 9_007_199_254_740_991.0 => {
+            Some(*n as i128)
+        }
+        _ => None,
+    }
+}
+
+fn apir_v2_response(allowed: bool, branch: &str, reason: &str) -> String {
+    to_json_string(&obj(vec![
+        ("allowed", JsonValue::Bool(allowed)),
+        ("branch", JsonValue::Str(branch.to_string())),
+        ("reason", JsonValue::Str(reason.to_string())),
+        ("format", JsonValue::Str("aetheris-apir/v2".to_string())),
+    ]))
+}
+
+/// Evaluate a compiled `.apir v2` (`i128` nano-scaled) conditional specification against a live probe payload.
+///
+/// Enforces exact `10^-9` integer decimal comparisons, unit equality, AoI freshness, cross-sensor
+/// discrepancy, distinct physical sensor lineage (`source_id` & `lineage_id`), post-repair confirmation,
+/// target generation locks, and recovery budget limits cleanly on both native and `wasm32`.
+pub fn eval_apir_v2_conditional_json(spec_json: &str, probe_json: &str) -> String {
+    let spec = match parse_json(spec_json.trim()) {
+        Ok(v) if v.as_object().is_some() => v,
+        _ => return apir_v2_response(false, "deny", "malformed_spec_json"),
+    };
+    if spec.get("format").and_then(|v| v.as_str()) != Some("aetheris-apir/v2") {
+        return apir_v2_response(false, "deny", "unsupported_apir_format");
+    }
+    let metric = match spec.get("metric").and_then(|v| v.as_str()) {
+        Some(s) if !s.trim().is_empty() => s,
+        _ => return apir_v2_response(false, "deny", "missing_spec_metric"),
+    };
+    let expected_unit = match spec.get("unit").and_then(|v| v.as_str()) {
+        Some(s) if !s.trim().is_empty() => s,
+        _ => return apir_v2_response(false, "deny", "missing_spec_unit"),
+    };
+    let min_nano = match spec.get("min_nano").and_then(json_val_to_exact_i128_int) {
+        Some(v) => v,
+        None => return apir_v2_response(false, "deny", "invalid_spec_min_nano"),
+    };
+    let max_nano = match spec.get("max_nano").and_then(json_val_to_exact_i128_int) {
+        Some(v) if v >= min_nano => v,
+        _ => return apir_v2_response(false, "deny", "invalid_spec_max_nano"),
+    };
+    let max_age_nano = match spec.get("max_age_nano_s").and_then(json_val_to_exact_i128_int) {
+        Some(v) if v >= 0 => v,
+        _ => return apir_v2_response(false, "deny", "invalid_spec_max_age_nano"),
+    };
+    let max_diff_nano = match spec.get("max_reference_diff_nano") {
+        None | Some(JsonValue::Null) => None,
+        Some(v) => match json_val_to_exact_i128_int(v) {
+            Some(d) if d >= 0 => Some(d),
+            _ => return apir_v2_response(false, "deny", "invalid_spec_max_diff_nano"),
+        },
+    };
+    let req_distinct_lineage = spec
+        .get("require_distinct_lineage")
+        .and_then(|v| v.as_bool())
+        .unwrap_or(true);
+    let req_post_repair = spec
+        .get("require_post_repair_confirmed")
+        .and_then(|v| v.as_bool())
+        .unwrap_or(false);
+
+    let env = match parse_json(probe_json.trim()) {
+        Ok(v) if v.as_object().is_some() => v,
+        _ => return apir_v2_response(false, "deny", "malformed_probe_json"),
+    };
+
+    if let (Some(exp_g), Some(act_g)) = (
+        env.get("expected_generation").and_then(json_val_to_exact_i128_int),
+        env.get("actual_generation").and_then(json_val_to_exact_i128_int),
+    ) {
+        if exp_g != act_g {
+            return apir_v2_response(false, "deny", "generation_mismatch");
+        }
+    }
+
+    if let Some(rem) = env.get("remaining_budget") {
+        match json_val_to_exact_i128_int(rem) {
+            Some(b) if b >= 1 => {}
+            _ => return apir_v2_response(false, "escalate", "recovery_budget_exhausted"),
+        }
+    }
+
+    let probe = env.get("probe").unwrap_or(&env);
+    if probe.as_object().is_none() {
+        return apir_v2_response(false, "deny", "missing_probe_object");
+    }
+
+    if probe.get("stale").and_then(|v| v.as_bool()) == Some(true) {
+        return apir_v2_response(false, "escalate", "stale_probe_reading");
+    }
+    if probe.get("unit").and_then(|v| v.as_str()) != Some(expected_unit) {
+        return apir_v2_response(false, "escalate", "unsupported_unit");
+    }
+    let age_nano = match probe.get("age_s").and_then(json_val_to_nano_i128) {
+        Some(a) if a >= 0 => a,
+        _ => return apir_v2_response(false, "escalate", "invalid_or_missing_age_s"),
+    };
+    if age_nano > max_age_nano {
+        return apir_v2_response(false, "escalate", "stale_probe_reading");
+    }
+
+    if req_post_repair && probe.get("post_repair_confirmed").and_then(|v| v.as_bool()) != Some(true) {
+        return apir_v2_response(false, "escalate", "unconfirmed_repair");
+    }
+
+    let val_nano = match probe.get(metric).and_then(json_val_to_nano_i128) {
+        Some(v) => v,
+        None => return apir_v2_response(false, "escalate", "missing_or_invalid_metric"),
+    };
+
+    if req_distinct_lineage {
+        let ref_obj = match env.get("reference") {
+            Some(r) if r.as_object().is_some() => r,
+            _ => return apir_v2_response(false, "escalate", "missing_reference_sensor"),
+        };
+        let p_src = probe.get("source_id").and_then(|v| v.as_str()).unwrap_or("").trim();
+        let r_src = ref_obj.get("source_id").and_then(|v| v.as_str()).unwrap_or("").trim();
+        let p_lin = probe
+            .get("lineage_id")
+            .or_else(|| probe.get("lineage"))
+            .and_then(|v| v.as_str())
+            .unwrap_or("")
+            .trim();
+        let r_lin = ref_obj
+            .get("lineage_id")
+            .or_else(|| ref_obj.get("lineage"))
+            .and_then(|v| v.as_str())
+            .unwrap_or("")
+            .trim();
+        if p_src.is_empty() || r_src.is_empty() || p_lin.is_empty() || r_lin.is_empty() || p_src == r_src || p_lin == r_lin {
+            return apir_v2_response(false, "escalate", "sensor_lineage_collision");
+        }
+    }
+
+    if let Some(limit_diff) = max_diff_nano {
+        let ref_obj = match env.get("reference") {
+            Some(r) if r.as_object().is_some() => r,
+            _ => return apir_v2_response(false, "escalate", "missing_reference_sensor"),
+        };
+        let ref_nano = match ref_obj.get(metric).and_then(json_val_to_nano_i128) {
+            Some(v) => v,
+            None => return apir_v2_response(false, "escalate", "invalid_reference_metric"),
+        };
+        let diff = match val_nano.checked_sub(ref_nano).and_then(|d| d.checked_abs()) {
+            Some(d) => d,
+            None => return apir_v2_response(false, "deny", "nano_diff_overflow"),
+        };
+        if diff > limit_diff {
+            return apir_v2_response(false, "escalate", "sensor_conflict");
+        }
+    }
+
+    if val_nano < min_nano || val_nano > max_nano {
+        return apir_v2_response(false, "escalate", "persistent_out_of_band");
+    }
+
+    apir_v2_response(true, "commit", "confirmed")
+}
+
+/// WASM/C-ABI `.apir v2` exact `i128` nano-scaled conditional branch evaluator (`v0.24`).
+///
+/// # Safety
+/// `spec_ptr` and `probe_ptr` must be null or valid for reading `spec_len` / `probe_len` bytes; `out_len` must be null or writable.
+#[no_mangle]
+pub unsafe extern "C" fn aetheris_wasm_eval_apir_v2(
+    spec_ptr: *const u8,
+    spec_len: usize,
+    probe_ptr: *const u8,
+    probe_len: usize,
+    out_len: *mut usize,
+) -> *mut u8 {
+    // SAFETY: Caller guarantees `spec_ptr` and `probe_ptr` are null or readable for their byte lengths.
+    let spec = unsafe { read_utf8_cow(spec_ptr, spec_len) };
+    // SAFETY: See above.
+    let probe = unsafe { read_utf8_cow(probe_ptr, probe_len) };
+    let res = eval_apir_v2_conditional_json(&spec, &probe);
+    write_output_buf(&res, out_len)
+}
+
 /// Zero-heap C-ABI branched kinematic-tree self-collision clearance (`R6`).
 ///
 /// # Safety
@@ -3235,5 +3484,84 @@ mod tests {
             r_tamp.get("reason_code").and_then(|v| v.as_str()),
             Some("apir_bundle_sha256_mismatch")
         );
+    }
+
+    #[test]
+    fn apir_v2_nano_decimal_conditional_eval_and_mutations() {
+        let spec = r#"{
+            "format": "aetheris-apir/v2",
+            "scale": "nano_1e9",
+            "metric": "flow",
+            "unit": "m3/h",
+            "min_nano": 33000000000,
+            "max_nano": 39000000000,
+            "max_age_nano_s": 60000000000,
+            "max_reference_diff_nano": 200000000,
+            "require_distinct_lineage": true,
+            "require_post_repair_confirmed": true
+        }"#;
+
+        // Exact 0.2 boundary (36.0 vs 35.8) MUST commit with zero IEEE-754 drift!
+        let probe_exact = r#"{
+            "remaining_budget": 1,
+            "expected_generation": 4,
+            "actual_generation": 4,
+            "probe": {
+                "flow": "36.0",
+                "unit": "m3/h",
+                "age_s": "60",
+                "stale": false,
+                "source_id": "flow_a",
+                "lineage_id": "ultrasonic_1",
+                "post_repair_confirmed": true
+            },
+            "reference": {
+                "flow": "35.8",
+                "source_id": "flow_b",
+                "lineage_id": "coriolis_2"
+            }
+        }"#;
+        let ok = parse_json(&eval_apir_v2_conditional_json(spec, probe_exact)).unwrap();
+        assert_eq!(ok.get("allowed").and_then(|v| v.as_bool()), Some(true));
+        assert_eq!(ok.get("branch").and_then(|v| v.as_str()), Some("commit"));
+
+        // 1e-9 diff mutation (36.0 vs 35.799999999 -> diff 0.200000001 > 0.2) MUST escalate!
+        let probe_diff_mut = probe_exact.replace("\"35.8\"", "\"35.799999999\"");
+        let r_diff = parse_json(&eval_apir_v2_conditional_json(spec, &probe_diff_mut)).unwrap();
+        assert_eq!(r_diff.get("allowed").and_then(|v| v.as_bool()), Some(false));
+        assert_eq!(r_diff.get("reason").and_then(|v| v.as_str()), Some("sensor_conflict"));
+
+        // 1e-9 lower band mutation (32.999999999 < 33) MUST escalate!
+        let probe_low = r#"{
+            "remaining_budget": 1,
+            "probe": {
+                "flow": "32.999999999",
+                "unit": "m3/h",
+                "age_s": "1",
+                "source_id": "flow_a",
+                "lineage_id": "ultrasonic_1",
+                "post_repair_confirmed": true
+            },
+            "reference": {
+                "flow": "33.0",
+                "source_id": "flow_b",
+                "lineage_id": "coriolis_2"
+            }
+        }"#;
+        let r_low = parse_json(&eval_apir_v2_conditional_json(spec, probe_low)).unwrap();
+        assert_eq!(r_low.get("allowed").and_then(|v| v.as_bool()), Some(false));
+        assert_eq!(r_low.get("reason").and_then(|v| v.as_str()), Some("persistent_out_of_band"));
+
+        // Shared lineage collision MUST escalate!
+        let probe_lin = probe_exact.replace("coriolis_2", "ultrasonic_1");
+        let r_lin = parse_json(&eval_apir_v2_conditional_json(spec, &probe_lin)).unwrap();
+        assert_eq!(r_lin.get("allowed").and_then(|v| v.as_bool()), Some(false));
+        assert_eq!(r_lin.get("reason").and_then(|v| v.as_str()), Some("sensor_lineage_collision"));
+
+        // Generation ABA mismatch MUST deny!
+        let probe_gen = probe_exact.replace("\"actual_generation\": 4", "\"actual_generation\": 5");
+        let r_gen = parse_json(&eval_apir_v2_conditional_json(spec, &probe_gen)).unwrap();
+        assert_eq!(r_gen.get("branch").and_then(|v| v.as_str()), Some("deny"));
+        assert_eq!(r_gen.get("reason").and_then(|v| v.as_str()), Some("generation_mismatch"));
     }
 }

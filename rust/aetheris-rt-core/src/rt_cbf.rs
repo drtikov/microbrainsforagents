@@ -1113,3 +1113,184 @@ pub fn rt_swarm_cbf_filter(
         },
     )
 }
+
+/// Physical-epistemic sensor uncertainty inputs for 1 kHz CBF margin inflation (`v0.24`).
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct EpistemicUncertaintyEnvelope {
+    pub observation_age_s: f64,
+    pub max_age_s: f64,
+    pub registration_error_m: f64,
+    pub max_registration_error_m: f64,
+    pub regime_residual: f64,
+    pub regime_tolerance: f64,
+    pub lipschitz_h: f64,
+    pub max_velocity_rad_s: f64,
+    pub scale_preserved: bool,
+    pub lineage_verified: bool,
+}
+
+/// Result of `#![no_std]` epistemic CBF margin evaluation.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct EpistemicMarginResult {
+    pub admitted: bool,
+    pub margin_inflation: f64,
+    pub authority_scale: f64,
+    pub crossfade_to_damping: bool,
+}
+
+impl EpistemicMarginResult {
+    #[inline]
+    const fn reject() -> Self {
+        Self {
+            admitted: false,
+            margin_inflation: 0.0,
+            authority_scale: 0.0,
+            crossfade_to_damping: true,
+        }
+    }
+}
+
+/// Compute monotonic non-negative CBF margin inflation from epistemic provenance & uncertainty.
+///
+/// Fails closed (`admitted = false`, `crossfade_to_damping = true`) whenever any input is
+/// non-finite, scale or lineage provenance is invalid, AoI exceeds `max_age_s`, or 3D
+/// landmark registration residual exceeds `max_registration_error_m`.
+pub fn compute_epistemic_cbf_margin(env: &EpistemicUncertaintyEnvelope) -> EpistemicMarginResult {
+    if !is_finite_f64(env.observation_age_s)
+        || !is_finite_f64(env.max_age_s)
+        || !is_finite_f64(env.registration_error_m)
+        || !is_finite_f64(env.max_registration_error_m)
+        || !is_finite_f64(env.regime_residual)
+        || !is_finite_f64(env.regime_tolerance)
+        || !is_finite_f64(env.lipschitz_h)
+        || !is_finite_f64(env.max_velocity_rad_s)
+    {
+        return EpistemicMarginResult::reject();
+    }
+    if env.observation_age_s < 0.0
+        || env.max_age_s <= 0.0
+        || env.registration_error_m < 0.0
+        || env.max_registration_error_m <= 0.0
+        || env.regime_tolerance < 0.0
+        || env.lipschitz_h < 0.0
+        || env.max_velocity_rad_s < 0.0
+    {
+        return EpistemicMarginResult::reject();
+    }
+    if !env.scale_preserved || !env.lineage_verified {
+        return EpistemicMarginResult::reject();
+    }
+    if env.observation_age_s > env.max_age_s
+        || env.registration_error_m > env.max_registration_error_m
+    {
+        return EpistemicMarginResult::reject();
+    }
+
+    let excess_regime = max_f64(0.0, abs_f64(env.regime_residual) - env.regime_tolerance);
+    let age_drift = 0.5 * env.max_velocity_rad_s * env.observation_age_s;
+    let raw_unc = env.registration_error_m + excess_regime + age_drift;
+    let delta_h = env.lipschitz_h * raw_unc;
+    if !is_finite_f64(delta_h) || delta_h < 0.0 {
+        return EpistemicMarginResult::reject();
+    }
+
+    let age_ratio = env.observation_age_s / env.max_age_s;
+    let reg_ratio = env.registration_error_m / env.max_registration_error_m;
+    let worst = max_f64(age_ratio, reg_ratio);
+    let ramp = max_f64(0.0, worst - 0.5) / 0.5;
+    let auth = clamp_f64(1.0 - 0.5 * ramp, 0.25, 1.0);
+
+    EpistemicMarginResult {
+        admitted: true,
+        margin_inflation: delta_h,
+        authority_scale: auth,
+        crossfade_to_damping: false,
+    }
+}
+
+/// `#![no_std]` 2-step kinematic preview PD torque law avoiding interior over-damping.
+#[allow(clippy::too_many_arguments)]
+pub fn preview_pd_torque_step(
+    q: &[f64],
+    dq: &[f64],
+    q_target: &[f64],
+    q_min: &[f64],
+    q_max: &[f64],
+    tau_max: &[f64],
+    kp: f64,
+    kd_nominal: f64,
+    kd_boundary: f64,
+    dt: f64,
+    preview_steps: u32,
+    epistemic_margin: f64,
+    boundary_band_rad: f64,
+    out_tau: &mut [f64],
+) -> bool {
+    let n = q.len();
+    if n == 0
+        || n > MAX_DIM
+        || dq.len() != n
+        || q_target.len() != n
+        || q_min.len() != n
+        || q_max.len() != n
+        || tau_max.len() != n
+        || out_tau.len() < n
+    {
+        return false;
+    }
+    if !is_finite_f64(kp)
+        || !is_finite_f64(kd_nominal)
+        || !is_finite_f64(kd_boundary)
+        || !is_finite_f64(dt)
+        || !is_finite_f64(epistemic_margin)
+        || !is_finite_f64(boundary_band_rad)
+        || kp < 0.0
+        || kd_nominal < 0.0
+        || kd_boundary < kd_nominal
+        || dt <= 0.0
+        || epistemic_margin < 0.0
+        || boundary_band_rad <= 0.0
+    {
+        return false;
+    }
+
+    let horizon_s = (preview_steps as f64) * dt;
+    let mut j = 0usize;
+    while j < n {
+        if !is_finite_f64(q[j])
+            || !is_finite_f64(dq[j])
+            || !is_finite_f64(q_target[j])
+            || !is_finite_f64(q_min[j])
+            || !is_finite_f64(q_max[j])
+            || !is_finite_f64(tau_max[j])
+            || q_min[j] > q_max[j]
+            || tau_max[j] < 0.0
+        {
+            return false;
+        }
+        let mut lo = q_min[j] + epistemic_margin;
+        let mut hi = q_max[j] - epistemic_margin;
+        if lo > hi {
+            let mid = 0.5 * (q_min[j] + q_max[j]);
+            lo = mid;
+            hi = mid;
+        }
+        let q_pred = q[j] + dq[j] * horizon_s;
+        let dist_lo = q_pred - lo;
+        let dist_hi = hi - q_pred;
+        let nearest = if dist_lo < dist_hi { dist_lo } else { dist_hi };
+        let blend = if nearest >= boundary_band_rad {
+            0.0
+        } else if nearest <= 0.0 {
+            1.0
+        } else {
+            1.0 - (nearest / boundary_band_rad)
+        };
+        let kd_eff = kd_nominal + blend * (kd_boundary - kd_nominal);
+        let q_des = clamp_f64(q_target[j], lo, hi);
+        let raw = kp * (q_des - q[j]) - kd_eff * dq[j];
+        out_tau[j] = clamp_f64(raw, -tau_max[j], tau_max[j]);
+        j += 1;
+    }
+    true
+}

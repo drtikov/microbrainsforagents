@@ -739,7 +739,20 @@ class DomainEnvelopeGateway:
         # SEC-2: Check action-intent binding & sliding replay window on caller-supplied args before synthetic injection
         replay_sid = str(arg_dict.get("session_id") or domain).strip() or domain
         bind_sid = str(arg_dict.get("session_id") or "")
-        from .universal_runtime import UniversalDomainEngine
+        from .universal_runtime import UniversalDomainEngine, check_epistemic_domain_preconditions
+
+        ep_pre = check_epistemic_domain_preconditions(domain, arg_dict)
+        if ep_pre is not None:
+            return {
+                "matched": True,
+                "domain": domain,
+                "allowed": False,
+                "action": ep_pre.action,
+                "outcome": _outcome_for_verdict(ep_pre.action, False),
+                "reason": ep_pre.reason,
+                "updated_args": None,
+                "verdict": ep_pre.to_dict(),
+            }
 
         eff_req_seq = self.require_replay_guard or (
             isinstance(env, UniversalDomainEngine) and bool(env._require_replay_guard)

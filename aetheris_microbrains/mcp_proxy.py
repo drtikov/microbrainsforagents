@@ -861,6 +861,7 @@ class MCPProxyGateway:
             raise ValueError(f"Unsupported mcp_deny_mode: {mcp_deny_mode!r}")
         self.mcp_deny_mode: str = norm_deny_mode
         self.scenario_id: str = str(scenario_id or "default").strip() or "default"
+        self.generation_store_path: Path = base / "mcp_target_generations.json"
         self.recovery_controller: Optional[Any] = recovery_controller
         if self.recovery_controller is None and scenario_state_path is not None:
             from .core.bounded_recovery import BoundedRecoveryController
@@ -869,6 +870,88 @@ class MCPProxyGateway:
                 scenario_id=self.scenario_id,
                 state_path=scenario_state_path,
             )
+
+    def _generation_key(self, target_id: str, *, tenant: str = "default", site: str = "default") -> str:
+        return f"{str(tenant or 'default').strip()}::{str(site or 'default').strip()}::{str(target_id or '').strip()}"
+
+    def register_target_generation(
+        self,
+        target_id: str,
+        generation: int,
+        *,
+        tenant: str = "default",
+        site: str = "default",
+    ) -> int:
+        """Persist authoritative target generation across stateless MCP sessions."""
+        import tempfile
+        from .core.runtime_paths import file_lock
+
+        key = self._generation_key(target_id, tenant=tenant, site=site)
+        gen_i = int(generation)
+        self.generation_store_path.parent.mkdir(parents=True, exist_ok=True)
+        with file_lock(self.generation_store_path):
+            data: Dict[str, Any] = {}
+            if self.generation_store_path.is_file():
+                try:
+                    loaded = json.loads(self.generation_store_path.read_text(encoding="utf-8"))
+                    if isinstance(loaded, dict):
+                        data = loaded
+                except (OSError, json.JSONDecodeError, ValueError):
+                    data = {}
+            data[key] = gen_i
+            fd, tmp_name = tempfile.mkstemp(
+                prefix=".mcp_gen.", suffix=".tmp", dir=str(self.generation_store_path.parent)
+            )
+            try:
+                with os.fdopen(fd, "w", encoding="utf-8") as fh:
+                    fh.write(json.dumps(data, indent=2, sort_keys=True) + "\n")
+                    fh.flush()
+                os.replace(tmp_name, self.generation_store_path)
+            except Exception:
+                try:
+                    os.unlink(tmp_name)
+                except OSError:
+                    pass
+                raise
+        return gen_i
+
+    def get_target_generation(
+        self,
+        target_id: str,
+        *,
+        tenant: str = "default",
+        site: str = "default",
+    ) -> Optional[int]:
+        """Read persisted target generation across stateless MCP sessions."""
+        from .core.runtime_paths import file_lock
+
+        key = self._generation_key(target_id, tenant=tenant, site=site)
+        if not self.generation_store_path.is_file():
+            return None
+        with file_lock(self.generation_store_path):
+            try:
+                data = json.loads(self.generation_store_path.read_text(encoding="utf-8"))
+                if isinstance(data, dict) and key in data:
+                    return int(data[key])
+            except (OSError, json.JSONDecodeError, ValueError, TypeError):
+                return None
+        return None
+
+    def resolve_mcp_target(self, resolution_request: Mapping[str, Any]) -> Dict[str, Any]:
+        """Resolve unique target entity & generation via ``core.epistemic_runtime.resolve_target_generation``."""
+        from .core.epistemic_runtime import resolve_target_generation
+
+        return resolve_target_generation(
+            catalog=resolution_request.get("catalog") or (),
+            tenant=str(resolution_request.get("tenant") or "default"),
+            site=str(resolution_request.get("site") or "default"),
+            revision=str(resolution_request.get("revision") or "v1"),
+            observations=resolution_request.get("observations") or {},
+            at_s=float(resolution_request.get("at_s", time.time())),
+            links=tuple(tuple(x) for x in (resolution_request.get("links") or ())),
+            checks=resolution_request.get("checks") or (),
+            limit=int(resolution_request.get("limit", 4096)),
+        )
 
     def register_or_verify_server(
         self,
@@ -1045,6 +1128,62 @@ class MCPProxyGateway:
             }
 
         args_dict = arguments if isinstance(arguments, dict) else {}
+
+        # Epistemic pre-mutation entity resolution & optimistic generation lock (ABA/TOCTOU defense)
+        ep_res_req = args_dict.get("epistemic_resolution")
+        if isinstance(ep_res_req, Mapping):
+            try:
+                resolved_ep = self.resolve_mcp_target(ep_res_req)
+            except Exception as exc:  # noqa: BLE001
+                return {
+                    "decision": "deny",
+                    "reason_code": "mcp_proxy_epistemic_resolution_invalid",
+                    "label": f"Invalid epistemic target resolution request ({exc})",
+                    "epistemic_status": "invalid",
+                    "layer": 1,
+                }
+            if resolved_ep.get("status") != "resolved":
+                return {
+                    "decision": "deny",
+                    "reason_code": f"mcp_proxy_epistemic_target_{resolved_ep.get('status')}",
+                    "label": f"Target entity resolution failed ({resolved_ep.get('status')})",
+                    "epistemic_status": str(resolved_ep.get("status")),
+                    "epistemic_resolution": resolved_ep,
+                    "layer": 1,
+                }
+
+        exp_gen = args_dict.get("expected_generation")
+        if exp_gen is not None:
+            if isinstance(exp_gen, bool) or not isinstance(exp_gen, int) or exp_gen < 0:
+                return {
+                    "decision": "deny",
+                    "reason_code": "mcp_proxy_epistemic_invalid_generation",
+                    "label": "expected_generation must be a non-negative integer",
+                    "epistemic_status": "invalid",
+                    "layer": 1,
+                }
+            tgt_id = str(
+                args_dict.get("target_id")
+                or args_dict.get("wonum")
+                or args_dict.get("asset_id")
+                or args_dict.get("resource_id")
+                or ""
+            ).strip()
+            tenant_val = str(args_dict.get("tenant") or "default")
+            site_val = str(args_dict.get("site_id") or args_dict.get("site") or "default")
+            if tgt_id:
+                cur_gen = self.get_target_generation(tgt_id, tenant=tenant_val, site=site_val)
+                if cur_gen is not None and cur_gen != exp_gen:
+                    return {
+                        "decision": "deny",
+                        "reason_code": "mcp_proxy_epistemic_generation_conflict",
+                        "label": f"Stale target generation for {tgt_id} (expected {exp_gen}, current {cur_gen})",
+                        "epistemic_status": "refresh_required",
+                        "current_generation": cur_gen,
+                        "expected_generation": exp_gen,
+                        "layer": 1,
+                    }
+
         if self.secret_broker is not None:
             brok = self.secret_broker.resolve_for_call(srv, tname, args_dict, headers)
             if not brok.get("ok"):
@@ -1403,6 +1542,17 @@ class MCPProxyGateway:
             }
 
         args_dict = dict(verdict.get("updated_args") if isinstance(verdict.get("updated_args"), dict) else (arguments if isinstance(arguments, dict) else {}))
+        had_expected_gen = args_dict.pop("expected_generation", None)
+        args_dict.pop("epistemic_resolution", None)
+        ep_target_id = str(
+            args_dict.get("target_id")
+            or args_dict.get("wonum")
+            or args_dict.get("asset_id")
+            or args_dict.get("resource_id")
+            or ""
+        ).strip()
+        ep_tenant = str(args_dict.get("tenant") or "default")
+        ep_site = str(args_dict.get("site_id") or args_dict.get("site") or "default")
         for k in injected_keys:
             args_dict.pop(k, None)
         outbound_args = args_dict
@@ -1437,6 +1587,10 @@ class MCPProxyGateway:
         raw_resp = transport(rpc_req)
         raw_payload = raw_resp.get("result", raw_resp) if isinstance(raw_resp, dict) else raw_resp
         is_error_downstream = bool(raw_payload.get("isError", False)) if isinstance(raw_payload, Mapping) else False
+        if not is_error_downstream and had_expected_gen is not None and ep_target_id:
+            cur_g = self.get_target_generation(ep_target_id, tenant=ep_tenant, site=ep_site)
+            base_g = cur_g if cur_g is not None else int(had_expected_gen)
+            self.register_target_generation(ep_target_id, base_g + 1, tenant=ep_tenant, site=ep_site)
         if (
             not is_error_downstream
             and self.recovery_controller is not None
@@ -1558,6 +1712,9 @@ class MCPProxyGateway:
             from .core.context_provenance import frame_tool_text
 
             preview = frame_tool_text(preview)
+        from .core.epistemic_runtime import assess_tool_observation_transform
+
+        ep_tf = assess_tool_observation_transform(raw_output)
         return {
             "redacted_text": preview,
             "folded": folded["folded"],
@@ -1568,6 +1725,7 @@ class MCPProxyGateway:
             "secret_types": sorted(secret_types),
             "injection_detected": bool(inj["injection_detected"]),
             "injection_findings": list(inj["findings"]),
+            "epistemic_transform": ep_tf,
         }
 
     def _resolve_server_for_tool(self, explicit_server: Optional[str], tool_name: str) -> Tuple[str, str, Optional[str]]:

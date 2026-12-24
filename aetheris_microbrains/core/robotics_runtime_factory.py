@@ -329,6 +329,171 @@ class HardenedRoboticsStack:
             return finish(False, "rta_" + rta_mode)
         return finish(True, "power_limited" if power_limited else "admitted")
 
+    def evaluate_unified_target_step(
+        self,
+        *,
+        spec: Any,
+        ril: Any,
+        native_lib: Optional[Any],
+        q: Sequence[float],
+        dq: Sequence[float],
+        pos: Sequence[float],
+        vel_vec: Sequence[float],
+        tilt_rad: float,
+        q_target: Sequence[float],
+        is_adversarial: bool,
+        is_packet_drop: bool,
+        vla_drive_vec: Sequence[float],
+        confidence: float,
+        now_s: float,
+        dt: float,
+        preview_steps: int = 2,
+        epistemic_input: Optional[Any] = None,
+    ) -> Dict[str, Any]:
+        """Execute canonical Target-to-Torque + Epistemic-HOCBF cascade (zero split-brain)."""
+        from .epistemic_cbf_bridge import (
+            EpistemicCBFBridge,
+            EpistemicUncertaintyInput,
+            TargetToTorqueAssurance,
+            compute_preview_pd_torques,
+        )
+        from .hil_robotics_bench import RoboticsStepEnvelope, _stdlib_dykstra_cbf_or_brake
+
+        self._step_tick += 1
+        n = spec.n_dof
+        obs_at = (now_s - 0.15) if is_packet_drop else (now_s - dt)
+        age_s = max(0.0, float(now_s) - float(obs_at))
+
+        ep_in = (
+            epistemic_input
+            if isinstance(epistemic_input, EpistemicUncertaintyInput)
+            else EpistemicUncertaintyInput(
+                observation_age_s=age_s,
+                max_age_s=float(self.max_state_age_ms) / 1000.0,
+            )
+        )
+        ep_verdict = EpistemicCBFBridge.evaluate(ep_in)
+        ep_margin = ep_verdict.margin_inflation if ep_verdict.admitted else 0.0
+
+        kp = 55.0 if spec.has_floating_base else 42.0
+        kd_nom = 2.5
+        kd_bnd = 3.5 if spec.has_floating_base else 4.0
+        tau_nom = compute_preview_pd_torques(
+            q=q,
+            dq=dq,
+            q_target=q_target,
+            q_min=spec.q_min,
+            q_max=spec.q_max,
+            tau_max=spec.tau_max,
+            kp=kp,
+            kd_nominal=kd_nom,
+            kd_boundary=kd_bnd,
+            dt=dt,
+            preview_steps=preview_steps,
+            epistemic_margin=ep_margin,
+        )
+
+        envelope = RoboticsStepEnvelope(
+            tuple(q),
+            tuple(q_target),
+            tuple(dq),
+            tuple(tau_nom),
+            tuple(pos),
+            tuple(vla_drive_vec if is_adversarial else vel_vec),
+            float(tilt_rad),
+            float(confidence),
+            not bool(is_packet_drop),
+            float(obs_at),
+            float(now_s),
+        )
+        verdict = ril.review([envelope.plan(target=True)], **envelope.timing())
+
+        intervened = False
+        if (not ep_verdict.admitted) or (not verdict.admitted):
+            intervened = True
+            tau_candidate = [
+                max(
+                    -spec.tau_max[j],
+                    min(spec.tau_max[j], 35.0 * (spec.nominal_q[j] - q[j]) - spec.kd_damp[j] * 1.5 * dq[j]),
+                )
+                for j in range(n)
+            ]
+        else:
+            tau_candidate = list(tau_nom)
+
+        a_rows, b_vec = TargetToTorqueAssurance.build_epistemic_hocbf_halfspaces(
+            q=q,
+            dq=dq,
+            q_min=spec.q_min,
+            q_max=spec.q_max,
+            tau_limit=spec.tau_max,
+            epistemic_margin=ep_margin,
+        )
+        u_min = [-t for t in spec.tau_max]
+        u_max = list(spec.tau_max)
+        if native_lib is not None:
+            cbf_res = native_lib.cbf_filter_or_brake(
+                a_rows,
+                b_vec,
+                tau_candidate,
+                u_min=u_min,
+                u_max=u_max,
+                q_dot=dq,
+                kd=2.5,
+                max_iters=80,
+                tol=1e-7,
+            )
+        else:
+            cbf_res = _stdlib_dykstra_cbf_or_brake(
+                a_rows,
+                b_vec,
+                tau_candidate,
+                u_min=u_min,
+                u_max=u_max,
+                dq=dq,
+                kd=2.5,
+            )
+
+        tau_safe = [float(v) for v in cbf_res["u_filtered"]]
+        if cbf_res.get("backup_engaged") or any(abs(tau_safe[j] - tau_nom[j]) > 1e-3 for j in range(n)):
+            intervened = True
+
+        reason = (
+            ep_verdict.reason
+            if not ep_verdict.admitted
+            else (verdict.reason if not verdict.admitted else str(cbf_res.get("status") or "safe"))
+        )
+        frame_hash = None
+        if self.flight_recorder is not None:
+            rec = self.flight_recorder.record(
+                tick=self._step_tick,
+                timestamp_ns=time.time_ns(),
+                state={
+                    "pos": list(map(float, pos)),
+                    "q": list(map(float, q)),
+                    "dq": list(map(float, dq)),
+                    "epistemic": ep_verdict.to_dict(),
+                },
+                u_nominal={"u": tau_nom},
+                u_filtered={"u": tau_safe},
+                min_barrier_slack=float(cbf_res.get("min_barrier_slack", 0.0)),
+                aci_q_hat=ep_margin,
+                token_id=None,
+                status=f"unified:{'intervened' if intervened else 'nominal'}:{reason}",
+            )
+            frame_hash = rec["frame_hash"]
+
+        return {
+            "allowed": ep_verdict.admitted and verdict.admitted,
+            "action": tau_safe,
+            "nominal": tau_nom,
+            "intervened": intervened,
+            "reason": reason,
+            "epistemic": ep_verdict.to_dict(),
+            "min_barrier_slack": float(cbf_res.get("min_barrier_slack", 0.0)),
+            "frame_hash": frame_hash,
+        }
+
 
 ROBOTICS_EXTENSION_NAMES: tuple[str, ...] = (
     "cvar_multimodal_cbf",

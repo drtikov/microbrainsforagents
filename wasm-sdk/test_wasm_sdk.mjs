@@ -136,4 +136,61 @@ describe("@aetheris/gate-wasm SDK", { skip: WASM_MISSING_SKIP }, () => {
     assert.equal(badRes.decision, "deny");
     assert.equal(badRes.reason_code, "apir_bundle_sha256_mismatch");
   });
+
+  it("evalApirV2 enforces exact nano-Decimal conditional bounds and lineage independence", async () => {
+    const gate = await loadAetherisWasm();
+    const spec = {
+      format: "aetheris-apir/v2",
+      scale: "nano_1e9",
+      metric: "flow",
+      unit: "m3/h",
+      min_nano: 33000000000,
+      max_nano: 39000000000,
+      max_age_nano_s: 60000000000,
+      max_reference_diff_nano: 200000000,
+      require_distinct_lineage: true,
+      require_post_repair_confirmed: true,
+    };
+
+    const exactBoundaryProbe = {
+      remaining_budget: 1,
+      expected_generation: 7,
+      actual_generation: 7,
+      probe: {
+        flow: "36.0",
+        unit: "m3/h",
+        age_s: "60",
+        stale: false,
+        source_id: "flow_a",
+        lineage_id: "ultrasonic_1",
+        post_repair_confirmed: true,
+      },
+      reference: {
+        flow: "35.8",
+        source_id: "flow_b",
+        lineage_id: "coriolis_2",
+      },
+    };
+    const okRes = gate.evalApirV2(spec, exactBoundaryProbe);
+    assert.equal(okRes.allowed, true);
+    assert.equal(okRes.branch, "commit");
+    assert.equal(okRes.reason, "confirmed");
+
+    const microDiffProbe = {
+      ...exactBoundaryProbe,
+      reference: { ...exactBoundaryProbe.reference, flow: "35.799999999" },
+    };
+    const badDiff = gate.evalApirV2(spec, microDiffProbe);
+    assert.equal(badDiff.allowed, false);
+    assert.equal(badDiff.branch, "escalate");
+    assert.equal(badDiff.reason, "sensor_conflict");
+
+    const sharedLineageProbe = {
+      ...exactBoundaryProbe,
+      reference: { ...exactBoundaryProbe.reference, lineage_id: "ultrasonic_1" },
+    };
+    const badLin = gate.evalApirV2(spec, sharedLineageProbe);
+    assert.equal(badLin.allowed, false);
+    assert.equal(badLin.reason, "sensor_lineage_collision");
+  });
 });

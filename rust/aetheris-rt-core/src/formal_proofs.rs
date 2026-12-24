@@ -422,6 +422,48 @@ mod kani_proofs {
             assert!(ed25519_precheck_canonical(&pk, &r_bytes, &s_bytes));
         }
     }
+
+    #[kani::proof]
+    fn proof_epistemic_cbf_margin_fail_closed_and_monotonic() {
+        use crate::rt_cbf::{compute_epistemic_cbf_margin, EpistemicUncertaintyEnvelope};
+
+        let age1: f64 = kani::any();
+        let reg1: f64 = kani::any();
+        let scale_ok: bool = kani::any();
+        let lineage_ok: bool = kani::any();
+
+        let env1 = EpistemicUncertaintyEnvelope {
+            observation_age_s: age1,
+            max_age_s: 0.025,
+            registration_error_m: reg1,
+            max_registration_error_m: 0.03,
+            regime_residual: 0.1,
+            regime_tolerance: 0.3,
+            lipschitz_h: 1.5,
+            max_velocity_rad_s: 4.0,
+            scale_preserved: scale_ok,
+            lineage_verified: lineage_ok,
+        };
+        let res1 = compute_epistemic_cbf_margin(&env1);
+
+        if !age1.is_finite()
+            || !reg1.is_finite()
+            || !scale_ok
+            || !lineage_ok
+            || age1 < 0.0
+            || age1 > 0.025
+            || reg1 < 0.0
+            || reg1 > 0.03
+        {
+            assert!(!res1.admitted);
+            assert!(res1.crossfade_to_damping);
+            assert_eq!(res1.authority_scale, 0.0);
+        } else {
+            assert!(res1.admitted);
+            assert!(res1.margin_inflation.is_finite() && res1.margin_inflation >= 0.0);
+            assert!(res1.authority_scale >= 0.25 && res1.authority_scale <= 1.0);
+        }
+    }
 }
 
 #[cfg(test)]
@@ -1427,5 +1469,84 @@ mod tests {
         sig_neg0[..32].copy_from_slice(&neg_zero);
         assert!(!ed25519_verify_rfc8032(&neg_zero, b"", &sig1));
         assert!(!ed25519_verify_rfc8032(&pk1, b"", &sig_neg0));
+    }
+
+    #[test]
+    fn epistemic_cbf_margin_and_preview_pd_properties() {
+        use crate::rt_cbf::{
+            compute_epistemic_cbf_margin, preview_pd_torque_step, EpistemicUncertaintyEnvelope,
+        };
+
+        let clean = EpistemicUncertaintyEnvelope {
+            observation_age_s: 0.005,
+            max_age_s: 0.025,
+            registration_error_m: 0.004,
+            max_registration_error_m: 0.03,
+            regime_residual: 0.10,
+            regime_tolerance: 0.30,
+            lipschitz_h: 2.0,
+            max_velocity_rad_s: 4.0,
+            scale_preserved: true,
+            lineage_verified: true,
+        };
+        let r_clean = compute_epistemic_cbf_margin(&clean);
+        assert!(r_clean.admitted && !r_clean.crossfade_to_damping);
+        assert!(r_clean.margin_inflation > 0.0);
+        assert_eq!(r_clean.authority_scale, 1.0);
+
+        let degraded = EpistemicUncertaintyEnvelope {
+            observation_age_s: 0.020,
+            registration_error_m: 0.020,
+            regime_residual: 0.55,
+            ..clean
+        };
+        let r_deg = compute_epistemic_cbf_margin(&degraded);
+        assert!(r_deg.admitted);
+        assert!(r_deg.margin_inflation > r_clean.margin_inflation);
+        assert!(r_deg.authority_scale < r_clean.authority_scale);
+
+        let scale_lost = EpistemicUncertaintyEnvelope {
+            scale_preserved: false,
+            ..clean
+        };
+        let r_lost = compute_epistemic_cbf_margin(&scale_lost);
+        assert!(!r_lost.admitted && r_lost.crossfade_to_damping);
+
+        let mut tau_int = [0.0_f64; 1];
+        let mut tau_bnd = [0.0_f64; 1];
+        assert!(preview_pd_torque_step(
+            &[0.0],
+            &[1.0],
+            &[0.1],
+            &[-1.0],
+            &[1.0],
+            &[50.0],
+            40.0,
+            2.5,
+            4.5,
+            0.005,
+            2,
+            0.0,
+            0.12,
+            &mut tau_int
+        ));
+        assert!(preview_pd_torque_step(
+            &[0.95],
+            &[1.0],
+            &[1.05],
+            &[-1.0],
+            &[1.0],
+            &[50.0],
+            40.0,
+            2.5,
+            4.5,
+            0.005,
+            2,
+            0.0,
+            0.12,
+            &mut tau_bnd
+        ));
+        // Near upper boundary, preview PD applies stronger braking & clamps target
+        assert!(tau_bnd[0] < tau_int[0]);
     }
 }

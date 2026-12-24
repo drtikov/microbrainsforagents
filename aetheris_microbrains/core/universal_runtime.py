@@ -44,6 +44,68 @@ from .state_freshness import verify_sensor_freshness
 _log = logging.getLogger(__name__)
 
 
+def check_epistemic_domain_preconditions(domain: str, arg_dict: Mapping[str, Any]) -> Optional[EnvelopeVerdict]:
+    """Enforce universal stateful/epistemic preconditions across all 38 domain engines (`v0.24`)."""
+    has_exp_g = "expected_generation" in arg_dict
+    has_act_g = "actual_generation" in arg_dict
+    if has_exp_g:
+        exp_g = arg_dict.get("expected_generation")
+        if isinstance(exp_g, bool) or not isinstance(exp_g, int) or exp_g < 0:
+            return EnvelopeVerdict(domain, False, "deny", "epistemic_invalid_generation_type")
+    if has_act_g:
+        act_g = arg_dict.get("actual_generation")
+        if isinstance(act_g, bool) or not isinstance(act_g, int) or act_g < 0:
+            return EnvelopeVerdict(domain, False, "deny", "epistemic_invalid_generation_type")
+    if has_exp_g and has_act_g and arg_dict["expected_generation"] != arg_dict["actual_generation"]:
+        return EnvelopeVerdict(
+            domain,
+            False,
+            "escalate",
+            f"epistemic_generation_mismatch:{arg_dict['expected_generation']}!={arg_dict['actual_generation']}",
+        )
+
+    if "primary_lineage_id" in arg_dict or "reference_lineage_id" in arg_dict:
+        p_lin = arg_dict.get("primary_lineage_id")
+        r_lin = arg_dict.get("reference_lineage_id")
+        p_src = arg_dict.get("primary_source_id", "src_a")
+        r_src = arg_dict.get("reference_source_id", "src_b")
+        if (
+            not isinstance(p_lin, str)
+            or not isinstance(r_lin, str)
+            or not p_lin.strip()
+            or not r_lin.strip()
+            or p_lin.strip() == r_lin.strip()
+            or str(p_src).strip() == str(r_src).strip()
+        ):
+            return EnvelopeVerdict(domain, False, "deny", "epistemic_sensor_lineage_collision")
+
+    if "observation_transform" in arg_dict:
+        tf = arg_dict.get("observation_transform")
+        if not isinstance(tf, str) or tf.strip().lower() in {
+            "standardize",
+            "zscore",
+            "minmax",
+            "normalize",
+            "similarity",
+            "confidence",
+            "center",
+            "truncated_summary",
+        }:
+            return EnvelopeVerdict(domain, False, "deny", f"epistemic_scale_erased_observation:{tf}")
+
+    if "remaining_recovery_budget" in arg_dict:
+        rem = arg_dict.get("remaining_recovery_budget")
+        if isinstance(rem, bool) or not isinstance(rem, int):
+            return EnvelopeVerdict(domain, False, "deny", "epistemic_invalid_recovery_budget")
+        if rem <= 0:
+            return EnvelopeVerdict(domain, False, "escalate", "epistemic_recovery_budget_exhausted")
+
+    if arg_dict.get("postcondition_verified") is False:
+        return EnvelopeVerdict(domain, False, "escalate", "epistemic_unverified_postcondition")
+
+    return None
+
+
 # ---------------------------------------------------------------------------
 # Mini-OS 16: Deterministic Finite State Machine & Declarative Domain Engine
 # ---------------------------------------------------------------------------
@@ -1321,6 +1383,11 @@ class UniversalDomainEngine:
                     f"argument_smuggling_detected:{scan_res['findings'][0]}",
                 )
             )
+
+        # 0b2. Universal stateful & epistemic preconditions (generation ABA, lineage collision, scale-loss, budget)
+        ep_pre = check_epistemic_domain_preconditions(self.domain, arg_dict)
+        if ep_pre is not None:
+            return _deny(ep_pre)
 
         # 0c. SEC-2: Parameter-bound intent hash & sliding replay window (non-mutating peek; consumed strictly in commit())
         pending_replay_session: Optional[str] = None

@@ -78,6 +78,7 @@ export async function loadAetherisWasm(wasmPath = undefined) {
   const wasmWatchdogScale = exports.aetheris_rt_cbf_watchdog_scale;
   const wasmDomainEval = exports.aetheris_wasm_domain_eval ?? null;
   const wasmEvalPretoolWithBundle = exports.aetheris_wasm_eval_pretool_with_bundle ?? null;
+  const wasmEvalApirV2 = exports.aetheris_wasm_eval_apir_v2 ?? null;
 
   /**
    * Allocate and copy a UTF-8 string into WASM linear memory.
@@ -289,9 +290,41 @@ export async function loadAetherisWasm(wasmPath = undefined) {
     }
   }
 
+  function evalApirV2(spec, probe) {
+    if (!wasmEvalApirV2) {
+      throw new Error(
+        "Aetheris WASM module missing aetheris_wasm_eval_apir_v2; rebuild wasm32 target",
+      );
+    }
+    const specJson = typeof spec === "string" ? spec : JSON.stringify(spec ?? {});
+    const probeJson = typeof probe === "string" ? probe : JSON.stringify(probe ?? {});
+    let specBuf = null;
+    let probeBuf = null;
+    let outLenSlot = null;
+    try {
+      specBuf = writeUtf8(specJson);
+      probeBuf = writeUtf8(probeJson);
+      outLenSlot = allocU32Slot();
+      const outPtr = wasmEvalApirV2(
+        specBuf.ptr,
+        specBuf.len,
+        probeBuf.ptr,
+        probeBuf.len,
+        outLenSlot.ptr,
+      );
+      const rawJson = readAndFreeResult(outPtr, outLenSlot.ptr);
+      return JSON.parse(rawJson);
+    } finally {
+      freeBuf(outLenSlot);
+      freeBuf(probeBuf);
+      freeBuf(specBuf);
+    }
+  }
+
   return {
     evalPretool,
     evalPretoolWithBundle,
+    evalApirV2,
     scrub,
     filterTeleopCbf,
     watchdogScale,

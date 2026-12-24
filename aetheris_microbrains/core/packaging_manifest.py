@@ -190,6 +190,9 @@ CORE_SECURITY_MODULES: Tuple[str, ...] = (
     "core/worldspec_physics_auditor",
     "core/env_perturbation_forge",
     "core/articulated_drift_guard",
+    "core/conditional_plan_verifier",
+    "core/epistemic_runtime",
+    "core/epistemic_cbf_bridge",
 )
 
 LAB_RESEARCH_MODULES: Tuple[str, ...] = (

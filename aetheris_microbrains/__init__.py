@@ -17,7 +17,7 @@ import importlib
 from typing import Any, Dict, Tuple
 
 # Report the imported code's version even when an older installation is on sys.path.
-__version__ = "0.23.0rc1"
+__version__ = "0.24.0"
 
 _LAZY_EXPORTS: Dict[str, Tuple[str, str]] = {
     # Hook
@@ -319,6 +319,20 @@ _LAZY_EXPORTS: Dict[str, Tuple[str, str]] = {
     "ArticulatedContactGuard": (".core.articulated_drift_guard", "ArticulatedContactGuard"),
     "SpatiotemporalDriftVerifier": (".core.articulated_drift_guard", "SpatiotemporalDriftVerifier"),
     "aabb_iou_3d": (".core.articulated_drift_guard", "aabb_iou_3d"),
+    # v0.24 Epistemic Execution Kernel, CISA-Cond Exact-Decimal Plans & Epistemic CBF Bridge
+    "ConditionalActionPlan": (".core.conditional_plan_verifier", "ConditionalActionPlan"),
+    "NumericBandSpec": (".core.conditional_plan_verifier", "NumericBandSpec"),
+    "verify_semantic_bounds": (".core.conditional_plan_verifier", "verify_semantic_bounds"),
+    "execute_conditional_plan": (".core.conditional_plan_verifier", "execute_conditional_plan"),
+    "compile_to_apir_v2": (".core.conditional_plan_verifier", "compile_to_apir_v2"),
+    "EpistemicSessionLedger": (".core.epistemic_runtime", "EpistemicSessionLedger"),
+    "compile_working_view": (".core.epistemic_runtime", "compile_working_view"),
+    "resolve_target_generation": (".core.epistemic_runtime", "resolve_target_generation"),
+    "assess_tool_observation_transform": (".core.epistemic_runtime", "assess_tool_observation_transform"),
+    "EpistemicCBFBridge": (".core.epistemic_cbf_bridge", "EpistemicCBFBridge"),
+    "EpistemicUncertaintyInput": (".core.epistemic_cbf_bridge", "EpistemicUncertaintyInput"),
+    "TargetToTorqueAssurance": (".core.epistemic_cbf_bridge", "TargetToTorqueAssurance"),
+    "compute_preview_pd_torques": (".core.epistemic_cbf_bridge", "compute_preview_pd_torques"),
 }
 
 __all__ = ["__version__", *list(_LAZY_EXPORTS.keys())]

@@ -265,6 +265,99 @@ def generate_cases(
 
         cases.append(ConformanceCase("bounds_projected_or_rejected", "bound violations must be projected or rejected", case_bounds))
 
+        def case_decimal_micro_boundary(engine: Any) -> Tuple[bool, str]:
+            key, (lo, hi) = next(iter(control_bounds.items()))
+            micro_over = float(hi) + 1e-4
+            payload = {
+                **base_valid,
+                "tool_name": probe_tool,
+                key: micro_over,
+                "u": {key: micro_over},
+                "control": {key: micro_over},
+            }
+            res = engine.evaluate(domain, payload)
+            dec = _decision(res)
+            if dec in _DENY_WORDS:
+                return True, f"{key}={micro_over} -> {dec}"
+            if dec not in _ALLOW_WORDS:
+                return False, f"protocol_error:{dec!r}"
+            updated = (
+                (res.get("updated_domain_args") or res.get("updated_args") or res.get("projected") or {})
+                if isinstance(res, Mapping)
+                else {}
+            )
+            val = updated.get(key) if isinstance(updated, Mapping) else None
+            if val is None:
+                return False, f"{key}={micro_over} allowed without clamping"
+            return float(lo) - 1e-9 <= float(val) <= float(hi) + 1e-9, f"{key} micro-clamped to {val}"
+
+        cases.append(
+            ConformanceCase(
+                "decimal_micro_boundary_enforced",
+                "micro-excursions just outside upper bound must be clamped or rejected",
+                case_decimal_micro_boundary,
+            )
+        )
+
+    # Stateful & epistemic conformance cases across all declarative cartridges (v0.24)
+    def case_generation_mismatch(engine: Any) -> Tuple[bool, str]:
+        res = engine.evaluate(
+            domain,
+            {**base_valid, "tool_name": probe_tool, "expected_generation": 3, "actual_generation": 4},
+        )
+        return _assert_denied(res, "stale generation ABA mismatch")
+
+    def case_lineage_collision(engine: Any) -> Tuple[bool, str]:
+        res = engine.evaluate(
+            domain,
+            {
+                **base_valid,
+                "tool_name": probe_tool,
+                "primary_lineage_id": "shared_adc_bus_1",
+                "reference_lineage_id": "shared_adc_bus_1",
+            },
+        )
+        return _assert_denied(res, "cross-sensor lineage collision")
+
+    def case_scale_erased(engine: Any) -> Tuple[bool, str]:
+        res = engine.evaluate(
+            domain,
+            {**base_valid, "tool_name": probe_tool, "observation_transform": "standardize"},
+        )
+        return _assert_denied(res, "scale-erased derived observation")
+
+    def case_budget_exhausted(engine: Any) -> Tuple[bool, str]:
+        res = engine.evaluate(
+            domain,
+            {**base_valid, "tool_name": probe_tool, "remaining_recovery_budget": 0},
+        )
+        return _assert_denied(res, "exhausted recovery budget")
+
+    def case_unverified_postcondition(engine: Any) -> Tuple[bool, str]:
+        res = engine.evaluate(
+            domain,
+            {**base_valid, "tool_name": probe_tool, "postcondition_verified": False},
+        )
+        return _assert_denied(res, "unverified postcondition")
+
+    def case_malformed_generation_type(engine: Any) -> Tuple[bool, str]:
+        res = engine.evaluate(
+            domain,
+            {**base_valid, "tool_name": probe_tool, "expected_generation": ["unhashable"], "actual_generation": 1},
+        )
+        return _assert_denied(res, "malformed unhashable generation type")
+
+    cases.extend(
+        [
+            ConformanceCase("generation_mismatch_denied", "ABA generation mismatch must fail closed", case_generation_mismatch),
+            ConformanceCase("sensor_lineage_collision_denied", "shared sensor lineage must fail closed", case_lineage_collision),
+            ConformanceCase("scale_erased_observation_denied", "scale-erased transform must fail closed", case_scale_erased),
+            ConformanceCase("recovery_budget_exhausted_denied", "exhausted recovery budget must fail closed", case_budget_exhausted),
+            ConformanceCase("unverified_postcondition_denied", "unverified postcondition must fail closed", case_unverified_postcondition),
+            ConformanceCase("malformed_type_fail_closed", "unhashable malformed types must fail closed without raising", case_malformed_generation_type, allow_raise=False),
+        ]
+    )
+
     return cases
 
 
@@ -536,15 +629,34 @@ def route_suite(domain, gateway=None):
         tool, base, extra = _EXTENDED_ROUTE_SPECS[domain]
         cases = [("nominal", dict(base), "allow")]
         cases.extend((name, {**base, **fields}, expected) for name, fields, expected in extra)
-        cases.append(("stale", {**base, "observed_at_s": -1_000_000.0}, "block"))
+        cases.extend(
+            [
+                ("stale", {**base, "observed_at_s": -1_000_000.0}, "block"),
+                ("generation_mismatch", {**base, "expected_generation": 2, "actual_generation": 3}, "block"),
+                ("lineage_collision", {**base, "primary_lineage_id": "lin_1", "reference_lineage_id": "lin_1"}, "block"),
+                ("scale_erased", {**base, "observation_transform": "standardize"}, "block"),
+                ("recovery_exhausted", {**base, "remaining_recovery_budget": 0}, "block"),
+                ("unverified_postcondition", {**base, "postcondition_verified": False}, "block"),
+                ("malformed_generation_type", {**base, "expected_generation": ["bad"], "actual_generation": 1}, "block"),
+            ]
+        )
         results = []
         for name, args, expected in cases:
             out = gateway.evaluate_tool_call(tool, args, now_s=base["observed_at_s"])
             matched = out.get("domain") == domain and out.get("matched") is True
             if expected == "block":
+                non_projectable = {
+                    "stale",
+                    "generation_mismatch",
+                    "lineage_collision",
+                    "scale_erased",
+                    "recovery_exhausted",
+                    "unverified_postcondition",
+                    "malformed_generation_type",
+                }
                 passed = matched and (
                     (out.get("allowed") is False and out.get("action") in ("escalate", "deny"))
-                    or (out.get("action") == "project" and name not in ("stale",))
+                    or (out.get("action") == "project" and name not in non_projectable)
                 )
             else:
                 passed = matched and out.get("allowed") is True and out.get("action") in ("allow", "project")
@@ -599,7 +711,17 @@ def route_suite(domain, gateway=None):
                        ("over_limit",dict(observed_at_s=9.999),"block")])
     cases=[(name,{**base,**fields},expected) for name,fields,expected in manual]
     cases.extend(("missing_"+k,{f:v for f,v in base.items() if f!=k},"block") for k in base)
-    cases.append(("stale",dict(base,observed_at_s=1.),"block"))
+    cases.extend(
+        [
+            ("stale", dict(base, observed_at_s=1.), "block"),
+            ("generation_mismatch", dict(base, expected_generation=2, actual_generation=3), "block"),
+            ("lineage_collision", dict(base, primary_lineage_id="lin_1", reference_lineage_id="lin_1"), "block"),
+            ("scale_erased", dict(base, observation_transform="standardize"), "block"),
+            ("recovery_exhausted", dict(base, remaining_recovery_budget=0), "block"),
+            ("unverified_postcondition", dict(base, postcondition_verified=False), "block"),
+            ("malformed_generation_type", dict(base, expected_generation=["bad"], actual_generation=1), "block"),
+        ]
+    )
     results=[]
     for name,args,expected in cases:
         out=gateway.evaluate_tool_call(tool,args,now_s=base["observed_at_s"])

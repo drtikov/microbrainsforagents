@@ -63,6 +63,13 @@ export interface DomainEvalResult {
   projected: boolean;
 }
 
+export interface ApirV2EvalResult {
+  allowed: boolean;
+  branch: "commit" | "escalate" | "deny";
+  reason: string;
+  format: "aetheris-apir/v2";
+}
+
 export interface AetherisWasmGate {
   /**
    * Evaluate a PreToolUse payload in-process via the Rust WASM Layer 0/1 engine.
@@ -93,6 +100,14 @@ export interface AetherisWasmGate {
    * Evaluate cross-domain AoI freshness, OCC state hashes, and polytope projection natively in WASM.
    */
   evalDomainEnvelope(request: string | DomainEvalRequest): DomainEvalResult;
+
+  /**
+   * Evaluate a compiled `.apir v2` (`i128` nano-scaled) conditional specification against a live probe payload.
+   */
+  evalApirV2(
+    spec: string | Record<string, unknown>,
+    probe: string | Record<string, unknown>,
+  ): ApirV2EvalResult;
 }
 
 /**

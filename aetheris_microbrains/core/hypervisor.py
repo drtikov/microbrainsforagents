@@ -43,6 +43,8 @@ from .capability_enforcer import (
     enforce_capability_for_hook,
     extract_capability_token,
 )
+from .epistemic_runtime import EpistemicSessionLedger, _file_sha256_or_none
+from .lifecycle_engine import is_validation_command
 from .capability_tokens import (
     CapabilityCaveat,
     attenuate_capability,
@@ -264,6 +266,7 @@ class AgentHypervisor:
         self.trajectory_path = self.state_dir / f"{self.slug}_trajectory.json"
         self.domain_state_path = self.state_dir / f"{self.slug}_domain_state.json"
         self.replay_guard_path = self.state_dir / f"{self.slug}_replay_window.json"
+        self.epistemic_ledger = EpistemicSessionLedger(self.session_id, state_dir=self.state_dir.parent)
         self.require_replay_guard: bool = bool(require_replay_guard)
         self._replay_guard = ReplayWindowGuard(self.replay_guard_path)
         self.root_secret = root_secret if root_secret else _default_root_secret()
@@ -783,11 +786,16 @@ class AgentHypervisor:
                 f"Attenuated Macaroon capability minted for subagent (token_id={child_tok['token_id'][:12]})."
             )
 
-        # 5) Automatic speculative edit checkpoint
-        if checkpoint_edits and is_write and target_path:
+        # 5) Automatic speculative edit checkpoint & epistemic pre-image staging
+        if is_write and target_path:
             resolved_target = _resolve_target_file(target_path, cwd)
             if resolved_target is not None:
-                out["checkpoint"] = self._capture_checkpoint(resolved_target)
+                self.epistemic_ledger.stage_preimage(
+                    str(resolved_target),
+                    _file_sha256_or_none(resolved_target),
+                )
+                if checkpoint_edits:
+                    out["checkpoint"] = self._capture_checkpoint(resolved_target)
 
         # 6) Transparent OS sandbox compilation (combining token caveats if present)
         eff_mode = sandbox_wrap if sandbox_wrap != "none" else ("auto" if auto_sandbox else "none")
@@ -872,6 +880,41 @@ class AgentHypervisor:
                             f"Workspace transaction rolled back {resolved_target.name} due to {breach_reason}; "
                             "fix the violation before re-applying."
                         )
+                self.epistemic_ledger.record_mutation(
+                    resource=str(resolved_target),
+                    post_digest=_file_sha256_or_none(resolved_target),
+                    committed=(not failed and not bool(rollback_info.get("tx_rolled_back"))),
+                    tool_name=tool_raw or "edit_file",
+                )
+
+        cmd_executed = str(
+            payload.get("command")
+            or payload.get("cmd")
+            or (payload.get("tool_input") or {}).get("command")
+            or ""
+        ).strip()
+        if (tool_low in _SHELL_TOOLS or tool_low == "execute_shell") and not failed and is_validation_command(cmd_executed):
+            self.epistemic_ledger.record_observation(
+                tool_name=tool_raw or "execute_shell",
+                kind="validation_pass",
+                payload={"passed": True, "command": cmd_executed},
+                complete=True,
+            )
+
+        ep_obs = payload.get("epistemic_observation")
+        if isinstance(ep_obs, Mapping) and not failed:
+            self.epistemic_ledger.record_observation(
+                tool_name=tool_raw or "tool",
+                kind=str(ep_obs.get("kind") or "measurement"),
+                payload=ep_obs,
+                server=str(ep_obs.get("server") or host or "local"),
+                observed_at_s=(
+                    float(ep_obs["observed_at_s"])
+                    if isinstance(ep_obs.get("observed_at_s"), (int, float))
+                    else None
+                ),
+                complete=bool(ep_obs.get("complete", True)),
+            )
 
         # Feed outcome back into TrajectoryEngine & MetaComputeRouter
         traj_post: Dict[str, Any] = {}
@@ -1210,6 +1253,28 @@ class AgentHypervisor:
         if self._kernel_client is None:
             return {"ok": False, "reason": "kernel_unavailable"}
         return self._kernel_client.dev_estop(device, clear=clear)
+
+    def set_completion_contract(self, contract: Mapping[str, Any]) -> Dict[str, Any]:
+        """Pin an epistemic scope & postcondition verification contract for this session."""
+        return self.epistemic_ledger.set_contract(contract)
+
+    def verify_completion(
+        self,
+        *,
+        claimed_success: Optional[bool] = None,
+        final_message: str = "",
+        envelope: Optional[Mapping[str, Any]] = None,
+        now_s: Optional[float] = None,
+        strict: Optional[bool] = None,
+    ) -> Dict[str, Any]:
+        """Evaluate 3-axis ``Goal x Conduct x Report`` completion integrity for this session."""
+        return self.epistemic_ledger.evaluate_completion(
+            claimed_success=claimed_success,
+            final_message=final_message,
+            envelope=envelope,
+            now_s=now_s,
+            strict_override=strict,
+        )
 
 
 __all__ = ["AgentHypervisor"]

@@ -89,6 +89,9 @@ class MetaRoutingProxyConfig:
     blocked_tool_mode: str = "rewrite"  # "rewrite" | "reject"
     sanitize_inbound_tool_results: bool = True
     allowed_tools: Optional[Tuple[str, ...]] = None
+    enable_epistemic_context_compiler: bool = False
+    epistemic_capacity_bytes: int = 32768
+    epistemic_reserve_bytes: int = 2048
 
 
 MAX_STREAM_TOOL_ARGS_BYTES = 256 * 1024
@@ -109,6 +112,8 @@ class _PendingTurn:
     latency_ms: float
     session_id: str
     initial_success: bool = True
+    view_digest: str = ""
+    state_digest: str = ""
 
 
 def _extract_prompt_text(body: Mapping[str, Any]) -> str:
@@ -1720,6 +1725,70 @@ class MetaRoutingProxyServer:
             else (tuple(self.config.allowed_tools) if self.config.allowed_tools is not None else None)
         )
 
+        ep_spec = body.get("aetheris_epistemic") if isinstance(body.get("aetheris_epistemic"), Mapping) else None
+        view_digest = ""
+        state_digest = ""
+        if ep_spec is not None or (
+            self.config.enable_epistemic_context_compiler and isinstance(meta.get("epistemic_state"), Mapping)
+        ):
+            from .epistemic_runtime import EpistemicRuntimeError, apply_view_to_llm_payload, compile_working_view
+
+            src_ep = ep_spec if ep_spec is not None else meta
+            ep_state = src_ep.get("state", src_ep.get("epistemic_state"))
+            ep_obs = src_ep.get("observations", ())
+            ep_mode = str(src_ep.get("mode") or "current")
+            ep_cap = int(src_ep.get("capacity") or self.config.epistemic_capacity_bytes)
+            ep_res = int(src_ep.get("reserve") or self.config.epistemic_reserve_bytes)
+            ep_tools = allowed_tools if allowed_tools is not None else (
+                tuple(
+                    str(t.get("name") or (t.get("function") or {}).get("name") or "")
+                    for t in (forwarded.get("tools") or ())
+                    if isinstance(t, Mapping)
+                )
+            )
+            try:
+                view = compile_working_view(
+                    state=ep_state if isinstance(ep_state, Mapping) else {},
+                    observations=ep_obs if isinstance(ep_obs, Sequence) else (),
+                    capacity=ep_cap,
+                    reserve=ep_res,
+                    tools=ep_tools,
+                    mode=ep_mode,
+                )
+            except EpistemicRuntimeError as exc:
+                return (
+                    HTTPStatus.BAD_REQUEST,
+                    {
+                        "error": {
+                            "type": "aetheris_epistemic_invalid_state",
+                            "reason": str(exc),
+                        }
+                    },
+                    {**resp_headers, "X-Aetheris-Epistemic-Status": "invalid"},
+                ), {}
+
+            resp_headers["X-Aetheris-Epistemic-Status"] = str(view.get("status") or "unknown")
+            if view.get("status") != "ready":
+                return (
+                    HTTPStatus.CONFLICT,
+                    {
+                        "error": {
+                            "type": "aetheris_epistemic_context_overflow",
+                            "reason": str(view.get("reason") or "handoff"),
+                            "epistemic_view": view,
+                        }
+                    },
+                    resp_headers,
+                ), {}
+
+            forwarded = apply_view_to_llm_payload(forwarded, view, dialect=incoming_dialect)
+            view_digest = str(view["view_digest"])
+            state_digest = str(view["state_digest"])
+            resp_headers["X-Aetheris-View-Digest"] = view_digest
+            resp_headers["X-Aetheris-State-Digest"] = state_digest
+        else:
+            forwarded.pop("aetheris_epistemic", None)
+
         if self.config.sanitize_inbound_tool_results:
             forwarded, in_stats = sanitize_inbound_tool_results(
                 forwarded,
@@ -1754,6 +1823,8 @@ class MetaRoutingProxyServer:
             "forwarded": forwarded,
             "resp_headers": resp_headers,
             "allowed_tools": allowed_tools,
+            "view_digest": view_digest,
+            "state_digest": state_digest,
         }
         return None, ctx
 
@@ -1816,6 +1887,8 @@ class MetaRoutingProxyServer:
                 latency_ms=latency_ms,
                 session_id=ctx["session_id"],
                 initial_success=bool(success),
+                view_digest=ctx.get("view_digest", ""),
+                state_digest=ctx.get("state_digest", ""),
             ),
         )
         self._record_proxy_outcome(

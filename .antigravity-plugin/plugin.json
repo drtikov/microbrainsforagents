@@ -1,7 +1,7 @@
 {
   "name": "aetheris-microbrains",
   "displayName": "Aetheris Microbrains",
-  "version": "0.23.0-rc.1",
+  "version": "0.24.0",
   "description": "Deterministic sub-2ms pre-flight AST linter, secret-egress gate, context-hygiene guard, and forensic audit journal for Google Antigravity.",
   "author": {
     "name": "Dmitry Tikov"

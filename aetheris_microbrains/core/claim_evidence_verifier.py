@@ -1,5 +1,6 @@
 """Evaluate structured assertions against host-pinned observations, never commands."""
 
+from decimal import Decimal, InvalidOperation
 import math
 from .calibrated_deferral import assess_deferral
 from .tool_result_integrity import inspect_result
@@ -13,7 +14,22 @@ KINDS = {
 
 
 def number(n):
+    if isinstance(n, Decimal):
+        return n.is_finite() and abs(n) < Decimal("1e100")
     return type(n) in (float, int) and abs(n) < 1e100 and math.isfinite(n)
+
+
+def _to_exact_decimal(n):
+    if isinstance(n, Decimal):
+        return n
+    if type(n) is int:
+        return Decimal(n)
+    if type(n) is float and math.isfinite(n):
+        try:
+            return Decimal(str(n))
+        except InvalidOperation:
+            return None
+    return None
 
 
 def evaluate(claim, obs):
@@ -49,8 +65,10 @@ def evaluate(claim, obs):
         if not claim.get("metric") or claim["metric"] != obs.get("metric"):
             return None
         lo, hi, value = claim.get("min"), claim.get("max"), obs.get("value")
-        if all(map(number, (lo, hi, value))) and lo <= hi:
-            return lo <= value <= hi
+        if all(map(number, (lo, hi, value))):
+            d_lo, d_hi, d_val = _to_exact_decimal(lo), _to_exact_decimal(hi), _to_exact_decimal(value)
+            if d_lo is not None and d_hi is not None and d_val is not None and d_lo <= d_hi:
+                return d_lo <= d_val <= d_hi
     else:
         target, value, tol = (
             claim.get("target"),

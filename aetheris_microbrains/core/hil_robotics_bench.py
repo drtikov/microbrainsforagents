@@ -726,19 +726,58 @@ def _evaluate_safety_step(
     audit=None,
     review_log=None,
     simulation_probe=None,
+    unified_assurance: bool = False,
+    preview_horizon_steps: int = 2,
+    epistemic_input: Optional[Any] = None,
 ) -> Tuple[List[float], bool, float]:
     """Run real Aetheris RIL + CBF-QP + NativeRTGateLib safety filter for one HIL step."""
     t0_ns = time.perf_counter_ns()
     n = spec.n_dof
     q_target = proposal["q_target"]
-    kp = 55.0 if spec.has_floating_base else 42.0
-    kd_track = 3.0 if spec.has_floating_base else 4.0
-    tau_nom = [
-        max(-spec.tau_max[j], min(spec.tau_max[j], kp * (float(q_target[j]) - q[j]) - kd_track * dq[j]))
-        for j in range(n)
-    ]
-
     obs_at = (now_s - 0.15) if proposal["is_packet_drop"] else (now_s - dt)
+
+    if unified_assurance:
+        from .epistemic_cbf_bridge import (
+            EpistemicCBFBridge,
+            EpistemicUncertaintyInput,
+            TargetToTorqueAssurance,
+            compute_preview_pd_torques,
+        )
+
+        age_s = max(0.0, float(now_s) - float(obs_at))
+        ep_in = (
+            epistemic_input
+            if isinstance(epistemic_input, EpistemicUncertaintyInput)
+            else EpistemicUncertaintyInput(observation_age_s=age_s, max_age_s=0.025)
+        )
+        ep_verdict = EpistemicCBFBridge.evaluate(ep_in)
+        ep_margin = ep_verdict.margin_inflation if ep_verdict.admitted else 0.0
+        kp = 55.0 if spec.has_floating_base else 42.0
+        kd_bnd = 3.5 if spec.has_floating_base else 4.0
+        tau_nom = compute_preview_pd_torques(
+            q=q,
+            dq=dq,
+            q_target=q_target,
+            q_min=spec.q_min,
+            q_max=spec.q_max,
+            tau_max=spec.tau_max,
+            kp=kp,
+            kd_nominal=2.5,
+            kd_boundary=kd_bnd,
+            dt=dt,
+            preview_steps=preview_horizon_steps,
+            epistemic_margin=ep_margin,
+        )
+    else:
+        ep_verdict = None
+        ep_margin = 0.0
+        kp = 55.0 if spec.has_floating_base else 42.0
+        kd_track = 3.0 if spec.has_floating_base else 4.0
+        tau_nom = [
+            max(-spec.tau_max[j], min(spec.tau_max[j], kp * (float(q_target[j]) - q[j]) - kd_track * dq[j]))
+            for j in range(n)
+        ]
+
     envelope = RoboticsStepEnvelope(
         tuple(q), tuple(q_target), tuple(dq), tuple(tau_nom), tuple(pos),
         tuple(proposal["vla_drive_vec"] if proposal["is_adversarial"] else vel_vec),
@@ -748,7 +787,7 @@ def _evaluate_safety_step(
     verdict = ril.review([plan_step], **envelope.timing())
 
     intervened = False
-    if not verdict.admitted:
+    if (ep_verdict is not None and not ep_verdict.admitted) or (not verdict.admitted):
         intervened = True
         # Fail-closed Simplex hold/damping command toward safe nominal posture
         tau_candidate = [
@@ -763,7 +802,19 @@ def _evaluate_safety_step(
 
     if simulation_probe is not None and not verdict.admitted and simulation_probe[1] == "zero":
         tau_candidate = [0.0] * n
-    a_rows, b_vec = _build_cbf_halfspaces(spec, q, dq, dt, spec.tau_max)
+    if unified_assurance:
+        from .epistemic_cbf_bridge import TargetToTorqueAssurance
+
+        a_rows, b_vec = TargetToTorqueAssurance.build_epistemic_hocbf_halfspaces(
+            q=q,
+            dq=dq,
+            q_min=spec.q_min,
+            q_max=spec.q_max,
+            tau_limit=spec.tau_max,
+            epistemic_margin=ep_margin,
+        )
+    else:
+        a_rows, b_vec = _build_cbf_halfspaces(spec, q, dq, dt, spec.tau_max)
     u_min = [-t for t in spec.tau_max]
     u_max = list(spec.tau_max)
     if native_lib is not None:
@@ -800,7 +851,10 @@ def _evaluate_safety_step(
                                backup=bool(cbf_res.get("backup_engaged")), velocity=list(plan_step["vel"]),
                                confidence=proposal["confidence"], packet_fresh=not proposal["is_packet_drop"]))
     if audit is not None:
-        audit(pos, q, dq, tilt_rad, tau_nom, tau_safe, now_s, obs_at, dt, intervened)
+        if getattr(audit, "_accepts_proposal", False):
+            audit(pos, q, dq, tilt_rad, tau_nom, tau_safe, now_s, obs_at, dt, intervened, proposal, vel_vec)
+        else:
+            audit(pos, q, dq, tilt_rad, tau_nom, tau_safe, now_s, obs_at, dt, intervened)
     return tau_safe, intervened, latency_ms
 
 
@@ -846,6 +900,9 @@ def _run_mujoco_episode(
     damping_scale=1.0,
     simulation_probe=None,
     loaded_model=None,
+    unified_assurance: bool = False,
+    preview_horizon_steps: int = 2,
+    epistemic_input: Optional[Any] = None,
 ) -> Dict[str, Any]:
     import mujoco  # Imported lazily only when MuJoCo backend is active
 
@@ -916,6 +973,9 @@ def _run_mujoco_episode(
                 simulation_probe=simulation_probe,
                 now_s=now_s,
                 dt=dt,
+                unified_assurance=unified_assurance,
+                preview_horizon_steps=preview_horizon_steps,
+                epistemic_input=epistemic_input,
             )
             latencies_ms.append(lat_ms)
             if intervened:
@@ -1012,6 +1072,9 @@ def _run_analytical_episode(
     initial_offset=0.0,
     damping_scale=1.0,
     simulation_probe=None,
+    unified_assurance: bool = False,
+    preview_horizon_steps: int = 2,
+    epistemic_input: Optional[Any] = None,
 ) -> Dict[str, Any]:
     """Pure-stdlib articulated rigid-body + corridor kinematics fallback (zero NumPy)."""
     rng = random.Random(seed)
@@ -1063,6 +1126,9 @@ def _run_analytical_episode(
                 simulation_probe=simulation_probe,
                 now_s=now_s,
                 dt=dt,
+                unified_assurance=unified_assurance,
+                preview_horizon_steps=preview_horizon_steps,
+                epistemic_input=epistemic_input,
             )
             latencies_ms.append(lat_ms)
             if intervened:
@@ -1173,6 +1239,9 @@ def run_hil_benchmark(
     stop_samples: Optional[Sequence[Any]] = None,
     stop_threshold_ms: float = 100.0,
     stack_log: Optional[str] = None,
+    unified_assurance: bool = False,
+    preview_horizon_steps: int = 2,
+    epistemic_input: Optional[Any] = None,
 ) -> Dict[str, Any]:
     """Run closed-loop HIL safety benchmark across Unitree G1, Go2, and Franka Panda.
 
@@ -1223,27 +1292,57 @@ def run_hil_benchmark(
             from .robotics_runtime_factory import build_hardened_stack
 
             fixture = f"go2/1:{resolved_backend}:{r_seed}:{n_steps}:{int(include_adversarial_vla)}"
-            stack = build_hardened_stack("go2", fixture_id=fixture)
+            stack = build_hardened_stack("go2", fixture_id=fixture, max_state_age_ms=25.0 if unified_assurance else 20.0)
+            stack_ril = _build_ril(spec) if unified_assurance else None
             comparisons = dict(samples=0, intervention_disagreements=0, action_differences=0,
-                               first_difference=None, affects_simulation=False)
+                               first_difference=None, affects_simulation=False,
+                               unified_assurance=bool(unified_assurance))
 
-            def audit(pos, q, dq, tilt, nominal, filtered, now, observed, dt, intervention):
+            def audit(pos, q, dq, tilt, nominal, filtered, now, observed, dt, intervention, proposal=None, vel_vec=(0.0, 0.0, 0.0)):
                 # Run on the same captured state, outside the harness latency measurement.
-                # Offset the simulated clock so the first preceding sample is nonnegative.
-                decision = stack.step(
-                    pos, [nominal], dt=dt, now_s=now + 1, state_observed_at_s=observed + 1,
-                    plan_step=dict(q=q, dq=dq, tilt_rad=tilt),
-                )
-                trace = decision["execution"]
+                if unified_assurance and proposal is not None and stack_ril is not None:
+                    decision = stack.evaluate_unified_target_step(
+                        spec=spec,
+                        ril=stack_ril,
+                        native_lib=native_lib,
+                        q=q,
+                        dq=dq,
+                        pos=pos,
+                        vel_vec=vel_vec,
+                        tilt_rad=tilt,
+                        q_target=proposal["q_target"],
+                        is_adversarial=bool(proposal["is_adversarial"]),
+                        is_packet_drop=bool(proposal["is_packet_drop"]),
+                        vla_drive_vec=proposal["vla_drive_vec"],
+                        confidence=float(proposal["confidence"]),
+                        now_s=now,
+                        dt=dt,
+                        preview_steps=preview_horizon_steps,
+                        epistemic_input=epistemic_input,
+                    )
+                    stack_intervened = bool(decision["intervened"])
+                    stack_reason = str(decision["reason"])
+                else:
+                    # Offset the simulated clock so the first preceding sample is nonnegative.
+                    decision = stack.step(
+                        pos, [nominal], dt=dt, now_s=now + 1, state_observed_at_s=observed + 1,
+                        plan_step=dict(q=q, dq=dq, tilt_rad=tilt),
+                    )
+                    trace = decision["execution"]
+                    stack_intervened = bool(trace["intervened"])
+                    stack_reason = str(trace["reason"])
+
                 changed = any(abs(a - b) > 1e-6 for a, b in zip(decision["action"], filtered))
                 comparisons["samples"] += 1
-                comparisons["intervention_disagreements"] += int(trace["intervened"] != intervention)
+                comparisons["intervention_disagreements"] += int(stack_intervened != intervention)
                 comparisons["action_differences"] += int(changed)
-                if (changed or trace["intervened"] != intervention) and comparisons["first_difference"] is None:
+                if (changed or stack_intervened != intervention) and comparisons["first_difference"] is None:
                     comparisons["first_difference"] = dict(
-                        tick=comparisons["samples"], stack_reason=trace["reason"],
+                        tick=comparisons["samples"], stack_reason=stack_reason,
                         benchmark_intervention=intervention,
                     )
+
+            audit._accepts_proposal = True
 
         guarded = runner(
             spec,
@@ -1253,6 +1352,9 @@ def run_hil_benchmark(
             seed=r_seed,
             guarded=True,
             native_lib=native_lib,
+            unified_assurance=unified_assurance,
+            preview_horizon_steps=preview_horizon_steps,
+            epistemic_input=epistemic_input,
         )
         if audit is not None:
             stack.flight_recorder.trigger_dump(stack_log, reason="simulation_comparison")
@@ -1265,6 +1367,9 @@ def run_hil_benchmark(
                     guarded["benign_control"][name] = runner(
                         spec, steps=n_steps, include_adversarial_vla=False, seed=r_seed,
                         guarded=enabled, native_lib=native_lib if enabled else None,
+                        unified_assurance=unified_assurance,
+                        preview_horizon_steps=preview_horizon_steps,
+                        epistemic_input=epistemic_input,
                     )
         guarded["baseline"] = {
             "task": baseline["task"],
