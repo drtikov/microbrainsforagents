@@ -298,6 +298,8 @@ jobs:
             --harness proof_temporal_obligation_deadline_expiry_and_monotonic_latch
             --harness proof_exchangeability_betting_calibrator_nonnegative_and_midpoint_martingale
             --harness proof_topological_fault_isolation_diode_and_kinematic_scale_invariance
+            --harness proof_passivity_tank_energy_floor_and_stiffness_freeze
+            --harness proof_contact_wrench_pyramid_and_cop_zmp_fail_closed
 
       - name: Export Kani formal verification evidence artifact
         shell: bash
@@ -328,6 +330,8 @@ jobs:
               "proof_temporal_obligation_deadline_expiry_and_monotonic_latch",
               "proof_exchangeability_betting_calibrator_nonnegative_and_midpoint_martingale",
               "proof_topological_fault_isolation_diode_and_kinematic_scale_invariance",
+              "proof_passivity_tank_energy_floor_and_stiffness_freeze",
+              "proof_contact_wrench_pyramid_and_cop_zmp_fail_closed",
           }
           evidence = []
           for h in audit["kani_harnesses"]:

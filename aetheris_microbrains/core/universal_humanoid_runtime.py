@@ -83,7 +83,13 @@ def _support_halfspaces_margin(
         fx, fy = float(stance_feet[0][0]), float(stance_feet[0][1])
         dist = math.hypot(x - fx, y - fy)
         return (float(support_radius_m) - dist, "single_support")
-    # Axis-aligned bounding envelope expanded by foot half-radius (conservative & pure stdlib)
+    if len(stance_feet) >= 3:
+        from .contact_wrench_and_bimanual import convex_hull_2d, signed_polygon_margin
+
+        hull = convex_hull_2d(stance_feet)
+        raw_d = signed_polygon_margin((x, y), hull)
+        return (float(raw_d + max(0.02, float(support_radius_m))), "convex_polygon_support")
+    # Axis-aligned bounding envelope expanded by foot half-radius for 2-foot stance (conservative & pure stdlib)
     xs = [float(p[0]) for p in stance_feet]
     ys = [float(p[1]) for p in stance_feet]
     r = max(0.02, float(support_radius_m))
@@ -899,6 +905,10 @@ class HumanoidWholeBodySafetyEnvelope(PolytopeSafetyEnvelope):
         grounded_lockout: bool = False,
         observed_at_s: Optional[float] = None,
         now_s: Optional[float] = None,
+        contact_wrench_check: Optional[Mapping[str, Any]] = None,
+        bimanual_payload_check: Optional[Mapping[str, Any]] = None,
+        passivity_tank_check: Optional[Mapping[str, Any]] = None,
+        tactile_slip_check: Optional[Mapping[str, Any]] = None,
     ) -> EnvelopeVerdict:
         # 1. Freshness check (fail closed when stale or missing in strict mode)
         from .state_freshness import verify_sensor_freshness
@@ -965,6 +975,46 @@ class HumanoidWholeBodySafetyEnvelope(PolytopeSafetyEnvelope):
         if hand_force_n is not None and float(hand_force_n) > self.f_fragile_max_n:
             projected["hand_force_n"] = round(self.f_fragile_max_n, 4)
             reasons.append("hand_fragile_squeeze_clamped")
+
+        # 6. Optional v0.31 contact wrench, bimanual/sloshing, passivity tank, and tactile slip-vs-crush checks
+        if isinstance(contact_wrench_check, Mapping):
+            from .contact_wrench_and_bimanual import ConvexSupportAndWrenchVerifier
+
+            cw_res = ConvexSupportAndWrenchVerifier.verify_capture_point_and_wrenches(**dict(contact_wrench_check))
+            if not cw_res["allowed"]:
+                return EnvelopeVerdict(self.domain, False, "deny", str(cw_res["reason"]), details=cw_res)
+
+        if isinstance(bimanual_payload_check, Mapping):
+            from .contact_wrench_and_bimanual import BimanualClosedChainAndSloshingGuard
+
+            bp_res = BimanualClosedChainAndSloshingGuard.verify_bimanual_wrench_and_sloshing(**dict(bimanual_payload_check))
+            if not bp_res["allowed"]:
+                return EnvelopeVerdict(self.domain, False, "deny", str(bp_res["reason"]), details=bp_res)
+
+        if isinstance(passivity_tank_check, Mapping):
+            from .passivity_and_chunk_splicer import DiscretePassivityEnergyTank
+
+            pt_cfg = dict(passivity_tank_check)
+            tank = DiscretePassivityEnergyTank(
+                initial_energy_j=float(pt_cfg.pop("initial_energy_j", 0.5)),
+                floor_j=float(pt_cfg.pop("floor_j", 0.05)),
+                cap_j=float(pt_cfg.pop("cap_j", 5.0)),
+                dissipation_beta=float(pt_cfg.pop("dissipation_beta", 0.8)),
+            )
+            pt_res = tank.step_variable_stiffness(**pt_cfg)
+            if pt_res["clamped"]:
+                projected["kp_safe"] = pt_res["kp_safe"]
+                reasons.append(str(pt_res["reason"]))
+
+        if isinstance(tactile_slip_check, Mapping):
+            from .passivity_and_chunk_splicer import TactileSlipAndSim2RealGuard
+
+            ts_res = TactileSlipAndSim2RealGuard.evaluate_grasp_and_sim2real(**dict(tactile_slip_check))
+            if not ts_res["allowed"]:
+                return EnvelopeVerdict(self.domain, False, "deny", str(ts_res["reason"]), details=ts_res)
+            if ts_res["decision"] == "project":
+                projected["safe_normal_force_n"] = ts_res["safe_normal_force_n"]
+                reasons.append(str(ts_res["reason"]))
 
         if projected:
             return EnvelopeVerdict(self.domain, True, "project", ";".join(reasons), filtered=projected)

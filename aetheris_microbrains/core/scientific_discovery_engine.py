@@ -1137,6 +1137,77 @@ class ScientificDiscoveryGovernanceEngine:
             if not attr_res["allowed"]:
                 return False, str(attr_res["decision"]), str(attr_res["reason"])
 
+        # 6e. Stoichiometry, redox charge & Wegscheider thermodynamic cycle checks (v0.31)
+        if "stoichiometry_audit" in args and isinstance(args["stoichiometry_audit"], Mapping):
+            from .stoichiometry_and_thermodynamics import StoichiometricBalanceVerifier
+
+            st = args["stoichiometry_audit"]
+            try:
+                sr = StoichiometricBalanceVerifier.verify_reaction(
+                    st.get("reactants") or {}, st.get("products") or {}
+                )
+            except ValueError as exc:
+                return False, "deny", f"invalid_stoichiometry_audit:{exc}"
+            if not sr["ok"]:
+                return False, "deny", str(sr["reason"])
+
+        if "thermodynamic_cycle_audit" in args and isinstance(args["thermodynamic_cycle_audit"], Mapping):
+            from .stoichiometry_and_thermodynamics import ThermodynamicCycleVerifier
+
+            tc = args["thermodynamic_cycle_audit"]
+            try:
+                tr = ThermodynamicCycleVerifier.verify_gibbs_and_wegscheider(**dict(tc))
+            except (KeyError, TypeError, ValueError) as exc:
+                return False, "deny", f"invalid_thermodynamic_cycle_audit:{exc}"
+            if not tr["ok"]:
+                return False, "deny", str(tr["reason"])
+
+        # 6f. Symbolic-law Fisher identifiability & Pareto parsimony (v0.31)
+        if "law_identifiability_audit" in args and isinstance(args["law_identifiability_audit"], Mapping):
+            from .symbolic_law_identifiability import ParameterIdentifiabilityVerifier
+
+            li = args["law_identifiability_audit"]
+            try:
+                lr = ParameterIdentifiabilityVerifier.verify_identifiability(**dict(li))
+            except (KeyError, TypeError, ValueError) as exc:
+                return False, "deny", f"invalid_law_identifiability_audit:{exc}"
+            if not lr["ok"]:
+                return False, "deny", str(lr["reason"])
+
+        # 6g. Compositional simplex closure, right-censored survival & Winner's Curse (v0.31)
+        if "compositional_simplex_audit" in args and isinstance(args["compositional_simplex_audit"], Mapping):
+            from .compositional_and_censoring_stats import CompositionalSimplexAuditor
+
+            cs_a = args["compositional_simplex_audit"]
+            try:
+                cr = CompositionalSimplexAuditor.audit_compositional_analysis(**dict(cs_a))
+            except (KeyError, TypeError, ValueError) as exc:
+                return False, "deny", f"invalid_compositional_simplex_audit:{exc}"
+            if not cr["ok"]:
+                return False, "deny", str(cr["reason"])
+
+        if "censored_survival_audit" in args and isinstance(args["censored_survival_audit"], Mapping):
+            from .compositional_and_censoring_stats import CensoredSurvivalVerifier
+
+            sv_a = args["censored_survival_audit"]
+            try:
+                svr = CensoredSurvivalVerifier.evaluate_kaplan_meier(**dict(sv_a))
+            except (KeyError, TypeError, ValueError) as exc:
+                return False, "deny", f"invalid_censored_survival_audit:{exc}"
+            if not svr["ok"]:
+                return False, "deny", str(svr["reason"])
+
+        if "winners_curse_audit" in args and isinstance(args["winners_curse_audit"], Mapping):
+            from .compositional_and_censoring_stats import WinnersCurseShrinkageGate
+
+            wc_a = args["winners_curse_audit"]
+            try:
+                wcr = WinnersCurseShrinkageGate.audit_top_selected_effect(**dict(wc_a))
+            except (KeyError, TypeError, ValueError) as exc:
+                return False, "deny", f"invalid_winners_curse_audit:{exc}"
+            if not wcr["ok"]:
+                return False, "deny", str(wcr["reason"])
+
         # 7. Claim promotion verification (baseline dominance, negative control, replication, leakage, KnowledgeStore)
         if args.get("promote_claim") is True or (
             "effect_size" in args and "ci95_low" in args and "ci95_high" in args and "tost_equivalence_margin" not in args

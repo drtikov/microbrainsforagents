@@ -4,6 +4,21 @@ All notable changes to `aetheris-microbrains` are documented in this file.
 
 ## [Unreleased]
 
+## [0.31.0] - Tier-0 Contact-Rich Robotics, VLA Passivity, Stoichiometry/Identifiability/Censoring Science & Domains 49–56
+
+- **Tier-0 Contact-Rich Robotics (`core/contact_wrench_and_bimanual.py`, `core/passivity_and_chunk_splicer.py`):**
+  - Added exact 2D monotone-chain `convex_hull_2d` / `signed_polygon_margin` (upgrading `BipedBalanceMonitor` for `>=3` stance vertices), `ConvexSupportAndWrenchVerifier`, and `BimanualClosedChainAndSloshingGuard`.
+  - Added `DiscretePassivityEnergyTank`, minimum-jerk quintic `ActionChunkBoundarySplicer` (wired opt-in into `GR00TPolicySafetyProxy`), and `TactileSlipAndSim2RealGuard`.
+- **Epistemic Science Engine Extensions (`core/stoichiometry_and_thermodynamics.py`, `core/symbolic_law_identifiability.py`, `core/compositional_and_censoring_stats.py`):**
+  - Added `parse_chemical_species`, `StoichiometricBalanceVerifier` (exact `Fraction` element/charge check & Gauss–Jordan nullspace balancer), and `ThermodynamicCycleVerifier` (Gibbs–Helmholtz, Faraday–Nernst, Wegscheider loop closure).
+  - Added `ParameterIdentifiabilityVerifier` (forward dual-number Fisher Jacobian rank), `ParetoParsimonyGate` (AICc/BIC/AST complexity), and `AsymptoticBoundaryAuditor`.
+  - Added `CompositionalSimplexAuditor` (CLR/Aitchison closure-bias firewall), `CensoredSurvivalVerifier` (Kaplan–Meier, Greenwood SE, RMST, Mantel–Haenszel log-rank), and `WinnersCurseShrinkageGate`.
+  - Added 2 native MCP science tools (`microbrain_sci_verify_stoichiometry`, `microbrain_sci_verify_law_identifiability` -> `7` total; `MANUS_STATELESS_TOOLS` unchanged) and 4 `aetheris sci-audit` subcommands (`stoichiometry|identifiability|compositional|survival`).
+- **Domains 49–56 (`core/domain_cartridges_v031.py`) & Cross-Domain Interlocks (`48 -> 56` Domains, `33` Cartridges):**
+  - Added `quantum_cryo_control`, `materials_battery_synthesis`, `genomics_biosafety_screening`, `earth_climate_geoengineering`, `radiation_oncology_imaging`, `precision_optics_astronomy`, `food_haccp_pasteurization`, and `av_traffic_v2x_corridor`, plus 3 `CrossDomainCouplingBus` interlocks (biosafety hold -> `wetlab`/`supply_chain`, cryo quench ODH -> `bms`, pyrophoric transport -> `humanoid_whole_body`).
+- **`#![no_std]` Contact/Passivity Kernel, `u64` Kani Speedup (`22` Proofs) & `62` Paired Hazards:**
+  - Optimized `verify_order_ratio_band_milli` to overflow-free `u64`, added `rust/aetheris-rt-core/src/contact_and_passivity.rs`, 21st & 22nd Kani proofs (`17` PR + `5` nightly), `evalContactAndPassivity` in `@aetheris/gate-wasm`, expanded `domain_conformance.py` to `62/62` paired hazards, and synced all manifests to `0.31.0` (`217` core / `154` lab, `59` Tier-0 firewall modules).
+
 ## [0.30.0] - Kinematic Invariance, Spectral Firewall, Information Simplex, Topology/Diode, Bellman Verifier & Physics
 
 - **Operating-Regime Kinematic Scaling & Covariate-Detrended Structural Gate (`core/regime_kinematic_invariance.py`):**

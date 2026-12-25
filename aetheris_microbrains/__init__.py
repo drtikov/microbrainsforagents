@@ -17,7 +17,7 @@ import importlib
 from typing import Any, Dict, Tuple
 
 # Report the imported code's version even when an older installation is on sys.path.
-__version__ = "0.30.0"
+__version__ = "0.31.0"
 
 _LAZY_EXPORTS: Dict[str, Tuple[str, str]] = {
     # Hook
@@ -433,6 +433,25 @@ _LAZY_EXPORTS: Dict[str, Tuple[str, str]] = {
     "TriadicExecutionClaimReconciler": (".core.bellman_maintenance_and_judge_canary", "TriadicExecutionClaimReconciler"),
     "FractureMechanicsEnvelopeVerifier": (".core.fracture_and_fouling_physics", "FractureMechanicsEnvelopeVerifier"),
     "ThermalHydraulicFoulingVerifier": (".core.fracture_and_fouling_physics", "ThermalHydraulicFoulingVerifier"),
+    # v0.31 Contact-Rich Robotics, VLA Passivity, Stoichiometry, Identifiability, Survival & Domains 49-56
+    "ConvexSupportAndWrenchVerifier": (".core.contact_wrench_and_bimanual", "ConvexSupportAndWrenchVerifier"),
+    "BimanualClosedChainAndSloshingGuard": (".core.contact_wrench_and_bimanual", "BimanualClosedChainAndSloshingGuard"),
+    "convex_hull_2d": (".core.contact_wrench_and_bimanual", "convex_hull_2d"),
+    "signed_polygon_margin": (".core.contact_wrench_and_bimanual", "signed_polygon_margin"),
+    "DiscretePassivityEnergyTank": (".core.passivity_and_chunk_splicer", "DiscretePassivityEnergyTank"),
+    "ActionChunkBoundarySplicer": (".core.passivity_and_chunk_splicer", "ActionChunkBoundarySplicer"),
+    "TactileSlipAndSim2RealGuard": (".core.passivity_and_chunk_splicer", "TactileSlipAndSim2RealGuard"),
+    "parse_chemical_species": (".core.stoichiometry_and_thermodynamics", "parse_chemical_species"),
+    "StoichiometricBalanceVerifier": (".core.stoichiometry_and_thermodynamics", "StoichiometricBalanceVerifier"),
+    "ThermodynamicCycleVerifier": (".core.stoichiometry_and_thermodynamics", "ThermodynamicCycleVerifier"),
+    "ParameterIdentifiabilityVerifier": (".core.symbolic_law_identifiability", "ParameterIdentifiabilityVerifier"),
+    "ParetoParsimonyGate": (".core.symbolic_law_identifiability", "ParetoParsimonyGate"),
+    "AsymptoticBoundaryAuditor": (".core.symbolic_law_identifiability", "AsymptoticBoundaryAuditor"),
+    "CompositionalSimplexAuditor": (".core.compositional_and_censoring_stats", "CompositionalSimplexAuditor"),
+    "CensoredSurvivalVerifier": (".core.compositional_and_censoring_stats", "CensoredSurvivalVerifier"),
+    "WinnersCurseShrinkageGate": (".core.compositional_and_censoring_stats", "WinnersCurseShrinkageGate"),
+    "CARTRIDGE_DOMAINS_V031": (".core.domain_cartridges_v031", "CARTRIDGE_DOMAINS_V031"),
+    "build_v031_domain_specs": (".core.domain_cartridges_v031", "build_v031_domain_specs"),
 }
 
 __all__ = ["__version__", *list(_LAZY_EXPORTS.keys())]

@@ -161,6 +161,46 @@ class GR00TPolicySafetyProxy:
         k_safe = int(filtered.get("safe_horizon") or 0)
         safe_chunk = filtered.get("safe_chunk")
 
+        splice_report = None
+        if observations.get("enable_chunk_splicer") is True and safe_chunk is not None and k_safe > 0:
+            from ..core.passivity_and_chunk_splicer import ActionChunkBoundarySplicer
+
+            cur_q = observations.get("current_q")
+            cur_dq = observations.get("current_dq")
+            if cur_q is not None and cur_dq is not None:
+                flat_chunk = self._flatten_for_apfx(safe_chunk, k_safe, len(cur_q))
+                if flat_chunk:
+                    splice_report = ActionChunkBoundarySplicer.splice_chunk(
+                        current_q=cur_q,
+                        current_dq=cur_dq,
+                        incoming_chunk_q=flat_chunk,
+                        step_dt_s=float(observations.get("step_dt_s", self.dt)),
+                        inference_latency_s=float(observations.get("inference_latency_s", 0.0)),
+                        max_pos_jump_rad=float(observations.get("max_pos_jump_rad", 0.08)),
+                        max_vel_jump_rad_s=float(observations.get("max_vel_jump_rad_s", 1.5)),
+                        allow_quintic_bridge=bool(observations.get("allow_quintic_bridge", True)),
+                    )
+                    if not splice_report["allowed"]:
+                        return {
+                            "allowed": False,
+                            "reason": str(splice_report["reason"]),
+                            "safe_action": None,
+                            "horizon": int(filtered.get("horizon") or 0),
+                            "k_safe": 0,
+                            "truncated_at_step": 0,
+                            "min_slack": 0.0,
+                            "apfx_seq": None,
+                            "splice_report": splice_report,
+                            "audit_frame": {
+                                "source": "groot_policy_proxy",
+                                "decision": "block",
+                                "reason": str(splice_report["reason"]),
+                                "now_s": eff_now,
+                            },
+                        }
+                    if splice_report["spliced"]:
+                        k_safe = len(splice_report["spliced_chunk"])
+
         apfx_seq: Optional[int] = None
         if self.apfx_slot is not None and k_safe > 0 and safe_chunk is not None:
             waypoints = self._flatten_for_apfx(safe_chunk, k_safe, self.apfx_slot.control_dim)
@@ -173,7 +213,7 @@ class GR00TPolicySafetyProxy:
                     fallback_kd=self.fallback_kd,
                 )
 
-        return {
+        out_resp: Dict[str, Any] = {
             "allowed": bool(filtered.get("allowed")),
             "reason": str(filtered.get("reason") or "ok"),
             "safe_action": safe_chunk,
@@ -190,6 +230,9 @@ class GR00TPolicySafetyProxy:
                 "now_s": eff_now,
             },
         }
+        if splice_report is not None:
+            out_resp["splice_report"] = splice_report
+        return out_resp
 
     @staticmethod
     def _flatten_for_apfx(safe_chunk: Any, k_safe: int, control_dim: int) -> List[List[float]]:

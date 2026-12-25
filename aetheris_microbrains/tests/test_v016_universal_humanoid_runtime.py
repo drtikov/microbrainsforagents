@@ -282,7 +282,7 @@ def test_v16_38_domain_conformance_and_humanoid_protocol():
     rs = route_suite("humanoid_whole_body")
     assert rs["ok"] is True, rs
     inv = domain_inventory()
-    assert inv["total"] == 48 and inv["validated"] == 48
+    assert inv["total"] == 56 and inv["validated"] == 56
 
 
 def test_v16_physical_assetops_closed_loop_session(tmp_path: Path):

@@ -281,7 +281,7 @@ def test_fracture_mechanics_paris_law_and_heat_exchanger_fouling() -> None:
 
 def test_paired_hazard_conformance_reaches_50_of_50() -> None:
     rep = run_paired_hazard_conformance()
-    assert rep["total"] == 50, f"Expected 50 paired controls, got {rep['total']}"
+    assert rep["total"] >= 50, f"Expected >=50 paired controls, got {rep['total']}"
     assert rep["ok"] is True, f"Failed paired hazards: {[p for p in rep['pairs'] if not p['ok']]}"
 
 

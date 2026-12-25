@@ -605,6 +605,46 @@ def build_mcp_server(
                 **evidence,
             }))
 
+        @server.tool()
+        def microbrain_sci_verify_stoichiometry(
+            reactants_json: str,
+            products_json: str,
+        ) -> str:
+            """Verify exact atomic and ionic-charge stoichiometry conservation for a chemical reaction."""
+            from .core.scientific_artifact_exporter import invoke_science_mcp_tool
+
+            try:
+                reactants = json.loads(reactants_json)
+                products = json.loads(products_json)
+            except json.JSONDecodeError as exc:
+                return _json_dumps({"ok": False, "decision": "deny", "reason": f"invalid_json:{exc.msg}"})
+            return _json_dumps(invoke_science_mcp_tool("microbrain_sci_verify_stoichiometry", {
+                "reactants": reactants,
+                "products": products,
+            }))
+
+        @server.tool()
+        def microbrain_sci_verify_law_identifiability(
+            expr: str,
+            parameter_values_json: str,
+            sample_inputs_json: str,
+            min_pivot_tol: float = 1e-6,
+        ) -> str:
+            """Verify Fisher sensitivity Jacobian rank and parameter identifiability for a candidate law."""
+            from .core.scientific_artifact_exporter import invoke_science_mcp_tool
+
+            try:
+                param_vals = json.loads(parameter_values_json)
+                sample_inputs = json.loads(sample_inputs_json)
+            except json.JSONDecodeError as exc:
+                return _json_dumps({"ok": False, "decision": "deny", "reason": f"invalid_json:{exc.msg}"})
+            return _json_dumps(invoke_science_mcp_tool("microbrain_sci_verify_law_identifiability", {
+                "expr": expr,
+                "parameter_values": param_vals,
+                "sample_inputs": sample_inputs,
+                "min_pivot_tol": float(min_pivot_tol),
+            }))
+
     if hasattr(server, "custom_route"):
         @server.custom_route("/health", methods=["GET"])
         async def _http_health(_request: Any) -> Any:

@@ -223,6 +223,12 @@ CORE_SECURITY_MODULES: Tuple[str, ...] = (
     "core/topology_diode_and_merge_guard",
     "core/bellman_maintenance_and_judge_canary",
     "core/fracture_and_fouling_physics",
+    "core/contact_wrench_and_bimanual",
+    "core/passivity_and_chunk_splicer",
+    "core/stoichiometry_and_thermodynamics",
+    "core/symbolic_law_identifiability",
+    "core/compositional_and_censoring_stats",
+    "core/domain_cartridges_v031",
 )
 
 LAB_RESEARCH_MODULES: Tuple[str, ...] = (

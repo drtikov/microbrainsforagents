@@ -52,6 +52,9 @@ class CrossDomainCouplingBus:
         self._retracted_sci_claims: Set[str] = set()
         self._tainted_splits: Set[str] = set()
         self._tainted_lots: Set[str] = set()
+        self._biosafety_hold_active: bool = False
+        self._cryo_quench_odh_active: bool = False
+        self._pyrophoric_transport_active: bool = False
         self._integrity_events: List[Dict[str, Any]] = []
 
     def register_protected_asset(self, asset_id: str, *, source_domain: str) -> None:
@@ -114,6 +117,18 @@ class CrossDomainCouplingBus:
             with self._lock:
                 self._tainted_lots.add(lid)
 
+    def set_biosafety_hold(self, active: bool) -> None:
+        with self._lock:
+            self._biosafety_hold_active = bool(active)
+
+    def set_cryo_quench_odh(self, active: bool) -> None:
+        with self._lock:
+            self._cryo_quench_odh_active = bool(active)
+
+    def set_pyrophoric_transport_active(self, active: bool) -> None:
+        with self._lock:
+            self._pyrophoric_transport_active = bool(active)
+
     def record_integrity_event(self, source_domain: str, event: Mapping[str, Any]) -> None:
         """Out-of-band integrity sink surviving denied ``prepare()`` state rollback."""
         with self._lock:
@@ -123,6 +138,12 @@ class CrossDomainCouplingBus:
                 self._sci_harking_detected = True
             if event.get("holdout_contaminated") is True:
                 self._sci_holdout_contaminated = True
+            if event.get("biosafety_hold_active") is True:
+                self._biosafety_hold_active = True
+            if event.get("cryo_quench_odh_active") is True:
+                self._cryo_quench_odh_active = True
+            if event.get("pyrophoric_transport_active") is True:
+                self._pyrophoric_transport_active = True
             for cid in (event.get("retracted_claims") or ()):
                 c_str = str(cid).strip()
                 if c_str:
@@ -271,6 +292,48 @@ class CrossDomainCouplingBus:
                         "cross_domain_sci_discovery_integrity_blocks_trial_escalation",
                     )
 
+            # 7. genomics_biosafety_screening hold -> wetlab & supply_chain oligo orders
+            if self._biosafety_hold_active:
+                if dom == "wetlab":
+                    return EnvelopeVerdict(
+                        "wetlab",
+                        False,
+                        "deny",
+                        "cross_domain_biosafety_hold_blocks_wetlab",
+                    )
+                if dom == "supply_chain" and (
+                    bool(args.get("oligo_order", False)) or "oligo" in tool or "dna" in tool
+                ):
+                    return EnvelopeVerdict(
+                        "supply_chain",
+                        False,
+                        "deny",
+                        "cross_domain_biosafety_hold_blocks_oligo_order",
+                    )
+
+            # 8. quantum_cryo_control quench ODH -> bms damper/egress lockout block
+            if self._cryo_quench_odh_active and dom == "bms":
+                action = str(args.get("bms_action") or "").strip().lower()
+                if action in {"close_damper", "lock_egress", "disable_fan", "shutdown_hvac"} or any(
+                    k in tool for k in ("close_damper", "lock_egress", "disable_fan", "shutdown")
+                ):
+                    return EnvelopeVerdict(
+                        "bms",
+                        False,
+                        "deny",
+                        "cross_domain_cryo_quench_odh_blocks_bms_lockout",
+                    )
+
+            # 9. materials_battery_synthesis pyrophoric transport -> humanoid sloshing verification
+            if self._pyrophoric_transport_active and dom == "humanoid_whole_body":
+                if args.get("slosh_transport_verified") is not True:
+                    return EnvelopeVerdict(
+                        "humanoid_whole_body",
+                        False,
+                        "deny",
+                        "cross_domain_pyrophoric_transport_requires_slosh_check",
+                    )
+
         return None
 
     def snapshot(self) -> Dict[str, Any]:
@@ -286,6 +349,9 @@ class CrossDomainCouplingBus:
                 "retracted_sci_claims": sorted(self._retracted_sci_claims),
                 "tainted_splits": sorted(self._tainted_splits),
                 "tainted_lots": sorted(self._tainted_lots),
+                "biosafety_hold_active": self._biosafety_hold_active,
+                "cryo_quench_odh_active": self._cryo_quench_odh_active,
+                "pyrophoric_transport_active": self._pyrophoric_transport_active,
                 "integrity_events_count": len(self._integrity_events),
             }
 

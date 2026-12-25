@@ -30,8 +30,8 @@ from aetheris_microbrains.inspection_cases import (
 
 def test_all_48_domains_pass_12_plus_stateful_and_epistemic_conformance_checks():
     inv = domain_inventory(local=True)
-    assert inv["total"] == 48
-    assert inv["validated"] == 48
+    assert inv["total"] == 56
+    assert inv["validated"] == 56
     assert inv["ok"] is True
 
     mandatory_stateful = {

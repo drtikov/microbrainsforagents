@@ -85,7 +85,7 @@ def test_cross_domain_coupling_bus_interlocks():
 
 def test_compile_domain_spec_to_apir_v2_and_cli_paired_hazards(capsys):
     specs = build_builtin_domain_specs()
-    assert len(specs) == 25
+    assert len(specs) == 33
     compiled = compile_domain_spec_to_apir_v2(specs[0])
     assert compiled["schema"] == "aetheris-apir-v2"
     assert compiled["domain"] == specs[0].domain
@@ -95,7 +95,7 @@ def test_compile_domain_spec_to_apir_v2_and_cli_paired_hazards(capsys):
     assert rc == 0
     payload = json.loads(capsys.readouterr().out)
     assert payload["ok"] is True
-    assert payload["total"] == 25
+    assert payload["total"] == 33
     assert payload["conformance"]["ok"] is True
-    assert len(payload["conformance"]["domains"]) == 48
+    assert len(payload["conformance"]["domains"]) == 56
     assert payload["paired_hazards"]["ok"] is True

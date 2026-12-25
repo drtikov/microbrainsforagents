@@ -78,7 +78,8 @@ pub const fn authorize_remote_process_actuation(
 /// Overflow-safe, division-free kinematic order-ratio band verifier in milli-Hz / milli-order units.
 ///
 /// Checks `min_order_milli <= (peak_milli_hz * 1000) / shaft_milli_hz <= max_order_milli`
-/// via exact `u128` cross-multiplication:
+/// via exact `u64` cross-multiplication (since `(u32::MAX as u64)^2 < u64::MAX`, shrinking
+/// CBMC's multiplier circuit by 4x relative to `u128`):
 ///   `shaft * min_order <= peak * 1000 <= shaft * max_order`.
 /// Fails closed (`false`) on zero shaft speed, zero peak frequency, or inverted band.
 pub const fn verify_order_ratio_band_milli(
@@ -90,8 +91,8 @@ pub const fn verify_order_ratio_band_milli(
     if shaft_milli_hz == 0 || peak_milli_hz == 0 || min_order_milli > max_order_milli {
         return false;
     }
-    let lhs: u128 = (peak_milli_hz as u128) * 1000_u128;
-    let lo: u128 = (shaft_milli_hz as u128) * (min_order_milli as u128);
-    let hi: u128 = (shaft_milli_hz as u128) * (max_order_milli as u128);
+    let lhs: u64 = (peak_milli_hz as u64) * 1000_u64;
+    let lo: u64 = (shaft_milli_hz as u64) * (min_order_milli as u64);
+    let hi: u64 = (shaft_milli_hz as u64) * (max_order_milli as u64);
     lhs >= lo && lhs <= hi
 }

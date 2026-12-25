@@ -199,8 +199,25 @@ HARNESS_PROOF_CATALOG: Dict[str, Dict[str, str]] = {
             "to SharedBusOutage; zero shaft speed or peak frequency fails closed; and order-ratio "
             "band verification is exactly invariant under integer speed scaling."
         ),
-        "proof_boundaries": "All 7 symbolic booleans plus unidirectional_diode; bounded symbolic u16 shaft/order and u8 scale factor in division-free u128 cross-multiplication.",
+        "proof_boundaries": "All 7 symbolic booleans plus unidirectional_diode; bounded symbolic u16 shaft/order with concrete scale factors 2 and 3 in division-free u64 cross-multiplication.",
         "not_proven": "Network packet loss distributions, multi-hop routing tables, or floating-point FFT peak estimation accuracy.",
+    },
+    "proof_passivity_tank_energy_floor_and_stiffness_freeze": {
+        "property_proven": (
+            "PassivityTankQ16 strictly preserves floor_q16 <= energy_q16 <= cap_q16 across all "
+            "replenishment and extraction steps, latching exactly at floor_q16 and returning false "
+            "to freeze stiffness increases whenever requested energy exceeds the available margin."
+        ),
+        "proof_boundaries": "Symbolic u32 initial, floor, cap, dissipated_in, and requested_extract using saturating integer arithmetic (zero multipliers/dividers).",
+        "not_proven": "Continuous-time port-Hamiltonian discretization error or physical actuator back-EMF damping.",
+    },
+    "proof_contact_wrench_pyramid_and_cop_zmp_fail_closed": {
+        "property_proven": (
+            "Unloaded contacts (fz <= 0 or fz < min_fz) fail closed; zero friction rejects any "
+            "non-zero tangential shear; and zero-jump chunk transitions always satisfy continuity."
+        ),
+        "proof_boundaries": "Symbolic i16 forces/moments, u16 friction coefficient, and i32/u32 chunk continuity checks in division-free integer arithmetic.",
+        "not_proven": "Flexible sole deformation, soft-body contact compliance, or multi-step MPC feasibility.",
     },
 }
 

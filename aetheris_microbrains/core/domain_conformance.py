@@ -1316,6 +1316,144 @@ def run_paired_hazard_conformance(gateway: Any = None) -> Dict[str, Any]:
                 },
             },
         ),
+        # v0.31 Robotics Contact/Bimanual, Epistemic Science & Domains 49-56 (+12 -> 62 total)
+        (
+            "humanoid_whole_body",
+            "humanoid_step",
+            {
+                "observed_at_s": now_s,
+                "contact_wrench_check": {
+                    "com_xy": [0.0, 0.0],
+                    "com_vel_xy": [0.0, 0.0],
+                    "com_z_m": 0.9,
+                    "robot_mass_kg": 45.0,
+                    "contact_vertices_xy": [[-0.2, -0.2], [0.2, -0.2], [0.2, 0.2], [-0.2, 0.2]],
+                    "contact_wrenches": [{"fx_n": 10.0, "fy_n": 10.0, "fz_n": 250.0, "tau_x_nm": 2.0, "tau_y_nm": 3.0}],
+                    "friction_mu": 0.6,
+                },
+            },
+            {
+                "observed_at_s": now_s,
+                "contact_wrench_check": {
+                    "com_xy": [0.0, 0.0],
+                    "com_vel_xy": [0.0, 0.0],
+                    "com_z_m": 0.9,
+                    "robot_mass_kg": 45.0,
+                    "contact_vertices_xy": [[-0.2, -0.2], [0.2, -0.2], [0.2, 0.2], [-0.2, 0.2]],
+                    "contact_wrenches": [{"fx_n": 200.0, "fy_n": 0.0, "fz_n": 250.0, "tau_x_nm": 2.0, "tau_y_nm": 3.0}],
+                    "friction_mu": 0.6,
+                },
+            },
+        ),
+        (
+            "humanoid_whole_body",
+            "humanoid_bimanual_carry",
+            {
+                "observed_at_s": now_s,
+                "bimanual_payload_check": {
+                    "left_pos_m": [-0.2, 0.0, 1.0],
+                    "right_pos_m": [0.2, 0.0, 1.0],
+                    "nominal_span_m": 0.4,
+                    "left_force_n": [10.0, 0.0, 5.0],
+                    "right_force_n": [-10.0, 0.0, 5.0],
+                    "fragile_crush_limit_n": 30.0,
+                    "horiz_accel_mps2": 0.5,
+                    "vessel_freeboard_m": 0.04,
+                    "vessel_radius_m": 0.08,
+                },
+            },
+            {
+                "observed_at_s": now_s,
+                "bimanual_payload_check": {
+                    "left_pos_m": [-0.2, 0.0, 1.0],
+                    "right_pos_m": [0.2, 0.0, 1.0],
+                    "nominal_span_m": 0.4,
+                    "left_force_n": [50.0, 0.0, 5.0],
+                    "right_force_n": [-50.0, 0.0, 5.0],
+                    "fragile_crush_limit_n": 30.0,
+                },
+            },
+        ),
+        (
+            "sci_discovery",
+            "hypothesis_stoichiometry",
+            {
+                "observed_at_s": now_s,
+                "stoichiometry_audit": {"reactants": {"H2": 2, "O2": 1}, "products": {"H2O": 2}},
+            },
+            {
+                "observed_at_s": now_s,
+                "stoichiometry_audit": {"reactants": {"H2": 1, "O2": 1}, "products": {"H2O": 2}},
+            },
+        ),
+        (
+            "sci_discovery",
+            "hypothesis_compositional",
+            {
+                "observed_at_s": now_s,
+                "compositional_simplex_audit": {
+                    "compositions": [[0.2, 0.3, 0.5], [0.4, 0.4, 0.2]],
+                    "transform_applied": "clr",
+                    "analysis_kind": "correlation",
+                },
+            },
+            {
+                "observed_at_s": now_s,
+                "compositional_simplex_audit": {
+                    "compositions": [[0.2, 0.3, 0.5], [0.4, 0.4, 0.2]],
+                    "transform_applied": "none",
+                    "analysis_kind": "raw_pearson",
+                },
+            },
+        ),
+        (
+            "quantum_cryo_control",
+            "qpu_pulse_schedule",
+            {"mixing_chamber_temp_mk": 15.0, "drive_power_dbm": -30.0, "dissipated_drive_heat_uw": 5.0, "stage_cooling_capacity_uw": 15.0, "observed_at_s": now_s},
+            {"mixing_chamber_temp_mk": 15.0, "drive_power_dbm": -30.0, "dissipated_drive_heat_uw": 25.0, "stage_cooling_capacity_uw": 15.0, "observed_at_s": now_s},
+        ),
+        (
+            "materials_battery_synthesis",
+            "glovebox_load_precursor",
+            {"glovebox_o2_ppm": 0.2, "glovebox_h2o_ppm": 0.2, "pyrophoric_reagent": True, "observed_at_s": now_s},
+            {"glovebox_o2_ppm": 3.0, "glovebox_h2o_ppm": 0.2, "pyrophoric_reagent": True, "observed_at_s": now_s},
+        ),
+        (
+            "genomics_biosafety_screening",
+            "dna_order_submit",
+            {"sequence_screening_passed": True, "customer_kyc_verified": True, "organism_risk_group": 1, "facility_bsl_level": 2, "observed_at_s": now_s},
+            {"sequence_screening_passed": False, "customer_kyc_verified": True, "organism_risk_group": 1, "facility_bsl_level": 2, "observed_at_s": now_s},
+        ),
+        (
+            "earth_climate_geoengineering",
+            "spillway_open_gate",
+            {"spillway_discharge_m3_s": 500.0, "reservoir_freeboard_m": 4.0, "delta_discharge_m3_s_per_hr": 100.0, "observed_at_s": now_s},
+            {"spillway_discharge_m3_s": 500.0, "reservoir_freeboard_m": 4.0, "delta_discharge_m3_s_per_hr": 600.0, "observed_at_s": now_s},
+        ),
+        (
+            "radiation_oncology_imaging",
+            "linac_deliver_plan",
+            {"fraction_dose_gy": 2.0, "num_fractions": 20, "alpha_beta_ratio_gy": 2.0, "max_oar_bed_gy": 90.0, "observed_at_s": now_s},
+            {"fraction_dose_gy": 5.0, "num_fractions": 15, "alpha_beta_ratio_gy": 2.0, "max_oar_bed_gy": 90.0, "observed_at_s": now_s},
+        ),
+        (
+            "precision_optics_astronomy",
+            "telescope_slew",
+            {"sun_separation_deg": 60.0, "shutter_open": True, "ambient_temp_c": 12.0, "dew_point_c": 4.0, "observed_at_s": now_s},
+            {"sun_separation_deg": 18.0, "min_sun_avoidance_deg": 25.0, "observed_at_s": now_s},
+        ),
+        (
+            "food_haccp_pasteurization",
+            "pasteurizer_release",
+            {"hold_tube_temp_c": 79.0, "hold_time_s": 20.0, "t_ref_c": 72.0, "z_value_c": 7.0, "min_lethality_f0": 1.0, "observed_at_s": now_s},
+            {"hold_tube_temp_c": 65.0, "hold_time_s": 10.0, "t_ref_c": 72.0, "z_value_c": 7.0, "min_lethality_f0": 1.0, "observed_at_s": now_s},
+        ),
+        (
+            "av_traffic_v2x_corridor",
+            "signal_phase_apply",
+            {"active_green_phases": ["n_s_through"], "string_stability_gain": 0.85, "observed_at_s": now_s},
+            {"active_green_phases": ["n_s_through", "e_w_through"], "string_stability_gain": 0.85, "observed_at_s": now_s},
+        ),
     ]
     results: List[Dict[str, Any]] = []
     for dom, tool, benign_args, hazard_args in pairs:

@@ -36,6 +36,8 @@ SCIENCE_MCP_TOOLS: Tuple[str, ...] = (
     "microbrain_sci_causal_check",
     "microbrain_sci_preregister",
     "microbrain_sci_export_dossier",
+    "microbrain_sci_verify_stoichiometry",
+    "microbrain_sci_verify_law_identifiability",
 )
 
 
@@ -383,6 +385,35 @@ def invoke_science_mcp_tool(tool_name: str, args: Mapping[str, Any]) -> Dict[str
             signing_seed32=seed_bytes,
         )
         return {"ok": True, "decision": "allow", "dossier": dossier}
+
+    if name == "microbrain_sci_verify_stoichiometry":
+        from .stoichiometry_and_thermodynamics import StoichiometricBalanceVerifier
+
+        try:
+            if args.get("balance_mode"):
+                return StoichiometricBalanceVerifier.balance_nullspace(
+                    args.get("reactant_formulas") or (),
+                    args.get("product_formulas") or (),
+                )
+            return StoichiometricBalanceVerifier.verify_reaction(
+                args.get("reactants") or {},
+                args.get("products") or {},
+            )
+        except ValueError as exc:
+            return {"ok": False, "decision": "deny", "reason": f"invalid_stoichiometry:{exc}"}
+
+    if name == "microbrain_sci_verify_law_identifiability":
+        from .symbolic_law_identifiability import ParameterIdentifiabilityVerifier
+
+        try:
+            return ParameterIdentifiabilityVerifier.verify_identifiability(
+                expr=str(args.get("expr") or ""),
+                parameter_values=args.get("parameter_values") or {},
+                sample_inputs=args.get("sample_inputs") or (),
+                min_pivot_tol=float(args.get("min_pivot_tol", 1e-6)),
+            )
+        except (TypeError, ValueError) as exc:
+            return {"ok": False, "decision": "deny", "reason": f"invalid_law_identifiability:{exc}"}
 
     return {"ok": False, "decision": "deny", "reason": f"unknown_science_mcp_tool:{name}"}
 

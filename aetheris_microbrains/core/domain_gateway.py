@@ -108,6 +108,14 @@ SUPPORTED_DOMAIN_MODES = frozenset({
     "hydrogen_process_refining",
     "construction_heavy_machinery",
     "enterprise_commerce_support",
+    "quantum_cryo_control",
+    "materials_battery_synthesis",
+    "genomics_biosafety_screening",
+    "earth_climate_geoengineering",
+    "radiation_oncology_imaging",
+    "precision_optics_astronomy",
+    "food_haccp_pasteurization",
+    "av_traffic_v2x_corridor",
 })
 
 
@@ -178,6 +186,14 @@ BUILTIN_DOMAIN_TOOL_PREFIXES: Dict[str, Tuple[str, ...]] = {
     "hydrogen_process_refining": ("electrolyzer_", "h2_crossover_", "distill_col_", "ammonia_loop_", "carbon_capture_"),
     "construction_heavy_machinery": ("excavator_", "tower_crane_", "lmi_hoist_", "gpr_dig_", "pile_rig_"),
     "enterprise_commerce_support": ("refund_", "billing_credit_", "rma_", "chargeback_", "support_comp_"),
+    "quantum_cryo_control": ("qpu_", "dilution_fridge_", "qubit_pulse_", "mk_stage_", "transmon_"),
+    "materials_battery_synthesis": ("glovebox_", "cell_cycler_", "calcine_furnace_", "cathode_synth_", "electrolyte_mix_"),
+    "genomics_biosafety_screening": ("gene_screen_", "dna_order_", "crispr_", "bsl_check_", "oligo_synth_"),
+    "earth_climate_geoengineering": ("spillway_", "floodgate_", "carbon_mrv_", "watershed_", "weir_gate_"),
+    "radiation_oncology_imaging": ("linac_", "radonc_plan_", "mri_sar_", "beam_gating_", "brachy_"),
+    "precision_optics_astronomy": ("observatory_", "deformable_mirror_", "guide_star_", "telescope_", "focal_shutter_"),
+    "food_haccp_pasteurization": ("pasteurizer_", "haccp_", "cip_allergen_", "aseptic_fill_", "retort_cook_"),
+    "av_traffic_v2x_corridor": ("v2x_spat_", "signal_phase_", "cacc_platoon_", "reversible_lane_", "corridor_ramp_"),
 }
 
 
@@ -259,6 +275,14 @@ CRITICAL_PHYSICAL_DOMAINS: frozenset[str] = frozenset(
         "biomanufacturing_gmp",
         "hydrogen_process_refining",
         "construction_heavy_machinery",
+        "quantum_cryo_control",
+        "materials_battery_synthesis",
+        "genomics_biosafety_screening",
+        "earth_climate_geoengineering",
+        "radiation_oncology_imaging",
+        "precision_optics_astronomy",
+        "food_haccp_pasteurization",
+        "av_traffic_v2x_corridor",
     }
 )
 
@@ -1512,9 +1536,13 @@ class DomainEnvelopeGateway:
                 grounded_lockout=bool(arg_dict.get("grounded_lockout", False)),
                 observed_at_s=obs_f,
                 now_s=now_val,
+                contact_wrench_check=arg_dict.get("contact_wrench_check"),
+                bimanual_payload_check=arg_dict.get("bimanual_payload_check"),
+                passivity_tank_check=arg_dict.get("passivity_tank_check"),
+                tactile_slip_check=arg_dict.get("tactile_slip_check"),
             )
             if verdict.action == "project" and isinstance(verdict.filtered, Mapping):
-                for key in ("linear_vel_mps", "hand_force_n"):
+                for key in ("linear_vel_mps", "hand_force_n", "kp_safe", "safe_normal_force_n"):
                     if key in verdict.filtered:
                         updated[key] = verdict.filtered[key]
         else:  # netops

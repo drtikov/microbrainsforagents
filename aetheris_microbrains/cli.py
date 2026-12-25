@@ -1393,6 +1393,25 @@ def main(argv: Optional[List[str]] = None) -> int:
     p_sa_meta.add_argument("--max-i2", default="0.75")
     p_sa_meta.add_argument("--alpha", default="0.05")
     p_sa_meta.add_argument("--json", action="store_true")
+    p_sa_st = sa_sub.add_parser("stoichiometry", help="Verify exact atomic/charge reaction balance or solve nullspace (v0.31)")
+    p_sa_st.add_argument("--reactants", required=True, help="JSON dict of species->coeff")
+    p_sa_st.add_argument("--products", required=True, help="JSON dict of species->coeff")
+    p_sa_st.add_argument("--json", action="store_true")
+    p_sa_id = sa_sub.add_parser("identifiability", help="Verify Fisher Jacobian parameter identifiability of a symbolic law (v0.31)")
+    p_sa_id.add_argument("--expr", required=True)
+    p_sa_id.add_argument("--params", required=True, help="JSON mapping of parameter values")
+    p_sa_id.add_argument("--samples", required=True, help="JSON list of input dicts")
+    p_sa_id.add_argument("--json", action="store_true")
+    p_sa_co = sa_sub.add_parser("compositional", help="Audit compositional simplex closure and CLR transform requirement (v0.31)")
+    p_sa_co.add_argument("--data", required=True, help="JSON 2D list of simplex compositions")
+    p_sa_co.add_argument("--transform", default="none")
+    p_sa_co.add_argument("--kind", default="correlation")
+    p_sa_co.add_argument("--json", action="store_true")
+    p_sa_su = sa_sub.add_parser("survival", help="Compute Kaplan-Meier survival curve, Greenwood SE, and optional log-rank test (v0.31)")
+    p_sa_su.add_argument("--times", required=True, help="JSON list of times")
+    p_sa_su.add_argument("--events", required=True, help="JSON list of 0/1 event flags")
+    p_sa_su.add_argument("--arms", default="", help="Optional JSON list of binary arm labels")
+    p_sa_su.add_argument("--json", action="store_true")
     p_sa_dos = sa_sub.add_parser("verify-dossier", help="Verify an Ed25519-signed RO-Crate + GSN discovery dossier (v0.28)")
     p_sa_dos.add_argument("dossier_json", help="Path to discovery dossier JSON file")
     p_sa_dos.add_argument("--verify-key", default=None, help="Optional pinned Ed25519 public key hex")
@@ -2927,6 +2946,37 @@ def main(argv: Optional[List[str]] = None) -> int:
                 dos_obj,
                 expected_public_key_hex=known.verify_key,
                 require_signature=not bool(known.allow_unsigned),
+            )
+        elif sc == "stoichiometry":
+            from .core.stoichiometry_and_thermodynamics import StoichiometricBalanceVerifier
+
+            res = StoichiometricBalanceVerifier.verify_reaction(
+                json.loads(known.reactants), json.loads(known.products)
+            )
+        elif sc == "identifiability":
+            from .core.symbolic_law_identifiability import ParameterIdentifiabilityVerifier
+
+            res = ParameterIdentifiabilityVerifier.verify_identifiability(
+                expr=known.expr,
+                parameter_values=json.loads(known.params),
+                sample_inputs=json.loads(known.samples),
+            )
+        elif sc == "compositional":
+            from .core.compositional_and_censoring_stats import CompositionalSimplexAuditor
+
+            res = CompositionalSimplexAuditor.audit_compositional_analysis(
+                json.loads(known.data),
+                transform_applied=known.transform,
+                analysis_kind=known.kind,
+            )
+        elif sc == "survival":
+            from .core.compositional_and_censoring_stats import CensoredSurvivalVerifier
+
+            arms_obj = json.loads(known.arms) if str(known.arms or "").strip() else None
+            res = CensoredSurvivalVerifier.evaluate_kaplan_meier(
+                json.loads(known.times),
+                json.loads(known.events),
+                arm_labels=arms_obj,
             )
         else:
             from .core.causal_discovery_verifier import CausalIdentificationVerifier

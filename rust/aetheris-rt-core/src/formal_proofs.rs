@@ -686,6 +686,67 @@ mod kani_proofs {
             );
         }
     }
+
+    #[kani::proof]
+    fn proof_passivity_tank_energy_floor_and_stiffness_freeze() {
+        use crate::contact_and_passivity::PassivityTankQ16;
+
+        let initial: u32 = kani::any();
+        let floor: u32 = kani::any();
+        let cap: u32 = kani::any();
+        let d_in: u32 = kani::any();
+        let req_out: u32 = kani::any();
+
+        if let Some(mut tank) = PassivityTankQ16::new(initial, floor, cap) {
+            let admitted = tank.step_and_gate(d_in, req_out);
+            assert!(tank.energy_q16 >= floor);
+            assert!(tank.energy_q16 <= cap);
+            if !admitted {
+                assert_eq!(tank.energy_q16, floor);
+            }
+        } else {
+            assert!(floor > initial || initial > cap);
+        }
+    }
+
+    #[kani::proof]
+    fn proof_contact_wrench_pyramid_and_cop_zmp_fail_closed() {
+        use crate::contact_and_passivity::{
+            verify_chunk_splice_continuity_milli, verify_contact_wrench_cone_milli,
+        };
+
+        let fx: i16 = kani::any();
+        let fy: i16 = kani::any();
+        let fz: i16 = kani::any();
+        let min_fz: i16 = kani::any();
+        let mu_pyr: u16 = kani::any();
+        let tx: i16 = kani::any();
+        let ty: i16 = kani::any();
+
+        let ok = verify_contact_wrench_cone_milli(
+            fx as i32,
+            fy as i32,
+            fz as i32,
+            min_fz as i32,
+            mu_pyr as u32,
+            tx as i64,
+            ty as i64,
+            45,
+            90,
+        );
+        if min_fz <= 0 || fz <= 0 || fz < min_fz {
+            assert!(!ok);
+        }
+        if mu_pyr == 0 && (fx != 0 || fy != 0) {
+            assert!(!ok);
+        }
+
+        let q: i32 = kani::any();
+        let dq: i32 = kani::any();
+        let lim_q: u32 = kani::any();
+        let lim_dq: u32 = kani::any();
+        assert!(verify_chunk_splice_continuity_milli(q, q, lim_q, dq, dq, lim_dq));
+    }
 }
 
 #[cfg(test)]
@@ -1932,5 +1993,26 @@ mod tests {
         assert!(verify_order_ratio_band_milli(120_000, 30_000, 3_880, 4_120));
         assert!(!verify_order_ratio_band_milli(100_000, 30_000, 3_880, 4_120));
         assert!(!verify_order_ratio_band_milli(100_000, 0, 3_880, 4_120));
+    }
+
+    #[test]
+    fn contact_passivity_tank_and_chunk_splice_properties() {
+        use crate::contact_and_passivity::{
+            verify_chunk_splice_continuity_milli, verify_contact_wrench_cone_milli, PassivityTankQ16,
+        };
+
+        let mut tank = PassivityTankQ16::new(32_768, 4_096, 65_536).unwrap();
+        assert!(tank.step_and_gate(1_000, 10_000));
+        assert_eq!(tank.energy_q16, 23_768);
+        assert!(!tank.step_and_gate(0, 50_000));
+        assert_eq!(tank.energy_q16, 4_096);
+
+        assert!(verify_contact_wrench_cone_milli(50_000, -40_000, 300_000, 10_000, 424, 5_000, 10_000, 45, 90));
+        assert!(!verify_contact_wrench_cone_milli(200_000, 0, 300_000, 10_000, 424, 0, 0, 45, 90));
+        assert!(!verify_contact_wrench_cone_milli(0, 0, 5_000, 10_000, 424, 0, 0, 45, 90));
+        assert!(!verify_contact_wrench_cone_milli(0, 0, 100_000, 10_000, 424, 5_000_000, 0, 45, 90));
+
+        assert!(verify_chunk_splice_continuity_milli(100, 140, 80, 200, 400, 1500));
+        assert!(!verify_chunk_splice_continuity_milli(100, 300, 80, 200, 400, 1500));
     }
 }

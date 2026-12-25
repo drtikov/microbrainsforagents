@@ -2351,6 +2351,103 @@ pub unsafe extern "C" fn aetheris_wasm_eval_kinematic_and_topology(
     write_output_buf(&res, out_len)
 }
 
+/// Evaluate discrete passivity energy tank, 3D contact friction-pyramid + CoP/ZMP wrench cone,
+/// and VLA chunk-splice continuity using `#![no_std]` kernels (`v0.31`).
+pub fn eval_contact_and_passivity_json(payload_json: &str) -> String {
+    use aetheris_rt_core::contact_and_passivity::{
+        verify_chunk_splice_continuity_milli, verify_contact_wrench_cone_milli, PassivityTankQ16,
+    };
+
+    let parsed = match parse_json(payload_json.trim()) {
+        Ok(v) if v.as_object().is_some() => v,
+        _ => {
+            return to_json_string(&obj(vec![
+                ("ok", JsonValue::Bool(false)),
+                ("reason", JsonValue::Str("malformed_payload_json".to_string())),
+            ]));
+        }
+    };
+
+    let mut tank_ok = true;
+    let mut energy_out: i128 = 0;
+    if parsed.get("initial_q16").is_some() {
+        let init = parsed.get("initial_q16").and_then(json_val_to_exact_i128_int).unwrap_or(-1);
+        let floor = parsed.get("floor_q16").and_then(json_val_to_exact_i128_int).unwrap_or(0);
+        let cap = parsed.get("cap_q16").and_then(json_val_to_exact_i128_int).unwrap_or(65_536);
+        let d_in = parsed.get("dissipated_in_q16").and_then(json_val_to_exact_i128_int).unwrap_or(0);
+        let req_out = parsed.get("requested_extract_q16").and_then(json_val_to_exact_i128_int).unwrap_or(0);
+        if init < 0 || floor < 0 || cap < 0 || d_in < 0 || req_out < 0 {
+            tank_ok = false;
+        } else if let Some(mut tank) = PassivityTankQ16::new(init as u32, floor as u32, cap as u32) {
+            tank_ok = tank.step_and_gate(d_in as u32, req_out as u32);
+            energy_out = tank.energy_q16 as i128;
+        } else {
+            tank_ok = false;
+        }
+    }
+
+    let mut wrench_ok = true;
+    if parsed.get("fz_mn").is_some() {
+        let fx = parsed.get("fx_mn").and_then(json_val_to_exact_i128_int).unwrap_or(0) as i32;
+        let fy = parsed.get("fy_mn").and_then(json_val_to_exact_i128_int).unwrap_or(0) as i32;
+        let fz = parsed.get("fz_mn").and_then(json_val_to_exact_i128_int).unwrap_or(0) as i32;
+        let min_fz = parsed.get("min_fz_mn").and_then(json_val_to_exact_i128_int).unwrap_or(10_000) as i32;
+        let mu_pyr = parsed.get("mu_pyr_milli").and_then(json_val_to_exact_i128_int).unwrap_or(424) as u32;
+        let tx = parsed.get("tau_x_mn_mm").and_then(json_val_to_exact_i128_int).unwrap_or(0) as i64;
+        let ty = parsed.get("tau_y_mn_mm").and_then(json_val_to_exact_i128_int).unwrap_or(0) as i64;
+        let hw = parsed.get("half_width_mm").and_then(json_val_to_exact_i128_int).unwrap_or(45) as u32;
+        let hl = parsed.get("half_length_mm").and_then(json_val_to_exact_i128_int).unwrap_or(90) as u32;
+        wrench_ok = verify_contact_wrench_cone_milli(fx, fy, fz, min_fz, mu_pyr, tx, ty, hw, hl);
+    }
+
+    let mut splice_ok = true;
+    if parsed.get("q_curr_mrad").is_some() {
+        let qc = parsed.get("q_curr_mrad").and_then(json_val_to_exact_i128_int).unwrap_or(0) as i32;
+        let qn = parsed.get("q_next_mrad").and_then(json_val_to_exact_i128_int).unwrap_or(0) as i32;
+        let max_dq = parsed.get("max_dq_jump_mrad").and_then(json_val_to_exact_i128_int).unwrap_or(80) as u32;
+        let dqc = parsed.get("dq_curr_mrad_s").and_then(json_val_to_exact_i128_int).unwrap_or(0) as i32;
+        let dqn = parsed.get("dq_next_mrad_s").and_then(json_val_to_exact_i128_int).unwrap_or(0) as i32;
+        let max_ddq = parsed.get("max_ddq_jump_mrad_s").and_then(json_val_to_exact_i128_int).unwrap_or(1500) as u32;
+        splice_ok = verify_chunk_splice_continuity_milli(qc, qn, max_dq, dqc, dqn, max_ddq);
+    }
+
+    let ok = tank_ok && wrench_ok && splice_ok;
+    let reason = if !wrench_ok {
+        "contact_wrench_cone_violation"
+    } else if !splice_ok {
+        "chunk_splice_discontinuity"
+    } else if !tank_ok {
+        "stiffness_increase_clamped_by_passivity_tank"
+    } else {
+        "contact_and_passivity_verified"
+    };
+
+    to_json_string(&obj(vec![
+        ("ok", JsonValue::Bool(ok)),
+        ("tank_ok", JsonValue::Bool(tank_ok)),
+        ("energy_q16", JsonValue::Number(energy_out as f64)),
+        ("wrench_ok", JsonValue::Bool(wrench_ok)),
+        ("splice_ok", JsonValue::Bool(splice_ok)),
+        ("reason", JsonValue::Str(reason.to_string())),
+    ]))
+}
+
+/// WASM/C-ABI `#![no_std]` contact wrench, passivity tank, and chunk-splice evaluator (`v0.31`).
+///
+/// # Safety
+/// `payload_ptr` must be null or valid for reading `payload_len` bytes; `out_len` must be null or writable.
+#[no_mangle]
+pub unsafe extern "C" fn aetheris_wasm_eval_contact_and_passivity(
+    payload_ptr: *const u8,
+    payload_len: usize,
+    out_len: *mut usize,
+) -> *mut u8 {
+    // SAFETY: Caller guarantees `payload_ptr` is null or readable for `payload_len` bytes.
+    let payload = unsafe { read_utf8_cow(payload_ptr, payload_len) };
+    let res = eval_contact_and_passivity_json(&payload);
+    write_output_buf(&res, out_len)
+}
+
 /// WASM/C-ABI `.apir v2` exact `i128` nano-scaled conditional branch evaluator (`v0.24`).
 ///
 /// # Safety

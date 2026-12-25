@@ -19,6 +19,7 @@ import math
 from typing import Any, Callable, Dict, Mapping, Optional, Set, Tuple
 
 from .domain_cartridges_v026 import CARTRIDGE_DOMAINS_V026, build_v026_domain_specs
+from .domain_cartridges_v031 import CARTRIDGE_DOMAINS_V031, build_v031_domain_specs
 from .domain_envelopes import EnvelopeVerdict
 from .scientific_discovery_engine import ScientificDiscoveryGovernanceEngine
 from .universal_runtime import (
@@ -46,6 +47,7 @@ CARTRIDGE_DOMAINS: Tuple[str, ...] = (
     "semiconductor_fab",
     "rehab_exoskeleton",
     *CARTRIDGE_DOMAINS_V026,
+    *CARTRIDGE_DOMAINS_V031,
 )
 
 PROTECTED_SECOPS_CRITICALITIES = frozenset(
@@ -967,6 +969,7 @@ def build_builtin_domain_specs(
         fab_spec,
         exo_spec,
         *build_v026_domain_specs(cfg, integrity_sink=integrity_sink),
+        *build_v031_domain_specs(cfg, integrity_sink=integrity_sink),
     )
 
 
@@ -975,7 +978,7 @@ def build_builtin_domain_engines(
     *,
     integrity_sink: Optional[Callable[[str, Mapping[str, Any]], None]] = None,
 ) -> Dict[str, UniversalDomainEngine]:
-    """Instantiate `UniversalDomainEngine` objects for all 25 cartridge domains."""
+    """Instantiate `UniversalDomainEngine` objects for all 33 cartridge domains."""
     return {
         spec.domain: UniversalDomainEngine(spec)
         for spec in build_builtin_domain_specs(domain_config, integrity_sink=integrity_sink)
