@@ -276,6 +276,18 @@ class ParameterIdentifiabilityVerifier:
                 dead_params.append(pname)
 
         if dead_params:
+            active_idx = [j for j in range(p) if col_norms[j] > 1e-12]
+            if not active_idx:
+                active_rank = 0
+            else:
+                active_gram: List[List[float]] = []
+                for a in active_idx:
+                    row_g = [
+                        sum(jac[i][a] * jac[i][b] for i in range(n)) / (col_norms[a] * col_norms[b])
+                        for b in active_idx
+                    ]
+                    active_gram.append(row_g)
+                active_rank, _ = _effective_gram_rank(active_gram, min_pivot=float(min_pivot_tol))
             return {
                 "authority": False,
                 "ok": False,
@@ -283,7 +295,7 @@ class ParameterIdentifiabilityVerifier:
                 "status": "DEAD_UNIDENTIFIABLE_PARAMETER",
                 "reason": "structurally_unidentifiable_parameters",
                 "dead_parameters": dead_params,
-                "rank": p - len(dead_params),
+                "rank": active_rank,
                 "num_params": p,
             }
 

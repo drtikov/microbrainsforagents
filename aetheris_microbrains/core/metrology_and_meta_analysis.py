@@ -204,9 +204,19 @@ def _d_call(name: str, args: Sequence[_Dual]) -> _Dual:
             return _Dual(0.0, 0.0)
         return _Dual(h, (a.val * a.dot + b.val * b.dot) / h)
     if name == "min" and len(args) >= 2:
-        return min(args, key=lambda d: d.val)
+        best = min(args, key=lambda d: d.val)
+        tol = 1e-12 * max(1.0, abs(best.val))
+        for d in args:
+            if abs(d.val - best.val) <= tol and abs(d.dot - best.dot) > 1e-12 * max(1.0, abs(best.dot)):
+                raise ValueError("non_differentiable_kink:min")
+        return best
     if name == "max" and len(args) >= 2:
-        return max(args, key=lambda d: d.val)
+        best = max(args, key=lambda d: d.val)
+        tol = 1e-12 * max(1.0, abs(best.val))
+        for d in args:
+            if abs(d.val - best.val) <= tol and abs(d.dot - best.dot) > 1e-12 * max(1.0, abs(best.dot)):
+                raise ValueError("non_differentiable_kink:max")
+        return best
     raise ValueError(f"unsupported_gum_function:{name}/{len(args)}")
 
 
@@ -358,6 +368,48 @@ class GUMUncertaintyPropagator:
 
         if not math.isfinite(y_hat):
             return {"ok": False, "decision": "deny", "reason": "non_finite_gum_output"}
+
+        # Check full covariance matrix Sigma for positive semidefiniteness (pivoted LDL^T)
+        var_names = sorted(uncs.keys())
+        n_cov = len(var_names)
+        idx_map = {name: i for i, name in enumerate(var_names)}
+        sigma = [[0.0] * n_cov for _ in range(n_cov)]
+        for i, name in enumerate(var_names):
+            sigma[i][i] = uncs[name] ** 2
+        for a, b, cov in cov_list:
+            if a in idx_map and b in idx_map:
+                ia, ib = idx_map[a], idx_map[b]
+                if ia == ib:
+                    sigma[ia][ib] = cov
+                else:
+                    sigma[ia][ib] = cov
+                    sigma[ib][ia] = cov
+        trace_scale = max(1.0, sum(abs(sigma[i][i]) for i in range(n_cov)))
+        psd_tol = -1e-12 * trace_scale
+        rem = list(range(n_cov))
+        while rem:
+            piv = max(rem, key=lambda r: sigma[r][r])
+            diag = sigma[piv][piv]
+            if diag < psd_tol:
+                return {
+                    "ok": False,
+                    "decision": "deny",
+                    "reason": "non_psd_covariance_matrix_negative_variance",
+                }
+            if diag <= 1e-15 * trace_scale:
+                # Remaining diagonal entries must also be >= psd_tol
+                if any(sigma[r][r] < psd_tol for r in rem):
+                    return {
+                        "ok": False,
+                        "decision": "deny",
+                        "reason": "non_psd_covariance_matrix_negative_variance",
+                    }
+                break
+            rem.remove(piv)
+            for r in rem:
+                factor = sigma[r][piv] / diag
+                for c in rem:
+                    sigma[r][c] -= factor * sigma[piv][c]
 
         var_sum = sum((sensitivities[k] * uncs[k]) ** 2 for k in sensitivities)
         cov_sum = sum(2.0 * sensitivities[a] * sensitivities[b] * cov for a, b, cov in cov_list)

@@ -164,3 +164,31 @@ def test_vanderweele_confounding_evalue_and_active_doe() -> None:
     assert sel["ok"] is True
     assert sel["selected"]["id"] == "safe_moderate"
     assert len(sel["rejected"]) == 1
+
+
+def test_gum_kink_tie_and_full_covariance_psd_rejection() -> None:
+    from aetheris_microbrains.core.metrology_and_meta_analysis import GUMUncertaintyPropagator
+
+    # 1. Non-differentiable kink at x == y: min(x, y) and min(y, x) must both deny symmetrically
+    for expr in ("min(x, y)", "min(y, x)"):
+        res_kink = GUMUncertaintyPropagator.propagate(
+            expr=expr,
+            values={"x": 1.0, "y": 1.0},
+            uncertainties={"x": 0.1, "y": 1.0},
+            coverage_k=2.0,
+        )
+        assert res_kink["ok"] is False
+        assert res_kink["decision"] == "deny"
+        assert "non_differentiable_kink" in res_kink["reason"]
+
+    # 2. Non-PSD covariance matrix: Var(x)=Var(y)=Var(z)=1, cov(x,y)=0, cov(x,z)=cov(y,z)=0.75
+    # Even though Var(x + y - z) = 0, Var(2x + 2y - 3z) = -1 < 0 -> must deny
+    res_psd = GUMUncertaintyPropagator.propagate(
+        expr="x + y - z",
+        values={"x": 1.0, "y": 1.0, "z": 1.0},
+        uncertainties={"x": 1.0, "y": 1.0, "z": 1.0},
+        covariances=[("x", "y", 0.0), ("x", "z", 0.75), ("y", "z", 0.75)],
+    )
+    assert res_psd["ok"] is False
+    assert res_psd["decision"] == "deny"
+    assert res_psd["reason"] == "non_psd_covariance_matrix_negative_variance"

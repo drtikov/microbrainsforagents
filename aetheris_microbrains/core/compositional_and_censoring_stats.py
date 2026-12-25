@@ -143,13 +143,25 @@ class CompositionalSimplexAuditor:
                 "recommended_transform": "clr_or_ilr",
                 "clr_sample_0": clr_rows[0],
             }
+        if tx not in ("clr", "ilr", "alr"):
+            return {
+                "authority": False,
+                "ok": False,
+                "decision": "deny",
+                "status": "UNSUPPORTED_COMPOSITIONAL_TRANSFORM",
+                "reason": f"unsupported_compositional_transform:{tx}",
+                "transform_claimed": tx,
+                "recommended_transform": "clr_or_ilr",
+                "clr_sample_0": clr_rows[0],
+            }
 
         return {
             "authority": False,
             "ok": True,
             "decision": "allow",
             "status": "COMPOSITIONAL_ANALYSIS_VALID",
-            "reason": "log_ratio_transform_verified",
+            "reason": "log_ratio_transform_claimed",
+            "transform_claimed": tx,
             "transform_applied": tx,
             "row_count": len(clr_rows),
             "clr_sample_0": clr_rows[0],
@@ -247,13 +259,22 @@ class CensoredSurvivalVerifier:
                         var_sum += (float(n0) * float(n_tot - n0) * float(d_tot) * float(n_tot - d_tot)) / (
                             float(n_tot * n_tot) * float(n_tot - 1)
                         )
-            z_stat = ((obs_a0 - exp_a0) / math.sqrt(var_sum)) if var_sum > 0.0 else 0.0
-            p_two = math.erfc(abs(z_stat) / math.sqrt(2.0))
-            out["logrank"] = {
-                "arm_reference": a0,
-                "z_stat": round(z_stat, 6),
-                "p_value_two_sided": round(p_two, 8),
-            }
+            if var_sum > 0.0:
+                z_stat = (obs_a0 - exp_a0) / math.sqrt(var_sum)
+                p_two = math.erfc(abs(z_stat) / math.sqrt(2.0))
+                out["logrank"] = {
+                    "arm_reference": a0,
+                    "status": "ok",
+                    "z_stat": round(z_stat, 6),
+                    "p_value_two_sided": round(p_two, 8),
+                }
+            else:
+                out["logrank"] = {
+                    "arm_reference": a0,
+                    "status": "undefined_zero_variance",
+                    "z_stat": None,
+                    "p_value_two_sided": None,
+                }
 
         return out
 

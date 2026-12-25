@@ -175,3 +175,44 @@ def test_compositional_simplex_kaplan_meier_winners_curse_mcp_and_cli(capsys) ->
     ])
     assert rc == 0
     assert json.loads(capsys.readouterr().out)["ok"] is True
+
+
+def test_compositional_typo_rank_with_dead_col_and_zero_var_logrank() -> None:
+    from aetheris_microbrains.core.compositional_and_censoring_stats import (
+        CensoredSurvivalVerifier,
+        CompositionalSimplexAuditor,
+    )
+    from aetheris_microbrains.core.symbolic_law_identifiability import (
+        ParameterIdentifiabilityVerifier,
+    )
+
+    # 1. Compositional transform typo ("clrr") must be denied
+    res_typo = CompositionalSimplexAuditor.audit_compositional_analysis(
+        [[0.2, 0.3, 0.5], [0.4, 0.4, 0.2]],
+        transform_applied="clrr",
+    )
+    assert res_typo["ok"] is False
+    assert res_typo["decision"] == "deny"
+    assert res_typo["status"] == "UNSUPPORTED_COMPOSITIONAL_TRANSFORM"
+
+    # 2. (a + b) * x + 0 * c at x = 1, 2, 3 has 1 dead col AND 2 collinear cols -> rank == 1
+    res_rank = ParameterIdentifiabilityVerifier.verify_identifiability(
+        expr="(a + b) * x + 0 * c",
+        parameter_values={"a": 1.0, "b": 2.0, "c": 3.0},
+        sample_inputs=[{"x": 1.0}, {"x": 2.0}, {"x": 3.0}],
+    )
+    assert res_rank["ok"] is False
+    assert res_rank["decision"] == "deny"
+    assert res_rank["dead_parameters"] == ["c"]
+    assert res_rank["rank"] == 1
+
+    # 3. Log-rank with zero events in both arms -> undefined_zero_variance, z=None, p=None
+    res_lr = CensoredSurvivalVerifier.evaluate_kaplan_meier(
+        times=[1.0, 2.0, 3.0, 4.0],
+        events=[0, 0, 0, 0],
+        arm_labels=["A", "A", "B", "B"],
+    )
+    assert res_lr["ok"] is True
+    assert res_lr["logrank"]["status"] == "undefined_zero_variance"
+    assert res_lr["logrank"]["z_stat"] is None
+    assert res_lr["logrank"]["p_value_two_sided"] is None
