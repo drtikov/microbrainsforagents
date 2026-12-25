@@ -1,11 +1,16 @@
 """Universal Cross-Domain Safety Envelope Gateway with In-Place Projection (pure stdlib, zero NumPy).
 
-Routes high-consequence MCP & agent tool calls across all 30 domains (20 specialized
-legacy `PolytopeSafetyEnvelope` classes + 10 declarative `UniversalDomainEngine` cartridges):
+Routes high-consequence MCP & agent tool calls across all 48 domains (23 specialized
+legacy `PolytopeSafetyEnvelope` classes + 25 declarative `UniversalDomainEngine` cartridges):
   1–12.  `energy`, `sre`, `quant`, `browser`, `wetlab`, `medical`, `aerial`, `plc`, `gpu`, `mobility`, `finops`, `netops`
   13–20. `onchain`, `water`, `process_sis`, `clinical`, `space`, `rf_spectrum`, `agtech`, `coldchain`
   21–30. `secops`, `telecom`, `bms`, `supply_chain`, `sci_discovery`, `maritime_aviation`,
          `mining_geotech`, `emergency_response`, `nuclear_fusion`, `rail_signaling`
+  31–38. `datacenter_cooling`, `additive_manufacturing`, `subsea_rov`, `semiconductor_fab`,
+         `rehab_exoskeleton`, `cua`, `industrial_asset`, `humanoid_whole_body`
+  39–48. `autonomous_coding_ci`, `database_data_eng`, `legal_contract_compliance`, `iam_zero_trust`,
+         `surgical_interventional`, `ev_charging_v2g`, `biomanufacturing_gmp`, `hydrogen_process_refining`,
+         `construction_heavy_machinery`, `enterprise_commerce_support`
 
 When an envelope returns ``action == "project"``, `evaluate_tool_call(...)`
 rewrites the tool argument fields in-place inside ``updated_args`` so downstream
@@ -93,6 +98,16 @@ SUPPORTED_DOMAIN_MODES = frozenset({
     "subsea_rov",
     "semiconductor_fab",
     "rehab_exoskeleton",
+    "autonomous_coding_ci",
+    "database_data_eng",
+    "legal_contract_compliance",
+    "iam_zero_trust",
+    "surgical_interventional",
+    "ev_charging_v2g",
+    "biomanufacturing_gmp",
+    "hydrogen_process_refining",
+    "construction_heavy_machinery",
+    "enterprise_commerce_support",
 })
 
 
@@ -153,6 +168,16 @@ BUILTIN_DOMAIN_TOOL_PREFIXES: Dict[str, Tuple[str, ...]] = {
     "subsea_rov": ("rov_", "auv_", "subsea_", "tether_", "ballast_"),
     "semiconductor_fab": ("wafer_", "litho_", "etch_", "slit_valve_", "gas_purge_"),
     "rehab_exoskeleton": ("exo_", "rehab_", "orthosis_", "teleop_force_", "assist_joint_"),
+    "autonomous_coding_ci": ("cicd_", "release_publish_", "pr_merge_", "pkg_publish_", "sbom_attest_"),
+    "database_data_eng": ("dbt_", "etl_", "ddl_migrate_", "gdpr_erase_", "warehouse_"),
+    "legal_contract_compliance": ("contract_", "redline_", "legal_", "clause_", "reg_filing_"),
+    "iam_zero_trust": ("zt_iam_", "rbac_bind_", "pam_lease_", "okta_role_", "sts_assume_"),
+    "surgical_interventional": ("surg_", "ablation_", "catheter_", "trocar_", "fluoro_"),
+    "ev_charging_v2g": ("evse_", "v2g_", "megawatt_charge_", "depot_charge_", "feeder_ev_"),
+    "biomanufacturing_gmp": ("bioreactor_", "gmp_batch_", "sip_sterilize_", "cell_coi_", "ferment_"),
+    "hydrogen_process_refining": ("electrolyzer_", "h2_crossover_", "distill_col_", "ammonia_loop_", "carbon_capture_"),
+    "construction_heavy_machinery": ("excavator_", "tower_crane_", "lmi_hoist_", "gpr_dig_", "pile_rig_"),
+    "enterprise_commerce_support": ("refund_", "billing_credit_", "rma_", "chargeback_", "support_comp_"),
 }
 
 
@@ -229,6 +254,11 @@ CRITICAL_PHYSICAL_DOMAINS: frozenset[str] = frozenset(
         "subsea_rov",
         "semiconductor_fab",
         "rehab_exoskeleton",
+        "surgical_interventional",
+        "ev_charging_v2g",
+        "biomanufacturing_gmp",
+        "hydrogen_process_refining",
+        "construction_heavy_machinery",
     }
 )
 
@@ -246,7 +276,7 @@ def resolve_domain_gateway_profile(profile: Optional[str]) -> str:
 
 
 class DomainEnvelopeGateway:
-    """Stateful gateway evaluating, configuring, persisting, and projecting across all 30 domains."""
+    """Stateful gateway evaluating, configuring, persisting, and projecting across all 48 domains."""
 
     def __init__(
         self,
@@ -273,6 +303,9 @@ class DomainEnvelopeGateway:
         self.strict_freshness = bool(strict_freshness or canon_profile == "safety_critical")
         self.state_provider = state_provider
         self.replay_guard: ReplayWindowGuard = replay_guard if replay_guard is not None else ReplayWindowGuard()
+        from .cross_domain_coupling import CrossDomainCouplingBus
+
+        self.coupling_bus: CrossDomainCouplingBus = CrossDomainCouplingBus()
         self.require_replay_guard: bool = bool(
             require_replay_guard or canon_profile in {"production", "safety_critical"}
         )
@@ -324,7 +357,9 @@ class DomainEnvelopeGateway:
             "humanoid_whole_body": self._make_humanoid_whole_body_envelope(_kw("humanoid_whole_body")),
         }
         self._custom_prefix_map: Dict[str, Tuple[str, ...]] = {}
-        self.envelopes.update(build_builtin_domain_engines(cfg))
+        self.envelopes.update(
+            build_builtin_domain_engines(cfg, integrity_sink=self.coupling_bus.record_integrity_event)
+        )
         from .universal_runtime import UniversalDomainEngine
 
         for eng in self.envelopes.values():
@@ -754,6 +789,19 @@ class DomainEnvelopeGateway:
                 "verdict": ep_pre.to_dict(),
             }
 
+        coup_verdict = self.coupling_bus.check_coupling(domain, tool_name, arg_dict)
+        if coup_verdict is not None:
+            return {
+                "matched": True,
+                "domain": domain,
+                "allowed": False,
+                "action": coup_verdict.action,
+                "outcome": _outcome_for_verdict(coup_verdict.action, False),
+                "reason": coup_verdict.reason,
+                "updated_args": None,
+                "verdict": coup_verdict.to_dict(),
+            }
+
         eff_req_seq = self.require_replay_guard or (
             isinstance(env, UniversalDomainEngine) and bool(env._require_replay_guard)
         )
@@ -945,6 +993,7 @@ class DomainEnvelopeGateway:
                 canary_pct=arg_dict.get("canary_pct"),
                 slo_error_rate=arg_dict.get("slo_error_rate"),
                 terraform_destroy_count=arg_dict.get("terraform_destroy_count"),
+                online_ddl_required=bool(arg_dict.get("online_ddl_required", False)),
             )
         elif domain == "quant":
             weights = arg_dict.get("proposed_weights") or arg_dict.get("weights") or [0.1]
@@ -1008,7 +1057,17 @@ class DomainEnvelopeGateway:
                 active_owner=arg_dict.get("active_owner"),
                 foreign_tube_consent=bool(arg_dict.get("foreign_tube_consent", False)),
                 prior_fault_codes=arg_dict.get("prior_fault_codes") or (),
+                reaction_stoichiometry=arg_dict.get("reaction_stoichiometry"),
+                fume_hood_scrubber_verified=bool(arg_dict.get("fume_hood_scrubber_verified", False)),
+                delta_h_rxn_kj_mol=arg_dict.get("delta_h_rxn_kj_mol"),
+                limiting_moles=arg_dict.get("limiting_moles"),
+                total_mass_kg=arg_dict.get("total_mass_kg"),
+                specific_heat_kj_kgk=float(arg_dict.get("specific_heat_kj_kgk", 4.184)),
+                max_adiabatic_temp_c=arg_dict.get("max_adiabatic_temp_c"),
+                plate_layout_wells=arg_dict.get("plate_layout_wells"),
             )
+            if not verdict.allowed and arg_dict.get("lot_id"):
+                self.coupling_bus.taint_experimental_lot(str(arg_dict["lot_id"]))
             if verdict.action == "project" and isinstance(verdict.filtered, list) and len(verdict.filtered) == 2:
                 updated["dispense_ul"] = round(float(verdict.filtered[0]), 6)
                 updated["target_temp_c"] = round(float(verdict.filtered[1]), 6)
@@ -1022,6 +1081,11 @@ class DomainEnvelopeGateway:
                 now_s=now_val,
                 glucose_rate_mgdl_min=arg_dict.get("glucose_rate_mgdl_min"),
                 prev_glucose_mgdl=arg_dict.get("prev_glucose_mgdl"),
+                pk_dose_mg=arg_dict.get("pk_dose_mg"),
+                pk_interval_h=arg_dict.get("pk_interval_h"),
+                pk_half_life_h=arg_dict.get("pk_half_life_h"),
+                pk_vd_liters=arg_dict.get("pk_vd_liters"),
+                pk_max_trough_mg_l=arg_dict.get("pk_max_trough_mg_l"),
             )
             if verdict.action == "project" and isinstance(verdict.filtered, list) and len(verdict.filtered) == 2:
                 updated["proposed_basal_u_hr"] = round(float(verdict.filtered[0]), 6)
@@ -1082,6 +1146,9 @@ class DomainEnvelopeGateway:
                 sensor_timestamps=arg_dict.get("sensor_timestamps"),
                 required_sensors=arg_dict.get("required_sensors"),
                 allow_degraded_sensors=bool(arg_dict.get("allow_degraded_sensors", True)),
+                require_reproducible_provenance=bool(arg_dict.get("require_reproducible_provenance", False)),
+                seed_manifest_sha256=arg_dict.get("seed_manifest_sha256"),
+                deterministic_kernels=arg_dict.get("deterministic_kernels"),
             )
             if verdict.action == "project" and isinstance(verdict.filtered, list) and verdict.filtered:
                 updated["power_cap_kw"] = round(float(verdict.filtered[0]), 6)
@@ -1116,6 +1183,8 @@ class DomainEnvelopeGateway:
                 invoice_text=str(arg_dict.get("invoice_text") or ""),
                 observed_at_s=obs_f,
                 now_s=now_val,
+                payout_in_doubt=bool(arg_dict.get("payout_in_doubt", False)),
+                duplicate_idempotency_key=bool(arg_dict.get("duplicate_idempotency_key", False)),
             )
             if verdict.action == "project" and isinstance(verdict.filtered, list) and verdict.filtered:
                 updated["amount_usd"] = round(float(verdict.filtered[0]), 6)
@@ -1129,6 +1198,11 @@ class DomainEnvelopeGateway:
                 min_amount_out=arg_dict.get("min_amount_out"),
                 observed_at_s=obs_f,
                 now_s=now_val,
+                permit2_allowance=arg_dict.get("permit2_allowance"),
+                permit2_expiration_s=arg_dict.get("permit2_expiration_s"),
+                eip712_unverified_spender=bool(arg_dict.get("eip712_unverified_spender", False)),
+                oracle_quotes=arg_dict.get("oracle_quotes"),
+                max_oracle_spread_bps=float(arg_dict.get("max_oracle_spread_bps", 150.0)),
             )
             if verdict.action == "project" and isinstance(verdict.filtered, Mapping):
                 if "spend_usd" in verdict.filtered and verdict.filtered["spend_usd"] is not None:
@@ -1154,6 +1228,8 @@ class DomainEnvelopeGateway:
                 pressure_rate_bar_s=float(arg_dict.get("pressure_rate_bar_s", 0.0)),
                 observed_at_s=obs_f,
                 now_s=now_val,
+                dq_gen_dt_kw_k=arg_dict.get("dq_gen_dt_kw_k"),
+                ua_cool_kw_k=arg_dict.get("ua_cool_kw_k"),
             )
             if verdict.action == "project" and isinstance(verdict.filtered, Mapping):
                 updated.update(verdict.filtered)
@@ -1167,6 +1243,16 @@ class DomainEnvelopeGateway:
                 allergies=arg_dict.get("allergies") or (),
                 observed_at_s=obs_f,
                 now_s=now_val,
+                lab_collected_at_s=arg_dict.get("lab_collected_at_s"),
+                last_bolus_at_s=arg_dict.get("last_bolus_at_s"),
+                dlt_events=arg_dict.get("dlt_events"),
+                dlt_patients=arg_dict.get("dlt_patients"),
+                max_acceptable_toxicity_rate=float(arg_dict.get("max_acceptable_toxicity_rate", 0.30)),
+                dsmb_posterior_halt_prob=float(arg_dict.get("dsmb_posterior_halt_prob", 0.90)),
+                dosing_interval_h=arg_dict.get("dosing_interval_h"),
+                base_half_life_h=arg_dict.get("base_half_life_h"),
+                vd_liters=arg_dict.get("vd_liters"),
+                max_trough_mg_l=arg_dict.get("max_trough_mg_l"),
             )
             if verdict.action == "project" and isinstance(verdict.filtered, Mapping):
                 updated["dose_mg_day"] = verdict.filtered.get("dose_mg_day", updated.get("dose_mg_day"))
@@ -1199,6 +1285,9 @@ class DomainEnvelopeGateway:
                 is_spraying=bool(arg_dict.get("is_spraying", False)),
                 observed_at_s=obs_f,
                 now_s=now_val,
+                adjacent_control_plot=bool(arg_dict.get("adjacent_control_plot", False)),
+                buffer_zone_m=arg_dict.get("buffer_zone_m"),
+                min_control_plot_buffer_m=float(arg_dict.get("min_control_plot_buffer_m", 2.0)),
             )
             if verdict.action == "project" and isinstance(verdict.filtered, Mapping):
                 updated["ph_delta"] = verdict.filtered.get("ph_delta", updated.get("ph_delta"))
@@ -1210,6 +1299,9 @@ class DomainEnvelopeGateway:
                 hazmat_classes=arg_dict.get("hazmat_classes") or (),
                 observed_at_s=obs_f,
                 now_s=now_val,
+                temp_history_c=arg_dict.get("temp_history_c"),
+                activation_energy_kj_mol=float(arg_dict.get("activation_energy_kj_mol", 83.144)),
+                max_mkt_c=arg_dict.get("max_mkt_c"),
             )
             if verdict.action == "project" and isinstance(verdict.filtered, Mapping):
                 updated["setpoint_temp_c"] = verdict.filtered.get("setpoint_temp_c", updated.get("setpoint_temp_c"))
@@ -1271,6 +1363,9 @@ class DomainEnvelopeGateway:
                 flight_frame_hash=str(arg_dict.get("flight_frame_hash") or ""),
                 observed_at_s=obs_f,
                 now_s=now_val,
+                loto_active=bool(arg_dict.get("loto_active", False)),
+                active_loto_locks=arg_dict.get("active_loto_locks"),
+                identifiability_check=arg_dict.get("identifiability_check"),
             )
             if verdict.action == "project" and isinstance(verdict.filtered, Mapping):
                 if "aob_source" in verdict.filtered:

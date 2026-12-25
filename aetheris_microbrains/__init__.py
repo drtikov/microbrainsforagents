@@ -17,7 +17,7 @@ import importlib
 from typing import Any, Dict, Tuple
 
 # Report the imported code's version even when an older installation is on sys.path.
-__version__ = "0.25.0"
+__version__ = "0.27.0"
 
 _LAZY_EXPORTS: Dict[str, Tuple[str, str]] = {
     # Hook
@@ -361,6 +361,31 @@ _LAZY_EXPORTS: Dict[str, Tuple[str, str]] = {
     "HomogeneousLeaderboardAndCoverageAuditor": (".core.eval_integrity_auditor", "HomogeneousLeaderboardAndCoverageAuditor"),
     "PromptEchoCanary": (".core.eval_integrity_auditor", "PromptEchoCanary"),
     "SplitAndCardinalityAuditor": (".core.eval_integrity_auditor", "SplitAndCardinalityAuditor"),
+    # v0.26 Epistemic Science Engine, Domains 39-48 & Cross-Domain Coupling Bus
+    "DimensionVector": (".core.scientific_discovery_engine", "DimensionVector"),
+    "DimensionalHomogeneityChecker": (".core.scientific_discovery_engine", "DimensionalHomogeneityChecker"),
+    "AlphaSpendingLedger": (".core.scientific_discovery_engine", "AlphaSpendingLedger"),
+    "PreregistrationManifest": (".core.scientific_discovery_engine", "PreregistrationManifest"),
+    "PreregistrationVault": (".core.scientific_discovery_engine", "PreregistrationVault"),
+    "AdaptiveHoldoutGuard": (".core.scientific_discovery_engine", "AdaptiveHoldoutGuard"),
+    "ReplicationAndControlVerifier": (".core.scientific_discovery_engine", "ReplicationAndControlVerifier"),
+    "ScientificDiscoveryGovernanceEngine": (".core.scientific_discovery_engine", "ScientificDiscoveryGovernanceEngine"),
+    "CARTRIDGE_DOMAINS_V026": (".core.domain_cartridges_v026", "CARTRIDGE_DOMAINS_V026"),
+    "TOXIC_SOD_ROLE_PAIRS": (".core.domain_cartridges_v026", "TOXIC_SOD_ROLE_PAIRS"),
+    "build_v026_domain_specs": (".core.domain_cartridges_v026", "build_v026_domain_specs"),
+    "CrossDomainCouplingBus": (".core.cross_domain_coupling", "CrossDomainCouplingBus"),
+    "compile_domain_spec_to_apir_v2": (".core.cross_domain_coupling", "compile_domain_spec_to_apir_v2"),
+    "run_paired_hazard_conformance": (".core.domain_conformance", "run_paired_hazard_conformance"),
+    # v0.27 Symbolic Dimensional AST, Anytime e-Processes, Thresholdout & Pearlian Causal DAG Engine
+    "ScaledDimension": (".core.symbolic_dimensional_engine", "ScaledDimension"),
+    "parse_unit_expression": (".core.symbolic_dimensional_engine", "parse_unit_expression"),
+    "SymbolicEquationVerifier": (".core.symbolic_dimensional_engine", "SymbolicEquationVerifier"),
+    "BuckinghamPiAnalyzer": (".core.symbolic_dimensional_engine", "BuckinghamPiAnalyzer"),
+    "EValueMartingaleLedger": (".core.sequential_science_stats", "EValueMartingaleLedger"),
+    "ThresholdoutHoldoutVault": (".core.sequential_science_stats", "ThresholdoutHoldoutVault"),
+    "EquivalenceAndPowerGate": (".core.sequential_science_stats", "EquivalenceAndPowerGate"),
+    "CausalDAG": (".core.causal_discovery_verifier", "CausalDAG"),
+    "CausalIdentificationVerifier": (".core.causal_discovery_verifier", "CausalIdentificationVerifier"),
 }
 
 __all__ = ["__version__", *list(_LAZY_EXPORTS.keys())]

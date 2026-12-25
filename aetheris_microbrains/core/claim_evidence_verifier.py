@@ -10,6 +10,7 @@ KINDS = {
     "position_reached": "measured_position",
     "repair_verified": "post_repair_check",
     "measurement_in_range": "measurement",
+    "scientific_claim_promoted": "scientific_discovery_receipt",
 }
 
 
@@ -59,6 +60,12 @@ def evaluate(claim, obs):
         if obs.get("check_id") != claim.get("check_id") or not claim.get("check_id"):
             return None
         return obs.get("passed") if type(obs.get("passed")) is bool else None
+    if predicate == "scientific_claim_promoted":
+        if obs.get("claim_id") != claim.get("claim_id") or not claim.get("claim_id"):
+            return None
+        if obs.get("stale") is True or obs.get("contaminated") is True:
+            return False
+        return obs.get("promoted") if type(obs.get("promoted")) is bool else None
     if not claim.get("units") or claim["units"] != obs.get("units"):
         return None
     if predicate == "measurement_in_range":

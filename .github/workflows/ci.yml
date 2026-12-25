@@ -293,6 +293,7 @@ jobs:
             --harness proof_ifc_subagent_caveat_monotonic_non_laundering
             --harness proof_ed25519_rejects_noncanonical_scalar_and_coordinates
             --harness proof_hysteretic_episode_clearance_never_implies_repair
+            --harness proof_epistemic_science_fwer_conservation_and_dim7_transcendental_firewall
 
       - name: Export Kani formal verification evidence artifact
         shell: bash
@@ -318,6 +319,7 @@ jobs:
               "proof_ifc_subagent_caveat_monotonic_non_laundering",
               "proof_ed25519_rejects_noncanonical_scalar_and_coordinates",
               "proof_hysteretic_episode_clearance_never_implies_repair",
+              "proof_epistemic_science_fwer_conservation_and_dim7_transcendental_firewall",
           }
           evidence = []
           for h in audit["kani_harnesses"]:

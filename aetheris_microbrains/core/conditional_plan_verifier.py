@@ -153,7 +153,7 @@ def read_untrusted_json_no_follow(path: Union[str, Path], *, max_bytes: int = MA
     """Atomically open, ``fstat``-verify, and parse an untrusted JSON file without symlink TOCTOU."""
     _require_infra(isinstance(max_bytes, int) and max_bytes > 0, "max_bytes must be positive")
     target = Path(path)
-    flags = os.O_RDONLY | getattr(os, "O_BINARY", 0) | getattr(os, "O_NOFOLLOW", 0)
+    flags = os.O_RDONLY | getattr(os, "O_BINARY", 0) | getattr(os, "O_NOFOLLOW", 0) | getattr(os, "O_NONBLOCK", 0)
     try:
         if hasattr(os, "O_NOFOLLOW") is False and target.is_symlink():
             raise ConditionalPlanValidationError("symlink submission rejected")

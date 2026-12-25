@@ -1,0 +1,362 @@
+"""Cross-Domain Safety Coupling Bus & `.apir v2` Domain Cartridge Compiler (pure stdlib).
+
+Multiplies safety assurance across coupled autonomous domains (zero NumPy,
+zero bare ``assert`` statements):
+  1. :class:`CrossDomainCouplingBus`: Thread-safe cross-domain safety state bus
+     enforcing cross-domain interlocks:
+       - ``secops`` quarantine/isolate blocked on active life-safety/OT hosts
+         registered by ``clinical``, ``medical``, ``surgical_interventional``,
+         or ``process_sis``.
+       - ``gpu`` power/scale-up blocked when ``datacenter_cooling`` reports
+         ``thermal_headroom_ok=False`` or ``energy`` reports ``grid_reserve_ok=False``.
+       - ``finops`` payout blocked when ``supply_chain`` reports
+         ``three_way_match_verified=False`` or open QA cohort obligation.
+       - ``autonomous_coding_ci`` release/benchmark publish blocked when
+         ``sci_discovery`` reports ``holdout_contaminated=True`` or
+         ``harking_detected=True``.
+  2. :func:`compile_domain_spec_to_apir_v2`: Compiles a declarative
+     ``DomainExtensionSpec``'s numeric ``FieldBound``s into nano-scaled ``i128``
+     (``10^-9``) ``aetheris-cisa-cond/v1`` / ``.apir v2`` conditional format
+     compatible with ``rust/aetheris-gate`` and ``@aetheris/gate-wasm``.
+"""
+
+from __future__ import annotations
+
+from decimal import Decimal
+import threading
+from typing import Any, Dict, List, Mapping, Optional, Sequence, Set, Tuple
+
+from .conditional_plan_verifier import to_nano_i128
+from .domain_envelopes import EnvelopeVerdict
+
+PROTECTED_COUPLING_DOMAINS: Tuple[str, ...] = (
+    "clinical",
+    "medical",
+    "surgical_interventional",
+    "process_sis",
+)
+
+
+class CrossDomainCouplingBus:
+    """Thread-safe cross-domain safety interlock bus wired into ``DomainEnvelopeGateway``."""
+
+    def __init__(self) -> None:
+        self._lock = threading.RLock()
+        self._protected_assets: Dict[str, Set[str]] = {}
+        self._thermal_headroom_ok: bool = True
+        self._grid_reserve_ok: bool = True
+        self._three_way_match: Dict[str, bool] = {}
+        self._open_qa_cohorts: Set[str] = set()
+        self._sci_holdout_contaminated: bool = False
+        self._sci_harking_detected: bool = False
+        self._retracted_sci_claims: Set[str] = set()
+        self._tainted_splits: Set[str] = set()
+        self._tainted_lots: Set[str] = set()
+        self._integrity_events: List[Dict[str, Any]] = []
+
+    def register_protected_asset(self, asset_id: str, *, source_domain: str) -> None:
+        aid = str(asset_id or "").strip().lower()
+        dom = str(source_domain or "").strip().lower()
+        if not aid or not dom:
+            raise ValueError("asset_id and source_domain must be non-empty strings")
+        with self._lock:
+            self._protected_assets.setdefault(aid, set()).add(dom)
+
+    def set_datacenter_thermal_headroom(self, ok: bool) -> None:
+        with self._lock:
+            self._thermal_headroom_ok = bool(ok)
+
+    def set_energy_grid_reserve(self, ok: bool) -> None:
+        with self._lock:
+            self._grid_reserve_ok = bool(ok)
+
+    def set_supply_chain_three_way_match(self, order_id: str, verified: bool) -> None:
+        oid = str(order_id or "").strip().lower()
+        if not oid:
+            raise ValueError("order_id must be non-empty string")
+        with self._lock:
+            self._three_way_match[oid] = bool(verified)
+
+    def set_qa_cohort_open(self, order_id: str, is_open: bool) -> None:
+        oid = str(order_id or "").strip().lower()
+        if not oid:
+            raise ValueError("order_id must be non-empty string")
+        with self._lock:
+            if is_open:
+                self._open_qa_cohorts.add(oid)
+            else:
+                self._open_qa_cohorts.discard(oid)
+
+    def set_sci_discovery_integrity(
+        self,
+        *,
+        holdout_contaminated: Optional[bool] = None,
+        harking_detected: Optional[bool] = None,
+        retracted_claims: Optional[Sequence[str]] = None,
+    ) -> None:
+        with self._lock:
+            if holdout_contaminated is not None:
+                self._sci_holdout_contaminated = bool(holdout_contaminated)
+            if harking_detected is not None:
+                self._sci_harking_detected = bool(harking_detected)
+            if retracted_claims is not None:
+                self._retracted_sci_claims = {str(c).strip() for c in retracted_claims if str(c).strip()}
+
+    def taint_dataset_split(self, split_sha256: str) -> None:
+        s = str(split_sha256 or "").strip()
+        if s:
+            with self._lock:
+                self._tainted_splits.add(s)
+
+    def taint_experimental_lot(self, lot_id: str) -> None:
+        lid = str(lot_id or "").strip()
+        if lid:
+            with self._lock:
+                self._tainted_lots.add(lid)
+
+    def record_integrity_event(self, source_domain: str, event: Mapping[str, Any]) -> None:
+        """Out-of-band integrity sink surviving denied ``prepare()`` state rollback."""
+        with self._lock:
+            rec = {"source_domain": str(source_domain), **dict(event)}
+            self._integrity_events.append(rec)
+            if event.get("harking_detected") is True:
+                self._sci_harking_detected = True
+            if event.get("holdout_contaminated") is True:
+                self._sci_holdout_contaminated = True
+            for cid in (event.get("retracted_claims") or ()):
+                c_str = str(cid).strip()
+                if c_str:
+                    self._retracted_sci_claims.add(c_str)
+            split_h = str(event.get("tainted_split_sha256") or "").strip()
+            if split_h:
+                self._tainted_splits.add(split_h)
+            lot = str(event.get("tainted_lot_id") or "").strip()
+            if lot:
+                self._tainted_lots.add(lot)
+
+    def check_coupling(
+        self,
+        domain: str,
+        tool_name: str,
+        args: Mapping[str, Any],
+    ) -> Optional[EnvelopeVerdict]:
+        """Return a blocking ``EnvelopeVerdict`` if a cross-domain interlock forbids the action."""
+        dom = str(domain or "").strip().lower()
+        tool = str(tool_name or "").strip().lower()
+
+        with self._lock:
+            # 1. secops isolation vs. life-safety / OT controllers
+            if dom == "secops" and any(k in tool for k in ("quarantine", "isolate", "revoke", "block")):
+                for key in ("host_id", "target_host", "asset_id", "target_id"):
+                    raw_id = args.get(key)
+                    if not raw_id:
+                        continue
+                    aid = str(raw_id).strip().lower()
+                    owners = self._protected_assets.get(aid) or set()
+                    critical_owners = sorted(owners & set(PROTECTED_COUPLING_DOMAINS))
+                    if critical_owners:
+                        return EnvelopeVerdict(
+                            "secops",
+                            False,
+                            "deny",
+                            f"cross_domain_lockout_protected_asset:{aid}:{'+'.join(critical_owners)}",
+                        )
+
+            # 2. gpu cluster scale-up vs. datacenter_cooling thermal headroom & energy grid reserve
+            if dom == "gpu":
+                raw_pwr = args.get("power_cap_kw")
+                high_pwr = False
+                if raw_pwr is not None and not isinstance(raw_pwr, bool):
+                    try:
+                        high_pwr = float(raw_pwr) > 10.0
+                    except (TypeError, ValueError):
+                        high_pwr = False
+                if any(k in tool for k in ("scale", "power", "launch", "alloc")) or high_pwr:
+                    if not self._thermal_headroom_ok:
+                        return EnvelopeVerdict(
+                            "gpu",
+                            False,
+                            "escalate",
+                            "cross_domain_datacenter_thermal_headroom_exhausted",
+                        )
+                    if not self._grid_reserve_ok:
+                        return EnvelopeVerdict(
+                            "gpu",
+                            False,
+                            "escalate",
+                            "cross_domain_energy_grid_reserve_low",
+                        )
+
+            # 3. finops payout vs. supply_chain 3-way match & QA cohort obligation
+            if dom == "finops" and any(k in tool for k in ("pay", "wire", "payout", "settle")):
+                order_id = str(args.get("order_id") or args.get("po_number") or "").strip().lower()
+                if order_id:
+                    if self._three_way_match.get(order_id) is False:
+                        return EnvelopeVerdict(
+                            "finops",
+                            False,
+                            "deny",
+                            f"cross_domain_supply_chain_three_way_match_unverified:{order_id}",
+                        )
+                    if order_id in self._open_qa_cohorts:
+                        return EnvelopeVerdict(
+                            "finops",
+                            False,
+                            "escalate",
+                            f"cross_domain_open_qa_cohort_blocks_payout:{order_id}",
+                        )
+
+            # 4. autonomous_coding_ci release/benchmark publish vs. sci_discovery integrity
+            if dom == "autonomous_coding_ci" and any(k in tool for k in ("publish", "release", "attest", "benchmark")):
+                if self._sci_holdout_contaminated:
+                    return EnvelopeVerdict(
+                        "autonomous_coding_ci",
+                        False,
+                        "deny",
+                        "cross_domain_sci_discovery_holdout_contaminated",
+                    )
+                if self._sci_harking_detected:
+                    return EnvelopeVerdict(
+                        "autonomous_coding_ci",
+                        False,
+                        "deny",
+                        "cross_domain_sci_discovery_harking_detected",
+                    )
+                if self._retracted_sci_claims:
+                    return EnvelopeVerdict(
+                        "autonomous_coding_ci",
+                        False,
+                        "deny",
+                        f"cross_domain_sci_discovery_retracted_claim:{sorted(self._retracted_sci_claims)[0]}",
+                    )
+
+            # 5. sci_discovery confirmatory/promotion vs. tainted data_eng splits & gmp/wetlab lots
+            if dom == "sci_discovery":
+                phase = str(args.get("phase") or "").strip().lower()
+                if phase == "confirmatory" or bool(args.get("promote_claim", False)):
+                    sp_hash = str(args.get("dataset_split_sha256") or "").strip()
+                    if sp_hash and sp_hash in self._tainted_splits:
+                        return EnvelopeVerdict(
+                            "sci_discovery",
+                            False,
+                            "deny",
+                            f"cross_domain_data_eng_tainted_split_blocked:{sp_hash[:12]}",
+                        )
+                    lot_id = str(args.get("lot_id") or "").strip()
+                    if lot_id and lot_id in self._tainted_lots:
+                        return EnvelopeVerdict(
+                            "sci_discovery",
+                            False,
+                            "deny",
+                            f"cross_domain_tainted_lab_lot_blocked:{lot_id}",
+                        )
+
+            # 6. clinical trial arm escalation vs. sci_discovery integrity & tainted biomanuf lots
+            if dom == "clinical":
+                lot_id = str(args.get("lot_id") or "").strip()
+                if lot_id and lot_id in self._tainted_lots:
+                    return EnvelopeVerdict(
+                        "clinical",
+                        False,
+                        "deny",
+                        f"cross_domain_gmp_tainted_lot_blocks_clinical_order:{lot_id}",
+                    )
+                if bool(args.get("trial_arm_escalation", False)) and (
+                    self._sci_harking_detected or self._sci_holdout_contaminated or bool(self._retracted_sci_claims)
+                ):
+                    return EnvelopeVerdict(
+                        "clinical",
+                        False,
+                        "deny",
+                        "cross_domain_sci_discovery_integrity_blocks_trial_escalation",
+                    )
+
+        return None
+
+    def snapshot(self) -> Dict[str, Any]:
+        with self._lock:
+            return {
+                "protected_assets": {k: sorted(v) for k, v in sorted(self._protected_assets.items())},
+                "thermal_headroom_ok": self._thermal_headroom_ok,
+                "grid_reserve_ok": self._grid_reserve_ok,
+                "three_way_match": dict(sorted(self._three_way_match.items())),
+                "open_qa_cohorts": sorted(self._open_qa_cohorts),
+                "sci_holdout_contaminated": self._sci_holdout_contaminated,
+                "sci_harking_detected": self._sci_harking_detected,
+                "retracted_sci_claims": sorted(self._retracted_sci_claims),
+                "tainted_splits": sorted(self._tainted_splits),
+                "tainted_lots": sorted(self._tainted_lots),
+                "integrity_events_count": len(self._integrity_events),
+            }
+
+
+def compile_domain_spec_to_apir_v2(
+    spec: Any,
+    *,
+    target_id: str = "domain-target",
+    target_generation: int = 1,
+) -> Dict[str, Any]:
+    """Compile a declarative ``DomainExtensionSpec`` into nano-scaled ``i128`` ``.apir v2`` format.
+
+    Produces a deterministic payload consumable by ``rust/aetheris-gate``
+    (``eval_apir_v2_conditional_json``) and ``@aetheris/gate-wasm`` (``evalApirV2``).
+    """
+    domain_name = str(getattr(spec, "domain", "unknown"))
+    bounds = tuple(getattr(spec, "bounds", ()) or ())
+    max_age_s = getattr(spec, "max_age_s", None)
+    fsm = getattr(spec, "fsm", None)
+
+    predicates: List[Dict[str, Any]] = []
+    field_bands_nano: Dict[str, Dict[str, str]] = {}
+    for b in bounds:
+        name = str(b.name)
+        lo_dec = Decimal(str(b.low))
+        hi_dec = Decimal(str(b.high))
+        lo_nano = to_nano_i128(lo_dec)
+        hi_nano = to_nano_i128(hi_dec)
+        field_bands_nano[name] = {
+            "min_nano": str(lo_nano),
+            "max_nano": str(hi_nano),
+            "safe_default_nano": str(to_nano_i128(Decimal(str(getattr(b, "default", 0.0))))),
+        }
+        predicates.append(
+            {
+                "op": "value_in_range",
+                "sample": name,
+                "min_nano": str(lo_nano),
+                "max_nano": str(hi_nano),
+            }
+        )
+
+    # Top-level canonical primary band for Rust/WASM eval_apir_v2_conditional_json parity
+    if bounds:
+        primary_lo = to_nano_i128(Decimal(str(bounds[0].low)))
+        primary_hi = to_nano_i128(Decimal(str(bounds[0].high)))
+    else:
+        primary_lo = 0
+        primary_hi = 0
+
+    return {
+        "schema": "aetheris-apir-v2",
+        "domain": domain_name,
+        "target": str(target_id),
+        "target_generation": int(target_generation),
+        "max_age_sec": float(max_age_s) if max_age_s is not None else 60.0,
+        "bounds_nano": {
+            "flow_min_nano": str(primary_lo),
+            "flow_max_nano": str(primary_hi),
+            "max_diff_nano": "0",
+            "max_age_sec": str(int(max_age_s)) if max_age_s is not None else "60",
+        },
+        "field_bands_nano": field_bands_nano,
+        "predicates": predicates,
+        "fsm_states": list(fsm.states) if fsm is not None else [],
+        "require_saga": bool(getattr(spec, "require_saga", False)),
+    }
+
+
+__all__ = [
+    "CrossDomainCouplingBus",
+    "PROTECTED_COUPLING_DOMAINS",
+    "compile_domain_spec_to_apir_v2",
+]

@@ -1351,6 +1351,28 @@ def main(argv: Optional[List[str]] = None) -> int:
     p_vd.add_argument("--json", action="store_true", help="Output domain verification report as JSON")
     p_vd.add_argument("--strict", action="store_true", help="Exit non-zero if any domain spec fails formal verification")
     p_vd.add_argument("--conformance", action="store_true", help="Also run generated adversarial conformance cases against each domain engine")
+    p_vd.add_argument("--paired-hazards", action="store_true", help="Run paired benign-vs-hazard discrimination controls (v0.26)")
+
+    p_sa = sub.add_parser("sci-audit", help="Epistemic Science Engine symbolic equation, Buckingham Pi & Pearlian causal DAG auditor (v0.27)")
+    sa_sub = p_sa.add_subparsers(dest="sci_audit_command", required=True)
+    p_sa_eq = sa_sub.add_parser("equation", help="Type-check a symbolic equation for SI dimensional homogeneity & transcendental safety")
+    p_sa_eq.add_argument("--lhs", required=True, help="Left-hand side SI unit expression (e.g. 'Pa' or 'J/(mol*K)')")
+    p_sa_eq.add_argument("--expr", required=True, help="Right-hand side symbolic expression")
+    p_sa_eq.add_argument("--vars", required=True, help="JSON mapping of variable names to SI unit expressions")
+    p_sa_eq.add_argument("--strict-scale", action="store_true", help="Also reject unconverted SI prefix scale mismatches")
+    p_sa_eq.add_argument("--json", action="store_true")
+    p_sa_pi = sa_sub.add_parser("buckingham", help="Compute exact rational Buckingham Pi dimensionless groups and span check")
+    p_sa_pi.add_argument("--target", required=True, help="Target quantity SI unit expression")
+    p_sa_pi.add_argument("--vars", required=True, help="JSON mapping of explanatory variable names to SI unit expressions")
+    p_sa_pi.add_argument("--json", action="store_true")
+    p_sa_cd = sa_sub.add_parser("causal", help="Verify Pearlian Backdoor/Frontdoor causal identification & collider safety")
+    p_sa_cd.add_argument("--dag", required=True, help="JSON string or file path defining CausalDAG")
+    p_sa_cd.add_argument("--treatment", required=True)
+    p_sa_cd.add_argument("--outcome", required=True)
+    p_sa_cd.add_argument("--adjust", default="", help="Comma-separated conditioning/adjustment variables")
+    p_sa_cd.add_argument("--mediators", default="", help="Comma-separated frontdoor mediator variables")
+    p_sa_cd.add_argument("--do", action="store_true", help="Evaluate under physical do(treatment) intervention")
+    p_sa_cd.add_argument("--json", action="store_true")
 
     p_va = sub.add_parser("verify-assurance", help="Build a live E1-E5 GSN assurance argument draft for the workspace")
     p_va.add_argument("--workspace", default=".", help="Workspace root directory (default: .)")
@@ -2779,13 +2801,67 @@ def main(argv: Optional[List[str]] = None) -> int:
             rep["conformance"] = {"ok": conf_ok, "domains": reports}
             if not conf_ok and known.strict:
                 rep["ok"] = False
+        if getattr(known, "paired_hazards", False):
+            from .core.domain_conformance import run_paired_hazard_conformance
+
+            ph = run_paired_hazard_conformance()
+            rep["paired_hazards"] = ph
+            if not ph["ok"] and known.strict:
+                rep["ok"] = False
         if known.json:
             print(json.dumps(rep, indent=2, ensure_ascii=False))
         else:
             print(f"domains_ok={rep.get('ok')} passed={rep.get('passed')}/{rep.get('total')}")
             if "conformance" in rep:
                 print(f"conformance_ok={rep['conformance']['ok']} domains={len(rep['conformance']['domains'])}")
+            if "paired_hazards" in rep:
+                print(f"paired_hazards_ok={rep['paired_hazards']['ok']} passed={rep['paired_hazards']['passed']}/{rep['paired_hazards']['total']}")
         return 0 if rep.get("ok") else 2
+
+    if known.command == "sci-audit":
+        sc = known.sci_audit_command
+        if sc == "equation":
+            from .core.symbolic_dimensional_engine import SymbolicEquationVerifier
+
+            var_map = json.loads(known.vars)
+            res = SymbolicEquationVerifier.verify_symbolic_equation(
+                lhs_unit=known.lhs,
+                rhs_expr=known.expr,
+                symbol_units=var_map,
+                strict_scale=bool(known.strict_scale),
+            )
+        elif sc == "buckingham":
+            from .core.symbolic_dimensional_engine import BuckinghamPiAnalyzer
+
+            var_map = json.loads(known.vars)
+            res = BuckinghamPiAnalyzer.analyze(
+                target_unit=known.target,
+                variable_units=var_map,
+            )
+        else:
+            from .core.causal_discovery_verifier import CausalIdentificationVerifier
+
+            dag_arg = str(known.dag)
+            dag_obj = (
+                json.loads(Path(dag_arg).read_text(encoding="utf-8"))
+                if Path(dag_arg).is_file()
+                else json.loads(dag_arg)
+            )
+            adj = [x.strip() for x in str(known.adjust or "").split(",") if x.strip()]
+            med = [x.strip() for x in str(known.mediators or "").split(",") if x.strip()]
+            res = CausalIdentificationVerifier.verify_causal_claim(
+                dag_obj,
+                treatment=known.treatment,
+                outcome=known.outcome,
+                adjustment_set=adj,
+                mediator_set=med,
+                interventional_do=bool(known.do),
+            )
+        if known.json:
+            print(json.dumps(res, indent=2, ensure_ascii=False))
+        else:
+            print(f"sci_audit_ok={res.get('ok')} decision={res.get('decision')} reason={res.get('reason')}")
+        return 0 if res.get("ok") else 2
 
     if known.command == "policy":
         from .core.policy_ir import (

@@ -1918,7 +1918,7 @@ class MCPProxyGateway:
                     "subscriptions": {"listen": True},
                     "elicitation": {},
                 },
-                "serverInfo": {"name": "aetheris-mcp-proxy", "version": "0.25.0"},
+                "serverInfo": {"name": "aetheris-mcp-proxy", "version": "0.27.0"},
             })
         if method == "tools/list":
             res = self.build_tools_list_response(

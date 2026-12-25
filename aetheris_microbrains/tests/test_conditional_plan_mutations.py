@@ -288,3 +288,34 @@ def test_exported_harbor_tasks_no_hidden_leak_and_bytecode_clean(tmp_path: Path)
     # Zero __pycache__ created inside exported tasks directory
     assert list(out_dir.rglob("__pycache__")) == []
     assert list(out_dir.rglob("*.pyc")) == []
+
+
+def test_read_untrusted_json_sets_nonblock_and_rejects_fifo(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    import os
+    from aetheris_microbrains.core.conditional_plan_verifier import (
+        ConditionalPlanValidationError,
+        read_untrusted_json_no_follow,
+    )
+
+    sample = tmp_path / "decision.json"
+    sample.write_text('{"ok": true}', encoding="utf-8")
+
+    seen_flags: list[int] = []
+    real_open = os.open
+
+    def _spy_open(path, flags, *args, **kwargs):
+        seen_flags.append(flags)
+        return real_open(path, flags, *args, **kwargs)
+
+    monkeypatch.setattr(os, "open", _spy_open)
+    assert read_untrusted_json_no_follow(sample) == {"ok": True}
+    assert seen_flags
+    if hasattr(os, "O_NONBLOCK"):
+        assert (seen_flags[0] & os.O_NONBLOCK) != 0
+
+    if hasattr(os, "mkfifo"):
+        fifo = tmp_path / "decision.fifo"
+        os.mkfifo(fifo)
+        monkeypatch.setattr(os, "open", real_open)
+        with pytest.raises(ConditionalPlanValidationError, match="not a regular file"):
+            read_untrusted_json_no_follow(fifo)

@@ -1,6 +1,6 @@
 {
   "name": "aetheris-microbrains-kilocode",
-  "version": "0.25.0",
+  "version": "0.27.0",
   "type": "module",
   "main": "./aetheris-microbrains.js"
 }

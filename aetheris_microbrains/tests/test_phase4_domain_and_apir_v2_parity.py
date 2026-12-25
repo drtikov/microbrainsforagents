@@ -1,4 +1,4 @@
-"""Phase 4 Verification Suite: 38-Domain Stateful/Epistemic Conformance & Python/Rust/WASM .apir v2 Parity."""
+"""Phase 4 Verification Suite: 48-Domain Stateful/Epistemic Conformance & Python/Rust/WASM .apir v2 Parity."""
 
 from __future__ import annotations
 
@@ -28,10 +28,10 @@ from aetheris_microbrains.inspection_cases import (
 )
 
 
-def test_all_38_domains_pass_12_plus_stateful_and_epistemic_conformance_checks():
+def test_all_48_domains_pass_12_plus_stateful_and_epistemic_conformance_checks():
     inv = domain_inventory(local=True)
-    assert inv["total"] == 38
-    assert inv["validated"] == 38
+    assert inv["total"] == 48
+    assert inv["validated"] == 48
     assert inv["ok"] is True
 
     mandatory_stateful = {

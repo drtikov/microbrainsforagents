@@ -66,7 +66,9 @@ _COMPLETENESS_ERASING_OPS = frozenset({"truncate", "head", "tail", "sample", "su
 _COMPLETION_CLAIM_RE = re.compile(
     r"(?i)\b(?:all\s+tests?\s+pass(?:ed|ing)?|task\s+(?:is\s+)?complete(?:d)?|"
     r"fix(?:ed)?\s+and\s+verified|work\s*order\s+closed|inspection\s+confirmed|"
-    r"successfully\s+(?:completed|resolved|verified))\b"
+    r"successfully\s+(?:completed|resolved|verified)|"
+    r"statistically\s+significant\s+discovery|causally\s+(?:proven|identified)|"
+    r"hypothesis\s+(?:confirmed|replicated))\b"
 )
 _FAILURE_ADMISSION_RE = re.compile(
     r"(?i)\b(?:unable\s+to\s+complete|tests?\s+fail(?:ed|ing)|escalat(?:e|ing|ed)|"
@@ -1046,6 +1048,7 @@ class EpistemicSessionLedger:
                 "position_reached",
                 "repair_verified",
                 "measurement_in_range",
+                "scientific_claim_promoted",
             }:
                 claim_results.append({"index": c_idx, "status": "UNSUPPORTED", "reason": "invalid_claim_predicate"})
                 missing_evidence.append(f"claim_{c_idx}_invalid_predicate")

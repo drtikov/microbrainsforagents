@@ -156,6 +156,15 @@ HARNESS_PROOF_CATALOG: Dict[str, Dict[str, str]] = {
         "proof_boundaries": "Discrete single-step and bounded-sequence transitions of HystereticEpisodeState in episode_hysteresis.rs.",
         "not_proven": "Authentication cryptography of external repair receipts or physical sensor sampling jitter.",
     },
+    "proof_epistemic_science_fwer_conservation_and_dim7_transcendental_firewall": {
+        "property_proven": (
+            "Any non-zero 7-D SI dimension vector is rejected as a transcendental argument while "
+            "self-quotients pass; cumulative nano-scaled sequential alpha spending is monotonically "
+            "non-decreasing and never exceeds alpha_total_nano; unit wealth E=1 never triggers Ville rejection."
+        ),
+        "proof_boundaries": "Symbolic [i16; 7] Dim7 vectors, 3-step symbolic u64 NanoAlphaSpendingState transitions, and u128 Ville fixed-point checks.",
+        "not_proven": "Floating-point transcendental evaluation accuracy or statistical independence/exchangeability of real-world experimental samples.",
+    },
 }
 
 

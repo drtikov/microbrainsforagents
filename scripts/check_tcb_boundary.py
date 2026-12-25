@@ -51,6 +51,12 @@ TIER0_STRICT_FIREWALL_MODULES: Set[str] = set(MINIMAL_TCB_MODULES) | {
     "core/mcp_security",
     "core/security_hardening",
     "core/ed25519_and_uri_guard",
+    "core/scientific_discovery_engine",
+    "core/symbolic_dimensional_engine",
+    "core/sequential_science_stats",
+    "core/causal_discovery_verifier",
+    "core/domain_cartridges_v026",
+    "core/cross_domain_coupling",
 }
 
 FORBIDDEN_TIER0_PREFIXES = (

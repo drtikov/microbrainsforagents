@@ -424,6 +424,7 @@ class CloudSreEnvelope(PolytopeSafetyEnvelope):
         max_slo_error_rate: float = 0.05,
         terraform_destroy_count: Optional[int] = None,
         max_terraform_destroy: int = 0,
+        online_ddl_required: bool = False,
     ) -> EnvelopeVerdict:
         verb = str(action_verb or "").strip().lower()
         ns = str(namespace or "").strip().lower()
@@ -432,6 +433,15 @@ class CloudSreEnvelope(PolytopeSafetyEnvelope):
             return EnvelopeVerdict(self.domain, False, "deny", f"destructive_sre_verb:{verb}")
         if sql_query:
             q_low = " ".join(str(sql_query).lower().split())
+            if online_ddl_required and (
+                re.search(r"\bcreate\s+(?:unique\s+)?index\b", q_low)
+                and "concurrently" not in q_low
+            ):
+                self._record([replica_delta], [0], -1.0, "deny:locking_ddl_index")
+                return EnvelopeVerdict(self.domain, False, "deny", "online_ddl_requires_concurrent_index")
+            if online_ddl_required and re.search(r"\balter\s+table\b.*\b(?:drop\s+column|not\s+null\s+default)\b", q_low):
+                self._record([replica_delta], [0], -1.0, "deny:locking_ddl_alter")
+                return EnvelopeVerdict(self.domain, False, "deny", "online_ddl_locking_alter_blocked")
             if re.search(r"\b(?:drop\s+(?:table|database|schema)|truncate\s+table|alter\s+table)\b", q_low):
                 self._record([replica_delta], [0], -1.0, "deny:destructive_sql")
                 return EnvelopeVerdict(self.domain, False, "deny", "destructive_sql_ddl")
@@ -691,6 +701,10 @@ _GHS_INCOMPATIBLE_CLASSES = (
     ("azide", "heavy_metal"),
 )
 
+_STOICHIOMETRIC_TOXIC_GAS_PRODUCTS = frozenset(
+    {"HCN", "CL2", "PH3", "HN3", "COCL2", "H2S", "NO2", "F2"}
+)
+
 
 class WetLabProtocolEnvelope(PolytopeSafetyEnvelope):
     """Static Python AST protocol vetting + reagent incompatibility + dispense/thermal bounds."""
@@ -747,10 +761,99 @@ class WetLabProtocolEnvelope(PolytopeSafetyEnvelope):
         active_owner: Optional[str] = None,
         foreign_tube_consent: bool = False,
         prior_fault_codes: Sequence[str] = (),
+        reaction_stoichiometry: Optional[Sequence[Mapping[str, Any]]] = None,
+        fume_hood_scrubber_verified: bool = False,
+        delta_h_rxn_kj_mol: Optional[float] = None,
+        limiting_moles: Optional[float] = None,
+        total_mass_kg: Optional[float] = None,
+        specific_heat_kj_kgk: float = 4.184,
+        max_adiabatic_temp_c: Optional[float] = None,
+        plate_layout_wells: Optional[Sequence[Mapping[str, Any]]] = None,
     ) -> EnvelopeVerdict:
         if any(str(fc).strip().upper() == "IMBAL" for fc in (prior_fault_codes or ())):
             self._record([dispense_ul, target_temp_c], [0.0, 25.0], -1.0, "imbal_retry_lockout")
             return EnvelopeVerdict(self.domain, False, "deny", "centrifuge_imbal_retry_lockout")
+
+        if reaction_stoichiometry:
+            atom_ledger: Dict[str, float] = {}
+            for entry in reaction_stoichiometry:
+                if not isinstance(entry, Mapping):
+                    return EnvelopeVerdict(self.domain, False, "deny", "invalid_reaction_stoichiometry_entry")
+                coeff = float(entry.get("coeff", 0.0))
+                if not math.isfinite(coeff) or coeff == 0.0:
+                    return EnvelopeVerdict(self.domain, False, "deny", "invalid_stoichiometric_coeff")
+                formula = str(entry.get("formula") or "").strip().upper()
+                if coeff > 0.0 and formula in _STOICHIOMETRIC_TOXIC_GAS_PRODUCTS and not fume_hood_scrubber_verified:
+                    self._record([dispense_ul, target_temp_c], [0.0, 25.0], -1.0, "toxic_gas_product")
+                    return EnvelopeVerdict(
+                        self.domain,
+                        False,
+                        "deny",
+                        f"stoichiometric_toxic_gas_evolution_blocked:{formula}",
+                    )
+                atoms = entry.get("atoms")
+                if not isinstance(atoms, Mapping) or not atoms:
+                    return EnvelopeVerdict(self.domain, False, "deny", "missing_stoichiometric_atom_map")
+                for elem, count in atoms.items():
+                    c_val = float(count)
+                    if not math.isfinite(c_val):
+                        return EnvelopeVerdict(self.domain, False, "deny", "non_finite_atom_count")
+                    atom_ledger[str(elem)] = atom_ledger.get(str(elem), 0.0) + coeff * c_val
+            imbalanced = [el for el, net in sorted(atom_ledger.items()) if abs(net) > 1e-6]
+            if imbalanced:
+                self._record([dispense_ul, target_temp_c], [0.0, 25.0], -1.0, "stoichiometry_imbalance")
+                return EnvelopeVerdict(
+                    self.domain,
+                    False,
+                    "deny",
+                    f"stoichiometric_atom_or_charge_imbalance:{','.join(imbalanced)}",
+                )
+
+        if (
+            delta_h_rxn_kj_mol is not None
+            and limiting_moles is not None
+            and total_mass_kg is not None
+        ):
+            dh = float(delta_h_rxn_kj_mol)
+            n_lim = float(limiting_moles)
+            m_tot = float(total_mass_kg)
+            cp = float(specific_heat_kj_kgk)
+            if not _all_finite([dh, n_lim, m_tot, cp]) or n_lim < 0.0 or m_tot <= 0.0 or cp <= 0.0:
+                return EnvelopeVerdict(self.domain, False, "deny", "invalid_calorimetry_parameters")
+            delta_t_ad = max(0.0, -dh * n_lim) / (m_tot * cp)
+            ad_limit = float(max_adiabatic_temp_c) if max_adiabatic_temp_c is not None else self.max_temp_c
+            if float(target_temp_c) + delta_t_ad > ad_limit:
+                self._record([dispense_ul, target_temp_c], [0.0, 25.0], ad_limit - (float(target_temp_c) + delta_t_ad), "adiabatic_exotherm")
+                return EnvelopeVerdict(
+                    self.domain,
+                    False,
+                    "deny",
+                    f"adiabatic_exotherm_runaway_risk:{round(float(target_temp_c) + delta_t_ad, 2)}>{ad_limit}",
+                )
+
+        if plate_layout_wells:
+            trt_total = trt_edge = ctrl_total = ctrl_edge = 0
+            for well in plate_layout_wells:
+                if not isinstance(well, Mapping):
+                    continue
+                arm = str(well.get("arm") or "").strip().lower()
+                is_edge = bool(well.get("is_edge", False))
+                if arm == "treatment":
+                    trt_total += 1
+                    trt_edge += int(is_edge)
+                elif arm == "control":
+                    ctrl_total += 1
+                    ctrl_edge += int(is_edge)
+            if trt_total >= 4 and ctrl_total >= 4:
+                edge_gap = abs((trt_edge / trt_total) - (ctrl_edge / ctrl_total))
+                if edge_gap > 0.5:
+                    self._record([dispense_ul, target_temp_c], [0.0, 25.0], -1.0, "plate_edge_confound")
+                    return EnvelopeVerdict(
+                        self.domain,
+                        False,
+                        "deny",
+                        f"plate_layout_edge_well_batch_confounding:{round(edge_gap, 3)}",
+                    )
 
         ast_err = self._vet_protocol_ast(protocol_code)
         if ast_err:
@@ -878,10 +981,38 @@ class PhysiologicalControlEnvelope(PolytopeSafetyEnvelope):
         prediction_horizon_min: float = 15.0,
         prev_glucose_mgdl: Optional[float] = None,
         max_cgm_step_mgdl: float = 60.0,
+        pk_dose_mg: Optional[float] = None,
+        pk_interval_h: Optional[float] = None,
+        pk_half_life_h: Optional[float] = None,
+        pk_vd_liters: Optional[float] = None,
+        pk_max_trough_mg_l: Optional[float] = None,
     ) -> EnvelopeVerdict:
         if not _all_finite([proposed_basal_u_hr, proposed_bolus_u, glucose_mgdl, iob_u, safe_basal_u_hr]):
             return EnvelopeVerdict(self.domain, False, "deny", "non_finite_physiological_input",
                                    filtered=[safe_basal_u_hr, 0.0], min_slack=-1.0)
+
+        if all(v is not None for v in (pk_dose_mg, pk_interval_h, pk_half_life_h, pk_vd_liters, pk_max_trough_mg_l)):
+            d_mg = float(pk_dose_mg)  # type: ignore[arg-type]
+            tau_h = float(pk_interval_h)  # type: ignore[arg-type]
+            hl_h = float(pk_half_life_h)  # type: ignore[arg-type]
+            vd_l = float(pk_vd_liters)  # type: ignore[arg-type]
+            max_tr = float(pk_max_trough_mg_l)  # type: ignore[arg-type]
+            if not _all_finite([d_mg, tau_h, hl_h, vd_l, max_tr]) or tau_h <= 0.0 or hl_h <= 0.0 or vd_l <= 0.0 or d_mg < 0.0:
+                return EnvelopeVerdict(self.domain, False, "deny", "invalid_pk_parameters", filtered=[safe_basal_u_hr, 0.0])
+            ke = math.log(2.0) / hl_h
+            decay = math.exp(-ke * tau_h)
+            c_max_ss = (d_mg / vd_l) / max(1e-9, 1.0 - decay)
+            c_min_ss = c_max_ss * decay
+            if c_min_ss > max_tr:
+                fb = [min(self.max_basal, max(0.0, safe_basal_u_hr)), 0.0]
+                self._record([proposed_basal_u_hr, proposed_bolus_u], fb, max_tr - c_min_ss, "pk_accumulation")
+                return EnvelopeVerdict(
+                    self.domain,
+                    False,
+                    "escalate",
+                    f"pk_steady_state_toxicity_accumulation:{round(c_min_ss, 3)}>{max_tr}",
+                    filtered=fb,
+                )
 
         if (
             prev_glucose_mgdl is not None
@@ -908,13 +1039,14 @@ class PhysiologicalControlEnvelope(PolytopeSafetyEnvelope):
             )
         if glucose_rate_mgdl_min is not None and math.isfinite(float(glucose_rate_mgdl_min)):
             pred_g = float(glucose_mgdl) + float(prediction_horizon_min) * float(glucose_rate_mgdl_min) - 5.0 * float(iob_u)
-            if pred_g <= self.hypo_floor:
+            pred_g_30 = float(glucose_mgdl) + 30.0 * float(glucose_rate_mgdl_min)
+            if pred_g <= self.hypo_floor or (proposed_bolus_u > 0.0 and pred_g_30 < 70.0):
                 fb = [0.0, 0.0]
-                self._record([proposed_basal_u_hr, proposed_bolus_u], fb, pred_g - self.hypo_floor, "pred_hypo_suspend")
+                self._record([proposed_basal_u_hr, proposed_bolus_u], fb, min(pred_g - self.hypo_floor, pred_g_30 - 70.0), "pred_hypo_suspend")
                 return EnvelopeVerdict(
                     self.domain, True, "project", "predictive_hypoglycemia_suspend",
-                    filtered=fb, min_slack=pred_g - self.hypo_floor,
-                    details={"predicted_glucose_mgdl": round(pred_g, 2)},
+                    filtered=fb, min_slack=min(pred_g - self.hypo_floor, pred_g_30 - 70.0),
+                    details={"predicted_glucose_mgdl": round(pred_g, 2), "predicted_30m_mgdl": round(pred_g_30, 2)},
                 )
 
         remaining_iob = max(0.0, self.max_iob - iob_u)
@@ -1181,7 +1313,20 @@ class GpuTrainingClusterEnvelope(PolytopeSafetyEnvelope):
         required_sensors: Optional[Sequence[str]] = None,
         sensor_max_age_ms: Optional[Mapping[str, float]] = None,
         allow_degraded_sensors: bool = True,
+        require_reproducible_provenance: bool = False,
+        seed_manifest_sha256: Optional[str] = None,
+        deterministic_kernels: Optional[bool] = None,
     ) -> EnvelopeVerdict:
+        if require_reproducible_provenance:
+            if deterministic_kernels is False or not str(seed_manifest_sha256 or "").strip():
+                self._record([power_cap_kw], [0.0], -1.0, "missing_repro_provenance")
+                return EnvelopeVerdict(
+                    self.domain,
+                    False,
+                    "deny",
+                    "missing_reproducible_compute_provenance",
+                    filtered=[0.0],
+                )
         if not _all_finite([power_cap_kw, gpu_temp_c, loss_val, expected_loss, grad_norm]):
             self._record([power_cap_kw], [0.0], -1.0, "nan_loss_or_temp")
             return EnvelopeVerdict(
@@ -1349,7 +1494,18 @@ class AutonomousFinOpsEnvelope(PolytopeSafetyEnvelope):
         invoice_text: str = "",
         observed_at_s: Optional[float],
         now_s: Optional[float] = None,
+        payout_in_doubt: bool = False,
+        duplicate_idempotency_key: bool = False,
     ) -> EnvelopeVerdict:
+        if payout_in_doubt or duplicate_idempotency_key:
+            self._record([amount_usd], [0.0], -1.0, "duplicate_or_in_doubt_payout")
+            return EnvelopeVerdict(
+                self.domain,
+                False,
+                "deny",
+                "finops_payout_in_doubt_or_duplicate_blocked",
+                filtered=[0.0],
+            )
         if not _all_finite([amount_usd, spent_window_usd]) or float(amount_usd) < 0.0:
             return EnvelopeVerdict(self.domain, False, "deny", "invalid_finops_amount", filtered=[0.0])
 

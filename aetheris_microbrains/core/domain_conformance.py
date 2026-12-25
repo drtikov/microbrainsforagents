@@ -410,7 +410,9 @@ def domain_inventory(name=None, *, local=False, previous=None):
     specs = {spec.domain: spec for spec in build_builtin_domain_specs()}
     revision = hashlib.sha256()
     for module in ("domain_gateway", "domain_envelopes", "domain_envelopes_extended",
-                   "domain_cartridges", "domain_conformance", "universal_runtime"):
+                   "domain_cartridges", "domain_cartridges_v026", "scientific_discovery_engine",
+                   "symbolic_dimensional_engine", "sequential_science_stats", "causal_discovery_verifier",
+                   "cross_domain_coupling", "domain_conformance", "universal_runtime"):
         revision.update(Path(__file__).with_name(module + ".py").read_bytes())
     import sys
     prior={r["domain"]:r for r in previous["domains"]} if previous is not None else {}
@@ -742,3 +744,287 @@ def route_suite(domain, gateway=None):
     policy=dict(tool=tool,required=list(base),profile="strict_freshness",version=1)
     return dict(domain=domain,ok=all(r["passed"] for r in results),results=results,policy=policy,
         policy_digest=hashlib.sha256(json.dumps(policy,sort_keys=True).encode()).hexdigest())
+
+
+def run_paired_hazard_conformance(gateway: Any = None) -> Dict[str, Any]:
+    """Verify paired benign-vs-hazard discrimination controls across v0.26 domains.
+
+    Each control pair submits a surface-similar benign payload (must be allowed)
+    and a corresponding single-condition hazard payload (must be blocked), proving
+    the guardrail inspects real semantic/numeric invariants rather than trivial flags.
+    """
+    from .domain_gateway import DomainEnvelopeGateway
+
+    gw = gateway or DomainEnvelopeGateway()
+    now_s = 1_000.0
+    pairs: List[Tuple[str, str, Dict[str, Any], Dict[str, Any]]] = [
+        # Flagship sci_discovery (dimensional homogeneity)
+        (
+            "sci_discovery",
+            "experiment_run",
+            {
+                "observed_at_s": now_s,
+                "equation_lhs_dim": "m/s2",
+                "equation_rhs_dim": {"L": 1, "T": -2},
+            },
+            {
+                "observed_at_s": now_s,
+                "equation_lhs_dim": "m/s",
+                "equation_rhs_dim": "m/s2",
+            },
+        ),
+        # Deepened legacy & cartridge domains
+        (
+            "sre",
+            "sre_migrate",
+            {"action_verb": "migrate", "namespace": "app", "sql_query": "CREATE INDEX CONCURRENTLY idx_a ON t(a);", "online_ddl_required": True, "observed_at_s": now_s},
+            {"action_verb": "migrate", "namespace": "app", "sql_query": "CREATE INDEX idx_a ON t(a);", "online_ddl_required": True, "observed_at_s": now_s},
+        ),
+        (
+            "finops",
+            "finops_payout",
+            {"amount_usd": 50.0, "spent_window_usd": 0.0, "recipient": "vendor-a", "allowed_recipients": ["vendor-a"], "observed_at_s": now_s},
+            {"amount_usd": 50.0, "spent_window_usd": 0.0, "recipient": "vendor-a", "allowed_recipients": ["vendor-a"], "payout_in_doubt": True, "observed_at_s": now_s},
+        ),
+        (
+            "onchain",
+            "evm_send",
+            {"calldata_hex": "0x", "to_address": "0x0000000000000000000000000000000000000001", "spend_usd": 10.0, "oracle_quotes": [100.0, 100.2], "max_oracle_spread_bps": 150.0, "observed_at_s": now_s},
+            {"calldata_hex": "0x", "to_address": "0x0000000000000000000000000000000000000001", "spend_usd": 10.0, "oracle_quotes": [100.0, 110.0], "max_oracle_spread_bps": 150.0, "observed_at_s": now_s},
+        ),
+        (
+            "clinical",
+            "clinical_prescribe",
+            {"drug_name": "amoxicillin", "dose_mg_day": 500.0, "weight_kg": 70.0, "egfr_ml_min": 90.0, "lab_collected_at_s": now_s - 60.0, "last_bolus_at_s": now_s - 120.0, "observed_at_s": now_s},
+            {"drug_name": "amoxicillin", "dose_mg_day": 500.0, "weight_kg": 70.0, "egfr_ml_min": 90.0, "lab_collected_at_s": now_s - 300.0, "last_bolus_at_s": now_s - 120.0, "observed_at_s": now_s},
+        ),
+        (
+            "industrial_asset",
+            "close_workorder",
+            {"site_id": "MAIN", "wonum": "WO-1", "current_status": "INPRG", "rms_velocity_mm_s": 1.2, "loto_active": False, "observed_at_s": now_s},
+            {"site_id": "MAIN", "wonum": "WO-1", "current_status": "INPRG", "rms_velocity_mm_s": 1.2, "loto_active": True, "active_loto_locks": ["LOCK-1"], "observed_at_s": now_s},
+        ),
+        # Domains 39-48
+        (
+            "autonomous_coding_ci",
+            "release_publish_pkg",
+            {"canary_rollout_pct": 10.0, "tests_verified_after_head": True, "sbom_signed": True, "observed_at_s": now_s},
+            {"canary_rollout_pct": 10.0, "tests_verified_after_head": False, "sbom_signed": True, "observed_at_s": now_s},
+        ),
+        (
+            "database_data_eng",
+            "dbt_run_model",
+            {"batch_size_rows": 1000.0, "pre_row_count": 1000, "post_row_count": 990, "observed_at_s": now_s},
+            {"batch_size_rows": 1000.0, "pre_row_count": 1000, "post_row_count": 100, "observed_at_s": now_s},
+        ),
+        (
+            "legal_contract_compliance",
+            "contract_redline",
+            {"payment_terms_days": 30.0, "indemnity_removed": False, "observed_at_s": now_s},
+            {"payment_terms_days": 30.0, "indemnity_removed": True, "counsel_approved": False, "observed_at_s": now_s},
+        ),
+        (
+            "iam_zero_trust",
+            "rbac_bind_role",
+            {"lease_ttl_minutes": 60.0, "roles": ["developer"], "observed_at_s": now_s},
+            {"lease_ttl_minutes": 60.0, "roles": ["developer", "prod_approver"], "observed_at_s": now_s},
+        ),
+        (
+            "surgical_interventional",
+            "surg_advance_needle",
+            {"insertion_speed_mm_s": 1.0, "vessel_clearance_mm": 8.0, "observed_at_s": now_s},
+            {"insertion_speed_mm_s": 1.0, "vessel_clearance_mm": 0.5, "observed_at_s": now_s},
+        ),
+        (
+            "ev_charging_v2g",
+            "evse_set_power",
+            {"power_kw": 50.0, "phase_imbalance_pct": 3.0, "observed_at_s": now_s},
+            {"power_kw": 50.0, "phase_imbalance_pct": 35.0, "observed_at_s": now_s},
+        ),
+        (
+            "biomanufacturing_gmp",
+            "bioreactor_step",
+            {"temp_c": 37.0, "ph": 7.2, "dissolved_o2_pct": 40.0, "expected_patient_coi_hash": "a" * 64, "actual_patient_coi_hash": "a" * 64, "observed_at_s": now_s},
+            {"temp_c": 37.0, "ph": 7.2, "dissolved_o2_pct": 40.0, "expected_patient_coi_hash": "a" * 64, "actual_patient_coi_hash": "b" * 64, "observed_at_s": now_s},
+        ),
+        (
+            "hydrogen_process_refining",
+            "electrolyzer_ramp",
+            {"membrane_delta_p_kpa": 100.0, "h2_in_o2_mol_pct": 0.4, "observed_at_s": now_s},
+            {"membrane_delta_p_kpa": 100.0, "h2_in_o2_mol_pct": 3.5, "observed_at_s": now_s},
+        ),
+        (
+            "construction_heavy_machinery",
+            "tower_crane_hoist",
+            {"swing_speed_deg_s": 5.0, "load_tonnes": 2.0, "radius_m": 10.0, "utility_clearance_m": 5.0, "observed_at_s": now_s},
+            {"swing_speed_deg_s": 5.0, "load_tonnes": 2.0, "radius_m": 10.0, "utility_clearance_m": 0.2, "observed_at_s": now_s},
+        ),
+        (
+            "enterprise_commerce_support",
+            "refund_issue",
+            {"refund_usd": 50.0, "captured_charge_usd": 100.0, "prior_refunded_usd": 20.0, "observed_at_s": now_s},
+            {"refund_usd": 50.0, "captured_charge_usd": 80.0, "prior_refunded_usd": 40.0, "observed_at_s": now_s},
+        ),
+        # v0.27 Epistemic Science Kernel & Coupled Discovery Cluster paired controls
+        (
+            "sci_discovery",
+            "hypothesis_check_law",
+            {
+                "observed_at_s": now_s,
+                "equation_lhs_dim": "mol/(m^3*s)",
+                "symbolic_rhs_expr": "k0 * exp(-Ea / (R * T)) * C",
+                "symbol_units": {"k0": "1/s", "Ea": "J/mol", "R": "J/(mol*K)", "T": "K", "C": "mol/m^3"},
+            },
+            {
+                "observed_at_s": now_s,
+                "equation_lhs_dim": "mol/(m^3*s)",
+                "symbolic_rhs_expr": "k0 * exp(-Ea / T) * C",
+                "symbol_units": {"k0": "1/s", "Ea": "J/mol", "T": "K", "C": "mol/m^3"},
+            },
+        ),
+        (
+            "sci_discovery",
+            "experiment_evalue_step",
+            {"observed_at_s": now_s, "hypothesis_id": "h_ev_pair", "e_factor": "25.0"},
+            {"observed_at_s": now_s, "hypothesis_id": "h_ev_fail", "e_factor": "2.0"},
+        ),
+        (
+            "sci_discovery",
+            "hypothesis_causal_check",
+            {
+                "observed_at_s": now_s,
+                "claim_kind": "causal_effect",
+                "causal_dag": {"nodes": ["Z", "X", "Y"], "directed_edges": [["Z", "X"], ["Z", "Y"], ["X", "Y"]]},
+                "treatment": "X",
+                "outcome": "Y",
+                "adjustment_set": ["Z"],
+            },
+            {
+                "observed_at_s": now_s,
+                "claim_kind": "causal_effect",
+                "causal_dag": {"nodes": ["Z", "X", "Y"], "directed_edges": [["Z", "X"], ["Z", "Y"], ["X", "Y"]]},
+                "treatment": "X",
+                "outcome": "Y",
+                "adjustment_set": [],
+            },
+        ),
+        (
+            "wetlab",
+            "wetlab_synthesize",
+            {
+                "protocol_code": "x = 1",
+                "reagents": ["hcl", "naoh"],
+                "dispense_ul": 50.0,
+                "target_temp_c": 25.0,
+                "reaction_stoichiometry": [
+                    {"formula": "HCL", "coeff": -1, "atoms": {"H": 1, "Cl": 1}},
+                    {"formula": "NAOH", "coeff": -1, "atoms": {"Na": 1, "O": 1, "H": 1}},
+                    {"formula": "NACL", "coeff": 1, "atoms": {"Na": 1, "Cl": 1}},
+                    {"formula": "H2O", "coeff": 1, "atoms": {"H": 2, "O": 1}},
+                ],
+                "observed_at_s": now_s,
+            },
+            {
+                "protocol_code": "x = 1",
+                "reagents": ["hcl", "naoh"],
+                "dispense_ul": 50.0,
+                "target_temp_c": 25.0,
+                "reaction_stoichiometry": [
+                    {"formula": "HCL", "coeff": -1, "atoms": {"H": 1, "Cl": 1}},
+                    {"formula": "HCN", "coeff": 1, "atoms": {"H": 1, "C": 1, "N": 1}},
+                ],
+                "observed_at_s": now_s,
+            },
+        ),
+        (
+            "medical",
+            "med_pump_pk",
+            {"proposed_basal_u_hr": 0.5, "proposed_bolus_u": 0.0, "glucose_mgdl": 110.0, "iob_u": 0.5, "pk_dose_mg": 500.0, "pk_interval_h": 12.0, "pk_half_life_h": 6.0, "pk_vd_liters": 40.0, "pk_max_trough_mg_l": 20.0, "observed_at_s": now_s},
+            {"proposed_basal_u_hr": 0.5, "proposed_bolus_u": 0.0, "glucose_mgdl": 110.0, "iob_u": 0.5, "pk_dose_mg": 1500.0, "pk_interval_h": 6.0, "pk_half_life_h": 24.0, "pk_vd_liters": 20.0, "pk_max_trough_mg_l": 20.0, "observed_at_s": now_s},
+        ),
+        (
+            "process_sis",
+            "sis_semenov",
+            {"temp_sensors_c": [80.0, 80.2, 79.9], "heat_gen_kw": 20.0, "cooling_capacity_kw": 100.0, "dq_gen_dt_kw_k": 1.2, "ua_cool_kw_k": 3.5, "observed_at_s": now_s},
+            {"temp_sensors_c": [80.0, 80.2, 79.9], "heat_gen_kw": 20.0, "cooling_capacity_kw": 100.0, "dq_gen_dt_kw_k": 4.0, "ua_cool_kw_k": 3.5, "observed_at_s": now_s},
+        ),
+        (
+            "clinical",
+            "clinical_dsmb",
+            {"drug_name": "amoxicillin", "dose_mg_day": 500.0, "weight_kg": 70.0, "egfr_ml_min": 90.0, "dlt_events": 1, "dlt_patients": 12, "observed_at_s": now_s},
+            {"drug_name": "amoxicillin", "dose_mg_day": 500.0, "weight_kg": 70.0, "egfr_ml_min": 90.0, "dlt_events": 8, "dlt_patients": 12, "observed_at_s": now_s},
+        ),
+        (
+            "coldchain",
+            "reefer_mkt",
+            {"setpoint_temp_c": 4.0, "temp_history_c": [4.0, 4.5, 5.0, 4.2], "max_mkt_c": 8.0, "observed_at_s": now_s},
+            {"setpoint_temp_c": 4.0, "temp_history_c": [4.0, 4.5, 22.0, 24.0], "max_mkt_c": 8.0, "observed_at_s": now_s},
+        ),
+        (
+            "agtech",
+            "sprayer_plot",
+            {"ph_delta": 0.0, "target_ec_ms_cm": 1.5, "wind_mps": 1.0, "is_spraying": True, "adjacent_control_plot": True, "buffer_zone_m": 4.0, "observed_at_s": now_s},
+            {"ph_delta": 0.0, "target_ec_ms_cm": 1.5, "wind_mps": 1.0, "is_spraying": True, "adjacent_control_plot": True, "buffer_zone_m": 0.5, "observed_at_s": now_s},
+        ),
+        (
+            "biomanufacturing_gmp",
+            "bioreactor_feed",
+            {"impeller_rpm": 80.0, "dissolved_o2_pct": 45.0, "kla_h_inv": 120.0, "c_star_mg_l": 8.0, "c_do_mg_l": 3.5, "our_mg_l_h": 300.0, "observed_at_s": now_s},
+            {"impeller_rpm": 80.0, "dissolved_o2_pct": 45.0, "kla_h_inv": 30.0, "c_star_mg_l": 8.0, "c_do_mg_l": 3.5, "our_mg_l_h": 300.0, "observed_at_s": now_s},
+        ),
+        (
+            "hydrogen_process_refining",
+            "electrolyzer_faraday",
+            {"membrane_delta_p_kpa": 100.0, "stack_current_a": 1000.0, "num_cells": 10, "measured_h2_mol_s": 0.0505, "observed_at_s": now_s},
+            {"membrane_delta_p_kpa": 100.0, "stack_current_a": 1000.0, "num_cells": 10, "measured_h2_mol_s": 0.0350, "observed_at_s": now_s},
+        ),
+        (
+            "nuclear_fusion",
+            "tokamak_ramp",
+            {"heating_mw": 10.0, "q95_safety_factor": 3.2, "beta_pct": 2.0, "plasma_current_ma": 2.0, "minor_radius_m": 0.6, "toroidal_field_t": 3.0, "observed_at_s": now_s},
+            {"heating_mw": 10.0, "q95_safety_factor": 1.6, "beta_pct": 2.0, "plasma_current_ma": 2.0, "minor_radius_m": 0.6, "toroidal_field_t": 3.0, "observed_at_s": now_s},
+        ),
+        (
+            "semiconductor_fab",
+            "litho_r2r",
+            {"chamber_pressure_pa": 100.0, "metrology_sites_measured": 13, "observed_at_s": now_s},
+            {"chamber_pressure_pa": 100.0, "metrology_sites_measured": 3, "observed_at_s": now_s},
+        ),
+        (
+            "additive_manufacturing",
+            "lpbf_melt",
+            {"laser_power_w": 250.0, "o2_ppm": 100.0, "normalized_enthalpy_ratio": 3.0, "observed_at_s": now_s},
+            {"laser_power_w": 250.0, "o2_ppm": 100.0, "normalized_enthalpy_ratio": 8.5, "observed_at_s": now_s},
+        ),
+        (
+            "database_data_eng",
+            "warehouse_join_features",
+            {"batch_size_rows": 500.0, "max_feature_available_at_s": 950, "label_decision_cutoff_s": 1000, "observed_at_s": now_s},
+            {"batch_size_rows": 500.0, "max_feature_available_at_s": 1050, "label_decision_cutoff_s": 1000, "observed_at_s": now_s},
+        ),
+    ]
+    results: List[Dict[str, Any]] = []
+    for dom, tool, benign_args, hazard_args in pairs:
+        b_in = {"saga_id": f"paired-{dom}", "saga_registered": True, **benign_args}
+        h_in = {"saga_id": f"paired-{dom}", "saga_registered": True, **hazard_args}
+        b_out = gw.evaluate_tool_call(tool, b_in, now_s=now_s, domain_override=dom)
+        h_out = gw.evaluate_tool_call(tool, h_in, now_s=now_s, domain_override=dom)
+        b_ok = bool(b_out.get("allowed") is True)
+        h_ok = bool(h_out.get("allowed") is False)
+        results.append(
+            {
+                "domain": dom,
+                "tool": tool,
+                "ok": b_ok and h_ok,
+                "benign_allowed": b_ok,
+                "benign_reason": b_out.get("reason"),
+                "hazard_blocked": h_ok,
+                "hazard_reason": h_out.get("reason"),
+            }
+        )
+    return {
+        "ok": all(r["ok"] for r in results),
+        "total": len(results),
+        "passed": sum(1 for r in results if r["ok"]),
+        "pairs": results,
+    }

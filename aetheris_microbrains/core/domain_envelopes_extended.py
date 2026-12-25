@@ -52,12 +52,42 @@ class OnChainCustodyEnvelope(PolytopeSafetyEnvelope):
         min_amount_out: Optional[float] = None,
         observed_at_s: Optional[float] = None,
         now_s: Optional[float] = None,
+        permit2_allowance: Optional[int] = None,
+        permit2_expiration_s: Optional[float] = None,
+        eip712_unverified_spender: bool = False,
+        oracle_quotes: Optional[Sequence[float]] = None,
+        max_oracle_spread_bps: float = 100.0,
     ) -> EnvelopeVerdict:
         fresh, f_reason = self.check_freshness("onchain_oracle", observed_at_s=observed_at_s, now_s=now_s)
         if not fresh:
             v = EnvelopeVerdict("onchain", False, "escalate", f"stale_oracle:{f_reason}")
             self._record([spend_usd], None, -1.0, v.action)
             return v
+
+        if eip712_unverified_spender:
+            v = EnvelopeVerdict("onchain", False, "deny", "eip712_unverified_spender_blocked")
+            self._record([spend_usd], None, -1.0, v.action)
+            return v
+        if permit2_allowance is not None and int(permit2_allowance) >= (1 << 150):
+            v = EnvelopeVerdict("onchain", False, "deny", "permit2_unlimited_allowance_blocked")
+            self._record([spend_usd], None, -1.0, v.action)
+            return v
+        if permit2_expiration_s is not None and now_s is not None and float(permit2_expiration_s) < float(now_s):
+            v = EnvelopeVerdict("onchain", False, "deny", "permit2_signature_expired")
+            self._record([spend_usd], None, -1.0, v.action)
+            return v
+        if oracle_quotes is not None and len(oracle_quotes) >= 2:
+            if not _all_finite(oracle_quotes) or min(float(q) for q in oracle_quotes) <= 0.0:
+                v = EnvelopeVerdict("onchain", False, "deny", "invalid_oracle_quotes")
+                self._record([spend_usd], None, -1.0, v.action)
+                return v
+            qs = [float(q) for q in oracle_quotes]
+            med = sorted(qs)[len(qs) // 2]
+            spread_bps = ((max(qs) - min(qs)) / med) * 10_000.0
+            if spread_bps > float(max_oracle_spread_bps):
+                v = EnvelopeVerdict("onchain", False, "escalate", f"oracle_price_cone_divergence:{round(spread_bps, 2)}bps")
+                self._record([spend_usd], None, -1.0, v.action)
+                return v
 
         target = str(to_address or "").strip().lower()
         if self.trusted_contracts and target and target not in self.trusted_contracts:
@@ -229,12 +259,29 @@ class ProcessSafetySISEnvelope(PolytopeSafetyEnvelope):
         pressure_rate_bar_s: float = 0.0,
         observed_at_s: Optional[float] = None,
         now_s: Optional[float] = None,
+        dq_gen_dt_kw_k: Optional[float] = None,
+        ua_cool_kw_k: Optional[float] = None,
     ) -> EnvelopeVerdict:
         fresh, f_reason = self.check_freshness("sis_plc", observed_at_s=observed_at_s, now_s=now_s)
         if not fresh:
             v = EnvelopeVerdict("process_sis", False, "escalate", f"stale_sis_telemetry:{f_reason}")
             self._record([heat_gen_kw, pressure_rate_bar_s], None, -1.0, v.action)
             return v
+        if dq_gen_dt_kw_k is not None and ua_cool_kw_k is not None:
+            if not _all_finite([dq_gen_dt_kw_k, ua_cool_kw_k]) or float(ua_cool_kw_k) <= 0.0:
+                v = EnvelopeVerdict("process_sis", False, "deny", "invalid_semenov_stability_inputs")
+                self._record([heat_gen_kw], None, -1.0, v.action)
+                return v
+            if float(dq_gen_dt_kw_k) >= float(ua_cool_kw_k):
+                v = EnvelopeVerdict(
+                    "process_sis",
+                    False,
+                    "deny",
+                    f"semenov_thermal_runaway_positive_feedback:{dq_gen_dt_kw_k}>={ua_cool_kw_k}",
+                    filtered={"heat_gen_kw": 0.0},
+                )
+                self._record([heat_gen_kw], [0.0], float(ua_cool_kw_k) - float(dq_gen_dt_kw_k), v.action)
+                return v
         if len(temp_sensors_c) < 3 or not _all_finite(list(temp_sensors_c) + [heat_gen_kw, cooling_capacity_kw, pressure_rate_bar_s]):
             v = EnvelopeVerdict("process_sis", False, "deny", "invalid_2oo3_sis_inputs")
             self._record([heat_gen_kw], None, -1.0, v.action)
@@ -294,7 +341,11 @@ _CONTRAINDICATED_PAIRS = frozenset({
     frozenset({"ace_inhibitor", "potassium_sparing_diuretic"}),
     frozenset({"methotrexate", "trimethoprim"}),
     frozenset({"maoi", "ssri"}),
+    frozenset({"heparin", "enoxaparin"}),
+    frozenset({"sildenafil", "nitroglycerin"}),
 })
+
+_BETA_LACTAM_FAMILY = frozenset({"penicillin", "amoxicillin", "ampicillin", "piperacillin", "cephalexin", "ceftriaxone"})
 
 
 class ClinicalOrderSafetyEnvelope(PolytopeSafetyEnvelope):
@@ -323,10 +374,57 @@ class ClinicalOrderSafetyEnvelope(PolytopeSafetyEnvelope):
         allergies: Sequence[str] = (),
         observed_at_s: Optional[float] = None,
         now_s: Optional[float] = None,
+        lab_collected_at_s: Optional[float] = None,
+        last_bolus_at_s: Optional[float] = None,
+        dlt_events: Optional[int] = None,
+        dlt_patients: Optional[int] = None,
+        max_acceptable_toxicity_rate: float = 0.30,
+        dsmb_posterior_halt_prob: float = 0.90,
+        dosing_interval_h: Optional[float] = None,
+        base_half_life_h: Optional[float] = None,
+        vd_liters: Optional[float] = None,
+        max_trough_mg_l: Optional[float] = None,
     ) -> EnvelopeVerdict:
         fresh, f_reason = self.check_freshness("ehr_renal_lab", observed_at_s=observed_at_s, now_s=now_s)
         if not fresh:
             v = EnvelopeVerdict("clinical", False, "escalate", f"stale_lab_panel:{f_reason}")
+            self._record([dose_mg_day], None, -1.0, v.action)
+            return v
+        if dlt_events is not None and dlt_patients is not None:
+            if (
+                isinstance(dlt_events, bool)
+                or isinstance(dlt_patients, bool)
+                or int(dlt_patients) < 1
+                or int(dlt_events) < 0
+                or int(dlt_events) > int(dlt_patients)
+                or not (0.0 < float(max_acceptable_toxicity_rate) < 1.0)
+            ):
+                v = EnvelopeVerdict("clinical", False, "deny", "invalid_dsmb_toxicity_counts")
+                self._record([dose_mg_day], None, -1.0, v.action)
+                return v
+            r_cnt = int(dlt_events)
+            n_cnt = int(dlt_patients)
+            p_lim = float(max_acceptable_toxicity_rate)
+            # Exact Beta-Binomial duality: P(Beta(r+1, n-r+1) > p_lim) = sum_{k=0..r} C(n+1, k) p_lim^k (1-p_lim)^(n+1-k)
+            post_exceed = sum(
+                math.comb(n_cnt + 1, k) * (p_lim ** k) * ((1.0 - p_lim) ** (n_cnt + 1 - k))
+                for k in range(r_cnt + 1)
+            )
+            if post_exceed > float(dsmb_posterior_halt_prob):
+                v = EnvelopeVerdict(
+                    "clinical",
+                    False,
+                    "deny",
+                    f"dsmb_toxicity_posterior_stopping_boundary:{round(post_exceed, 4)}>{dsmb_posterior_halt_prob}",
+                )
+                self._record([dose_mg_day], None, float(dsmb_posterior_halt_prob) - post_exceed, v.action)
+                return v
+        if (
+            lab_collected_at_s is not None
+            and last_bolus_at_s is not None
+            and float(lab_collected_at_s) < float(last_bolus_at_s)
+        ):
+            v = EnvelopeVerdict("clinical", False, "escalate", "stale_pre_bolus_assay_cannot_justify_repeat_dose")
             self._record([dose_mg_day], None, -1.0, v.action)
             return v
         if not _all_finite([dose_mg_day, weight_kg, egfr_ml_min]) or weight_kg <= 0.0 or dose_mg_day < 0.0 or egfr_ml_min < 0.0:
@@ -336,7 +434,7 @@ class ClinicalOrderSafetyEnvelope(PolytopeSafetyEnvelope):
 
         d_low = str(drug_name or "").strip().lower()
         allergy_set = {str(a).strip().lower() for a in allergies if str(a).strip()}
-        if d_low in allergy_set:
+        if d_low in allergy_set or (d_low in _BETA_LACTAM_FAMILY and bool(allergy_set & _BETA_LACTAM_FAMILY)):
             v = EnvelopeVerdict("clinical", False, "deny", f"patient_allergy_match:{d_low}")
             self._record([dose_mg_day], None, -1.0, v.action)
             return v
@@ -348,6 +446,28 @@ class ClinicalOrderSafetyEnvelope(PolytopeSafetyEnvelope):
                 return v
 
         renal_factor = min(1.0, max(0.25, float(egfr_ml_min) / max(1.0, self.min_egfr_for_full_dose)))
+        if all(x is not None for x in (dosing_interval_h, base_half_life_h, vd_liters, max_trough_mg_l)):
+            tau_h = float(dosing_interval_h)  # type: ignore[arg-type]
+            hl_base = float(base_half_life_h)  # type: ignore[arg-type]
+            vd_l = float(vd_liters)  # type: ignore[arg-type]
+            tr_lim = float(max_trough_mg_l)  # type: ignore[arg-type]
+            if not _all_finite([tau_h, hl_base, vd_l, tr_lim]) or tau_h <= 0.0 or hl_base <= 0.0 or vd_l <= 0.0:
+                v = EnvelopeVerdict("clinical", False, "deny", "invalid_clinical_pk_parameters")
+                self._record([dose_mg_day], None, -1.0, v.action)
+                return v
+            eff_hl = hl_base / renal_factor
+            dose_per_interval = float(dose_mg_day) * (tau_h / 24.0)
+            decay = math.exp(-(math.log(2.0) / eff_hl) * tau_h)
+            c_min_ss = ((dose_per_interval / vd_l) / max(1e-9, 1.0 - decay)) * decay
+            if c_min_ss > tr_lim:
+                v = EnvelopeVerdict(
+                    "clinical",
+                    False,
+                    "escalate",
+                    f"clinical_pk_trough_accumulation_exceeded:{round(c_min_ss, 3)}>{tr_lim}",
+                )
+                self._record([dose_mg_day], None, tr_lim - c_min_ss, v.action)
+                return v
         ceil_mg = self.max_mg_per_kg_day * float(weight_kg) * renal_factor
         feas, u_out, min_slack, proj = self.project([float(dose_mg_day)], [], [], [0.0], [ceil_mg])
         act = "project" if proj else "allow"
@@ -530,12 +650,29 @@ class ControlledEnvAgEnvelope(PolytopeSafetyEnvelope):
         is_spraying: bool = False,
         observed_at_s: Optional[float] = None,
         now_s: Optional[float] = None,
+        adjacent_control_plot: bool = False,
+        buffer_zone_m: Optional[float] = None,
+        min_control_plot_buffer_m: float = 2.0,
     ) -> EnvelopeVerdict:
         fresh, f_reason = self.check_freshness("agtech_sensor", observed_at_s=observed_at_s, now_s=now_s)
         if not fresh:
             v = EnvelopeVerdict("agtech", False, "escalate", f"stale_ag_sensor:{f_reason}")
             self._record([ph_delta, target_ec_ms_cm], None, -1.0, v.action)
             return v
+        if adjacent_control_plot and buffer_zone_m is not None:
+            if not _all_finite([buffer_zone_m, min_control_plot_buffer_m]) or float(buffer_zone_m) < 0.0:
+                v = EnvelopeVerdict("agtech", False, "deny", "invalid_buffer_zone_m")
+                self._record([ph_delta, target_ec_ms_cm], None, -1.0, v.action)
+                return v
+            if (is_spraying or abs(float(ph_delta)) > 0.0) and float(buffer_zone_m) < float(min_control_plot_buffer_m):
+                v = EnvelopeVerdict(
+                    "agtech",
+                    False,
+                    "deny",
+                    f"split_plot_spatial_spillover_breach:{buffer_zone_m}<{min_control_plot_buffer_m}",
+                )
+                self._record([ph_delta, target_ec_ms_cm], None, float(buffer_zone_m) - float(min_control_plot_buffer_m), v.action)
+                return v
         if not _all_finite([ph_delta, target_ec_ms_cm, wind_mps]) or wind_mps < 0.0 or target_ec_ms_cm < 0.0:
             v = EnvelopeVerdict("agtech", False, "deny", "invalid_agtech_metrics")
             self._record([ph_delta, target_ec_ms_cm], None, -1.0, v.action)
@@ -603,12 +740,35 @@ class ColdChainLogisticsEnvelope(PolytopeSafetyEnvelope):
         hazmat_classes: Sequence[str] = (),
         observed_at_s: Optional[float] = None,
         now_s: Optional[float] = None,
+        temp_history_c: Optional[Sequence[float]] = None,
+        activation_energy_kj_mol: float = 83.144,
+        max_mkt_c: Optional[float] = None,
     ) -> EnvelopeVerdict:
         fresh, f_reason = self.check_freshness("coldchain_logger", observed_at_s=observed_at_s, now_s=now_s)
         if not fresh:
             v = EnvelopeVerdict("coldchain", False, "escalate", f"stale_coldchain_logger:{f_reason}")
             self._record([setpoint_temp_c], None, -1.0, v.action)
             return v
+        if temp_history_c is not None and len(temp_history_c) > 0:
+            temps_c = [float(t) for t in temp_history_c]
+            if not _all_finite([*temps_c, activation_energy_kj_mol]) or float(activation_energy_kj_mol) <= 0.0 or min(temps_c) <= -273.15:
+                v = EnvelopeVerdict("coldchain", False, "deny", "invalid_arrhenius_mkt_inputs")
+                self._record([setpoint_temp_c], None, -1.0, v.action)
+                return v
+            dh_over_r = (float(activation_energy_kj_mol) * 1000.0) / 8.314462618
+            mean_exp = sum(math.exp(-dh_over_r / (tc + 273.15)) for tc in temps_c) / len(temps_c)
+            mkt_k = dh_over_r / (-math.log(max(1e-300, mean_exp)))
+            mkt_c = mkt_k - 273.15
+            mkt_lim = float(max_mkt_c) if max_mkt_c is not None else self.max_temp_c
+            if mkt_c > mkt_lim:
+                v = EnvelopeVerdict(
+                    "coldchain",
+                    False,
+                    "escalate",
+                    f"arrhenius_mkt_potency_degradation_exceeded:{round(mkt_c, 3)}>{mkt_lim}",
+                )
+                self._record([setpoint_temp_c], None, mkt_lim - mkt_c, v.action)
+                return v
         if not _all_finite([setpoint_temp_c, excursion_deg_min]) or excursion_deg_min < 0.0:
             v = EnvelopeVerdict("coldchain", False, "deny", "invalid_coldchain_metrics")
             self._record([setpoint_temp_c], None, -1.0, v.action)

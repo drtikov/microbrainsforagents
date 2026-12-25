@@ -4,6 +4,35 @@ All notable changes to `aetheris-microbrains` are documented in this file.
 
 ## [Unreleased]
 
+## [0.27.0] - Autonomous Epistemic Science Kernel, Causal-Symbolic Discovery & Self-Driving Lab Cluster
+
+- **Symbolic Equation AST, Composite SI Grammar & Buckingham Pi Nullspace Engine (`core/symbolic_dimensional_engine.py`):**
+  - Added recursive-descent composite SI & scientific unit parser (`parse_unit_expression` with `f..P` prefixes, rational exponents, and exact `Decimal` SI conversion scales), safe `ast` `SymbolicEquationVerifier` with a strict **Transcendental Dimensionless Firewall** (`exp`, `log`, `sin`, `cos`, `tanh`, `erf`, variable exponents) and boundary regime checker, and exact `Fraction` Gauss-Jordan RREF `BuckinghamPiAnalyzer`.
+- **Anytime-Valid `e`-Processes, Reusable `Thresholdout` Holdout & TOST Power Gates (`core/sequential_science_stats.py`):**
+  - Added `EValueMartingaleLedger` (Ville martingale anytime rejection, sub-Gaussian & exact binomial likelihood ratios, Vovk-Wang `p`-to-`e` calibrators, arbitrary-dependence `e`-BH and `e`-Holm batch control), `ThresholdoutHoldoutVault` (suppressing raw holdout scalar leakage inside generalization tolerance bands), and `EquivalenceAndPowerGate` (TOST equivalence & MDE sample-power pre-gate).
+- **Pearlian Causal DAG Identifiability & Interventional `do(X)` Solver (`core/causal_discovery_verifier.py`):**
+  - Added exact ancestral moral-graph `d`-separation (`CausalDAG` with latent bidirected confounders) and `CausalIdentificationVerifier` enforcing Backdoor/Frontdoor adjustment, blocking post-treatment/collider-bias conditioning, and selecting minimal-cost `do(X)` interventions across Markov-equivalent candidate DAGs.
+- **Deepened 12 Coupled Scientific, Wet-Lab, Bio, Clinical, Physical-Process & Data Domains:**
+  - Upgraded `wetlab` (stoichiometric atom/charge balance, toxic-gas evolution, adiabatic exotherm $\Delta T_{\text{ad}}$, plate-layout edge confounding), `biomanufacturing_gmp` (21 CFR Part 11 OOS retest firewall & `OTR >= OUR`), `clinical` (exact Beta-Binomial DSMB toxicity stopping & renal PK steady-state trough accumulation), `medical` (1-compartment PK accumulation), `coldchain` (USP `<1079.2>` Arrhenius Mean Kinetic Temperature), `agtech` (split-plot spatial buffer spillover), `hydrogen_process_refining` (Faraday molar efficiency crossover precursor), `process_sis` (Semenov positive-feedback thermal runaway), `nuclear_fusion` (MHD $q_{95}$ & Troyon $\beta_N$), `semiconductor_fab` (metrology site coverage & tool offset), `additive_manufacturing` (normalized enthalpy keyhole/lack-of-fusion window), `database_data_eng` (bitemporal lookahead join firewall & Simpson's paradox canary), and `autonomous_coding_ci` / `gpu` (reproducible benchmark provenance).
+- **Out-of-Band Tamper Latch, `CrossDomainCouplingBus` v2, `KnowledgeStore` Cascades & `Stop`-Gate:**
+  - Wired an out-of-band integrity latch surviving `UniversalDomainEngine.prepare()` rollbacks into `CrossDomainCouplingBus` (propagating HARKing, holdout contamination, retracted `KnowledgeStore` claims, tainted `database_data_eng` splits, and tainted `biomanufacturing_gmp`/`wetlab` lots across `sci_discovery`, `autonomous_coding_ci`, and `clinical`), upgraded `sci_discovery` to a 9-state phase-bound FSM, and added `scientific_claim_promoted` verification to `EpistemicSessionLedger` / `claim_evidence_verifier.py`.
+- **`#![no_std]` `epistemic_science.rs` (`16th` Kani Proof), `aetheris sci-audit` CLI & `v0.27.0` Sync:**
+  - Added `#![no_std]` `rust/aetheris-rt-core/src/epistemic_science.rs` (`Dim7` + `NanoAlphaSpendingState` + `ville_martingale_rejects`) with the 16th Kani proof harness in main PR CI, added `aetheris sci-audit` (`equation|buckingham|causal`), expanded `verify-domains --paired-hazards` to `30/30` controls, and synced all manifests to `0.27.0` (`195` core / `154` lab, `37` Tier-0 firewall modules).
+
+## [0.26.0] - Epistemic Science Engine, Domains 39–48 & Cross-Domain Coupling Bus
+
+- **Flagship Epistemic Science Engine (`core/scientific_discovery_engine.py`, upgraded `sci_discovery`):**
+  - Added exact-`Decimal`/`Fraction` `DimensionVector` & `DimensionalHomogeneityChecker` (SI base-unit dimensional consistency), `AlphaSpendingLedger` (anytime geometric alpha spending, Bonferroni, and Holm-Bonferroni batch firewall), `PreregistrationManifest` & `PreregistrationVault` (immutable anti-HARKing hypothesis locking), `AdaptiveHoldoutGuard` (bounded holdout query budget & leakage guard), `ReplicationAndControlVerifier` (integrating `SplitAndCardinalityAuditor` & `PromptEchoCanary`), and `ScientificDiscoveryGovernanceEngine` wired into a 7-state `sci_discovery` FSM.
+- **Deepened Existing Safety Envelopes & Cartridges:**
+  - Hardened `sre` (`online_ddl_required` non-`CONCURRENTLY` DDL block), `medical` (30-min predictive hypoglycemia ride-through), `finops` (`payout_in_doubt` and `duplicate_idempotency_key` guards), `onchain` (`permit2_allowance`, `permit2_expiration_s`, `eip712_unverified_spender`, `oracle_quotes` spread bps), `clinical` (pre-bolus assay check, expanded contraindicated pairs, beta-lactam allergy cross-reactivity), `industrial_asset` (OSHA LOTO zero-energy lock guard and `ObservabilityConeVerifier` identifiability gate), `datacenter_cooling` (4-state FSM, manifold branch conservation, rack enthalpy, ride-through), `secops` (`PROTECTED_SECOPS_CRITICALITIES`), `maritime_aviation` (headwind margin & 2D DCPA/TCPA), and `rail_signaling` (clock-skew braking headway inflation).
+- **10 New High-Consequence Domains (`39–48`, total `38 -> 48`, `core/domain_cartridges_v026.py`):**
+  - Added `autonomous_coding_ci`, `database_data_eng`, `legal_contract_compliance`, `iam_zero_trust` (`TOXIC_SOD_ROLE_PAIRS`), `surgical_interventional`, `ev_charging_v2g`, `biomanufacturing_gmp`, `hydrogen_process_refining`, `construction_heavy_machinery`, and `enterprise_commerce_support`.
+- **Cross-Domain Coupling Bus, `.apir v2` Domain Compiler & Paired-Hazard Conformance (`core/cross_domain_coupling.py`, `core/domain_conformance.py`, `cli.py`):**
+  - Wired `CrossDomainCouplingBus` into `DomainEnvelopeGateway` (protecting life-safety/OT hosts from `secops` isolation, gating `gpu` scale-up on `datacenter_cooling`/`energy`, gating `finops` payouts on `supply_chain` 3-way match / open QA cohorts, and gating `autonomous_coding_ci` releases on `sci_discovery` integrity).
+  - Added `compile_domain_spec_to_apir_v2(...)` producing `i128` nano-scaled `.apir v2` conditional payloads, `run_paired_hazard_conformance(...)`, and `aetheris verify-domains --paired-hazards`.
+- **TCB Firewall & Version Parity (`0.26.0`):**
+  - Registered all `3` new pure-stdlib core modules in `CORE_SECURITY_MODULES` (`192` core / `154` lab) and `TIER0_STRICT_FIREWALL_MODULES` (`34` Tier-0 modules) and synced all Python/Rust/WASM/plugin manifests to `0.26.0`.
+
 ## [0.25.0] - Identifiability Cones, Mutation Finality, Channel Calculus & Catalog-Invariant Governance
 
 - **Epistemic Identifiability Cones & Minimal Discriminating Probes (`core/identifiability_gate.py`):**

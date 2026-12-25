@@ -413,6 +413,53 @@ mod kani_proofs {
     }
 
     #[kani::proof]
+    fn proof_epistemic_science_fwer_conservation_and_dim7_transcendental_firewall() {
+        use crate::epistemic_science::{
+            ville_martingale_rejects, Dim7, NanoAlphaSpendingState, NANO_ONE,
+        };
+
+        let exps: [i16; 7] = kani::any();
+        let d = Dim7 { exps };
+        let any_nonzero = exps[0] != 0
+            || exps[1] != 0
+            || exps[2] != 0
+            || exps[3] != 0
+            || exps[4] != 0
+            || exps[5] != 0
+            || exps[6] != 0;
+        if any_nonzero {
+            assert!(!d.check_transcendental_arg());
+        } else {
+            assert!(d.check_transcendental_arg());
+        }
+        // Dividing a dimension by itself always yields a valid dimensionless transcendental arg
+        if let Some(q) = d.checked_divide(&d) {
+            assert!(q.check_transcendental_arg());
+        }
+
+        let alpha_nano: u64 = kani::any();
+        if alpha_nano > 0 && alpha_nano < NANO_ONE {
+            let mut st = NanoAlphaSpendingState::new(alpha_nano).unwrap();
+            let p1: u64 = kani::any();
+            let p2: u64 = kani::any();
+            let p3: u64 = kani::any();
+            let _ = st.spend_and_test(p1);
+            let s1 = st.alpha_spent_nano;
+            assert!(s1 <= st.alpha_total_nano);
+            let _ = st.spend_and_test(p2);
+            let s2 = st.alpha_spent_nano;
+            assert!(s2 >= s1 && s2 <= st.alpha_total_nano);
+            let _ = st.spend_and_test(p3);
+            assert!(st.alpha_spent_nano >= s2 && st.alpha_spent_nano <= st.alpha_total_nano);
+        }
+
+        // Null expectation E_0 = 1.0 (NANO_ONE) must NEVER reject for any valid alpha in (0, 1)
+        if alpha_nano > 0 && alpha_nano < NANO_ONE {
+            assert!(!ville_martingale_rejects(NANO_ONE as u128, alpha_nano));
+        }
+    }
+
+    #[kani::proof]
     #[kani::unwind(36)]
     fn proof_ed25519_rejects_noncanonical_scalar_and_coordinates() {
         use crate::security_tcb::ed25519_precheck_canonical;
@@ -1626,5 +1673,27 @@ mod tests {
         s2 = step_hysteretic_episode(s2, EpisodeEvent::CriticalSample, cfg);
         s2 = step_hysteretic_episode(s2, EpisodeEvent::CriticalSample, cfg);
         assert!(s2.critical_trip_latched && s2.maintenance_obligation_open);
+    }
+
+    #[test]
+    fn epistemic_science_fwer_and_dim7_properties() {
+        use crate::epistemic_science::{
+            ville_martingale_rejects, Dim7, NanoAlphaSpendingState, NANO_ONE,
+        };
+
+        let energy = Dim7 { exps: [1, 2, -2, 0, 0, 0, 0] };
+        assert!(!energy.check_transcendental_arg());
+        let ratio = energy.checked_divide(&energy).unwrap();
+        assert!(ratio.check_transcendental_arg());
+
+        let mut st = NanoAlphaSpendingState::new(50_000_000).unwrap(); // alpha = 0.05
+        let (sig1, alloc1) = st.spend_and_test(20_000_000); // p = 0.02 <= 0.025
+        assert!(sig1 && alloc1 == 25_000_000);
+        let (sig2, alloc2) = st.spend_and_test(20_000_000); // p = 0.02 > 0.0125
+        assert!(!sig2 && alloc2 == 12_500_000);
+        assert!(st.alpha_spent_nano < st.alpha_total_nano);
+
+        assert!(!ville_martingale_rejects(NANO_ONE as u128, 50_000_000));
+        assert!(ville_martingale_rejects(20 * (NANO_ONE as u128), 50_000_000));
     }
 }

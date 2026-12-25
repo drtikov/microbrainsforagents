@@ -201,6 +201,12 @@ CORE_SECURITY_MODULES: Tuple[str, ...] = (
     "core/catalog_stability_guard",
     "core/spatial_permanence_guard",
     "core/eval_integrity_auditor",
+    "core/scientific_discovery_engine",
+    "core/symbolic_dimensional_engine",
+    "core/sequential_science_stats",
+    "core/causal_discovery_verifier",
+    "core/domain_cartridges_v026",
+    "core/cross_domain_coupling",
 )
 
 LAB_RESEARCH_MODULES: Tuple[str, ...] = (

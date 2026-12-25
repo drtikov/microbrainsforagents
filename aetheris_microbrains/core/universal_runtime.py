@@ -1673,10 +1673,15 @@ class UniversalDomainEngine:
         if self.spec.custom_validator is not None:
             if trusted_context is not None:
                 staged_state["__trusted_context__"] = dict(trusted_context)
+            if self.fsm is not None:
+                staged_state["__fsm_state__"] = self.fsm.state
+                staged_state["__pending_fsm_event__"] = pending_fsm_event
             try:
                 custom_verdict = self.spec.custom_validator(tool_name, arg_dict, staged_state)
             finally:
                 staged_state.pop("__trusted_context__", None)
+                staged_state.pop("__fsm_state__", None)
+                staged_state.pop("__pending_fsm_event__", None)
             if custom_verdict is not None and not custom_verdict.allowed:
                 return _deny(custom_verdict)
 

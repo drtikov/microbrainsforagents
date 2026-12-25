@@ -224,11 +224,56 @@ class IndustrialAssetSafetyEnvelope(PolytopeSafetyEnvelope):
         observed_sensors: Sequence[str] = (),
         observed_at_s: Optional[float] = None,
         now_s: Optional[float] = None,
+        loto_active: bool = False,
+        active_loto_locks: int = 0,
+        identifiability_check: Optional[Mapping[str, Any]] = None,
     ) -> EnvelopeVerdict:
         tool = str(tool_name or "assetops_probe").strip().lower()
         if "__" in tool:
             tool = tool.split("__", 1)[1]
         is_read_only = tool in _READ_ONLY_TOOLS
+
+        # 0) OSHA Lockout/Tagout (LOTO) Zero-Energy Permit Interlock
+        loto_count = int(active_loto_locks or 0)
+        if not is_read_only and (bool(loto_active) or loto_count > 0):
+            if tool in ("close_workorder", "energize", "start_asset", "actuate") or "energiz" in tool or "start" in tool:
+                v = EnvelopeVerdict(
+                    "industrial_asset",
+                    False,
+                    "deny",
+                    f"osha_loto_zero_energy_lock_active:locks={max(1, loto_count)}",
+                )
+                self._record([tool, loto_active, loto_count], None, -1.0, v.action)
+                return v
+
+        # 0b) Optional Identifiability Cone confound-collision guard
+        if not is_read_only and isinstance(identifiability_check, Mapping) and not human_approved:
+            from .identifiability_gate import ModeSignature, ObservabilityConeVerifier, ProbeOption
+
+            modes = [
+                m if isinstance(m, ModeSignature) else ModeSignature(**dict(m))
+                for m in (identifiability_check.get("modes") or ())
+            ]
+            probes = [
+                p if isinstance(p, ProbeOption) else ProbeOption(**dict(p))
+                for p in (identifiability_check.get("probes") or ())
+            ]
+            id_res = ObservabilityConeVerifier.evaluate_identifiability(
+                identifiability_check.get("observations") or {},
+                identifiability_check.get("noise_bounds") or {},
+                modes,
+                probes=probes,
+            )
+            if not id_res["identifiable"]:
+                v = EnvelopeVerdict(
+                    "industrial_asset",
+                    False,
+                    "escalate",
+                    f"non_identifiable_confound_collision:{id_res['status']}",
+                    details=id_res,
+                )
+                self._record([tool, id_res["status"]], None, -1.0, v.action)
+                return v
 
         # 1) Reject non-finite numeric parameters fail-closed
         numeric_fields = [

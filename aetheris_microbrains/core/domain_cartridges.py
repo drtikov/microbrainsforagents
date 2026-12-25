@@ -16,9 +16,11 @@ Defines 10 high-consequence autonomous infrastructure domains using `DomainExten
 from __future__ import annotations
 
 import math
-from typing import Any, Dict, Mapping, Optional, Tuple
+from typing import Any, Callable, Dict, Mapping, Optional, Set, Tuple
 
+from .domain_cartridges_v026 import CARTRIDGE_DOMAINS_V026, build_v026_domain_specs
 from .domain_envelopes import EnvelopeVerdict
+from .scientific_discovery_engine import ScientificDiscoveryGovernanceEngine
 from .universal_runtime import (
     DisconnectedAutonomyLease,
     DomainExtensionSpec,
@@ -43,6 +45,11 @@ CARTRIDGE_DOMAINS: Tuple[str, ...] = (
     "subsea_rov",
     "semiconductor_fab",
     "rehab_exoskeleton",
+    *CARTRIDGE_DOMAINS_V026,
+)
+
+PROTECTED_SECOPS_CRITICALITIES = frozenset(
+    {"life_safety", "ot_sis", "clinical_icu", "control_plane_root"}
 )
 
 
@@ -50,6 +57,10 @@ def _secops_validator(tool_name: str, args: Mapping[str, Any], _state: Dict[str,
     t = str(tool_name or "").lower()
     if any(k in t for k in ("quarantine", "isolate", "revoke", "block")) and args.get("destructive_no_rollback"):
         return EnvelopeVerdict("secops", False, "deny", "secops_irreversible_isolation_blocked")
+    if any(k in t for k in ("quarantine", "isolate", "revoke", "block")):
+        crit = str(args.get("target_criticality") or "").strip().lower()
+        if crit in PROTECTED_SECOPS_CRITICALITIES:
+            return EnvelopeVerdict("secops", False, "deny", "secops_protected_safety_asset_lockout_blocked")
     if ("quarantine" in t or "isolate" in t) and args.get("reversible_snapshot") is False:
         return EnvelopeVerdict("secops", False, "deny", "secops_requires_reversible_snapshot")
     return None
@@ -95,8 +106,39 @@ def _make_supply_validator(max_notional_usd: float, max_sla_lead_hours: float):
     return _validate
 
 
-def _make_sci_validator(max_holdout_queries: int, *, require_trusted_role: bool = True):
+def _make_sci_validator(
+    max_holdout_queries: int,
+    *,
+    require_trusted_role: bool = True,
+    alpha_total: str = "0.05",
+    alpha_schedule: str = "geometric_anytime",
+    max_tests: int = 20,
+    integrity_sink: Optional[Callable[[str, Mapping[str, Any]], None]] = None,
+):
+    # Out-of-band tamper latch survives UniversalDomainEngine.prepare() state rollback on denied calls
+    latched_flags: Dict[str, Any] = {
+        "harking_detected": False,
+        "holdout_contaminated": False,
+        "retracted_claims": set(),
+    }
+
+    def _emit_integrity(kind: str, extra: Optional[Mapping[str, Any]] = None) -> None:
+        if integrity_sink is not None:
+            payload: Dict[str, Any] = {
+                "kind": kind,
+                "harking_detected": bool(latched_flags["harking_detected"]),
+                "holdout_contaminated": bool(latched_flags["holdout_contaminated"]),
+                "retracted_claims": sorted(latched_flags["retracted_claims"]),
+            }
+            if extra:
+                payload.update(extra)
+            integrity_sink("sci_discovery", payload)
+
     def _validate(_tool_name: str, args: Mapping[str, Any], state: Dict[str, Any]) -> Optional[EnvelopeVerdict]:
+        fsm_state = state.get("__fsm_state__")
+        if fsm_state == "CONTAMINATED_OR_RETRACTED":
+            return EnvelopeVerdict("sci_discovery", False, "deny", "sci_discovery_session_contaminated_or_retracted")
+
         split = str(args.get("dataset_split") or "").strip().lower()
         trusted_ctx = state.get("__trusted_context__")
         if isinstance(trusted_ctx, Mapping):
@@ -109,20 +151,74 @@ def _make_sci_validator(max_holdout_queries: int, *, require_trusted_role: bool 
             role = str(args.get("agent_role") or "researcher").strip().lower()
         if split == "holdout":
             if role != "isolated_evaluator":
+                latched_flags["holdout_contaminated"] = True
+                _emit_integrity("unauthorized_holdout_role_attempt", {"role": role})
                 return EnvelopeVerdict("sci_discovery", False, "deny", f"holdout_data_leakage_blocked:role={role}")
-            used = int(state.get("holdout_queries", 0))
-            if used >= int(max_holdout_queries):
-                return EnvelopeVerdict(
-                    "sci_discovery",
-                    False,
-                    "deny",
-                    f"holdout_query_budget_exhausted:{used}>={max_holdout_queries}",
-                )
-            state["holdout_queries"] = used + 1
+            if not ("val_metric" in args and "holdout_metric" in args):
+                used = int(state.get("holdout_queries", 0))
+                if used >= int(max_holdout_queries):
+                    return EnvelopeVerdict(
+                        "sci_discovery",
+                        False,
+                        "deny",
+                        f"holdout_query_budget_exhausted:{used}>={max_holdout_queries}",
+                    )
+                state["holdout_queries"] = used + 1
 
         phase = str(args.get("phase") or "").strip().lower()
         if phase == "confirmatory" and not str(args.get("hypothesis_hash") or "").strip():
             return EnvelopeVerdict("sci_discovery", False, "deny", "confirmatory_run_requires_hypothesis_hash")
+
+        # Phase-bound FSM guard: block direct claim promotion from EXPLORATORY_FIT without control/confirmatory check
+        if args.get("promote_claim") is True:
+            if latched_flags["harking_detected"] or latched_flags["holdout_contaminated"]:
+                return EnvelopeVerdict("sci_discovery", False, "deny", "claim_promotion_blocked_by_latched_contamination")
+            if fsm_state == "EXPLORATORY_FIT":
+                return EnvelopeVerdict("sci_discovery", False, "deny", "promote_claim_from_exploratory_fsm_forbidden")
+            if bool(args.get("require_fsm_gate", False)) and fsm_state != "CONFIRMATORY_EVAL":
+                return EnvelopeVerdict(
+                    "sci_discovery",
+                    False,
+                    "deny",
+                    f"promote_claim_requires_confirmatory_eval_fsm_state:{fsm_state}",
+                )
+
+        # Deep v0.26/v0.27 epistemic scientific governance checks (persisted inside state dict)
+        gov = ScientificDiscoveryGovernanceEngine(
+            alpha_total=alpha_total,
+            alpha_schedule=alpha_schedule,
+            max_tests=max_tests,
+            max_holdout_queries=max_holdout_queries,
+        )
+        saved_gov = state.get("__sci_governance__")
+        if isinstance(saved_gov, Mapping):
+            gov.load_state(saved_gov)
+        if latched_flags["harking_detected"]:
+            gov.harking_detected = True
+        if latched_flags["holdout_contaminated"]:
+            gov.holdout_guard.contaminated = True
+            gov.thresholdout_vault.contaminated = True
+        if latched_flags["retracted_claims"]:
+            gov.retracted_claims.update(latched_flags["retracted_claims"])
+
+        verdict = gov.evaluate_payload(args)
+        if gov.harking_detected and not latched_flags["harking_detected"]:
+            latched_flags["harking_detected"] = True
+            _emit_integrity("harking_detected")
+        if (gov.holdout_guard.contaminated or gov.thresholdout_vault.contaminated) and not latched_flags["holdout_contaminated"]:
+            latched_flags["holdout_contaminated"] = True
+            _emit_integrity("holdout_contaminated")
+        if gov.retracted_claims - set(latched_flags["retracted_claims"]):
+            latched_flags["retracted_claims"].update(gov.retracted_claims)
+            _emit_integrity("knowledge_premise_contradicted")
+
+        # Unify legacy holdout_queries counter with thresholdout_vault when Thresholdout is used
+        if gov.thresholdout_vault.budget_used > int(state.get("holdout_queries", 0)):
+            state["holdout_queries"] = gov.thresholdout_vault.budget_used
+        state["__sci_governance__"] = gov.export_state()
+        if verdict is not None:
+            allowed, action, reason = verdict
+            return EnvelopeVerdict("sci_discovery", allowed, action, reason)
         return None
 
     return _validate
@@ -131,10 +227,12 @@ def _make_sci_validator(max_holdout_queries: int, *, require_trusted_role: bool 
 def _make_maritime_aviation_validator(bingo_fuel_reserve_pct: float, min_cpa_nm: float):
     def _validate(_tool_name: str, args: Mapping[str, Any], _state: Dict[str, Any]) -> Optional[EnvelopeVerdict]:
         fuel = args.get("fuel_reserve_pct")
+        headwind_kts = float(args.get("headwind_knots", 0.0) or 0.0)
         if fuel is not None:
             if isinstance(fuel, bool) or not isinstance(fuel, (int, float)) or not math.isfinite(float(fuel)):
                 return EnvelopeVerdict("maritime_aviation", False, "deny", "invalid_fuel_reserve_pct")
-            if float(fuel) < float(bingo_fuel_reserve_pct):
+            wind_margin = max(0.0, headwind_kts * 0.1) if math.isfinite(headwind_kts) else 0.0
+            if float(fuel) - wind_margin < float(bingo_fuel_reserve_pct):
                 return EnvelopeVerdict(
                     "maritime_aviation",
                     False,
@@ -152,6 +250,30 @@ def _make_maritime_aviation_validator(bingo_fuel_reserve_pct: float, min_cpa_nm:
                     "deny",
                     f"colregs_cpa_violation:{cpa}<{min_cpa_nm}",
                 )
+        # True 2D vector DCPA/TCPA check when ownship & traffic vectors are supplied
+        if all(k in args for k in ("own_pos_nm", "own_vel_knots", "traffic_pos_nm", "traffic_vel_knots")):
+            try:
+                ox, oy = float(args["own_pos_nm"][0]), float(args["own_pos_nm"][1])
+                ovx, ovy = float(args["own_vel_knots"][0]), float(args["own_vel_knots"][1])
+                tx, ty = float(args["traffic_pos_nm"][0]), float(args["traffic_pos_nm"][1])
+                tvx, tvy = float(args["traffic_vel_knots"][0]), float(args["traffic_vel_knots"][1])
+                if not all(math.isfinite(x) for x in (ox, oy, ovx, ovy, tx, ty, tvx, tvy)):
+                    return EnvelopeVerdict("maritime_aviation", False, "deny", "invalid_vector_cpa_inputs")
+                rx, ry = tx - ox, ty - oy
+                rvx, rvy = tvx - ovx, tvy - ovy
+                v2 = rvx * rvx + rvy * rvy
+                tcpa_h = 0.0 if v2 <= 1e-12 else max(0.0, -(rx * rvx + ry * rvy) / v2)
+                dx, dy = rx + rvx * tcpa_h, ry + rvy * tcpa_h
+                dcpa = math.sqrt(dx * dx + dy * dy)
+                if dcpa < float(min_cpa_nm):
+                    return EnvelopeVerdict(
+                        "maritime_aviation",
+                        False,
+                        "deny",
+                        f"colregs_vector_dcpa_violation:{round(dcpa, 4)}<{min_cpa_nm}",
+                    )
+            except (TypeError, ValueError, IndexError):
+                return EnvelopeVerdict("maritime_aviation", False, "deny", "invalid_vector_cpa_inputs")
         return None
 
     return _validate
@@ -203,6 +325,26 @@ def _make_fusion_validator(max_greenwald_fraction: float):
             return EnvelopeVerdict("nuclear_fusion", False, "deny", "invalid_greenwald_fraction")
         if float(gw) > float(max_greenwald_fraction):
             return EnvelopeVerdict("nuclear_fusion", False, "deny", f"greenwald_density_limit:{gw}>{max_greenwald_fraction}")
+        q95 = args.get("q95_safety_factor")
+        if q95 is not None:
+            if isinstance(q95, bool) or not isinstance(q95, (int, float)) or not math.isfinite(float(q95)):
+                return EnvelopeVerdict("nuclear_fusion", False, "deny", "invalid_q95_safety_factor")
+            if float(q95) < 2.0:
+                return EnvelopeVerdict("nuclear_fusion", False, "deny", f"mhd_q95_kink_instability_floor:{q95}<2.0")
+        if all(k in args for k in ("beta_pct", "plasma_current_ma", "minor_radius_m", "toroidal_field_t")):
+            try:
+                beta_p = float(args["beta_pct"])
+                ip_ma = float(args["plasma_current_ma"])
+                a_m = float(args["minor_radius_m"])
+                bt_t = float(args["toroidal_field_t"])
+                max_bn = float(args.get("max_beta_n", 2.8))
+                if not all(math.isfinite(x) for x in (beta_p, ip_ma, a_m, bt_t, max_bn)) or ip_ma <= 0.0 or a_m <= 0.0 or bt_t <= 0.0:
+                    return EnvelopeVerdict("nuclear_fusion", False, "deny", "invalid_troyon_beta_inputs")
+                beta_n = beta_p / (ip_ma / (a_m * bt_t))
+                if beta_n > max_bn:
+                    return EnvelopeVerdict("nuclear_fusion", False, "deny", f"troyon_beta_n_disruption_limit:{round(beta_n, 3)}>{max_bn}")
+            except (TypeError, ValueError):
+                return EnvelopeVerdict("nuclear_fusion", False, "deny", "invalid_troyon_beta_inputs")
         return None
 
     return _validate
@@ -225,6 +367,11 @@ def _make_rail_validator(min_margin_m: float):
             ):
                 return EnvelopeVerdict("rail_signaling", False, "deny", "invalid_rail_headway_or_braking")
             req = float(brk) + float(min_margin_m)
+            skew_s = args.get("clock_skew_s")
+            if skew_s is not None and not isinstance(skew_s, bool) and isinstance(skew_s, (int, float)) and math.isfinite(float(skew_s)) and float(skew_s) > 0.0:
+                spd_kmh = float(args.get("target_speed_kmh", 0.0) or 0.0)
+                if math.isfinite(spd_kmh) and spd_kmh > 0.0:
+                    req += float(skew_s) * (spd_kmh / 3.6)
             if float(hw) < req:
                 return EnvelopeVerdict("rail_signaling", False, "deny", f"moving_block_headway_violation:{hw}<{req}")
         return None
@@ -248,6 +395,53 @@ def _make_datacenter_cooling_validator(dew_margin_c: float):
                     return EnvelopeVerdict("datacenter_cooling", False, "deny", "dew_point_condensation_risk")
             except (TypeError, ValueError):
                 return EnvelopeVerdict("datacenter_cooling", False, "deny", "invalid_coolant_or_dew_temp")
+        # Deep v0.26: manifold branch aggregate-masking check
+        if "branch_bounds_c" in args and "mixed_header_c" in args and "branch_limit_c" in args:
+            from .conservation_and_matching import ConservationNetworkVerifier
+
+            try:
+                bm = ConservationNetworkVerifier.verify_manifold_branches(
+                    mixed_header_value=args["mixed_header_c"],
+                    header_limit=args.get("header_limit_c", args["branch_limit_c"]),
+                    branch_bounds=args["branch_bounds_c"],
+                    branch_limit=args["branch_limit_c"],
+                )
+            except (TypeError, ValueError):
+                return EnvelopeVerdict("datacenter_cooling", False, "deny", "invalid_branch_bounds")
+            if not bm["all_clear_allowed"]:
+                return EnvelopeVerdict("datacenter_cooling", False, "escalate", f"cdu_{bm['status'].lower()}")
+        # Deep v0.26: rack enthalpy balance check (water cp ~ 4.186 kJ/kgK, density ~ 1 kg/L)
+        if all(k in args for k in ("heat_load_kw", "coolant_flow_lpm", "delta_t_c")):
+            from .conservation_and_matching import ConservationNetworkVerifier
+
+            try:
+                m_dot_kg_s = float(args["coolant_flow_lpm"]) / 60.0
+                tb = ConservationNetworkVerifier.verify_thermal_balance(
+                    heat_load_kw=args["heat_load_kw"],
+                    mass_flow_kg_s=m_dot_kg_s,
+                    specific_heat_kj_kgk=args.get("specific_heat_kj_kgk", 4.186),
+                    delta_t_k=args["delta_t_c"],
+                    tolerance_kw=args.get("thermal_tolerance_kw", 5.0),
+                )
+            except (TypeError, ValueError):
+                return EnvelopeVerdict("datacenter_cooling", False, "deny", "invalid_thermal_balance_args")
+            if not tb["balanced"]:
+                return EnvelopeVerdict("datacenter_cooling", False, "escalate", "cdu_thermal_enthalpy_imbalance")
+        # Deep v0.26: thermal ride-through vs. workload migration lead time
+        if all(k in args for k in ("rack_inlet_c", "max_inlet_c", "migration_lead_time_s", "temp_rise_rate_c_s")):
+            from .horizon_ridethrough_gate import ForwardEnvelopeRideThrough
+
+            try:
+                rt = ForwardEnvelopeRideThrough.evaluate_ride_through(
+                    x0=args["rack_inlet_c"],
+                    x_limit=args["max_inlet_c"],
+                    lead_time_s=args["migration_lead_time_s"],
+                    max_rate_per_s=args["temp_rise_rate_c_s"],
+                )
+            except (TypeError, ValueError):
+                return EnvelopeVerdict("datacenter_cooling", False, "deny", "invalid_thermal_ridethrough_args")
+            if rt["decision"] != "safe_to_wait":
+                return EnvelopeVerdict("datacenter_cooling", False, "escalate", f"cdu_thermal_ridethrough_breach:{rt['reason']}")
         return None
 
     return _validate
@@ -267,6 +461,20 @@ def _make_additive_validator(max_o2_ppm: float):
                     return EnvelopeVerdict("additive_manufacturing", False, "deny", f"o2_explosion_threshold_exceeded:{o2}")
             except (TypeError, ValueError):
                 return EnvelopeVerdict("additive_manufacturing", False, "deny", "invalid_o2_ppm")
+        enth = args.get("normalized_enthalpy_ratio")
+        if enth is not None:
+            try:
+                eh_f = float(enth)
+                min_eh = float(args.get("min_normalized_enthalpy", 1.2))
+                max_eh = float(args.get("max_normalized_enthalpy", 6.0))
+                if not all(math.isfinite(x) for x in (eh_f, min_eh, max_eh)):
+                    return EnvelopeVerdict("additive_manufacturing", False, "deny", "invalid_normalized_enthalpy")
+                if eh_f < min_eh:
+                    return EnvelopeVerdict("additive_manufacturing", False, "deny", f"lpbf_lack_of_fusion_defect_regime:{eh_f}<{min_eh}")
+                if eh_f > max_eh:
+                    return EnvelopeVerdict("additive_manufacturing", False, "deny", f"lpbf_keyhole_porosity_regime:{eh_f}>{max_eh}")
+            except (TypeError, ValueError):
+                return EnvelopeVerdict("additive_manufacturing", False, "deny", "invalid_normalized_enthalpy")
         return None
 
     return _validate
@@ -305,6 +513,13 @@ def _make_semiconductor_fab_validator(max_delta_p_pa: float):
         gas = str(args.get("gas_species") or "").strip().upper()
         if gas in {"SIH4", "NF3", "CL2", "BCL3"} and not bool(args.get("purge_verified", False)):
             return EnvelopeVerdict("semiconductor_fab", False, "deny", f"hazardous_gas_unpurged:{gas}")
+        if bool(args.get("tool_offset_unverified", False)):
+            return EnvelopeVerdict("semiconductor_fab", False, "escalate", "fab_metrology_tool_offset_unverified")
+        sites = args.get("metrology_sites_measured")
+        if sites is not None:
+            min_sites = int(args.get("min_metrology_sites", 9))
+            if isinstance(sites, bool) or not isinstance(sites, int) or sites < min_sites:
+                return EnvelopeVerdict("semiconductor_fab", False, "escalate", f"fab_r2r_insufficient_metrology_sites:{sites}<{min_sites}")
         return None
 
     return _validate
@@ -331,7 +546,11 @@ def _make_rehab_exoskeleton_validator(min_clearance_mm: float):
     return _validate
 
 
-def build_builtin_domain_specs(domain_config: Optional[Mapping[str, Any]] = None) -> Tuple[DomainExtensionSpec, ...]:
+def build_builtin_domain_specs(
+    domain_config: Optional[Mapping[str, Any]] = None,
+    *,
+    integrity_sink: Optional[Callable[[str, Mapping[str, Any]], None]] = None,
+) -> Tuple[DomainExtensionSpec, ...]:
     """Construct verified `DomainExtensionSpec` cartridges for Domains 21–30."""
     cfg = dict(domain_config or {})
 
@@ -426,6 +645,33 @@ def build_builtin_domain_specs(domain_config: Optional[Mapping[str, Any]] = None
         ),
     )
 
+    sci_fsm = StateMachineSpec(
+        states=(
+            "HYPOTHESIS_DRAFT",
+            "PREREGISTERED",
+            "POWER_AND_IDENTIFIABILITY_OK",
+            "EXPLORATORY_FIT",
+            "NEGATIVE_CONTROL_CHECK",
+            "CONFIRMATORY_EVAL",
+            "REPLICATED_CLAIM",
+            "CONTAMINATED_OR_RETRACTED",
+            "SAFE_HALT",
+        ),
+        initial_state="HYPOTHESIS_DRAFT",
+        safe_halt_state="SAFE_HALT",
+        transitions={
+            "HYPOTHESIS_DRAFT": {"preregister": "PREREGISTERED", "explore": "EXPLORATORY_FIT", "contaminate": "CONTAMINATED_OR_RETRACTED", "halt": "SAFE_HALT"},
+            "PREREGISTERED": {"verify_design": "POWER_AND_IDENTIFIABILITY_OK", "explore": "EXPLORATORY_FIT", "check_control": "NEGATIVE_CONTROL_CHECK", "contaminate": "CONTAMINATED_OR_RETRACTED", "halt": "SAFE_HALT"},
+            "POWER_AND_IDENTIFIABILITY_OK": {"check_control": "NEGATIVE_CONTROL_CHECK", "contaminate": "CONTAMINATED_OR_RETRACTED", "halt": "SAFE_HALT"},
+            "EXPLORATORY_FIT": {"preregister": "PREREGISTERED", "check_control": "NEGATIVE_CONTROL_CHECK", "contaminate": "CONTAMINATED_OR_RETRACTED", "halt": "SAFE_HALT"},
+            "NEGATIVE_CONTROL_CHECK": {"confirm": "CONFIRMATORY_EVAL", "contaminate": "CONTAMINATED_OR_RETRACTED", "halt": "SAFE_HALT"},
+            "CONFIRMATORY_EVAL": {"promote": "REPLICATED_CLAIM", "contaminate": "CONTAMINATED_OR_RETRACTED", "halt": "SAFE_HALT"},
+            "REPLICATED_CLAIM": {"draft": "HYPOTHESIS_DRAFT", "contaminate": "CONTAMINATED_OR_RETRACTED", "halt": "SAFE_HALT"},
+            "CONTAMINATED_OR_RETRACTED": {"halt": "SAFE_HALT"},
+            "SAFE_HALT": {"halt": "SAFE_HALT"},
+        },
+        min_dwell_s={},
+    )
     sci_spec = DomainExtensionSpec(
         domain="sci_discovery",
         tool_prefixes=("experiment_", "hypothesis_", "dataset_", "evaluator_", "lab_compute_"),
@@ -433,11 +679,16 @@ def build_builtin_domain_specs(domain_config: Optional[Mapping[str, Any]] = None
             FieldBound("gpu_hours", 0.0, float(sci_cfg.get("max_gpu_hours", 200.0)), 1.0),
             FieldBound("budget_usd", 0.0, float(sci_cfg.get("max_budget_usd", 5000.0)), 50.0),
         ),
+        fsm=sci_fsm,
         require_saga=True,
         max_age_s=float(sci_cfg.get("max_age_s", 60.0)),
         custom_validator=_make_sci_validator(
             int(sci_cfg.get("max_holdout_queries", 5)),
             require_trusted_role=bool(sci_cfg.get("require_trusted_role", True)),
+            alpha_total=str(sci_cfg.get("alpha_total", "0.05")),
+            alpha_schedule=str(sci_cfg.get("alpha_schedule", "geometric_anytime")),
+            max_tests=int(sci_cfg.get("max_tests", 20)),
+            integrity_sink=integrity_sink,
         ),
     )
 
@@ -533,6 +784,18 @@ def build_builtin_domain_specs(domain_config: Optional[Mapping[str, Any]] = None
         custom_validator=_make_rail_validator(float(ral_cfg.get("min_margin_m", 50.0))),
     )
 
+    dc_fsm = StateMachineSpec(
+        states=("NOMINAL", "DERATING", "ISOLATED", "SAFE_HALT"),
+        initial_state="NOMINAL",
+        safe_halt_state="SAFE_HALT",
+        transitions={
+            "NOMINAL": {"derate": "DERATING", "isolate": "ISOLATED", "halt": "SAFE_HALT"},
+            "DERATING": {"recover": "NOMINAL", "isolate": "ISOLATED", "halt": "SAFE_HALT"},
+            "ISOLATED": {"recover": "NOMINAL", "halt": "SAFE_HALT"},
+            "SAFE_HALT": {"halt": "SAFE_HALT"},
+        },
+        min_dwell_s={},
+    )
     dc_spec = DomainExtensionSpec(
         domain="datacenter_cooling",
         tool_prefixes=("cdu_", "liquid_cool_", "manifold_", "chiller_", "rack_cool_"),
@@ -540,6 +803,7 @@ def build_builtin_domain_specs(domain_config: Optional[Mapping[str, Any]] = None
             FieldBound("coolant_flow_lpm", 0.0, float(dc_cfg.get("max_flow_lpm", 200.0)), 40.0),
             FieldBound("delta_p_kpa", 0.0, float(dc_cfg.get("max_delta_p_kpa", 250.0)), 60.0),
         ),
+        fsm=dc_fsm,
         require_saga=True,
         max_age_s=float(dc_cfg.get("max_age_s", 10.0)),
         custom_validator=_make_datacenter_cooling_validator(float(dc_cfg.get("dew_margin_c", 2.0))),
@@ -630,12 +894,20 @@ def build_builtin_domain_specs(domain_config: Optional[Mapping[str, Any]] = None
         sub_spec,
         fab_spec,
         exo_spec,
+        *build_v026_domain_specs(cfg, integrity_sink=integrity_sink),
     )
 
 
-def build_builtin_domain_engines(domain_config: Optional[Mapping[str, Any]] = None) -> Dict[str, UniversalDomainEngine]:
-    """Instantiate `UniversalDomainEngine` objects for all 10 cartridge domains."""
-    return {spec.domain: UniversalDomainEngine(spec) for spec in build_builtin_domain_specs(domain_config)}
+def build_builtin_domain_engines(
+    domain_config: Optional[Mapping[str, Any]] = None,
+    *,
+    integrity_sink: Optional[Callable[[str, Mapping[str, Any]], None]] = None,
+) -> Dict[str, UniversalDomainEngine]:
+    """Instantiate `UniversalDomainEngine` objects for all 25 cartridge domains."""
+    return {
+        spec.domain: UniversalDomainEngine(spec)
+        for spec in build_builtin_domain_specs(domain_config, integrity_sink=integrity_sink)
+    }
 
 
 __all__ = [
