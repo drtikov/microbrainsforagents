@@ -1399,6 +1399,23 @@ def main(argv: Optional[List[str]] = None) -> int:
     p_sa_dos.add_argument("--allow-unsigned", action="store_true")
     p_sa_dos.add_argument("--json", action="store_true")
 
+    p_ta = sub.add_parser("temporal-audit", help="Verify MTLf workflow DAGs and obligation event traces (v0.29)")
+    ta_sub = p_ta.add_subparsers(dest="temporal_audit_command", required=True)
+    p_ta_dag = ta_sub.add_parser("dag", help="Verify acyclic workflow DAG with worst-case cost and cleanup obligations")
+    p_ta_dag.add_argument("dag_json", help="Path to workflow DAG JSON file or raw JSON string")
+    p_ta_dag.add_argument("--max-cost", default=None)
+    p_ta_dag.add_argument("--max-depth", type=int, default=16)
+    p_ta_dag.add_argument("--json", action="store_true")
+    p_ta_tr = ta_sub.add_parser("trace", help="Evaluate an MTLf obligation monitor state and completion readiness")
+    p_ta_tr.add_argument("state_json", help="Path to monitor state JSON file or raw JSON string")
+    p_ta_tr.add_argument("--now-s", type=float, default=0.0)
+    p_ta_tr.add_argument("--json", action="store_true")
+
+    p_vs = sub.add_parser("verify-subsumption", help="Prove candidate allow PolicyBox is disjoint from hazard boxes (v0.29)")
+    p_vs.add_argument("--candidate", required=True, help="JSON string or file path for candidate PolicyBox")
+    p_vs.add_argument("--hazards", required=True, help="JSON list or file path for forbidden hazard boxes")
+    p_vs.add_argument("--json", action="store_true")
+
     p_va = sub.add_parser("verify-assurance", help="Build a live E1-E5 GSN assurance argument draft for the workspace")
     p_va.add_argument("--workspace", default=".", help="Workspace root directory (default: .)")
     p_va.add_argument("--json", action="store_true", help="Output assurance case as JSON")
@@ -2934,6 +2951,53 @@ def main(argv: Optional[List[str]] = None) -> int:
             print(json.dumps(res, indent=2, ensure_ascii=False))
         else:
             print(f"sci_audit_ok={res.get('ok')} decision={res.get('decision')} reason={res.get('reason')}")
+        return 0 if res.get("ok") else 2
+
+    if known.command == "temporal-audit":
+        from .core.temporal_ltl_monitor import TemporalObligationMonitor, WorkflowDAGVerifier
+
+        tc = known.temporal_audit_command
+        if tc == "dag":
+            raw_d = str(known.dag_json)
+            dag_obj = (
+                json.loads(Path(raw_d).read_text(encoding="utf-8"))
+                if Path(raw_d).is_file()
+                else json.loads(raw_d)
+            )
+            res = WorkflowDAGVerifier.verify_dag(
+                dag_obj,
+                max_total_cost=known.max_cost,
+                max_depth=int(known.max_depth),
+            )
+            ok_flag = bool(res.get("ok"))
+        else:
+            raw_s = str(known.state_json)
+            st_obj = (
+                json.loads(Path(raw_s).read_text(encoding="utf-8"))
+                if Path(raw_s).is_file()
+                else json.loads(raw_s)
+            )
+            mon = TemporalObligationMonitor.from_state(st_obj)
+            res = mon.check_completion_readiness(now_s=known.now_s)
+            ok_flag = bool(res.get("ready"))
+        if known.json:
+            print(json.dumps(res, indent=2, ensure_ascii=False))
+        else:
+            print(f"temporal_audit_ok={ok_flag} status={res.get('status')} reason={res.get('reason')}")
+        return 0 if ok_flag else 2
+
+    if known.command == "verify-subsumption":
+        from .core.cegis_repair_synthesizer import PolicySubsumptionVerifier
+
+        c_raw = str(known.candidate)
+        h_raw = str(known.hazards)
+        c_obj = json.loads(Path(c_raw).read_text(encoding="utf-8")) if Path(c_raw).is_file() else json.loads(c_raw)
+        h_obj = json.loads(Path(h_raw).read_text(encoding="utf-8")) if Path(h_raw).is_file() else json.loads(h_raw)
+        res = PolicySubsumptionVerifier.verify_disjoint_from_hazards(c_obj, h_obj)
+        if known.json:
+            print(json.dumps(res, indent=2, ensure_ascii=False))
+        else:
+            print(f"subsumption_ok={res.get('ok')} decision={res.get('decision')} reason={res.get('reason')}")
         return 0 if res.get("ok") else 2
 
     if known.command == "policy":

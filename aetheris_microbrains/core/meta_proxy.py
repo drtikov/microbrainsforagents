@@ -92,6 +92,8 @@ class MetaRoutingProxyConfig:
     enable_epistemic_context_compiler: bool = False
     epistemic_capacity_bytes: int = 32768
     epistemic_reserve_bytes: int = 2048
+    enable_early_stream_veto: bool = False
+    max_reasoning_spiral_ratio: float = 0.72
 
 
 MAX_STREAM_TOOL_ARGS_BYTES = 256 * 1024
@@ -1125,6 +1127,8 @@ class StreamingToolCallAccumulator:
         blocked_tool_mode: str = "rewrite",
         allowed_tools: Optional[Sequence[str]] = None,
         max_args_bytes: int = MAX_STREAM_TOOL_ARGS_BYTES,
+        enable_early_stream_veto: bool = False,
+        max_reasoning_spiral_ratio: float = 0.72,
     ) -> None:
         self.dialect = str(dialect or "openai").strip().lower()
         self.session_id = session_id
@@ -1133,6 +1137,15 @@ class StreamingToolCallAccumulator:
         self.blocked_tool_mode = str(blocked_tool_mode or "rewrite").strip().lower()
         self.allowed_tools = tuple(allowed_tools) if allowed_tools is not None else None
         self.max_args_bytes = max(1024, int(max_args_bytes))
+        self.enable_early_stream_veto = bool(enable_early_stream_veto)
+        self.max_reasoning_spiral_ratio = float(max_reasoning_spiral_ratio)
+        self._spiral_breaker: Optional[Any] = None
+        if self.enable_early_stream_veto:
+            from .streaming_prefix_interceptor import ReasoningSpiralBreaker
+
+            self._spiral_breaker = ReasoningSpiralBreaker(
+                max_repetition_ratio=self.max_reasoning_spiral_ratio
+            )
 
         self.blocked_calls: list[Dict[str, Any]] = []
         self.emitted_allowed_tool: bool = False
@@ -1326,6 +1339,41 @@ class StreamingToolCallAccumulator:
                             blk["overflow"] = True
                         else:
                             blk["parts"].append(pj)
+                        if self.enable_early_stream_veto:
+                            from .streaming_prefix_interceptor import StreamingPrefixInterceptor
+
+                            early = StreamingPrefixInterceptor.inspect_tool_delta(
+                                blk["name"],
+                                "".join(blk["parts"]),
+                                allowed_tools=self.allowed_tools,
+                            )
+                            if early["early_veto"]:
+                                self.had_veto = True
+                                self.rejected = True
+                                blk_err = {
+                                    "tool": blk["name"],
+                                    "decision": "deny",
+                                    "reason_code": early["reason"],
+                                    "label": early["detail"],
+                                }
+                                self.blocked_calls.append(blk_err)
+                                return [
+                                    _format_sse(
+                                        {"type": "error", "error": {"type": "aetheris_early_stream_veto", "blocked": [blk_err]}},
+                                        event="error",
+                                    )
+                                ]
+                    if self._spiral_breaker is not None and isinstance(delta.get("thinking"), str):
+                        sp = self._spiral_breaker.feed(delta["thinking"])
+                        if sp["spiral_detected"]:
+                            self.had_veto = True
+                            self.rejected = True
+                            return [
+                                _format_sse(
+                                    {"type": "error", "error": {"type": "aetheris_reasoning_spiral_veto", **sp}},
+                                    event="error",
+                                )
+                            ]
                     if not blk["overflow"]:
                         blk["events"].append(_format_sse(dict(obj), event=event_name or "content_block_delta"))
                     return []
@@ -1382,6 +1430,25 @@ class StreamingToolCallAccumulator:
                         entry["overflow"] = True
                     else:
                         entry["parts"].append(arg_piece)
+                    if self.enable_early_stream_veto:
+                        from .streaming_prefix_interceptor import StreamingPrefixInterceptor
+
+                        early = StreamingPrefixInterceptor.inspect_tool_delta(
+                            entry["name"],
+                            "".join(entry["parts"]),
+                            allowed_tools=self.allowed_tools,
+                        )
+                        if early["early_veto"]:
+                            self.had_veto = True
+                            self.rejected = True
+                            blk_err = {
+                                "tool": entry["name"],
+                                "decision": "deny",
+                                "reason_code": early["reason"],
+                                "label": early["detail"],
+                            }
+                            self.blocked_calls.append(blk_err)
+                            return [_format_sse({"error": {"type": "aetheris_early_stream_veto", "blocked": [blk_err]}})]
                 if not entry["overflow"]:
                     single_obj = dict(obj)
                     single_ch = dict(ch)
@@ -1970,6 +2037,8 @@ class MetaRoutingProxyServer:
                 session_id=ctx["session_id"],
                 blocked_tool_mode=self.config.blocked_tool_mode,
                 allowed_tools=ctx.get("allowed_tools"),
+                enable_early_stream_veto=self.config.enable_early_stream_veto,
+                max_reasoning_spiral_ratio=self.config.max_reasoning_spiral_ratio,
             )
             if gate_stream
             else None

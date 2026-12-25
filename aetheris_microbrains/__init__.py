@@ -17,7 +17,7 @@ import importlib
 from typing import Any, Dict, Tuple
 
 # Report the imported code's version even when an older installation is on sys.path.
-__version__ = "0.28.0"
+__version__ = "0.29.0"
 
 _LAZY_EXPORTS: Dict[str, Tuple[str, str]] = {
     # Hook
@@ -399,6 +399,25 @@ _LAZY_EXPORTS: Dict[str, Tuple[str, str]] = {
     "DiscoveryDossierExporter": (".core.scientific_artifact_exporter", "DiscoveryDossierExporter"),
     "SCIENCE_MCP_TOOLS": (".core.scientific_artifact_exporter", "SCIENCE_MCP_TOOLS"),
     "invoke_science_mcp_tool": (".core.scientific_artifact_exporter", "invoke_science_mcp_tool"),
+    # v0.29 Temporal Obligations, Provenance-DAG IFC, CEGAR Repair, PCER Quorum, Streaming Veto & Shift Martingale
+    "PrecedenceContract": (".core.temporal_ltl_monitor", "PrecedenceContract"),
+    "BoundedResponseObligation": (".core.temporal_ltl_monitor", "BoundedResponseObligation"),
+    "PersistenceUntil": (".core.temporal_ltl_monitor", "PersistenceUntil"),
+    "TemporalObligationMonitor": (".core.temporal_ltl_monitor", "TemporalObligationMonitor"),
+    "WorkflowDAGVerifier": (".core.temporal_ltl_monitor", "WorkflowDAGVerifier"),
+    "ProvenanceNode": (".core.provenance_flow_ledger", "ProvenanceNode"),
+    "ProvenanceFlowGraph": (".core.provenance_flow_ledger", "ProvenanceFlowGraph"),
+    "PrivacyLeakageLedger": (".core.provenance_flow_ledger", "PrivacyLeakageLedger"),
+    "ActionRepairSynthesizer": (".core.cegis_repair_synthesizer", "ActionRepairSynthesizer"),
+    "AxisInterval": (".core.cegis_repair_synthesizer", "AxisInterval"),
+    "PolicyBox": (".core.cegis_repair_synthesizer", "PolicyBox"),
+    "PolicySubsumptionVerifier": (".core.cegis_repair_synthesizer", "PolicySubsumptionVerifier"),
+    "ExecutionReceiptChain": (".core.byzantine_quorum_arbiter", "ExecutionReceiptChain"),
+    "EpistemicQuorumArbiter": (".core.byzantine_quorum_arbiter", "EpistemicQuorumArbiter"),
+    "StreamingPrefixInterceptor": (".core.streaming_prefix_interceptor", "StreamingPrefixInterceptor"),
+    "ReasoningSpiralBreaker": (".core.streaming_prefix_interceptor", "ReasoningSpiralBreaker"),
+    "ConformalShiftMartingale": (".core.conformal_shift_detector", "ConformalShiftMartingale"),
+    "compile_kv_aligned_view": (".core.epistemic_runtime", "compile_kv_aligned_view"),
 }
 
 __all__ = ["__version__", *list(_LAZY_EXPORTS.keys())]

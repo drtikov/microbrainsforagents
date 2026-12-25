@@ -941,6 +941,38 @@ def evaluate_stop_or_subagent_stop(
             extra={"epistemic_completion": ep_verdict},
         )
 
+    # v0.29: 3-valued MTLf temporal obligation readiness check (Option A: veto Stop with discharge hint)
+    if isinstance(payload.get("temporal_monitor_state"), dict):
+        from .temporal_ltl_monitor import TemporalObligationMonitor
+
+        mon = TemporalObligationMonitor.from_state(payload["temporal_monitor_state"])
+        readiness = mon.check_completion_readiness(now_s=float(payload.get("now_s", time.time())))
+        if not readiness.get("ready", True):
+            return _maybe_block(
+                f"Temporal obligation gate blocked ({readiness['reason']}): {readiness['obligation_discharge_hint']}",
+                env_res=env_res,
+                extra={"temporal_obligations": readiness},
+            )
+
+    # v0.29: Proof-Carrying Execution Receipt (PCER) check when require_pcer=True
+    if bool(payload.get("require_pcer", False)):
+        from .byzantine_quorum_arbiter import ExecutionReceiptChain
+
+        pcer_res = ExecutionReceiptChain.verify_attested_claim(
+            str(payload.get("pcer_claim_kind") or "tests_passed"),
+            payload.get("execution_receipts") or (),
+            secret_key=payload.get("pcer_secret"),
+            public_key_hex=payload.get("pcer_public_key_hex"),
+            max_age_s=float(payload.get("pcer_max_age_s", 3600.0)),
+            now_s=float(payload["now_s"]) if payload.get("now_s") is not None else None,
+        )
+        if not pcer_res.get("ok"):
+            return _maybe_block(
+                f"PCER attestation required ({pcer_res.get('reason')}).",
+                env_res=env_res,
+                extra={"pcer_verification": pcer_res},
+            )
+
     ChronicleCompactor.write_entry(
         base,
         actor="lifecycle",

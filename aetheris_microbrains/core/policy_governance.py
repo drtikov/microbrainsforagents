@@ -390,6 +390,19 @@ def verify_policy_patch(
                     issues.append(f"conflicts_with_existing_deny:{existing.get('id')}")
 
         if not issues:
+            sub_proof_sha: Optional[str] = None
+            if isinstance(candidate.get("numeric_bounds"), dict) and isinstance(candidate.get("hazard_boxes"), list):
+                from .cegis_repair_synthesizer import PolicySubsumptionVerifier
+
+                sub_res = PolicySubsumptionVerifier.verify_disjoint_from_hazards(
+                    candidate,
+                    candidate["hazard_boxes"],
+                )
+                if not sub_res.get("ok"):
+                    issues.append(f"subsumption_violation:{sub_res.get('reason')}")
+                    return {"ok": False, "issues": issues, "counterexample": sub_res.get("counterexample")}
+                sub_proof_sha = sub_res.get("subsumption_proof_sha256")
+
             merged_rules = tuple(getattr(base, "custom_rules", ()) or ()) + (dict(candidate),)
             cand_cfg = PolicyConfig(
                 protected_patterns=base.protected_patterns,
@@ -413,6 +426,13 @@ def verify_policy_patch(
                 res = decide(probe_payload, policy=cand_cfg)
                 if res.get("decision") == "allow":
                     issues.append(f"constitutional_regression:{probe_name}")
+
+            if sub_proof_sha is not None:
+                return {
+                    "ok": len(issues) == 0,
+                    "issues": issues,
+                    "subsumption_proof_sha256": sub_proof_sha,
+                }
 
     return {"ok": len(issues) == 0, "issues": issues}
 

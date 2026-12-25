@@ -4,6 +4,21 @@ All notable changes to `aetheris-microbrains` are documented in this file.
 
 ## [Unreleased]
 
+## [0.29.0] - Temporal Obligation Calculus, Proof-Carrying Receipts, Provenance-DAG IFC, CEGAR Repair & KV-Aligned Streaming
+
+- **3-Valued $\text{MTL}_f$ Temporal Obligation Monitor & Workflow DAG Verifier (`core/temporal_ltl_monitor.py`):**
+  - Added exact-`Decimal` `PrecedenceContract`, `BoundedResponseObligation`, `PersistenceUntil`, `TemporalObligationMonitor` (wired into `lifecycle_engine.evaluate_stop_or_subagent_stop` to veto `Stop` with discharge hints while deadlines remain and flag compensators on expiry), and `WorkflowDAGVerifier` (acyclicity, total branch coverage, exact worst-case cost DP, and cleanup completeness across all edges including `on_error`).
+- **Fine-Grained Provenance-DAG IFC & Quantitative Rényi/$(\epsilon, \delta)$ Privacy Ledger (`core/provenance_flow_ledger.py`):**
+  - Added `ProvenanceFlowGraph` (artifact-level lineage eliminating unrelated-branch taint explosion while failing closed to ambient uncheckpointed taints when `input_node_ids` are omitted) and `PrivacyLeakageLedger` (additive RDP composition converted to $(\epsilon, \delta)$), wired into `a2a_gateway.prepare_outbound_a2a_task`.
+- **CEGAR Minimal-Perturbation Action Repair & Box-Lattice Policy Subsumption (`core/cegis_repair_synthesizer.py`):**
+  - Added `ActionRepairSynthesizer` (re-verified via `DomainEnvelopeGateway` across `energy`, `rf_spectrum`, `space`, `water`, `surgical_interventional`, `subsea_rov`, and generic cartridges) and exact-`Decimal` `PolicySubsumptionVerifier` (proving disjointness from hazard boxes or emitting midpoint counterexample witnesses), wired into `domain_gateway.py` and `policy_governance.py`.
+- **Proof-Carrying Execution Receipts (PCER) & Byzantine Quorum Arbiter (`core/byzantine_quorum_arbiter.py`):**
+  - Added hash-chained HMAC-SHA256 / Ed25519 `ExecutionReceiptChain` (wired optionally into `lifecycle_engine.evaluate_stop_or_subagent_stop` via `require_pcer=True`) and `EpistemicQuorumArbiter` (collapsing correlated model/prompt/sensor lineages to 1 vote and disqualifying rubber-stamp canary voters).
+- **Mid-Stream SSE Prefix Veto & KV-Aligned Two-Zone `TaskView` (`core/streaming_prefix_interceptor.py`):**
+  - Added `StreamingPrefixInterceptor` and `ReasoningSpiralBreaker` (wired opt-in via `enable_early_stream_veto=True` into `meta_proxy.StreamingToolCallAccumulator`), plus `compile_kv_aligned_view` (Frozen Epoch Prefix + Causal VoI Delta Tail) in `epistemic_runtime.py`.
+- **`#![no_std]` Temporal Obligation Kernel (`18th` & `19th` Kani Proofs), Shift Martingale, WASM & CLI:**
+  - Added `core/conformal_shift_detector.py` (`ConformalShiftMartingale`), `#![no_std]` `rust/aetheris-rt-core/src/temporal_obligation.rs` (`ObligationRing8` + exact `nano_betting_factor`), 2 new Kani harnesses in `formal_proofs.rs` (`14` PR + `5` nightly = `19`), `aetheris_wasm_eval_temporal_obligations` / `evalTemporalObligations` in `aetheris-gate` & `wasm-sdk`, `aetheris temporal-audit` & `aetheris verify-subsumption` CLI commands, and synced all manifests to `0.29.0` (`205` core / `154` lab, `47` Tier-0 firewall modules).
+
 ## [0.28.0] - Differential Science Calculus, Blinded Multi-Agent Clean-Rooms, GUM Uncertainty & Tri-Runtime `.apir v2` Science Parity
 
 - **Differential PDE/ODE Operator Calculus & Affine Offset-Unit Firewall (`core/differential_operator_calculus.py`):**

@@ -295,6 +295,106 @@ def compile_working_view(
     }
 
 
+def compile_kv_aligned_view(
+    state: Mapping[str, Any],
+    observations: Sequence[Mapping[str, Any]],
+    *,
+    epoch_id: int = 1,
+    frozen_observations: Sequence[Mapping[str, Any]] = (),
+    active_claim_lineages: Sequence[str] = (),
+    capacity: int = 32768,
+    reserve: int = 2048,
+    tools: Sequence[str] = (),
+) -> Dict[str, Any]:
+    """Two-zone KV-cache-aligned TaskView compiler: Frozen Epoch Prefix + Causal VoI Delta Tail.
+
+    Zone A (``frozen_prefix``) depends strictly on ``(VIEW_INSTRUCTION_HEADER, epoch_id,
+    tools, constitutional_constraints, frozen_observations)`` so ``frozen_prefix_digest``
+    stays byte-identical across turns while Zone B (``delta_tail``) evolves.
+    """
+    _require(type(capacity) is int and type(reserve) is int and 0 < reserve < capacity, "invalid capacity/reserve")
+    constitutional = list(state.get("constraints") or ())
+    if isinstance(state.get("science_protocol"), Mapping):
+        constitutional.append(f"sci_protocol:{_canonical_json(dict(state['science_protocol']))}")
+
+    frozen_rows = []
+    for raw in frozen_observations:
+        if not isinstance(raw, Mapping):
+            continue
+        frozen_rows.append(
+            {
+                "citation": str(raw.get("citation") or ""),
+                "lineage": str(raw.get("lineage") or "default"),
+                "content": redact_secrets(str(raw.get("content") or "")),
+            }
+        )
+    zone_a_obj = {
+        "instruction": VIEW_INSTRUCTION_HEADER,
+        "epoch_id": int(epoch_id),
+        "tools": list(tools),
+        "constraints": constitutional,
+        "frozen_observations": frozen_rows,
+    }
+    zone_a_str = _canonical_json(zone_a_obj)
+    zone_a_bytes = len(zone_a_str.encode("utf-8"))
+    zone_a_digest = canonical_digest(zone_a_obj)
+
+    remaining_budget = capacity - zone_a_bytes - reserve
+    if remaining_budget <= 0:
+        return {
+            "authority": False,
+            "status": "handoff",
+            "reason": "frozen_prefix_overflow",
+            "frozen_prefix_digest": zone_a_digest,
+        }
+
+    claim_lin_set = {str(x).strip() for x in active_claim_lineages if str(x).strip()}
+    scored: List[Tuple[Tuple[Any, ...], Dict[str, Any]]] = []
+    for raw in observations:
+        if not isinstance(raw, Mapping):
+            continue
+        cit = str(raw.get("citation") or "").strip()
+        lin = str(raw.get("lineage") or "default").strip()
+        if not cit:
+            continue
+        causal_hit = (lin in claim_lin_set) or (cit in claim_lin_set)
+        mandatory = bool(raw.get("mandatory", False)) or bool(raw.get("contradicts", False))
+        rel = float(raw.get("relevance", 1.0)) if finite(raw.get("relevance", 1.0)) else 0.0
+        obs_t = float(raw.get("observed", raw.get("observed_at_s", 0.0))) if finite(raw.get("observed", raw.get("observed_at_s", 0.0))) else 0.0
+        row = {
+            "citation": cit,
+            "lineage": lin,
+            "observed": obs_t,
+            "content": redact_secrets(str(raw.get("content") or "")),
+        }
+        key = (not mandatory, not causal_hit, -rel, -obs_t, cit)
+        scored.append((key, row))
+
+    scored.sort(key=lambda pair: pair[0])
+    chosen_tail: List[Dict[str, Any]] = []
+    tail_bytes = 0
+    for _k, row in scored:
+        row_b = len(_canonical_json(row).encode("utf-8")) + 2
+        if tail_bytes + row_b <= remaining_budget:
+            chosen_tail.append(row)
+            tail_bytes += row_b
+
+    tail_str = frame_tool_text(_canonical_json(chosen_tail))
+    return {
+        "authority": False,
+        "status": "ready",
+        "epoch_id": int(epoch_id),
+        "frozen_prefix": zone_a_str,
+        "frozen_prefix_digest": zone_a_digest,
+        "delta_tail": tail_str,
+        "zone_a_bytes": zone_a_bytes,
+        "zone_b_bytes": tail_bytes,
+        "tail_citations": [r["citation"] for r in chosen_tail],
+        "omitted": len(scored) - len(chosen_tail),
+        "cache_control": {"type": "ephemeral"},
+    }
+
+
 def apply_view_to_llm_payload(
     payload: Mapping[str, Any],
     view: Mapping[str, Any],

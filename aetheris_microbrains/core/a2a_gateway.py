@@ -223,32 +223,72 @@ def prepare_outbound_a2a_task(
     allowed_skills: Sequence[str] = (),
     ttl_s: float = 300.0,
     ifc_lattice: Optional[IFCTaintLattice] = None,
+    provenance_graph: Optional[Any] = None,
+    input_node_ids: Optional[Sequence[str]] = None,
+    privacy_ledger: Optional[Any] = None,
+    privacy_query: Optional[Mapping[str, Any]] = None,
     now_s: Optional[float] = None,
 ) -> Dict[str, Any]:
-    """Screen outbound A2A `tasks/send` payload for IFC secret/holdout taint, DLP leaks, and attach delegation."""
-    lattice = ifc_lattice or IFCTaintLattice()
-    taints = set(lattice.get_taints(session_id))
+    """Screen outbound A2A `tasks/send` payload for IFC/provenance taint, privacy budget, DLP leaks, and delegation."""
     role_norm = str(target_agent_role or "").strip().lower()
-    if (
-        TAINT_HOLDOUT_RAW in taints
-        and not thresholdout_sanitized
-        and role_norm != "isolated_evaluator"
-    ):
-        return {
-            "allowed": False,
-            "decision": "deny",
-            "reason": "a2a_ifc_holdout_raw_egress_blocked",
-            "taints": sorted(taints),
-            "forwarded_task": None,
-        }
-    if not trusted_agent and TAINT_SECRET_READ in taints:
-        return {
-            "allowed": False,
-            "decision": "deny",
-            "reason": "a2a_ifc_secret_taint_egress_blocked",
-            "taints": sorted(taints),
-            "forwarded_task": None,
-        }
+    if provenance_graph is not None:
+        prov_res = provenance_graph.evaluate_sink_egress(
+            sink_name=f"a2a:{target_agent_id}",
+            input_node_ids=input_node_ids,
+            trusted_sink=trusted_agent or role_norm == "isolated_evaluator",
+            thresholdout_sanitized=thresholdout_sanitized,
+        )
+        if not prov_res.get("allowed"):
+            return {
+                "allowed": False,
+                "decision": "deny",
+                "reason": str(prov_res.get("reason") or "a2a_provenance_egress_blocked"),
+                "taints": list(prov_res.get("effective_taints") or ()),
+                "provenance_mode": prov_res.get("mode"),
+                "forwarded_task": None,
+            }
+    else:
+        lattice = ifc_lattice or IFCTaintLattice()
+        taints = set(lattice.get_taints(session_id))
+        if (
+            TAINT_HOLDOUT_RAW in taints
+            and not thresholdout_sanitized
+            and role_norm != "isolated_evaluator"
+        ):
+            return {
+                "allowed": False,
+                "decision": "deny",
+                "reason": "a2a_ifc_holdout_raw_egress_blocked",
+                "taints": sorted(taints),
+                "forwarded_task": None,
+            }
+        if not trusted_agent and TAINT_SECRET_READ in taints:
+            return {
+                "allowed": False,
+                "decision": "deny",
+                "reason": "a2a_ifc_secret_taint_egress_blocked",
+                "taints": sorted(taints),
+                "forwarded_task": None,
+            }
+
+    if privacy_ledger is not None and isinstance(privacy_query, Mapping):
+        priv_res = privacy_ledger.charge_query(
+            str(privacy_query.get("cohort_id") or session_id),
+            max_epsilon=float(privacy_query["max_epsilon"]),
+            target_delta=float(privacy_query.get("target_delta", 1e-6)),
+            l2_sensitivity=privacy_query.get("l2_sensitivity"),
+            gaussian_sigma=privacy_query.get("gaussian_sigma"),
+            pure_epsilon=privacy_query.get("pure_epsilon"),
+            rdp_epsilons=privacy_query.get("rdp_epsilons"),
+        )
+        if not priv_res.get("allowed"):
+            return {
+                "allowed": False,
+                "decision": "deny",
+                "reason": str(priv_res.get("reason") or "privacy_leakage_budget_exhausted"),
+                "privacy": priv_res,
+                "forwarded_task": None,
+            }
 
     texts: List[str] = []
     _extract_a2a_parts_strings(task_payload, texts)

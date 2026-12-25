@@ -488,6 +488,54 @@ mod kani_proofs {
     }
 
     #[kani::proof]
+    #[kani::unwind(12)]
+    fn proof_temporal_obligation_deadline_expiry_and_monotonic_latch() {
+        use crate::temporal_obligation::ObligationRing8;
+
+        let id1: u32 = kani::any();
+        let id2: u32 = kani::any();
+        let t0: u64 = kani::any();
+        let max_t: u64 = kani::any();
+        let query_t: u64 = kani::any();
+
+        let mut ring = ObligationRing8::new();
+        if ring.open(id1, t0, max_t) {
+            let deadline = t0.saturating_add(max_t);
+            if id2 != id1 {
+                let _ = ring.discharge(id2, t0);
+                // Unrelated discharge must never clear active id1
+                assert!(ring.active_count == 1);
+            }
+            if query_t > deadline {
+                assert!(!ring.step_tick(query_t));
+                assert!(ring.expired_fault_latched);
+                // Unauthenticated clear must never unlatch fault
+                assert!(!ring.clear_authenticated(false));
+                assert!(ring.expired_fault_latched);
+                // Cannot open new obligation while fault is latched
+                assert!(!ring.open(id2, query_t, 5));
+            }
+        }
+    }
+
+    #[kani::proof]
+    fn proof_exchangeability_betting_calibrator_nonnegative_and_midpoint_martingale() {
+        use crate::temporal_obligation::{nano_betting_factor, NANO_HALF, NANO_ONE};
+
+        let p_nano: u64 = kani::any();
+        let lambda_nano: i64 = kani::any();
+        if p_nano <= NANO_ONE && lambda_nano.unsigned_abs() <= NANO_ONE {
+            let f1 = nano_betting_factor(p_nano, lambda_nano).unwrap();
+            let f2 = nano_betting_factor(NANO_ONE - p_nano, lambda_nano).unwrap();
+            assert!(f1 >= NANO_HALF && f1 <= NANO_ONE + NANO_HALF);
+            assert!(f2 >= NANO_HALF && f2 <= NANO_ONE + NANO_HALF);
+            assert!((f1 as u128) + (f2 as u128) == 2 * (NANO_ONE as u128));
+        } else {
+            assert!(nano_betting_factor(p_nano, lambda_nano).is_none());
+        }
+    }
+
+    #[kani::proof]
     #[kani::unwind(36)]
     fn proof_ed25519_rejects_noncanonical_scalar_and_coordinates() {
         use crate::security_tcb::ed25519_precheck_canonical;
@@ -1742,5 +1790,28 @@ mod tests {
         assert_eq!(d_temp_dt.dim.exps, [0, 0, -1, 0, 1, 0, 0]);
         assert!(temp_c.checked_derivative(&time_s, 0).is_none());
         assert!(temp_c.checked_derivative(&time_s, 9).is_none());
+    }
+
+    #[test]
+    fn temporal_obligation_ring_and_betting_factor_properties() {
+        use crate::temporal_obligation::{nano_betting_factor, ObligationRing8, NANO_ONE};
+
+        let mut ring = ObligationRing8::new();
+        assert!(ring.open(1, 10, 5)); // deadline = 15
+        assert!(!ring.open(1, 11, 5)); // duplicate active id rejected
+        assert!(!ring.discharge(2, 12)); // unrelated discharge fails
+        assert_eq!(ring.active_count, 1);
+        assert!(ring.discharge(1, 15)); // exact deadline tick allowed
+        assert_eq!(ring.active_count, 0);
+
+        assert!(ring.open(2, 20, 3)); // deadline = 23
+        assert!(!ring.step_tick(24)); // expired
+        assert!(ring.expired_fault_latched);
+        assert!(!ring.clear_authenticated(false));
+        assert!(!ring.clear_authenticated(true)); // still has active_count == 1
+
+        let f_lo = nano_betting_factor(200_000_000, 800_000_000).unwrap();
+        let f_hi = nano_betting_factor(800_000_000, 800_000_000).unwrap();
+        assert_eq!((f_lo as u128) + (f_hi as u128), 2 * (NANO_ONE as u128));
     }
 }

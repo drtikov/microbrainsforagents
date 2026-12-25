@@ -415,6 +415,9 @@ def domain_inventory(name=None, *, local=False, previous=None):
                    "metrology_and_meta_analysis", "active_experimental_design",
                    "scientific_artifact_exporter", "sequential_science_stats",
                    "causal_discovery_verifier", "cross_domain_coupling",
+                   "temporal_ltl_monitor", "provenance_flow_ledger",
+                   "cegis_repair_synthesizer", "byzantine_quorum_arbiter",
+                   "streaming_prefix_interceptor", "conformal_shift_detector",
                    "domain_conformance", "universal_runtime"):
         revision.update(Path(__file__).with_name(module + ".py").read_bytes())
     import sys

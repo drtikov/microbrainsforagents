@@ -174,6 +174,24 @@ HARNESS_PROOF_CATALOG: Dict[str, Dict[str, str]] = {
         "proof_boundaries": "Symbolic [i16; 7] TypedDim7 vectors and u8 derivative order in rust/aetheris-rt-core.",
         "not_proven": "Numerical accuracy of affine offset conversions or physical sensor calibration drift.",
     },
+    "proof_temporal_obligation_deadline_expiry_and_monotonic_latch": {
+        "property_proven": (
+            "Any active hardware obligation whose deadline tick passes permanently latches "
+            "expired_fault_latched and rejects new openings; unrelated discharges never clear active "
+            "obligations; unauthenticated clears never unlatch faults."
+        ),
+        "proof_boundaries": "Fixed-capacity ObligationRing8 across symbolic IDs and monotonic ticks in temporal_obligation.rs.",
+        "not_proven": "OS/RTOS timer interrupt fidelity or external authentication cryptography.",
+    },
+    "proof_exchangeability_betting_calibrator_nonnegative_and_midpoint_martingale": {
+        "property_proven": (
+            "Exact nano-scaled linear betting factor f_lambda(p) = 1 + lambda*(0.5 - p) never panics, "
+            "stays strictly positive in [0.5, 1.5], and satisfies exact midpoint symmetry "
+            "f(p) + f(1 - p) == 2 over all valid symbolic p and |lambda| <= 1."
+        ),
+        "proof_boundaries": "Symbolic u64 p_nano <= 10^9 and |lambda_nano| <= 10^9 in i128 integer arithmetic.",
+        "not_proven": "Statistical power against specific alternative distributions or rank-tie behavior under floating-point residuals.",
+    },
 }
 
 

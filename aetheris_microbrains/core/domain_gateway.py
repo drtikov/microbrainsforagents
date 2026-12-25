@@ -925,7 +925,7 @@ class DomainEnvelopeGateway:
                     "verdict": rej.to_dict(),
                 }
 
-        return {
+        result: Dict[str, Any] = {
             "matched": True,
             "domain": domain,
             "allowed": bool(verdict.allowed),
@@ -935,6 +935,17 @@ class DomainEnvelopeGateway:
             "updated_args": updated if verdict.action == "project" else None,
             "verdict": verdict.to_dict(),
         }
+        if not verdict.allowed and bool(arg_dict.get("synthesize_repair", False)):
+            from .cegis_repair_synthesizer import ActionRepairSynthesizer
+
+            result["repair_certificate"] = ActionRepairSynthesizer.synthesize_repair(
+                domain,
+                tool_name,
+                arg_dict,
+                gateway=self,
+                now_s=now_val,
+            )
+        return result
 
     def _eval_legacy_envelope(
         self,

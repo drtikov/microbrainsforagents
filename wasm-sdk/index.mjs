@@ -79,6 +79,7 @@ export async function loadAetherisWasm(wasmPath = undefined) {
   const wasmDomainEval = exports.aetheris_wasm_domain_eval ?? null;
   const wasmEvalPretoolWithBundle = exports.aetheris_wasm_eval_pretool_with_bundle ?? null;
   const wasmEvalApirV2 = exports.aetheris_wasm_eval_apir_v2 ?? null;
+  const wasmEvalTemporalObligations = exports.aetheris_wasm_eval_temporal_obligations ?? null;
 
   /**
    * Allocate and copy a UTF-8 string into WASM linear memory.
@@ -321,10 +322,32 @@ export async function loadAetherisWasm(wasmPath = undefined) {
     }
   }
 
+  function evalTemporalObligations(trace) {
+    if (!wasmEvalTemporalObligations) {
+      throw new Error(
+        "Aetheris WASM module missing aetheris_wasm_eval_temporal_obligations; rebuild wasm32 target",
+      );
+    }
+    const traceJson = typeof trace === "string" ? trace : JSON.stringify(trace ?? {});
+    let traceBuf = null;
+    let outLenSlot = null;
+    try {
+      traceBuf = writeUtf8(traceJson);
+      outLenSlot = allocU32Slot();
+      const outPtr = wasmEvalTemporalObligations(traceBuf.ptr, traceBuf.len, outLenSlot.ptr);
+      const rawJson = readAndFreeResult(outPtr, outLenSlot.ptr);
+      return JSON.parse(rawJson);
+    } finally {
+      freeBuf(outLenSlot);
+      freeBuf(traceBuf);
+    }
+  }
+
   return {
     evalPretool,
     evalPretoolWithBundle,
     evalApirV2,
+    evalTemporalObligations,
     scrub,
     filterTeleopCbf,
     watchdogScale,

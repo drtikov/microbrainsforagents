@@ -2162,6 +2162,103 @@ pub fn eval_apir_v2_conditional_json(spec_json: &str, probe_json: &str) -> Strin
     apir_v2_response(true, "commit", "confirmed")
 }
 
+/// Evaluate a JSON trace of hardware temporal obligation events (`open` / `discharge` / `tick`)
+/// using the `#![no_std]` fixed-capacity `ObligationRing8` kernel.
+pub fn eval_temporal_obligations_json(trace_json: &str) -> String {
+    use aetheris_rt_core::temporal_obligation::ObligationRing8;
+
+    let parsed = match parse_json(trace_json.trim()) {
+        Ok(v) if v.as_object().is_some() => v,
+        _ => {
+            return to_json_string(&obj(vec![
+                ("ok", JsonValue::Bool(false)),
+                ("reason", JsonValue::Str("malformed_trace_json".to_string())),
+            ]));
+        }
+    };
+    let events = match parsed.get("events") {
+        Some(JsonValue::Array(arr)) => arr,
+        _ => {
+            return to_json_string(&obj(vec![
+                ("ok", JsonValue::Bool(false)),
+                ("reason", JsonValue::Str("missing_events_array".to_string())),
+            ]));
+        }
+    };
+
+    let mut ring = ObligationRing8::new();
+    let mut rejected = false;
+    for ev in events {
+        let op = ev.get("op").and_then(|v| v.as_str()).unwrap_or("");
+        let tick = ev.get("tick").and_then(json_val_to_exact_i128_int).unwrap_or(-1);
+        if tick < 0 {
+            rejected = true;
+            break;
+        }
+        let tick_u = tick as u64;
+        match op {
+            "open" => {
+                let id = ev.get("id").and_then(json_val_to_exact_i128_int).unwrap_or(0);
+                let max_t = ev.get("max_ticks").and_then(json_val_to_exact_i128_int).unwrap_or(-1);
+                if id <= 0 || id > u32::MAX as i128 || max_t < 0 || !ring.open(id as u32, tick_u, max_t as u64) {
+                    rejected = true;
+                    break;
+                }
+            }
+            "discharge" => {
+                let id = ev.get("id").and_then(json_val_to_exact_i128_int).unwrap_or(0);
+                if id <= 0 || id > u32::MAX as i128 || !ring.discharge(id as u32, tick_u) {
+                    rejected = true;
+                    break;
+                }
+            }
+            "tick" => {
+                if !ring.step_tick(tick_u) {
+                    rejected = true;
+                    break;
+                }
+            }
+            _ => {
+                rejected = true;
+                break;
+            }
+        }
+    }
+
+    let ok = !rejected && !ring.expired_fault_latched && ring.active_count == 0;
+    let reason = if ring.expired_fault_latched {
+        "obligation_deadline_expired"
+    } else if rejected {
+        "obligation_operation_rejected"
+    } else if ring.active_count != 0 {
+        "pending_temporal_obligations"
+    } else {
+        "all_temporal_obligations_satisfied"
+    };
+    to_json_string(&obj(vec![
+        ("ok", JsonValue::Bool(ok)),
+        ("expired_fault_latched", JsonValue::Bool(ring.expired_fault_latched)),
+        ("active_count", JsonValue::Number(ring.active_count as f64)),
+        ("reason", JsonValue::Str(reason.to_string())),
+    ]))
+}
+
+/// WASM/C-ABI `#![no_std]` temporal obligation ring trace evaluator (`v0.29`).
+///
+/// # Safety
+/// `trace_ptr` must be null or valid for reading `trace_len` bytes; `out_len` must be null or writable.
+#[no_mangle]
+pub unsafe extern "C" fn aetheris_wasm_eval_temporal_obligations(
+    trace_ptr: *const u8,
+    trace_len: usize,
+    out_len: *mut usize,
+) -> *mut u8 {
+    // SAFETY: Caller guarantees `trace_ptr` is null or readable for `trace_len` bytes.
+    let trace = unsafe { read_utf8_cow(trace_ptr, trace_len) };
+    let res = eval_temporal_obligations_json(&trace);
+    write_output_buf(&res, out_len)
+}
+
 /// WASM/C-ABI `.apir v2` exact `i128` nano-scaled conditional branch evaluator (`v0.24`).
 ///
 /// # Safety

@@ -61,6 +61,12 @@ TIER0_STRICT_FIREWALL_MODULES: Set[str] = set(MINIMAL_TCB_MODULES) | {
     "core/causal_discovery_verifier",
     "core/domain_cartridges_v026",
     "core/cross_domain_coupling",
+    "core/temporal_ltl_monitor",
+    "core/provenance_flow_ledger",
+    "core/cegis_repair_synthesizer",
+    "core/byzantine_quorum_arbiter",
+    "core/streaming_prefix_interceptor",
+    "core/conformal_shift_detector",
 }
 
 FORBIDDEN_TIER0_PREFIXES = (
