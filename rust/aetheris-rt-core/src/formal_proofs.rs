@@ -460,7 +460,7 @@ mod kani_proofs {
     }
 
     #[kani::proof]
-    #[kani::unwind(10)]
+    #[kani::unwind(18)]
     fn proof_affine_unit_multiplicative_firewall_and_derivative_order_algebra() {
         use crate::epistemic_science::{AffineKind, Dim7, TypedDim7};
 

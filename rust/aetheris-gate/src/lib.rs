@@ -1852,9 +1852,7 @@ fn eval_apir_v2_science_gate(gate: &JsonValue, env: &JsonValue) -> Option<&'stat
         ville_martingale_rejects, AffineKind, Dim7, NanoAlphaSpendingState, TypedDim7,
     };
 
-    if gate.as_object().is_none() {
-        return None;
-    }
+    let _ = gate.as_object()?;
     // 1. Optional Dim7 / affine-unit transcendental check
     if let Some(exps_val) = env.get("transcendental_dim7").or_else(|| gate.get("transcendental_dim7")) {
         let arr = match exps_val {

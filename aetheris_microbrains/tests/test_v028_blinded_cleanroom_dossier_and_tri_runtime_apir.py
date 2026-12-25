@@ -98,7 +98,8 @@ def test_discovery_dossier_ed25519_signing_and_tamper_detection() -> None:
     assert bad_ver["ok"] is False
 
 
-def test_mcp_science_tools_and_taskview_science_protocol_pinning() -> None:
+def test_mcp_science_tools_registration() -> None:
+    pytest.importorskip("mcp")
     # Remote manus profile keeps exact 5 MANUS_STATELESS_TOOLS unchanged
     srv_manus = build_mcp_server(profile="manus")
     manus_tools = set(getattr(getattr(srv_manus, "_tool_manager", None), "_tools", {}).keys())
@@ -109,7 +110,9 @@ def test_mcp_science_tools_and_taskview_science_protocol_pinning() -> None:
     sci_tools = set(getattr(getattr(srv_sci, "_tool_manager", None), "_tools", {}).keys())
     assert set(SCIENCE_MCP_TOOLS).issubset(sci_tools)
 
-    # Direct dispatcher check
+
+def test_science_mcp_dispatcher_and_taskview_science_protocol_pinning() -> None:
+    # Direct dispatcher check (pure stdlib, runs in test-minimal without mcp installed)
     eq_res = invoke_science_mcp_tool(
         "microbrain_sci_verify_equation",
         {
