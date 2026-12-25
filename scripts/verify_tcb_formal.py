@@ -219,6 +219,22 @@ HARNESS_PROOF_CATALOG: Dict[str, Dict[str, str]] = {
         "proof_boundaries": "Symbolic i16 forces/moments, u16 friction coefficient, and i32/u32 chunk continuity checks in division-free integer arithmetic.",
         "not_proven": "Flexible sole deformation, soft-body contact compliance, or multi-step MPC feasibility.",
     },
+    "proof_reflex_tape_bounded_termination_no_panic": {
+        "property_proven": (
+            "Every bounded valid reflex instruction tape terminates cleanly within the op-gas ceiling "
+            "without arithmetic overflow, division-by-zero, or out-of-bounds panic."
+        ),
+        "proof_boundaries": "Bounded 6-instruction linear tape over symbolic i32 observation slots and immediate constants.",
+        "not_proven": "Arbitrary-length dynamic programs or host OS scheduling jitter.",
+    },
+    "proof_reflex_priority_dominance_and_dwell_hysteresis": {
+        "property_proven": (
+            "TIER_0_CRITICAL_PERIL strictly dominates lower-priority sentinel nodes, and active nodes "
+            "cannot release while dwell_remaining > 0."
+        ),
+        "proof_boundaries": "Symbolic dwell/cooldown u16 counters and boolean trigger inputs across two priority tiers.",
+        "not_proven": "Continuous physical sensor noise filtering.",
+    },
 }
 
 

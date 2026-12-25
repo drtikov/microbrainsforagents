@@ -329,6 +329,11 @@ def ed25519_sign(
     native = ed25519_sign_native(seed32, msg)
     if native is not None:
         return native
+    if not allow_non_ct_python_fallback or str(os.environ.get("AETHERIS_ED25519_FORBID_PYTHON_SIGN") or "").strip() == "1":
+        raise PermissionError(
+            "Pure-Python Ed25519 signing uses variable-time PyLong arithmetic and is disabled when "
+            "native Rust TCB is unavailable."
+        )
     try:
         from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey
 
@@ -338,11 +343,6 @@ def ed25519_sign(
         pass
     if prof in ("prod", "embodied") and not allow_override:
         raise RuntimeError("python_ed25519_verify_only_in_prod")
-    if not allow_non_ct_python_fallback or str(os.environ.get("AETHERIS_ED25519_FORBID_PYTHON_SIGN") or "").strip() == "1":
-        raise PermissionError(
-            "Pure-Python Ed25519 signing uses variable-time PyLong arithmetic and is disabled when "
-            "native Rust TCB is unavailable."
-        )
     return ed25519_sign_python(seed32, msg)
 
 
