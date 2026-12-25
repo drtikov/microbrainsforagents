@@ -1373,6 +1373,31 @@ def main(argv: Optional[List[str]] = None) -> int:
     p_sa_cd.add_argument("--mediators", default="", help="Comma-separated frontdoor mediator variables")
     p_sa_cd.add_argument("--do", action="store_true", help="Evaluate under physical do(treatment) intervention")
     p_sa_cd.add_argument("--json", action="store_true")
+    p_sa_pde = sa_sub.add_parser("pde", help="Type-check a differential ODE/PDE with affine-unit & tensor-rank firewalls (v0.28)")
+    p_sa_pde.add_argument("--lhs", required=True, help="Left-hand side differential expression")
+    p_sa_pde.add_argument("--rhs", required=True, help="Right-hand side differential expression")
+    p_sa_pde.add_argument("--vars", required=True, help="JSON mapping of symbols to typed SI/affine units")
+    p_sa_pde.add_argument("--strict-scale", action="store_true")
+    p_sa_pde.add_argument("--expected-rank", type=int, default=None)
+    p_sa_pde.add_argument("--json", action="store_true")
+    p_sa_gum = sa_sub.add_parser("gum", help="Propagate ISO GUM (JCGM 100) measurement uncertainty via AST auto-diff (v0.28)")
+    p_sa_gum.add_argument("--expr", required=True)
+    p_sa_gum.add_argument("--values", required=True, help="JSON mapping of variable values")
+    p_sa_gum.add_argument("--uncertainties", required=True, help="JSON mapping of standard uncertainties")
+    p_sa_gum.add_argument("--covariances", default="", help="Optional JSON covariances")
+    p_sa_gum.add_argument("--coverage-k", default="2.0")
+    p_sa_gum.add_argument("--baseline", default=None)
+    p_sa_gum.add_argument("--json", action="store_true")
+    p_sa_meta = sa_sub.add_parser("meta", help="Run DerSimonian-Laird random-effects meta-analysis with Q and I^2 (v0.28)")
+    p_sa_meta.add_argument("--studies", required=True, help="JSON list or file path of {id, effect, se} studies")
+    p_sa_meta.add_argument("--max-i2", default="0.75")
+    p_sa_meta.add_argument("--alpha", default="0.05")
+    p_sa_meta.add_argument("--json", action="store_true")
+    p_sa_dos = sa_sub.add_parser("verify-dossier", help="Verify an Ed25519-signed RO-Crate + GSN discovery dossier (v0.28)")
+    p_sa_dos.add_argument("dossier_json", help="Path to discovery dossier JSON file")
+    p_sa_dos.add_argument("--verify-key", default=None, help="Optional pinned Ed25519 public key hex")
+    p_sa_dos.add_argument("--allow-unsigned", action="store_true")
+    p_sa_dos.add_argument("--json", action="store_true")
 
     p_va = sub.add_parser("verify-assurance", help="Build a live E1-E5 GSN assurance argument draft for the workspace")
     p_va.add_argument("--workspace", default=".", help="Workspace root directory (default: .)")
@@ -2837,6 +2862,54 @@ def main(argv: Optional[List[str]] = None) -> int:
             res = BuckinghamPiAnalyzer.analyze(
                 target_unit=known.target,
                 variable_units=var_map,
+            )
+        elif sc == "pde":
+            from .core.differential_operator_calculus import DifferentialEquationVerifier
+
+            var_map = json.loads(known.vars)
+            res = DifferentialEquationVerifier.verify_differential_equation(
+                lhs_expr=known.lhs,
+                rhs_expr=known.rhs,
+                symbol_units=var_map,
+                strict_scale=bool(known.strict_scale),
+                expected_rank=known.expected_rank,
+            )
+        elif sc == "gum":
+            from .core.metrology_and_meta_analysis import GUMUncertaintyPropagator
+
+            vals = json.loads(known.values)
+            uncs = json.loads(known.uncertainties)
+            covs = json.loads(known.covariances) if str(known.covariances or "").strip() else None
+            res = GUMUncertaintyPropagator.propagate(
+                expr=known.expr,
+                values=vals,
+                uncertainties=uncs,
+                covariances=covs,
+                coverage_k=known.coverage_k,
+                baseline_value=known.baseline,
+            )
+        elif sc == "meta":
+            from .core.metrology_and_meta_analysis import RandomEffectsMetaAnalyzer
+
+            st_arg = str(known.studies)
+            st_obj = (
+                json.loads(Path(st_arg).read_text(encoding="utf-8"))
+                if Path(st_arg).is_file()
+                else json.loads(st_arg)
+            )
+            res = RandomEffectsMetaAnalyzer.analyze_replications(
+                st_obj,
+                max_i_squared=known.max_i2,
+                alpha=known.alpha,
+            )
+        elif sc == "verify-dossier":
+            from .core.scientific_artifact_exporter import DiscoveryDossierExporter
+
+            dos_obj = json.loads(Path(known.dossier_json).read_text(encoding="utf-8"))
+            res = DiscoveryDossierExporter.verify_dossier(
+                dos_obj,
+                expected_public_key_hex=known.verify_key,
+                require_signature=not bool(known.allow_unsigned),
             )
         else:
             from .core.causal_discovery_verifier import CausalIdentificationVerifier

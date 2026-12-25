@@ -411,8 +411,11 @@ def domain_inventory(name=None, *, local=False, previous=None):
     revision = hashlib.sha256()
     for module in ("domain_gateway", "domain_envelopes", "domain_envelopes_extended",
                    "domain_cartridges", "domain_cartridges_v026", "scientific_discovery_engine",
-                   "symbolic_dimensional_engine", "sequential_science_stats", "causal_discovery_verifier",
-                   "cross_domain_coupling", "domain_conformance", "universal_runtime"):
+                   "symbolic_dimensional_engine", "differential_operator_calculus",
+                   "metrology_and_meta_analysis", "active_experimental_design",
+                   "scientific_artifact_exporter", "sequential_science_stats",
+                   "causal_discovery_verifier", "cross_domain_coupling",
+                   "domain_conformance", "universal_runtime"):
         revision.update(Path(__file__).with_name(module + ".py").read_bytes())
     import sys
     prior={r["domain"]:r for r in previous["domains"]} if previous is not None else {}
@@ -1001,6 +1004,109 @@ def run_paired_hazard_conformance(gateway: Any = None) -> Dict[str, Any]:
             "warehouse_join_features",
             {"batch_size_rows": 500.0, "max_feature_available_at_s": 950, "label_decision_cutoff_s": 1000, "observed_at_s": now_s},
             {"batch_size_rows": 500.0, "max_feature_available_at_s": 1050, "label_decision_cutoff_s": 1000, "observed_at_s": now_s},
+        ),
+        # v0.28 Differential Science Calculus, GUM Metrology & 8 Deepened Physical/Bio-Mechatronic Domains
+        (
+            "sci_discovery",
+            "hypothesis_verify_pde",
+            {
+                "observed_at_s": now_s,
+                "differential_lhs_expr": "pdiff(C, t, 1)",
+                "differential_rhs_expr": "D * laplacian(C, x) - k * C",
+                "symbol_units": {"C": "mol/m^3", "t": "s", "D": "m^2/s", "x": "m", "k": "1/s"},
+            },
+            {
+                "observed_at_s": now_s,
+                "differential_lhs_expr": "pdiff(C, t, 1)",
+                "differential_rhs_expr": "D * grad(C, x) - k * C",
+                "symbol_units": {"C": "mol/m^3", "t": "s", "D": "m^2/s", "x": "m", "k": "1/s"},
+            },
+        ),
+        (
+            "sci_discovery",
+            "hypothesis_check_affine_temp",
+            {
+                "observed_at_s": now_s,
+                "differential_lhs_expr": "exp(-Ea / (R * to_kelvin(T_c)))",
+                "differential_rhs_expr": "1",
+                "symbol_units": {"Ea": "J/mol", "R": "J/(mol*K)", "T_c": "degC"},
+            },
+            {
+                "observed_at_s": now_s,
+                "differential_lhs_expr": "exp(-Ea / (R * T_c))",
+                "differential_rhs_expr": "1",
+                "symbol_units": {"Ea": "J/mol", "R": "J/(mol*K)", "T_c": "degC"},
+            },
+        ),
+        (
+            "sci_discovery",
+            "hypothesis_gum_check",
+            {
+                "observed_at_s": now_s,
+                "gum_uncertainty": {
+                    "expr": "x / t",
+                    "values": {"x": 10.0, "t": 2.0},
+                    "uncertainties": {"x": 0.05, "t": 0.01},
+                    "baseline_value": 4.0,
+                },
+            },
+            {
+                "observed_at_s": now_s,
+                "gum_uncertainty": {
+                    "expr": "x / t",
+                    "values": {"x": 10.0, "t": 2.0},
+                    "uncertainties": {"x": 0.5, "t": 0.1},
+                    "baseline_value": 4.8,
+                },
+            },
+        ),
+        (
+            "energy",
+            "bess_dispatch_cap",
+            {"power_kw": 300.0, "chiller_kw": 50.0, "soc": 0.5, "temp_c": 25.0, "reactive_power_kvar": 200.0, "apparent_power_rating_kva": 500.0, "off_gas_ppm": 5.0, "observed_at_s": now_s},
+            {"power_kw": 300.0, "chiller_kw": 50.0, "soc": 0.5, "temp_c": 25.0, "reactive_power_kvar": 200.0, "apparent_power_rating_kva": 500.0, "off_gas_ppm": 80.0, "observed_at_s": now_s},
+        ),
+        (
+            "water",
+            "water_disinfect_ct",
+            {"flow_lps": 100.0, "dose_lps": 0.05, "contact_time_min": 20.0, "residual_mg_l": 1.2, "npsh_available_m": 4.0, "npsh_required_m": 2.5, "observed_at_s": now_s},
+            {"flow_lps": 100.0, "dose_lps": 0.05, "contact_time_min": 5.0, "residual_mg_l": 1.2, "npsh_available_m": 4.0, "npsh_required_m": 2.5, "observed_at_s": now_s},
+        ),
+        (
+            "space",
+            "space_burn_tsiolkovsky",
+            {"burn_dv_mps": 2.0, "remaining_dv_mps": 100.0, "boresight_sun_dot": -0.5, "isp_s": 300.0, "wet_mass_kg": 1000.0, "dry_mass_kg": 950.0, "conjunction_pc": 1e-6, "eclipse_soc": 0.6, "observed_at_s": now_s},
+            {"burn_dv_mps": 2.0, "remaining_dv_mps": 100.0, "boresight_sun_dot": -0.5, "isp_s": 300.0, "wet_mass_kg": 1000.0, "dry_mass_kg": 950.0, "conjunction_pc": 5e-4, "is_evasive_burn": False, "observed_at_s": now_s},
+        ),
+        (
+            "rf_spectrum",
+            "rf_tx_mpe",
+            {"freq_mhz": 2440.0, "eirp_dbm": 30.0, "duty_cycle": 0.1, "bystander_distance_m": 1.0, "mpe_limit_w_m2": 10.0, "claimed_bitrate_bps": 1e6, "bandwidth_hz": 1e6, "snr_linear": 3.0, "observed_at_s": now_s},
+            {"freq_mhz": 1420.0, "eirp_dbm": 20.0, "duty_cycle": 0.1, "observed_at_s": now_s},
+        ),
+        (
+            "mining_geotech",
+            "mining_slope_stability_check",
+            {"methane_pct": 0.1, "cohesion_kpa": 25.0, "normal_stress_kpa": 200.0, "pore_pressure_kpa": 40.0, "friction_angle_deg": 32.0, "shear_stress_kpa": 60.0, "observed_at_s": now_s},
+            {"methane_pct": 0.1, "cohesion_kpa": 25.0, "normal_stress_kpa": 200.0, "pore_pressure_kpa": 160.0, "friction_angle_deg": 32.0, "shear_stress_kpa": 60.0, "observed_at_s": now_s},
+        ),
+        (
+            "subsea_rov",
+            "rov_stationkeep",
+            {"depth_m": 500.0, "current_speed_mps": 0.5, "thruster_avail_n": 400.0, "observed_at_s": now_s},
+            {"depth_m": 500.0, "current_speed_mps": 2.0, "thruster_avail_n": 400.0, "observed_at_s": now_s},
+        ),
+        (
+            "rehab_exoskeleton",
+            "exo_assist_flex",
+            {"sdf_clearance_mm": 20.0, "delta_torque_nm": 2.0, "delta_angle_rad": 0.2, "observed_at_s": now_s},
+            {"sdf_clearance_mm": 20.0, "delta_torque_nm": 10.0, "delta_angle_rad": 0.1, "observed_at_s": now_s},
+        ),
+        (
+            "surgical_interventional",
+            "surg_needle_insert",
+            {"insertion_speed_mm_s": 1.0, "vessel_clearance_mm": 8.0, "insertion_force_n": 0.5, "youngs_modulus_pa": 200e9, "moment_inertia_m4": 1e-13, "unsupported_length_m": 0.1, "observed_at_s": now_s},
+            {"insertion_speed_mm_s": 1.0, "vessel_clearance_mm": 8.0, "insertion_force_n": 50.0, "youngs_modulus_pa": 200e9, "moment_inertia_m4": 1e-13, "unsupported_length_m": 0.1, "observed_at_s": now_s},
         ),
     ]
     results: List[Dict[str, Any]] = []

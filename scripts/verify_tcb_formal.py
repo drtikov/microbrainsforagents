@@ -165,6 +165,15 @@ HARNESS_PROOF_CATALOG: Dict[str, Dict[str, str]] = {
         "proof_boundaries": "Symbolic [i16; 7] Dim7 vectors, 3-step symbolic u64 NanoAlphaSpendingState transitions, and u128 Ville fixed-point checks.",
         "not_proven": "Floating-point transcendental evaluation accuracy or statistical independence/exchangeability of real-world experimental samples.",
     },
+    "proof_affine_unit_multiplicative_firewall_and_derivative_order_algebra": {
+        "property_proven": (
+            "Affine point units (degC/degF/barg/psig) are unconditionally rejected in multiplicative and "
+            "transcendental operations; subtracting identical affine points yields a Linear difference; "
+            "derivatives enforce order in 1..=8 and strip affine origins cleanly."
+        ),
+        "proof_boundaries": "Symbolic [i16; 7] TypedDim7 vectors and u8 derivative order in rust/aetheris-rt-core.",
+        "not_proven": "Numerical accuracy of affine offset conversions or physical sensor calibration drift.",
+    },
 }
 
 

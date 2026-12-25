@@ -161,6 +161,12 @@ def compile_working_view(
         "budget": 1.0,
     }
     merged_state = {k: state.get(k, defaults[k]) for k in VIEW_REQUIRED_KEYS}
+    # Pin active epistemic science protocol into non-evictable constraints without altering VIEW_REQUIRED_KEYS
+    sci_proto = state.get("science_protocol")
+    if isinstance(sci_proto, Mapping):
+        pinned_constraints = list(merged_state["constraints"]) if isinstance(merged_state["constraints"], (list, tuple)) else []
+        pinned_constraints.append(f"sci_protocol:{_canonical_json(dict(sci_proto))}")
+        merged_state["constraints"] = pinned_constraints
     now = merged_state["now"]
     _require(
         finite(now)

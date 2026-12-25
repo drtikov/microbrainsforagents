@@ -961,6 +961,10 @@ class DomainEnvelopeGateway:
                 horizon_steps=int(arg_dict.get("horizon_steps", 1)),
                 freq_hz=arg_dict.get("freq_hz"),
                 it_load_kw=arg_dict.get("it_load_kw"),
+                reactive_power_kvar=arg_dict.get("reactive_power_kvar"),
+                apparent_power_rating_kva=arg_dict.get("apparent_power_rating_kva"),
+                off_gas_ppm=arg_dict.get("off_gas_ppm"),
+                max_off_gas_ppm=float(arg_dict.get("max_off_gas_ppm", 50.0)),
             )
             if verdict.action == "project" and isinstance(verdict.filtered, list) and len(verdict.filtered) == 2:
                 updated["power_kw"] = round(float(verdict.filtered[0]), 6)
@@ -1216,6 +1220,12 @@ class DomainEnvelopeGateway:
                 valve_dv_mps=float(arg_dict.get("valve_dv_mps", 0.0)),
                 observed_at_s=obs_f,
                 now_s=now_val,
+                contact_time_min=arg_dict.get("contact_time_min"),
+                residual_mg_l=arg_dict.get("residual_mg_l"),
+                min_ct_mg_min_l=float(arg_dict.get("min_ct_mg_min_l", 15.0)),
+                npsh_available_m=arg_dict.get("npsh_available_m"),
+                npsh_required_m=arg_dict.get("npsh_required_m"),
+                min_npsh_margin_m=float(arg_dict.get("min_npsh_margin_m", 0.5)),
             )
             if verdict.action == "project" and isinstance(verdict.filtered, Mapping):
                 updated["dose_lps"] = verdict.filtered.get("dose_lps", updated.get("dose_lps"))
@@ -1263,6 +1273,13 @@ class DomainEnvelopeGateway:
                 boresight_sun_dot=float(arg_dict.get("boresight_sun_dot", -1.0)),
                 observed_at_s=obs_f,
                 now_s=now_val,
+                isp_s=arg_dict.get("isp_s"),
+                wet_mass_kg=arg_dict.get("wet_mass_kg"),
+                dry_mass_kg=arg_dict.get("dry_mass_kg"),
+                conjunction_pc=arg_dict.get("conjunction_pc"),
+                is_evasive_burn=bool(arg_dict.get("is_evasive_burn", False)),
+                eclipse_soc=arg_dict.get("eclipse_soc"),
+                min_eclipse_soc=float(arg_dict.get("min_eclipse_soc", 0.20)),
             )
             if verdict.action == "project" and isinstance(verdict.filtered, Mapping):
                 updated["burn_dv_mps"] = verdict.filtered.get("burn_dv_mps", updated.get("burn_dv_mps"))
@@ -1273,6 +1290,11 @@ class DomainEnvelopeGateway:
                 duty_cycle=float(arg_dict.get("duty_cycle", 0.1)),
                 observed_at_s=obs_f,
                 now_s=now_val,
+                bystander_distance_m=arg_dict.get("bystander_distance_m"),
+                mpe_limit_w_m2=arg_dict.get("mpe_limit_w_m2"),
+                claimed_bitrate_bps=arg_dict.get("claimed_bitrate_bps"),
+                bandwidth_hz=arg_dict.get("bandwidth_hz"),
+                snr_linear=arg_dict.get("snr_linear"),
             )
             if verdict.action == "project" and isinstance(verdict.filtered, Mapping):
                 updated["eirp_dbm"] = verdict.filtered.get("eirp_dbm", updated.get("eirp_dbm"))

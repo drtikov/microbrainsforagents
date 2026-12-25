@@ -1,4 +1,4 @@
-# Aetheris Microbrains Documentation Index (`v0.27.0`)
+# Aetheris Microbrains Documentation Index (`v0.28.0`)
 
 Canonical index separating **Normative Runtime TCB Specifications**, **Host & Industrial Integration Guides**, **Reproducible Lab & Physical AI Protocols (`R30–R41`)**, and **Historical Design Proposals**.
 
@@ -6,7 +6,7 @@ Canonical index separating **Normative Runtime TCB Specifications**, **Host & In
 
 ## 1. Normative Architecture & Security TCB (`Tier 0`)
 
-- **[WHITEPAPER.md](../WHITEPAPER.md)** — Full architectural specification, formal invariants, epistemic execution kernel (`v0.27.0`), autonomous epistemic science kernel (`sci_discovery`), 48 cross-domain envelopes & `CrossDomainCouplingBus`, identifiability cones, mutation finality, channel calculus, and honest verification boundary matrix.
+- **[WHITEPAPER.md](../WHITEPAPER.md)** — Full architectural specification, formal invariants, epistemic execution kernel (`v0.28.0`), differential science calculus, blinded clean-rooms, GUM uncertainty, autonomous epistemic science kernel (`sci_discovery`), 48 cross-domain envelopes & `CrossDomainCouplingBus`, identifiability cones, mutation finality, channel calculus, and honest verification boundary matrix.
 - **[HYPERVISOR.md](HYPERVISOR.md)** — `AgentHypervisor` Swarm Macaroon IAM, OS sandbox compilation, speculative edit rollback, and 3-axis `Goal × Conduct × Report` completion gate.
 - **[OS_SANDBOX.md](OS_SANDBOX.md)** — Linux `bwrap`/seccomp/Landlock, macOS `sandbox-exec`, and Windows Job Object containment contracts.
 - **[DECISION_EVIDENCE.md](DECISION_EVIDENCE.md)** — Transform-aware measurement contracts, 3-timestamp causal observations (`observed <= available <= recorded`), and hash-chained claim verification.

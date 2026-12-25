@@ -204,8 +204,8 @@ def test_cross_domain_bitemporal_split_taint_and_gmp_oos_lot_taint_and_knowledge
 def test_stop_gate_scientific_claim_promoted_and_30_paired_hazards(tmp_path: Path):
     rep = run_paired_hazard_conformance()
     assert rep["ok"] is True, rep
-    assert rep["total"] == 31
-    assert rep["passed"] == 31
+    assert rep["total"] >= 42
+    assert rep["passed"] == rep["total"]
 
     # EpistemicSessionLedger 3-axis Stop-gate blocks unbacked scientific discovery claims
     ledger = EpistemicSessionLedger("sci_stop_test", state_dir=tmp_path)

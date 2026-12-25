@@ -56,6 +56,7 @@ def build_mcp_server(
     port: int = 8080,
     profile: str = "local",
     enable_local_tools: bool = False,
+    enable_science_tools: bool = False,
     allowed_project_root: Optional[str] = None,
     json_response: bool = False,
     http_transport: bool = False,
@@ -472,6 +473,137 @@ def build_mcp_server(
                     limit=max(1, min(int(limit), 5)),
                 )
             )
+
+    if include_local_tools or enable_science_tools:
+        @server.tool()
+        def microbrain_sci_verify_equation(
+            rhs_expr: str,
+            symbol_units_json: str,
+            lhs_unit: str = "1",
+            lhs_expr: str = "",
+            strict_scale: bool = False,
+        ) -> str:
+            """Verify algebraic or differential ODE/PDE dimensional homogeneity and affine-unit safety."""
+            from .core.scientific_artifact_exporter import invoke_science_mcp_tool
+
+            try:
+                symbol_units = json.loads(symbol_units_json)
+            except json.JSONDecodeError as exc:
+                return _json_dumps({"ok": False, "decision": "deny", "reason": f"invalid_json:{exc.msg}"})
+            return _json_dumps(invoke_science_mcp_tool("microbrain_sci_verify_equation", {
+                "rhs_expr": rhs_expr,
+                "symbol_units": symbol_units,
+                "lhs_unit": lhs_unit,
+                "lhs_expr": lhs_expr or None,
+                "strict_scale": bool(strict_scale),
+            }))
+
+        @server.tool()
+        def microbrain_sci_gum_uncertainty(
+            expr: str,
+            values_json: str,
+            uncertainties_json: str,
+            covariances_json: str = "",
+            coverage_k: str = "2.0",
+            baseline_value: str = "",
+        ) -> str:
+            """Propagate ISO GUM (JCGM 100) measurement uncertainty via exact AST auto-differentiation."""
+            from .core.scientific_artifact_exporter import invoke_science_mcp_tool
+
+            try:
+                values = json.loads(values_json)
+                uncertainties = json.loads(uncertainties_json)
+                covariances = json.loads(covariances_json) if covariances_json.strip() else None
+            except json.JSONDecodeError as exc:
+                return _json_dumps({"ok": False, "decision": "deny", "reason": f"invalid_json:{exc.msg}"})
+            payload: Dict[str, Any] = {
+                "expr": expr,
+                "values": values,
+                "uncertainties": uncertainties,
+                "covariances": covariances,
+                "coverage_k": coverage_k,
+            }
+            if baseline_value.strip():
+                payload["baseline_value"] = baseline_value.strip()
+            return _json_dumps(invoke_science_mcp_tool("microbrain_sci_gum_uncertainty", payload))
+
+        @server.tool()
+        def microbrain_sci_causal_check(
+            causal_dag_json: str,
+            treatment: str,
+            outcome: str,
+            adjustment_set_json: str = "[]",
+            interventional_do: bool = False,
+            risk_ratio: str = "",
+            min_required_evalue: str = "1.5",
+        ) -> str:
+            """Verify Pearlian causal DAG identification and optional VanderWeele confounding E-value."""
+            from .core.scientific_artifact_exporter import invoke_science_mcp_tool
+
+            try:
+                dag = json.loads(causal_dag_json)
+                adj = json.loads(adjustment_set_json)
+            except json.JSONDecodeError as exc:
+                return _json_dumps({"ok": False, "decision": "deny", "reason": f"invalid_json:{exc.msg}"})
+            payload: Dict[str, Any] = {
+                "causal_dag": dag,
+                "treatment": treatment,
+                "outcome": outcome,
+                "adjustment_set": adj,
+                "interventional_do": bool(interventional_do),
+                "min_required_evalue": min_required_evalue,
+            }
+            if risk_ratio.strip():
+                payload["risk_ratio"] = risk_ratio.strip()
+            return _json_dumps(invoke_science_mcp_tool("microbrain_sci_causal_check", payload))
+
+        @server.tool()
+        def microbrain_sci_preregister(
+            hypothesis_id: str,
+            primary_metric: str,
+            null_baseline_id: str,
+            dataset_split_sha256: str,
+            direction: str = "higher",
+            min_effect_size: str = "0",
+            covariates_json: str = "[]",
+        ) -> str:
+            """Create a canonical immutable preregistration manifest digest preventing HARKing."""
+            from .core.scientific_artifact_exporter import invoke_science_mcp_tool
+
+            try:
+                covs = json.loads(covariates_json)
+            except json.JSONDecodeError as exc:
+                return _json_dumps({"ok": False, "decision": "deny", "reason": f"invalid_json:{exc.msg}"})
+            return _json_dumps(invoke_science_mcp_tool("microbrain_sci_preregister", {
+                "hypothesis_id": hypothesis_id,
+                "primary_metric": primary_metric,
+                "null_baseline_id": null_baseline_id,
+                "dataset_split_sha256": dataset_split_sha256,
+                "direction": direction,
+                "min_effect_size": min_effect_size,
+                "covariates": covs,
+            }))
+
+        @server.tool()
+        def microbrain_sci_export_dossier(
+            study_id: str,
+            title: str,
+            evidence_json: str = "{}",
+        ) -> str:
+            """Export an RO-Crate v1.1 + GSN AssuranceCase scientific discovery dossier."""
+            from .core.scientific_artifact_exporter import invoke_science_mcp_tool
+
+            try:
+                evidence = json.loads(evidence_json) if evidence_json.strip() else {}
+            except json.JSONDecodeError as exc:
+                return _json_dumps({"ok": False, "decision": "deny", "reason": f"invalid_json:{exc.msg}"})
+            if not isinstance(evidence, dict):
+                return _json_dumps({"ok": False, "decision": "deny", "reason": "evidence_json_must_be_object"})
+            return _json_dumps(invoke_science_mcp_tool("microbrain_sci_export_dossier", {
+                "study_id": study_id,
+                "title": title,
+                **evidence,
+            }))
 
     if hasattr(server, "custom_route"):
         @server.custom_route("/health", methods=["GET"])

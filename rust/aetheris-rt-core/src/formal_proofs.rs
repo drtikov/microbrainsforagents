@@ -460,6 +460,34 @@ mod kani_proofs {
     }
 
     #[kani::proof]
+    #[kani::unwind(10)]
+    fn proof_affine_unit_multiplicative_firewall_and_derivative_order_algebra() {
+        use crate::epistemic_science::{AffineKind, Dim7, TypedDim7};
+
+        let exps_a: [i16; 7] = kani::any();
+        let exps_b: [i16; 7] = kani::any();
+        let order: u8 = kani::any();
+        let a_aff = TypedDim7::affine_point(Dim7 { exps: exps_a });
+        let b_lin = TypedDim7::linear(Dim7 { exps: exps_b }, 0);
+        // Raw affine point MUST never enter multiplicative or transcendental ops
+        assert!(a_aff.checked_multiply_typed(&b_lin).is_none());
+        assert!(b_lin.checked_multiply_typed(&a_aff).is_none());
+        assert!(!a_aff.check_transcendental_typed());
+
+        // Subtracting identical affine points yields a linear difference
+        let diff = a_aff.checked_subtract_points(&a_aff).unwrap();
+        assert!(matches!(diff.affine, AffineKind::Linear));
+
+        // Derivative order bounds strictly enforced (1..=8), affine stripped cleanly
+        if order == 0 || order > 8 {
+            assert!(a_aff.checked_derivative(&b_lin, order).is_none());
+        } else if let Some(d_out) = a_aff.checked_derivative(&b_lin, order) {
+            assert!(matches!(d_out.affine, AffineKind::Linear));
+            assert!(d_out.rank == a_aff.rank);
+        }
+    }
+
+    #[kani::proof]
     #[kani::unwind(36)]
     fn proof_ed25519_rejects_noncanonical_scalar_and_coordinates() {
         use crate::security_tcb::ed25519_precheck_canonical;
@@ -1695,5 +1723,24 @@ mod tests {
 
         assert!(!ville_martingale_rejects(NANO_ONE as u128, 50_000_000));
         assert!(ville_martingale_rejects(20 * (NANO_ONE as u128), 50_000_000));
+    }
+
+    #[test]
+    fn affine_unit_and_derivative_algebra_properties() {
+        use crate::epistemic_science::{AffineKind, Dim7, TypedDim7};
+
+        let temp_c = TypedDim7::affine_point(Dim7 { exps: [0, 0, 0, 0, 1, 0, 0] });
+        let time_s = TypedDim7::linear(Dim7 { exps: [0, 0, 1, 0, 0, 0, 0] }, 0);
+        assert!(temp_c.checked_multiply_typed(&time_s).is_none());
+        assert!(!temp_c.check_transcendental_typed());
+
+        let delta_t = temp_c.checked_subtract_points(&temp_c).unwrap();
+        assert_eq!(delta_t.affine, AffineKind::Linear);
+
+        let d_temp_dt = temp_c.checked_derivative(&time_s, 1).unwrap();
+        assert_eq!(d_temp_dt.affine, AffineKind::Linear);
+        assert_eq!(d_temp_dt.dim.exps, [0, 0, -1, 0, 1, 0, 0]);
+        assert!(temp_c.checked_derivative(&time_s, 0).is_none());
+        assert!(temp_c.checked_derivative(&time_s, 9).is_none());
     }
 }

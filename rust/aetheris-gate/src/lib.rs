@@ -1847,15 +1847,193 @@ fn apir_v2_response(allowed: bool, branch: &str, reason: &str) -> String {
 /// Evaluate a compiled `.apir v2` (`i128` nano-scaled) conditional specification against a live probe payload.
 ///
 /// Enforces exact `10^-9` integer decimal comparisons, unit equality, AoI freshness, cross-sensor
+fn eval_apir_v2_science_gate(gate: &JsonValue, env: &JsonValue) -> Option<&'static str> {
+    use aetheris_rt_core::epistemic_science::{
+        ville_martingale_rejects, AffineKind, Dim7, NanoAlphaSpendingState, TypedDim7,
+    };
+
+    if gate.as_object().is_none() {
+        return None;
+    }
+    // 1. Optional Dim7 / affine-unit transcendental check
+    if let Some(exps_val) = env.get("transcendental_dim7").or_else(|| gate.get("transcendental_dim7")) {
+        let arr = match exps_val {
+            JsonValue::Array(a) if a.len() == 7 => a,
+            _ => return Some("invalid_transcendental_dim7"),
+        };
+        let mut exps = [0_i16; 7];
+        for (i, item) in arr.iter().enumerate() {
+            match json_val_to_exact_i128_int(item) {
+                Some(v) if v >= i16::MIN as i128 && v <= i16::MAX as i128 => exps[i] = v as i16,
+                _ => return Some("invalid_transcendental_dim7"),
+            }
+        }
+        let is_affine = env
+            .get("transcendental_affine")
+            .and_then(|v| v.as_bool())
+            .unwrap_or(false);
+        let td = TypedDim7 {
+            dim: Dim7 { exps },
+            affine: if is_affine {
+                AffineKind::AffineOffset
+            } else {
+                AffineKind::Linear
+            },
+            rank: 0,
+        };
+        if !td.check_transcendental_typed() {
+            return Some(if is_affine {
+                "affine_offset_unit_in_multiplicative_law"
+            } else {
+                "transcendental_argument_not_dimensionless"
+            });
+        }
+    }
+
+    // 2. Optional sequential alpha-spending check (geometric anytime)
+    if let Some(p_nano_val) = env.get("p_value_nano") {
+        let alpha_total_nano = gate
+            .get("alpha_total_nano")
+            .and_then(json_val_to_exact_i128_int)
+            .unwrap_or(50_000_000) as u64;
+        let p_nano = match json_val_to_exact_i128_int(p_nano_val) {
+            Some(v) if v >= 0 => v as u64,
+            _ => return Some("invalid_p_value_nano"),
+        };
+        let mut st = match NanoAlphaSpendingState::new(alpha_total_nano) {
+            Some(s) => s,
+            None => return Some("invalid_alpha_total_nano"),
+        };
+        let (sig, _alloc) = st.spend_and_test(p_nano);
+        if !sig {
+            return Some("alpha_budget_exhausted_or_insignificant");
+        }
+    }
+
+    // 3. Optional anytime-valid Ville martingale check (E_t * alpha >= 1)
+    if let Some(e_nano_val) = env.get("e_wealth_nano") {
+        let alpha_nano = gate
+            .get("alpha_total_nano")
+            .and_then(json_val_to_exact_i128_int)
+            .unwrap_or(50_000_000) as u64;
+        let e_nano = match json_val_to_exact_i128_int(e_nano_val) {
+            Some(v) if v >= 0 => v as u128,
+            _ => return Some("invalid_e_wealth_nano"),
+        };
+        if !ville_martingale_rejects(e_nano, alpha_nano) {
+            return Some("evalue_below_ville_rejection_threshold");
+        }
+    }
+
+    None
+}
+
+fn eval_apir_v2_domain_cartridge(spec: &JsonValue, env: &JsonValue) -> String {
+    let probe = env.get("probe").unwrap_or(env);
+    if probe.as_object().is_none() {
+        return apir_v2_response(false, "deny", "missing_probe_object");
+    }
+
+    // 1. Target generation lock (check spec.target_generation or probe.expected_generation)
+    let expected_gen = env
+        .get("expected_generation")
+        .and_then(json_val_to_exact_i128_int)
+        .or_else(|| spec.get("target_generation").and_then(json_val_to_exact_i128_int));
+    if let (Some(exp_g), Some(act_g)) = (
+        expected_gen,
+        env.get("actual_generation").and_then(json_val_to_exact_i128_int),
+    ) {
+        if exp_g != act_g {
+            return apir_v2_response(false, "deny", "generation_mismatch");
+        }
+    }
+
+    // 2. AoI freshness check (if age_s provided)
+    if let Some(max_age_nano) = spec
+        .get("max_age_nano_s")
+        .and_then(json_val_to_exact_i128_int)
+        .or_else(|| spec.get("max_age_sec").and_then(json_val_to_nano_i128))
+    {
+        if let Some(age_val) = probe.get("age_s") {
+            match json_val_to_nano_i128(age_val) {
+                Some(age_nano) if age_nano >= 0 && age_nano <= max_age_nano => {}
+                _ => return apir_v2_response(false, "escalate", "stale_probe_reading"),
+            }
+        }
+    }
+
+    // 3. FSM allowed-state membership check
+    if let Some(fsm_state_val) = probe.get("fsm_state") {
+        if let Some(JsonValue::Array(allowed_states)) = spec.get("fsm_states") {
+            if !allowed_states.is_empty() {
+                let got_state = fsm_state_val.as_str().unwrap_or("");
+                let ok_state = allowed_states.iter().any(|s| s.as_str() == Some(got_state));
+                if !ok_state {
+                    return apir_v2_response(false, "deny", "fsm_state_not_allowed");
+                }
+            }
+        }
+    }
+
+    // 4. All declared field_bands_nano exact i128 box bounds
+    if let Some(bands) = spec.get("field_bands_nano").and_then(|v| v.as_object()) {
+        for (field, band_val) in bands.iter() {
+            if band_val.as_object().is_none() {
+                return apir_v2_response(false, "deny", "invalid_field_band_spec");
+            }
+            if let Some(sample_val) = probe.get(field) {
+                let val_nano = match json_val_to_nano_i128(sample_val) {
+                    Some(v) => v,
+                    None => return apir_v2_response(false, "deny", "invalid_field_sample_value"),
+                };
+                let lo_nano = match band_val.get("min_nano").and_then(json_val_to_exact_i128_int) {
+                    Some(v) => v,
+                    None => return apir_v2_response(false, "deny", "invalid_field_band_min"),
+                };
+                let hi_nano = match band_val.get("max_nano").and_then(json_val_to_exact_i128_int) {
+                    Some(v) => v,
+                    None => return apir_v2_response(false, "deny", "invalid_field_band_max"),
+                };
+                if val_nano < lo_nano || val_nano > hi_nano {
+                    return apir_v2_response(false, "deny", "field_out_of_bound");
+                }
+            }
+        }
+    }
+
+    // 5. Optional #![no_std] epistemic science gate (Dim7 / Affine / Alpha / Ville)
+    if let Some(sci_gate) = spec.get("science_gate") {
+        if let Some(err_reason) = eval_apir_v2_science_gate(sci_gate, env) {
+            return apir_v2_response(false, "deny", err_reason);
+        }
+    }
+
+    apir_v2_response(true, "allow", "domain_cartridge_verified")
+}
+
+/// Evaluate a compiled `.apir v2` (`i128` nano-scaled) conditional or domain-cartridge spec against a live probe payload.
+///
+/// Supports both `"format": "aetheris-apir/v2"` and legacy `"schema": "aetheris-apir-v2"`.
+/// Enforces exact `10^-9` integer decimal comparisons, unit equality, AoI freshness, cross-sensor
 /// discrepancy, distinct physical sensor lineage (`source_id` & `lineage_id`), post-repair confirmation,
-/// target generation locks, and recovery budget limits cleanly on both native and `wasm32`.
+/// target generation locks, recovery budget limits, FSM states, and `#![no_std]` epistemic science gates
+/// cleanly on both native and `wasm32`.
 pub fn eval_apir_v2_conditional_json(spec_json: &str, probe_json: &str) -> String {
     let spec = match parse_json(spec_json.trim()) {
         Ok(v) if v.as_object().is_some() => v,
         _ => return apir_v2_response(false, "deny", "malformed_spec_json"),
     };
-    if spec.get("format").and_then(|v| v.as_str()) != Some("aetheris-apir/v2") {
+    let fmt_ok = spec.get("format").and_then(|v| v.as_str()) == Some("aetheris-apir/v2")
+        || spec.get("schema").and_then(|v| v.as_str()) == Some("aetheris-apir-v2");
+    if !fmt_ok {
         return apir_v2_response(false, "deny", "unsupported_apir_format");
+    }
+    let env = match parse_json(probe_json.trim()) {
+        Ok(v) if v.as_object().is_some() => v,
+        _ => return apir_v2_response(false, "deny", "malformed_probe_json"),
+    };
+    if spec.get("mode").and_then(|v| v.as_str()) == Some("domain_cartridge") {
+        return eval_apir_v2_domain_cartridge(&spec, &env);
     }
     let metric = match spec.get("metric").and_then(|v| v.as_str()) {
         Some(s) if !s.trim().is_empty() => s,
@@ -1892,11 +2070,6 @@ pub fn eval_apir_v2_conditional_json(spec_json: &str, probe_json: &str) -> Strin
         .get("require_post_repair_confirmed")
         .and_then(|v| v.as_bool())
         .unwrap_or(false);
-
-    let env = match parse_json(probe_json.trim()) {
-        Ok(v) if v.as_object().is_some() => v,
-        _ => return apir_v2_response(false, "deny", "malformed_probe_json"),
-    };
 
     if let (Some(exp_g), Some(act_g)) = (
         env.get("expected_generation").and_then(json_val_to_exact_i128_int),

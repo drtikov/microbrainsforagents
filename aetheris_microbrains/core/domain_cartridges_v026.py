@@ -292,6 +292,29 @@ def _make_surgical_validator(
                     return EnvelopeVerdict("surgical_interventional", False, "deny", f"invalid_{field}")
                 if val is not None and bad_fn(val):
                     return EnvelopeVerdict("surgical_interventional", False, "deny", f"{code}:{val}")
+        if all(k in args for k in ("insertion_force_n", "youngs_modulus_pa", "moment_inertia_m4", "unsupported_length_m")):
+            try:
+                f_ins = _opt_finite_float(args["insertion_force_n"])
+                e_mod = _opt_finite_float(args["youngs_modulus_pa"])
+                i_m4 = _opt_finite_float(args["moment_inertia_m4"])
+                l_m = _opt_finite_float(args["unsupported_length_m"])
+                k_eff = _opt_finite_float(args.get("effective_length_k", 0.7))
+                sf = _opt_finite_float(args.get("buckling_safety_factor", 2.0))
+            except ValueError:
+                return EnvelopeVerdict("surgical_interventional", False, "deny", "invalid_needle_buckling_inputs")
+            if (
+                f_ins is None or e_mod is None or i_m4 is None or l_m is None or k_eff is None or sf is None
+                or e_mod <= 0.0 or i_m4 <= 0.0 or l_m <= 0.0 or k_eff <= 0.0 or sf <= 0.0 or f_ins < 0.0
+            ):
+                return EnvelopeVerdict("surgical_interventional", False, "deny", "invalid_needle_buckling_inputs")
+            p_crit = (math.pi ** 2 * e_mod * i_m4) / ((k_eff * l_m) ** 2)
+            if f_ins >= p_crit / sf:
+                return EnvelopeVerdict(
+                    "surgical_interventional",
+                    False,
+                    "deny",
+                    f"surgical_needle_euler_buckling_exceeded:{f_ins:.3f}>={p_crit / sf:.3f}",
+                )
         return None
 
     return _validate

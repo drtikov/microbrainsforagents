@@ -104,3 +104,95 @@ pub const fn ville_martingale_rejects(e_wealth_nano: u128, alpha_nano: u64) -> b
         None => true,
     }
 }
+
+/// Distinguishes linear difference/ratio quantities from affine point units (e.g., degC, barg).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum AffineKind {
+    Linear,
+    AffineOffset,
+}
+
+/// 7-D SI dimension paired with affine-origin marker and tensor rank (`0..=2`).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct TypedDim7 {
+    pub dim: Dim7,
+    pub affine: AffineKind,
+    pub rank: u8,
+}
+
+impl TypedDim7 {
+    pub const fn linear(dim: Dim7, rank: u8) -> Self {
+        Self {
+            dim,
+            affine: AffineKind::Linear,
+            rank,
+        }
+    }
+
+    pub const fn affine_point(dim: Dim7) -> Self {
+        Self {
+            dim,
+            affine: AffineKind::AffineOffset,
+            rank: 0,
+        }
+    }
+
+    /// Subtracting two affine points of identical SI dimension yields a linear difference.
+    pub fn checked_subtract_points(&self, other: &Self) -> Option<Self> {
+        if self.dim != other.dim || self.rank != other.rank {
+            return None;
+        }
+        if matches!(self.affine, AffineKind::Linear) && matches!(other.affine, AffineKind::AffineOffset) {
+            return None;
+        }
+        let next_affine = match (self.affine, other.affine) {
+            (AffineKind::AffineOffset, AffineKind::AffineOffset) => AffineKind::Linear,
+            (AffineKind::AffineOffset, AffineKind::Linear) => AffineKind::AffineOffset,
+            _ => AffineKind::Linear,
+        };
+        Some(Self {
+            dim: self.dim,
+            affine: next_affine,
+            rank: self.rank,
+        })
+    }
+
+    /// Multiplying forbids affine point units and rejects tensor ranks exceeding 2.
+    pub fn checked_multiply_typed(&self, other: &Self) -> Option<Self> {
+        if !matches!(self.affine, AffineKind::Linear) || !matches!(other.affine, AffineKind::Linear) {
+            return None;
+        }
+        let new_rank = self.rank.checked_add(other.rank)?;
+        if new_rank > 2 {
+            return None;
+        }
+        Some(Self {
+            dim: self.dim.checked_multiply(&other.dim)?,
+            affine: AffineKind::Linear,
+            rank: new_rank,
+        })
+    }
+
+    /// Transcendentals forbid affine offsets, non-scalar tensors, and non-zero SI dimensions.
+    pub const fn check_transcendental_typed(&self) -> bool {
+        matches!(self.affine, AffineKind::Linear) && self.rank == 0 && self.dim.is_dimensionless()
+    }
+
+    /// Derivative `d^order u / d x^order` strips affine offset and requires `1 <= order <= 8` and scalar `x`.
+    pub fn checked_derivative(&self, var: &Self, order: u8) -> Option<Self> {
+        if order == 0 || order > 8 || var.rank != 0 {
+            return None;
+        }
+        let mut out = self.dim;
+        let mut i = 0u8;
+        while i < order {
+            out = out.checked_divide(&var.dim)?;
+            i += 1;
+        }
+        Some(Self {
+            dim: out,
+            affine: AffineKind::Linear,
+            rank: self.rank,
+        })
+    }
+}

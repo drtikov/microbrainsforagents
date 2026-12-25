@@ -853,6 +853,71 @@ class ScientificDiscoveryGovernanceEngine:
                 if not reg_res["ok"]:
                     return False, "deny", str(reg_res["reason"])
 
+        # 1b. Differential PDE/ODE calculus, affine-unit firewall & conservation PDE (v0.28)
+        if "differential_lhs_expr" in args and "differential_rhs_expr" in args:
+            from .differential_operator_calculus import DifferentialEquationVerifier
+
+            sym_units = args.get("symbol_units")
+            if not isinstance(sym_units, Mapping):
+                return False, "deny", "differential_equation_requires_symbol_units_mapping"
+            diff_res = DifferentialEquationVerifier.verify_differential_equation(
+                lhs_expr=str(args["differential_lhs_expr"]),
+                rhs_expr=str(args["differential_rhs_expr"]),
+                symbol_units=sym_units,
+                strict_scale=bool(args.get("strict_scale", False)),
+                expected_rank=args.get("expected_rank"),
+            )
+            if not diff_res["ok"]:
+                return False, "deny", str(diff_res["reason"])
+
+        if "conservation_pde" in args and isinstance(args["conservation_pde"], Mapping):
+            from .differential_operator_calculus import DifferentialEquationVerifier
+
+            cp = args["conservation_pde"]
+            cp_res = DifferentialEquationVerifier.verify_conservation_pde(
+                density_unit=cp.get("density_unit", ""),
+                flux_unit=cp.get("flux_unit", ""),
+                source_unit=cp.get("source_unit"),
+                length_unit=cp.get("length_unit", "m"),
+                time_unit=cp.get("time_unit", "s"),
+                flux_rank=int(cp.get("flux_rank", 1)),
+                require_zero_source=bool(cp.get("require_zero_source", False)),
+            )
+            if not cp_res["ok"]:
+                return False, "deny", str(cp_res["reason"])
+
+        # 1c. ISO GUM symbolic uncertainty propagation & random-effects meta-analysis (v0.28)
+        if "gum_uncertainty" in args and isinstance(args["gum_uncertainty"], Mapping):
+            from .metrology_and_meta_analysis import GUMUncertaintyPropagator
+
+            gm = args["gum_uncertainty"]
+            g_res = GUMUncertaintyPropagator.propagate(
+                expr=str(gm.get("expr") or ""),
+                values=gm.get("values") or {},
+                uncertainties=gm.get("uncertainties") or {},
+                covariances=gm.get("covariances"),
+                degrees_of_freedom=gm.get("degrees_of_freedom"),
+                coverage_k=gm.get("coverage_k", "2.0"),
+                baseline_value=gm.get("baseline_value"),
+                baseline_uncertainty=gm.get("baseline_uncertainty", "0.0"),
+            )
+            if not g_res["ok"]:
+                return False, "deny", str(g_res["reason"])
+
+        if "meta_replications" in args and isinstance(args["meta_replications"], Mapping):
+            from .metrology_and_meta_analysis import RandomEffectsMetaAnalyzer
+
+            mr = args["meta_replications"]
+            m_res = RandomEffectsMetaAnalyzer.analyze_replications(
+                mr.get("studies") or (),
+                max_i_squared=mr.get("max_i_squared", "0.75"),
+                alpha=mr.get("alpha", "0.05"),
+                min_studies=int(mr.get("min_studies", 2)),
+                allow_heterogeneity_moderator=bool(mr.get("allow_heterogeneity_moderator", False)),
+            )
+            if not m_res["ok"]:
+                return False, str(m_res["decision"]), str(m_res["reason"])
+
         if "buckingham_target_unit" in args and "buckingham_variable_units" in args:
             b_vars = args.get("buckingham_variable_units")
             if not isinstance(b_vars, Mapping) or not b_vars:
@@ -1008,6 +1073,22 @@ class ScientificDiscoveryGovernanceEngine:
                 return False, "deny", f"invalid_causal_dag:{exc}"
             if not c_res["ok"]:
                 return False, "deny", str(c_res["reason"])
+
+        # 6b. Unmeasured-confounding VanderWeele E-value sensitivity check (v0.28)
+        if "confounding_sensitivity" in args and isinstance(args["confounding_sensitivity"], Mapping):
+            from .active_experimental_design import ConfoundingSensitivityAnalyzer
+
+            cs = args["confounding_sensitivity"]
+            cs_res = ConfoundingSensitivityAnalyzer.compute_vanderweele_evalue(
+                risk_ratio=cs.get("risk_ratio"),
+                cohen_d=cs.get("cohen_d"),
+                ci_bound_rr=cs.get("ci_bound_rr"),
+                ci_bound_d=cs.get("ci_bound_d"),
+                min_required_evalue=cs.get("min_required_evalue", "1.5"),
+                interventional_do=bool(cs.get("interventional_do", args.get("interventional_do", False))),
+            )
+            if not cs_res["ok"]:
+                return False, "deny", str(cs_res["reason"])
 
         # 7. Claim promotion verification (baseline dominance, negative control, replication, leakage, KnowledgeStore)
         if args.get("promote_claim") is True or (

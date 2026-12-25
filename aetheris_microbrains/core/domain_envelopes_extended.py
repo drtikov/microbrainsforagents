@@ -191,6 +191,12 @@ class WaterScadaEnvelope(PolytopeSafetyEnvelope):
         valve_dv_mps: float = 0.0,
         observed_at_s: Optional[float] = None,
         now_s: Optional[float] = None,
+        contact_time_min: Optional[float] = None,
+        residual_mg_l: Optional[float] = None,
+        min_ct_mg_min_l: float = 15.0,
+        npsh_available_m: Optional[float] = None,
+        npsh_required_m: Optional[float] = None,
+        min_npsh_margin_m: float = 0.5,
     ) -> EnvelopeVerdict:
         fresh, f_reason = self.check_freshness("water_analyzer", observed_at_s=observed_at_s, now_s=now_s)
         if not fresh:
@@ -201,6 +207,26 @@ class WaterScadaEnvelope(PolytopeSafetyEnvelope):
             v = EnvelopeVerdict("water", False, "deny", "invalid_hydraulic_state")
             self._record([dose_lps, valve_dv_mps], None, -1.0, v.action)
             return v
+        if contact_time_min is not None and residual_mg_l is not None:
+            if not _all_finite([contact_time_min, residual_mg_l, min_ct_mg_min_l]) or float(contact_time_min) < 0.0 or float(residual_mg_l) < 0.0:
+                v = EnvelopeVerdict("water", False, "deny", "invalid_water_ct_inputs")
+                self._record([dose_lps, valve_dv_mps], None, -1.0, v.action)
+                return v
+            ct_val = float(contact_time_min) * float(residual_mg_l)
+            if ct_val < float(min_ct_mg_min_l):
+                v = EnvelopeVerdict("water", False, "deny", f"water_epa_ct_disinfection_insufficient:{ct_val:.3f}<{min_ct_mg_min_l}")
+                self._record([dose_lps, valve_dv_mps], None, ct_val - float(min_ct_mg_min_l), v.action)
+                return v
+        if npsh_available_m is not None and npsh_required_m is not None:
+            if not _all_finite([npsh_available_m, npsh_required_m, min_npsh_margin_m]):
+                v = EnvelopeVerdict("water", False, "deny", "invalid_water_npsh_inputs")
+                self._record([dose_lps, valve_dv_mps], None, -1.0, v.action)
+                return v
+            margin = float(npsh_available_m) - float(npsh_required_m)
+            if margin < float(min_npsh_margin_m):
+                v = EnvelopeVerdict("water", False, "deny", f"water_pump_npsh_cavitation_margin_breach:{margin:.3f}<{min_npsh_margin_m}")
+                self._record([dose_lps, valve_dv_mps], None, margin - float(min_npsh_margin_m), v.action)
+                return v
 
         # Linearized concentration box: c_out ≈ dose_lps * stock_ppm / flow_lps in [min_conc_ppm, max_conc_ppm]
         max_dose = (self.max_conc_ppm * float(flow_lps)) / max(1e-6, self.stock_ppm)
@@ -513,6 +539,13 @@ class OrbitalSpacecraftEnvelope(PolytopeSafetyEnvelope):
         boresight_sun_dot: float = -1.0,
         observed_at_s: Optional[float] = None,
         now_s: Optional[float] = None,
+        isp_s: Optional[float] = None,
+        wet_mass_kg: Optional[float] = None,
+        dry_mass_kg: Optional[float] = None,
+        conjunction_pc: Optional[float] = None,
+        is_evasive_burn: bool = False,
+        eclipse_soc: Optional[float] = None,
+        min_eclipse_soc: float = 0.20,
     ) -> EnvelopeVerdict:
         fresh, f_reason = self.check_freshness("spacecraft_adcs", observed_at_s=observed_at_s, now_s=now_s)
         if not fresh:
@@ -528,6 +561,37 @@ class OrbitalSpacecraftEnvelope(PolytopeSafetyEnvelope):
             v = EnvelopeVerdict("space", False, "deny", "sun_keepout_cone_violation")
             self._record([burn_dv_mps], [0.0], self.cos_keepout - float(boresight_sun_dot), v.action)
             return v
+        if all(x is not None for x in (isp_s, wet_mass_kg, dry_mass_kg)):
+            isp_f, mw_f, md_f = float(isp_s), float(wet_mass_kg), float(dry_mass_kg)  # type: ignore[arg-type]
+            if not _all_finite([isp_f, mw_f, md_f]) or isp_f <= 0.0 or md_f <= 0.0 or mw_f < md_f:
+                v = EnvelopeVerdict("space", False, "deny", "invalid_tsiolkovsky_inputs")
+                self._record([burn_dv_mps], None, -1.0, v.action)
+                return v
+            dv_cap = isp_f * 9.80665 * math.log(mw_f / md_f)
+            if float(burn_dv_mps) > dv_cap:
+                v = EnvelopeVerdict("space", False, "deny", f"space_tsiolkovsky_delta_v_exceeded:{burn_dv_mps}>{dv_cap:.3f}")
+                self._record([burn_dv_mps], [0.0], dv_cap - float(burn_dv_mps), v.action)
+                return v
+        if conjunction_pc is not None:
+            pc_f = float(conjunction_pc)
+            if not _all_finite([pc_f]) or pc_f < 0.0 or pc_f > 1.0:
+                v = EnvelopeVerdict("space", False, "deny", "invalid_conjunction_pc")
+                self._record([burn_dv_mps], None, -1.0, v.action)
+                return v
+            if pc_f >= 1e-4 and not bool(is_evasive_burn):
+                v = EnvelopeVerdict("space", False, "deny", f"space_conjunction_pc_requires_evasive_burn:{pc_f:.2e}")
+                self._record([burn_dv_mps], [0.0], 1e-4 - pc_f, v.action)
+                return v
+        if eclipse_soc is not None:
+            soc_f = float(eclipse_soc)
+            if not _all_finite([soc_f, min_eclipse_soc]) or soc_f < 0.0 or soc_f > 1.0:
+                v = EnvelopeVerdict("space", False, "deny", "invalid_eclipse_soc")
+                self._record([burn_dv_mps], None, -1.0, v.action)
+                return v
+            if soc_f < float(min_eclipse_soc):
+                v = EnvelopeVerdict("space", False, "deny", f"space_eclipse_battery_soc_floor_breach:{soc_f:.3f}<{min_eclipse_soc}")
+                self._record([burn_dv_mps], [0.0], soc_f - float(min_eclipse_soc), v.action)
+                return v
 
         spendable = max(0.0, float(remaining_dv_mps) - self.min_deorbit_reserve_dv_mps)
         ceil_dv = min(self.max_burn_dv_mps, spendable)
@@ -555,6 +619,7 @@ _PROTECTED_RF_BANDS_MHZ: Tuple[Tuple[str, float, float], ...] = (
     ("cospas_sarsat", 406.0, 406.1),
     ("adsb_aviation", 1089.0, 1091.0),
     ("gps_l2", 1226.0, 1229.0),
+    ("radio_astronomy_hi", 1400.0, 1427.0),
     ("gps_l1", 1573.42, 1577.42),
 )
 
@@ -582,6 +647,11 @@ class RfSpectrumSafetyEnvelope(PolytopeSafetyEnvelope):
         duty_cycle: float = 0.1,
         observed_at_s: Optional[float] = None,
         now_s: Optional[float] = None,
+        bystander_distance_m: Optional[float] = None,
+        mpe_limit_w_m2: Optional[float] = None,
+        claimed_bitrate_bps: Optional[float] = None,
+        bandwidth_hz: Optional[float] = None,
+        snr_linear: Optional[float] = None,
     ) -> EnvelopeVerdict:
         fresh, f_reason = self.check_freshness("rf_spectrum_sense", observed_at_s=observed_at_s, now_s=now_s)
         if not fresh:
@@ -597,6 +667,29 @@ class RfSpectrumSafetyEnvelope(PolytopeSafetyEnvelope):
             if lo <= float(freq_mhz) <= hi:
                 v = EnvelopeVerdict("rf_spectrum", False, "deny", f"protected_rf_band:{band_name}")
                 self._record([eirp_dbm, duty_cycle], None, -1.0, v.action)
+                return v
+        if bystander_distance_m is not None and mpe_limit_w_m2 is not None:
+            dist_f, mpe_f = float(bystander_distance_m), float(mpe_limit_w_m2)
+            if not _all_finite([dist_f, mpe_f]) or dist_f < 0.0 or mpe_f <= 0.0:
+                v = EnvelopeVerdict("rf_spectrum", False, "deny", "invalid_rf_mpe_inputs")
+                self._record([eirp_dbm, duty_cycle], None, -1.0, v.action)
+                return v
+            eirp_w = 10.0 ** ((float(eirp_dbm) - 30.0) / 10.0)
+            r_min = math.sqrt(eirp_w / (4.0 * math.pi * mpe_f))
+            if dist_f < r_min:
+                v = EnvelopeVerdict("rf_spectrum", False, "deny", f"rf_mpe_human_exposure_keepout_breach:{dist_f:.3f}<{r_min:.3f}")
+                self._record([eirp_dbm, duty_cycle], None, dist_f - r_min, v.action)
+                return v
+        if all(x is not None for x in (claimed_bitrate_bps, bandwidth_hz, snr_linear)):
+            rate_f, bw_f, snr_f = float(claimed_bitrate_bps), float(bandwidth_hz), float(snr_linear)  # type: ignore[arg-type]
+            if not _all_finite([rate_f, bw_f, snr_f]) or bw_f <= 0.0 or snr_f < 0.0 or rate_f < 0.0:
+                v = EnvelopeVerdict("rf_spectrum", False, "deny", "invalid_shannon_hartley_inputs")
+                self._record([eirp_dbm, duty_cycle], None, -1.0, v.action)
+                return v
+            shannon_cap = bw_f * math.log2(1.0 + snr_f)
+            if rate_f > shannon_cap:
+                v = EnvelopeVerdict("rf_spectrum", False, "deny", f"rf_shannon_hartley_capacity_exceeded:{rate_f:.1f}>{shannon_cap:.1f}")
+                self._record([eirp_dbm, duty_cycle], None, shannon_cap - rate_f, v.action)
                 return v
 
         feas, u_out, min_slack, proj = self.project(

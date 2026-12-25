@@ -294,6 +294,7 @@ jobs:
             --harness proof_ed25519_rejects_noncanonical_scalar_and_coordinates
             --harness proof_hysteretic_episode_clearance_never_implies_repair
             --harness proof_epistemic_science_fwer_conservation_and_dim7_transcendental_firewall
+            --harness proof_affine_unit_multiplicative_firewall_and_derivative_order_algebra
 
       - name: Export Kani formal verification evidence artifact
         shell: bash
@@ -320,6 +321,7 @@ jobs:
               "proof_ed25519_rejects_noncanonical_scalar_and_coordinates",
               "proof_hysteretic_episode_clearance_never_implies_repair",
               "proof_epistemic_science_fwer_conservation_and_dim7_transcendental_firewall",
+              "proof_affine_unit_multiplicative_firewall_and_derivative_order_algebra",
           }
           evidence = []
           for h in audit["kani_harnesses"]:

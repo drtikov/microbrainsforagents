@@ -295,15 +295,19 @@ def compile_domain_spec_to_apir_v2(
     *,
     target_id: str = "domain-target",
     target_generation: int = 1,
+    science_gate: Optional[Mapping[str, Any]] = None,
 ) -> Dict[str, Any]:
     """Compile a declarative ``DomainExtensionSpec`` into nano-scaled ``i128`` ``.apir v2`` format.
 
-    Produces a deterministic payload consumable by ``rust/aetheris-gate``
-    (``eval_apir_v2_conditional_json``) and ``@aetheris/gate-wasm`` (``evalApirV2``).
+    Produces a canonical unified payload (``format: "aetheris-apir/v2"``, ``mode: "domain_cartridge"``)
+    preserving the ``schema: "aetheris-apir-v2"`` alias for backward compatibility, consumable by
+    Python, ``rust/aetheris-gate`` (``eval_apir_v2_conditional_json``), and ``@aetheris/gate-wasm``.
     """
     domain_name = str(getattr(spec, "domain", "unknown"))
     bounds = tuple(getattr(spec, "bounds", ()) or ())
     max_age_s = getattr(spec, "max_age_s", None)
+    eff_age_s = float(max_age_s) if max_age_s is not None else 60.0
+    max_age_nano_s = to_nano_i128(Decimal(str(eff_age_s)))
     fsm = getattr(spec, "fsm", None)
 
     predicates: List[Dict[str, Any]] = []
@@ -330,29 +334,41 @@ def compile_domain_spec_to_apir_v2(
 
     # Top-level canonical primary band for Rust/WASM eval_apir_v2_conditional_json parity
     if bounds:
+        primary_metric = str(bounds[0].name)
         primary_lo = to_nano_i128(Decimal(str(bounds[0].low)))
         primary_hi = to_nano_i128(Decimal(str(bounds[0].high)))
     else:
+        primary_metric = "value"
         primary_lo = 0
         primary_hi = 0
 
-    return {
+    compiled: Dict[str, Any] = {
+        "format": "aetheris-apir/v2",
         "schema": "aetheris-apir-v2",
+        "mode": "domain_cartridge",
         "domain": domain_name,
         "target": str(target_id),
         "target_generation": int(target_generation),
-        "max_age_sec": float(max_age_s) if max_age_s is not None else 60.0,
+        "metric": primary_metric,
+        "unit": "si",
+        "min_nano": str(primary_lo),
+        "max_nano": str(primary_hi),
+        "max_age_sec": eff_age_s,
+        "max_age_nano_s": str(max_age_nano_s),
         "bounds_nano": {
             "flow_min_nano": str(primary_lo),
             "flow_max_nano": str(primary_hi),
             "max_diff_nano": "0",
-            "max_age_sec": str(int(max_age_s)) if max_age_s is not None else "60",
+            "max_age_sec": str(int(eff_age_s)),
         },
         "field_bands_nano": field_bands_nano,
         "predicates": predicates,
         "fsm_states": list(fsm.states) if fsm is not None else [],
         "require_saga": bool(getattr(spec, "require_saga", False)),
     }
+    if science_gate is not None:
+        compiled["science_gate"] = dict(science_gate)
+    return compiled
 
 
 __all__ = [

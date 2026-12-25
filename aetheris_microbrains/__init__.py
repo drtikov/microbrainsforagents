@@ -17,7 +17,7 @@ import importlib
 from typing import Any, Dict, Tuple
 
 # Report the imported code's version even when an older installation is on sys.path.
-__version__ = "0.27.0"
+__version__ = "0.28.0"
 
 _LAZY_EXPORTS: Dict[str, Tuple[str, str]] = {
     # Hook
@@ -386,6 +386,19 @@ _LAZY_EXPORTS: Dict[str, Tuple[str, str]] = {
     "EquivalenceAndPowerGate": (".core.sequential_science_stats", "EquivalenceAndPowerGate"),
     "CausalDAG": (".core.causal_discovery_verifier", "CausalDAG"),
     "CausalIdentificationVerifier": (".core.causal_discovery_verifier", "CausalIdentificationVerifier"),
+    # v0.28 Differential Science Calculus, GUM Uncertainty, Active DoE & Blinded RO-Crate Dossiers
+    "AFFINE_UNITS": (".core.differential_operator_calculus", "AFFINE_UNITS"),
+    "TypedDimension": (".core.differential_operator_calculus", "TypedDimension"),
+    "parse_typed_unit": (".core.differential_operator_calculus", "parse_typed_unit"),
+    "DifferentialEquationVerifier": (".core.differential_operator_calculus", "DifferentialEquationVerifier"),
+    "GUMUncertaintyPropagator": (".core.metrology_and_meta_analysis", "GUMUncertaintyPropagator"),
+    "RandomEffectsMetaAnalyzer": (".core.metrology_and_meta_analysis", "RandomEffectsMetaAnalyzer"),
+    "ConfoundingSensitivityAnalyzer": (".core.active_experimental_design", "ConfoundingSensitivityAnalyzer"),
+    "PolytopeSafeActiveDoE": (".core.active_experimental_design", "PolytopeSafeActiveDoE"),
+    "BlindedArmVault": (".core.scientific_artifact_exporter", "BlindedArmVault"),
+    "DiscoveryDossierExporter": (".core.scientific_artifact_exporter", "DiscoveryDossierExporter"),
+    "SCIENCE_MCP_TOOLS": (".core.scientific_artifact_exporter", "SCIENCE_MCP_TOOLS"),
+    "invoke_science_mcp_tool": (".core.scientific_artifact_exporter", "invoke_science_mcp_tool"),
 }
 
 __all__ = ["__version__", *list(_LAZY_EXPORTS.keys())]

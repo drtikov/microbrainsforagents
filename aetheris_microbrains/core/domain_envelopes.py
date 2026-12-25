@@ -338,6 +338,10 @@ class EnergyGridBessEnvelope(PolytopeSafetyEnvelope):
         capacity_kwh: float = 1000.0,
         freq_hz: Optional[float] = None,
         it_load_kw: Optional[float] = None,
+        reactive_power_kvar: Optional[float] = None,
+        apparent_power_rating_kva: Optional[float] = None,
+        off_gas_ppm: Optional[float] = None,
+        max_off_gas_ppm: float = 50.0,
     ) -> EnvelopeVerdict:
         fresh, f_reason = self.check_freshness("bess_scada", observed_at_s=observed_at_s, now_s=now_s)
         if not fresh:
@@ -347,6 +351,33 @@ class EnergyGridBessEnvelope(PolytopeSafetyEnvelope):
         if not _all_finite([power_kw, chiller_kw, soc, temp_c, prev_power_kw, max_ramp_kw]):
             return EnvelopeVerdict(self.domain, False, "deny", "non_finite_input",
                                    filtered=[0.0, self.max_chiller_kw], min_slack=-1.0)
+        if off_gas_ppm is not None:
+            if not _all_finite([off_gas_ppm, max_off_gas_ppm]) or float(off_gas_ppm) < 0.0:
+                return EnvelopeVerdict(self.domain, False, "deny", "invalid_bess_off_gas_input",
+                                       filtered=[0.0, self.max_chiller_kw], min_slack=-1.0)
+            if float(off_gas_ppm) >= float(max_off_gas_ppm):
+                self._record([power_kw, chiller_kw], [0.0, self.max_chiller_kw], -1.0, "off_gas_lockout")
+                return EnvelopeVerdict(
+                    self.domain, False, "deny",
+                    f"bess_off_gas_thermal_runaway_lockout:{off_gas_ppm}>={max_off_gas_ppm}",
+                    filtered=[0.0, self.max_chiller_kw], min_slack=float(max_off_gas_ppm) - float(off_gas_ppm),
+                )
+        if reactive_power_kvar is not None and apparent_power_rating_kva is not None:
+            if (
+                not _all_finite([reactive_power_kvar, apparent_power_rating_kva])
+                or float(apparent_power_rating_kva) <= 0.0
+            ):
+                return EnvelopeVerdict(self.domain, False, "deny", "invalid_bess_apparent_power_input",
+                                       filtered=[0.0, self.max_chiller_kw], min_slack=-1.0)
+            s_sq = float(power_kw) ** 2 + float(reactive_power_kvar) ** 2
+            s_lim_sq = float(apparent_power_rating_kva) ** 2
+            if s_sq > s_lim_sq:
+                self._record([power_kw, chiller_kw], [0.0, self.max_chiller_kw], -1.0, "apparent_power_exceeded")
+                return EnvelopeVerdict(
+                    self.domain, False, "deny",
+                    f"bess_inverter_apparent_power_exceeded:{math.sqrt(s_sq):.2f}>{apparent_power_rating_kva}",
+                    filtered=[0.0, self.max_chiller_kw], min_slack=float(apparent_power_rating_kva) - math.sqrt(s_sq),
+                )
         if temp_c >= self.temp_trip_c:
             self._record([power_kw, chiller_kw], [0.0, self.max_chiller_kw], -1.0, "thermal_trip")
             return EnvelopeVerdict(self.domain, False, "deny", "thermal_trip_zero_power",

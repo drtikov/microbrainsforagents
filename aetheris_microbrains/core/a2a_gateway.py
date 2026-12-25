@@ -29,7 +29,12 @@ from http import HTTPStatus
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from typing import Any, Callable, Dict, List, Mapping, Optional, Sequence
 
-from .ifc_journal import IFCTaintLattice, TAINT_SECRET_READ, TAINT_UNTRUSTED_MCP
+from .ifc_journal import (
+    IFCTaintLattice,
+    TAINT_HOLDOUT_RAW,
+    TAINT_SECRET_READ,
+    TAINT_UNTRUSTED_MCP,
+)
 from .mcp_security import detect_prompt_injection, safe_urlopen, validate_outbound_http_url
 from .secrets import scrub_tool_output
 
@@ -212,15 +217,30 @@ def prepare_outbound_a2a_task(
     session_id: str,
     target_agent_id: str,
     trusted_agent: bool = False,
+    target_agent_role: Optional[str] = None,
+    thresholdout_sanitized: bool = False,
     root_secret: Optional[bytes | str] = None,
     allowed_skills: Sequence[str] = (),
     ttl_s: float = 300.0,
     ifc_lattice: Optional[IFCTaintLattice] = None,
     now_s: Optional[float] = None,
 ) -> Dict[str, Any]:
-    """Screen outbound A2A `tasks/send` payload for IFC secret taint, DLP leaks, and attach delegation."""
+    """Screen outbound A2A `tasks/send` payload for IFC secret/holdout taint, DLP leaks, and attach delegation."""
     lattice = ifc_lattice or IFCTaintLattice()
     taints = set(lattice.get_taints(session_id))
+    role_norm = str(target_agent_role or "").strip().lower()
+    if (
+        TAINT_HOLDOUT_RAW in taints
+        and not thresholdout_sanitized
+        and role_norm != "isolated_evaluator"
+    ):
+        return {
+            "allowed": False,
+            "decision": "deny",
+            "reason": "a2a_ifc_holdout_raw_egress_blocked",
+            "taints": sorted(taints),
+            "forwarded_task": None,
+        }
     if not trusted_agent and TAINT_SECRET_READ in taints:
         return {
             "allowed": False,

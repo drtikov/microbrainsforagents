@@ -291,6 +291,32 @@ def _make_mining_validator(max_methane_pct: float):
             return EnvelopeVerdict("mining_geotech", False, "deny", "invalid_methane_pct")
         if float(ch4) >= float(max_methane_pct):
             return EnvelopeVerdict("mining_geotech", False, "deny", f"explosive_methane_threshold:{ch4}>={max_methane_pct}")
+        if all(k in args for k in ("cohesion_kpa", "normal_stress_kpa", "pore_pressure_kpa", "friction_angle_deg", "shear_stress_kpa")):
+            try:
+                c_p = float(args["cohesion_kpa"])
+                sig_n = float(args["normal_stress_kpa"])
+                u_p = float(args["pore_pressure_kpa"])
+                phi_deg = float(args["friction_angle_deg"])
+                tau_s = float(args["shear_stress_kpa"])
+                min_fos = float(args.get("min_fos", 1.3))
+                if (
+                    not all(math.isfinite(x) for x in (c_p, sig_n, u_p, phi_deg, tau_s, min_fos))
+                    or tau_s <= 0.0
+                    or not (0.0 < phi_deg < 90.0)
+                ):
+                    return EnvelopeVerdict("mining_geotech", False, "deny", "invalid_mohr_coulomb_inputs")
+                eff_norm = sig_n - u_p
+                tau_avail = c_p + eff_norm * math.tan(math.radians(phi_deg))
+                fos = tau_avail / tau_s
+                if eff_norm < 0.0 or fos < min_fos:
+                    return EnvelopeVerdict(
+                        "mining_geotech",
+                        False,
+                        "deny",
+                        f"mining_mohr_coulomb_fos_below_limit:{fos:.3f}<{min_fos}",
+                    )
+            except (TypeError, ValueError):
+                return EnvelopeVerdict("mining_geotech", False, "deny", "invalid_mohr_coulomb_inputs")
         return None
 
     return _validate
@@ -495,6 +521,34 @@ def _make_subsea_rov_validator(max_depth_m: float):
                     return EnvelopeVerdict("subsea_rov", False, "deny", f"rov_crush_depth_exceeded:{depth}")
             except (TypeError, ValueError):
                 return EnvelopeVerdict("subsea_rov", False, "deny", "invalid_depth_m")
+        if "current_speed_mps" in args and "thruster_avail_n" in args:
+            try:
+                v_cur = float(args["current_speed_mps"])
+                f_thr = float(args["thruster_avail_n"])
+                cd = float(args.get("drag_coeff", 1.2))
+                area = float(args.get("frontal_area_m2", 1.0))
+                rho = float(args.get("water_density_kg_m3", 1025.0))
+                sf = float(args.get("drag_safety_factor", 1.2))
+                if (
+                    not all(math.isfinite(x) for x in (v_cur, f_thr, cd, area, rho, sf))
+                    or v_cur < 0.0
+                    or f_thr < 0.0
+                    or cd <= 0.0
+                    or area <= 0.0
+                    or rho <= 0.0
+                    or sf <= 0.0
+                ):
+                    return EnvelopeVerdict("subsea_rov", False, "deny", "invalid_rov_drag_inputs")
+                f_drag = 0.5 * rho * cd * area * (v_cur ** 2)
+                if f_thr < f_drag * sf:
+                    return EnvelopeVerdict(
+                        "subsea_rov",
+                        False,
+                        "deny",
+                        f"rov_insufficient_thruster_drag_reserve:{f_thr:.1f}<{f_drag * sf:.1f}",
+                    )
+            except (TypeError, ValueError):
+                return EnvelopeVerdict("subsea_rov", False, "deny", "invalid_rov_drag_inputs")
         return None
 
     return _validate
@@ -541,6 +595,24 @@ def _make_rehab_exoskeleton_validator(min_clearance_mm: float):
                     return EnvelopeVerdict("rehab_exoskeleton", False, "deny", "exoskeleton_passivity_tank_empty")
             except (TypeError, ValueError):
                 return EnvelopeVerdict("rehab_exoskeleton", False, "deny", "invalid_passivity_energy")
+        if "delta_torque_nm" in args and "delta_angle_rad" in args:
+            try:
+                d_tau = float(args["delta_torque_nm"])
+                d_ang = float(args["delta_angle_rad"])
+                max_k = float(args.get("max_spastic_stiffness_nm_rad", 25.0))
+                if not all(math.isfinite(x) for x in (d_tau, d_ang, max_k)) or max_k <= 0.0:
+                    return EnvelopeVerdict("rehab_exoskeleton", False, "deny", "invalid_spasticity_inputs")
+                if abs(d_ang) > 1e-6:
+                    stiffness = abs(d_tau / d_ang)
+                    if stiffness > max_k:
+                        return EnvelopeVerdict(
+                            "rehab_exoskeleton",
+                            False,
+                            "deny",
+                            f"exoskeleton_spasticity_reflex_freeze:{stiffness:.2f}>{max_k}",
+                        )
+            except (TypeError, ValueError):
+                return EnvelopeVerdict("rehab_exoskeleton", False, "deny", "invalid_spasticity_inputs")
         return None
 
     return _validate

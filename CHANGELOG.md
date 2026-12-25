@@ -4,6 +4,22 @@ All notable changes to `aetheris-microbrains` are documented in this file.
 
 ## [Unreleased]
 
+## [0.28.0] - Differential Science Calculus, Blinded Multi-Agent Clean-Rooms, GUM Uncertainty & Tri-Runtime `.apir v2` Science Parity
+
+- **Differential PDE/ODE Operator Calculus & Affine Offset-Unit Firewall (`core/differential_operator_calculus.py`):**
+  - Added `AFFINE_UNITS` (`degC`, `celsius`, `degF`, `barg`, `psig`), `TypedDimension(dim, scale, rank, affine_origin)`, `parse_typed_unit`, and `DifferentialEquationVerifier` (`diff`, `pdiff`, `grad`, `div`, `curl`, `laplacian`, `integral`, `dot`, `to_kelvin`, `to_abs_pa`, tensor-rank `0..2` homogeneity, affine offset-unit multiplicative/transcendental firewall, and `verify_conservation_pde`).
+- **ISO GUM Symbolic Uncertainty Propagation & Random-Effects Meta-Analysis (`core/metrology_and_meta_analysis.py`):**
+  - Added pure-stdlib forward-mode dual-number AST automatic differentiation (`GUMUncertaintyPropagator`) computing JCGM 100 combined standard uncertainty $u_c(y)$ with Cauchy-Schwarz covariance validation, expanded uncertainty $U = k \cdot u_c(y)$, Welch-Satterthwaite $\nu_{\text{eff}}$, and noise-floor gating against `baseline_value`.
+  - Added `RandomEffectsMetaAnalyzer` computing inverse-variance fixed-effect mean, Cochran's $Q$, Higgins $I^2$, DerSimonian-Laird $\hat{\tau}^2$, random-effects pooled CI, and small-study asymmetry checks.
+- **Unmeasured-Confounding Sensitivity (`E-value`) & Polytope-Safe Active DoE (`core/active_experimental_design.py`):**
+  - Added `ConfoundingSensitivityAnalyzer.compute_vanderweele_evalue` (risk ratio & Cohen's $d$) and `PolytopeSafeActiveDoE` (duplicate-trial L2 blocker, exact `Fraction` augmented design-matrix rank/collinearity guard, and `DomainEnvelopeGateway`-filtered space-filling next-experiment selector).
+- **8 Deepened Physical-Engineering & Bio-Mechatronic Domains (`31 -> 42` paired-hazard controls):**
+  - Deepened `energy` (inverter apparent power circle & off-gas runaway lockout), `water` (EPA $CT$ inactivation & pump NPSH cavitation margin), `space` (Tsiolkovsky $\Delta v$, conjunction $P_c$, eclipse battery SoC floor), `rf_spectrum` (hydrogen-line `1400–1427 MHz` quiet band, ITU/FCC MPE human exposure radius, Shannon-Hartley capacity), `mining_geotech` (Mohr-Coulomb FoS), `subsea_rov` (current drag vs. thruster reserve), `rehab_exoskeleton` (spasticity stiffness freeze), and `surgical_interventional` (Euler needle buckling).
+- **Blinded Multi-Agent Clean-Rooms, Native MCP Science Tools, `TaskView` Pinning & Ed25519 Dossiers (`core/scientific_artifact_exporter.py`):**
+  - Added `TAINT_HOLDOUT_RAW` to `IFCTaintLattice`, holdout-raw A2A egress quarantine in `prepare_outbound_a2a_task`, HMAC-SHA256 `BlindedArmVault`, Ed25519-signed RO-Crate v1.1 + GSN `DiscoveryDossierExporter`, 5 native MCP science tools (`enable_science_tools` / local profile in `mcp_server.py`, keeping `MANUS_STATELESS_TOOLS` unchanged), and non-evictable `science_protocol` pinning in `compile_working_view`.
+- **Tri-Runtime `.apir v2` Science Parity, 17th `#![no_std]` Kani Proof & `aetheris sci-audit` Extensions:**
+  - Unified `format: "aetheris-apir/v2"` / `schema: "aetheris-apir-v2"` with `mode: "domain_cartridge"` evaluator in `rust/aetheris-gate` linking `aetheris_rt_core::epistemic_science` (`TypedDim7`, `AffineKind`, `NanoAlphaSpendingState`, `ville_martingale_rejects`), added the 17th Kani proof harness (`12` PR + `5` nightly), extended `aetheris sci-audit` with `pde|gum|meta|verify-dossier`, and synced all manifests to `0.28.0` (`199` core / `154` lab, `41` Tier-0 firewall modules).
+
 ## [0.27.0] - Autonomous Epistemic Science Kernel, Causal-Symbolic Discovery & Self-Driving Lab Cluster
 
 - **Symbolic Equation AST, Composite SI Grammar & Buckingham Pi Nullspace Engine (`core/symbolic_dimensional_engine.py`):**
