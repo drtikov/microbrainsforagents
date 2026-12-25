@@ -229,6 +229,13 @@ CORE_SECURITY_MODULES: Tuple[str, ...] = (
     "core/symbolic_law_identifiability",
     "core/compositional_and_censoring_stats",
     "core/domain_cartridges_v031",
+    "core/net_canonical_authority",
+    "core/safe_fs_and_vault_quarantine",
+    "core/crypto_key_hierarchy",
+    "core/verified_reflex_sentinel",
+    "core/skill_capsule_orchestrator",
+    "core/morphology_and_vault",
+    "core/cross_modal_scope_shield",
 )
 
 LAB_RESEARCH_MODULES: Tuple[str, ...] = (

@@ -2432,6 +2432,91 @@ pub fn eval_contact_and_passivity_json(payload_json: &str) -> String {
     ]))
 }
 
+/// Evaluate a bounded `#![no_std]` reflex sentinel threshold check and hysteresis step (`v0.32`).
+pub fn eval_reflex_sentinel_json(payload_json: &str) -> String {
+    use aetheris_rt_core::reflex_sentinel::{
+        arbitrate_sentinel_winner, eval_reflex_tape, SentinelInstr, SentinelNodeState,
+        SentinelOpcode, MAX_OBS_SLOTS, Q16_ONE,
+    };
+
+    let parsed = match parse_json(payload_json.trim()) {
+        Ok(v) if v.as_object().is_some() => v,
+        _ => {
+            return to_json_string(&obj(vec![
+                ("ok", JsonValue::Bool(false)),
+                ("preempted", JsonValue::Bool(true)),
+                ("reason", JsonValue::Str("malformed_payload_json".to_string())),
+            ]));
+        }
+    };
+
+    let val_q16 = parsed.get("value_q16").and_then(json_val_to_exact_i128_int).unwrap_or(0) as i32;
+    let thresh_q16 = parsed
+        .get("threshold_q16")
+        .and_then(json_val_to_exact_i128_int)
+        .unwrap_or(15 * Q16_ONE as i128) as i32;
+    let priority = parsed.get("priority").and_then(json_val_to_exact_i128_int).unwrap_or(0).clamp(0, 3) as u8;
+    let dwell = parsed.get("min_dwell_ticks").and_then(json_val_to_exact_i128_int).unwrap_or(1).clamp(1, 1000) as u16;
+    let cooldown = parsed.get("cooldown_ticks").and_then(json_val_to_exact_i128_int).unwrap_or(0).clamp(0, 1000) as u16;
+
+    let mut obs = [0i32; MAX_OBS_SLOTS];
+    obs[0] = val_q16;
+    let tape = [
+        SentinelInstr {
+            op: SentinelOpcode::LoadObs,
+            imm: 0,
+        },
+        SentinelInstr {
+            op: SentinelOpcode::PushConst,
+            imm: thresh_q16,
+        },
+        SentinelInstr {
+            op: SentinelOpcode::CmpGt,
+            imm: 0,
+        },
+    ];
+    let triggered = match eval_reflex_tape(&tape, &obs, 16) {
+        Some(v) => v != 0,
+        None => {
+            return to_json_string(&obj(vec![
+                ("ok", JsonValue::Bool(false)),
+                ("preempted", JsonValue::Bool(true)),
+                ("reason", JsonValue::Str("reflex_tape_fault".to_string())),
+            ]));
+        }
+    };
+
+    let mut node = SentinelNodeState::new(priority, dwell, cooldown);
+    let active = node.step(triggered);
+    let winner = arbitrate_sentinel_winner(&[(node, active)]);
+    let preempted = winner.is_some();
+    let directive = if preempted { "SAFE_HOLD" } else { "CONTINUE" };
+
+    to_json_string(&obj(vec![
+        ("ok", JsonValue::Bool(true)),
+        ("preempted", JsonValue::Bool(preempted)),
+        ("priority", JsonValue::Number(priority as f64)),
+        ("directive", JsonValue::Str(directive.to_string())),
+        ("reason", JsonValue::Str(if preempted { "sentinel_threshold_preempted" } else { "nominal" }.to_string())),
+    ]))
+}
+
+/// WASM/C-ABI `#![no_std]` reflex sentinel evaluator (`v0.32`).
+///
+/// # Safety
+/// `payload_ptr` must be null or valid for reading `payload_len` bytes; `out_len` must be null or writable.
+#[no_mangle]
+pub unsafe extern "C" fn aetheris_wasm_eval_reflex_sentinel(
+    payload_ptr: *const u8,
+    payload_len: usize,
+    out_len: *mut usize,
+) -> *mut u8 {
+    // SAFETY: Caller guarantees `payload_ptr` is null or readable for `payload_len` bytes.
+    let payload = unsafe { read_utf8_cow(payload_ptr, payload_len) };
+    let res = eval_reflex_sentinel_json(&payload);
+    write_output_buf(&res, out_len)
+}
+
 /// WASM/C-ABI `#![no_std]` contact wrench, passivity tank, and chunk-splice evaluator (`v0.31`).
 ///
 /// # Safety

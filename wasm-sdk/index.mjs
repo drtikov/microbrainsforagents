@@ -82,6 +82,7 @@ export async function loadAetherisWasm(wasmPath = undefined) {
   const wasmEvalTemporalObligations = exports.aetheris_wasm_eval_temporal_obligations ?? null;
   const wasmEvalKinematicAndTopology = exports.aetheris_wasm_eval_kinematic_and_topology ?? null;
   const wasmEvalContactAndPassivity = exports.aetheris_wasm_eval_contact_and_passivity ?? null;
+  const wasmEvalReflexSentinel = exports.aetheris_wasm_eval_reflex_sentinel ?? null;
 
   /**
    * Allocate and copy a UTF-8 string into WASM linear memory.
@@ -387,6 +388,27 @@ export async function loadAetherisWasm(wasmPath = undefined) {
     }
   }
 
+  function evalReflexSentinel(payload) {
+    if (!wasmEvalReflexSentinel) {
+      throw new Error(
+        "Aetheris WASM module missing aetheris_wasm_eval_reflex_sentinel; rebuild wasm32 target",
+      );
+    }
+    const payloadJson = typeof payload === "string" ? payload : JSON.stringify(payload ?? {});
+    let payloadBuf = null;
+    let outLenSlot = null;
+    try {
+      payloadBuf = writeUtf8(payloadJson);
+      outLenSlot = allocU32Slot();
+      const outPtr = wasmEvalReflexSentinel(payloadBuf.ptr, payloadBuf.len, outLenSlot.ptr);
+      const rawJson = readAndFreeResult(outPtr, outLenSlot.ptr);
+      return JSON.parse(rawJson);
+    } finally {
+      freeBuf(outLenSlot);
+      freeBuf(payloadBuf);
+    }
+  }
+
   return {
     evalPretool,
     evalPretoolWithBundle,
@@ -394,6 +416,7 @@ export async function loadAetherisWasm(wasmPath = undefined) {
     evalTemporalObligations,
     evalKinematicAndTopology,
     evalContactAndPassivity,
+    evalReflexSentinel,
     scrub,
     filterTeleopCbf,
     watchdogScale,

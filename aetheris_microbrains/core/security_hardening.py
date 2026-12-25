@@ -479,33 +479,23 @@ class ArgumentSmugglingDetector:
 
     @classmethod
     def _is_forbidden_ssrf_host(cls, host: str) -> Optional[str]:
+        from .net_canonical_authority import (
+            check_ip_egress_canonical,
+            is_metadata_hostname,
+            parse_ip_canonical,
+        )
+
         h = host.strip().rstrip(".").strip("[]").rstrip(".").lower()
         if "%" in h and ":" in h:
             h = h.split("%", 1)[0]
         if not h:
             return None
-        if h in {"localhost", "localhost.localdomain", "metadata.google.internal"} or h.endswith(".localhost"):
+        if h in {"localhost", "localhost.localdomain"} or h.endswith(".localhost") or is_metadata_hostname(h):
             return f"ssrf_forbidden_host:{h}"
 
-        # Parse standard IPv4/IPv6 (including ::ffff:169.254.169.254) or full inet_aton forms
-        ip_obj = None
-        try:
-            ip_obj = ipaddress.ip_address(h)
-        except ValueError:
-            ip_obj = cls._parse_inet_aton_ipv4(h)
-
+        ip_obj = parse_ip_canonical(h)
         if ip_obj is not None:
-            mapped = getattr(ip_obj, "ipv4_mapped", None)
-            target_ip = mapped if mapped is not None else ip_obj
-            in_cgnat = isinstance(target_ip, ipaddress.IPv4Address) and target_ip in _CGNAT_NET
-            if (
-                target_ip.is_loopback
-                or target_ip.is_link_local
-                or target_ip.is_private
-                or target_ip.is_unspecified
-                or target_ip.is_multicast
-                or in_cgnat
-            ):
+            if check_ip_egress_canonical(ip_obj, allow_loopback=False, allow_private=False) is not None:
                 return f"ssrf_private_or_metadata_ip:{host}"
         return None
 

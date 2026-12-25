@@ -755,25 +755,14 @@ class SessionSecurityState:
         return {"decision": "pass"}
 
 
-_BLOCKED_METADATA_HOSTS = frozenset({
-    "metadata.google.internal",
-    "metadata.goog",
-    "metadata",
-    "instance-data",
-    "169.254.169.254",
-    "169.254.170.2",
-    "100.100.100.200",
-    "fd00:ec2::254",
-})
-
-_BLOCKED_METADATA_IPS = frozenset({
-    "169.254.169.254",
-    "169.254.170.2",
-    "100.100.100.200",
-    "fd00:ec2::254",
-})
-
-_CGNAT_NET = ipaddress.IPv4Network("100.64.0.0/10")
+from .net_canonical_authority import (
+    _BLOCKED_METADATA_HOSTS,
+    _BLOCKED_METADATA_IPS,
+    _CGNAT_NET,
+    check_ip_egress_canonical,
+    is_metadata_hostname,
+    parse_ip_canonical,
+)
 
 
 def _check_ip_egress_allowed(
@@ -782,22 +771,11 @@ def _check_ip_egress_allowed(
     allow_loopback: bool,
     allow_private: bool,
 ) -> Optional[str]:
-    mapped = getattr(ip_obj, "ipv4_mapped", None)
-    target_ip = mapped if mapped is not None else ip_obj
-    if target_ip.is_unspecified or target_ip.is_multicast:
-        return f"blocked_special_ip:{ip_obj}"
-    if target_ip.is_link_local:
-        return f"blocked_link_local_ip:{ip_obj}"
-    if str(target_ip) in _BLOCKED_METADATA_IPS:
-        return f"blocked_metadata_ip:{ip_obj}"
-    if target_ip.is_loopback:
-        if not allow_loopback:
-            return f"blocked_loopback_ip:{ip_obj}"
-        return None
-    in_cgnat = isinstance(target_ip, ipaddress.IPv4Address) and target_ip in _CGNAT_NET
-    if (target_ip.is_private or target_ip.is_reserved or in_cgnat) and not allow_private:
-        return f"blocked_private_ip:{ip_obj}"
-    return None
+    return check_ip_egress_canonical(
+        ip_obj,
+        allow_loopback=allow_loopback,
+        allow_private=allow_private,
+    )
 
 
 def _host_matches_private_allowlist(
@@ -863,7 +841,7 @@ def validate_outbound_http_url(
     host = (parsed.hostname or "").strip().strip("[]").lower()
     if not host:
         return False, "missing_url_host"
-    if host in _BLOCKED_METADATA_HOSTS or host.endswith(".internal") and host.startswith("metadata."):
+    if is_metadata_hostname(host):
         return False, f"blocked_metadata_host:{host}"
 
     eff_port = parsed.port or (443 if scheme == "https" else 80)
@@ -878,14 +856,12 @@ def validate_outbound_http_url(
             return False, f"blocked_loopback_host:{host}"
         return True, parsed.geturl()
 
-    try:
-        ip_literal = ipaddress.ip_address(host.split("%", 1)[0])
+    ip_literal = parse_ip_canonical(host)
+    if ip_literal is not None:
         err = _check_ip_egress_allowed(ip_literal, allow_loopback=allow_loopback, allow_private=eff_allow_private)
         if err is not None:
             return False, err
         return True, parsed.geturl()
-    except ValueError:
-        pass
 
     if resolve_dns:
         try:

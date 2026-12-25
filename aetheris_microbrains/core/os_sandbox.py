@@ -36,26 +36,14 @@ class _BlockedResolvedAddressError(PermissionError):
     """Raised when DNS resolves an allowlisted host to a non-public address."""
 
 
-_CGNAT_NET = ipaddress.IPv4Network("100.64.0.0/10")
+from .net_canonical_authority import check_ip_egress_canonical, parse_ip_canonical
 
 
 def _is_disallowed_ip(raw_ip: str) -> bool:
-    try:
-        ip = ipaddress.ip_address(str(raw_ip).strip("[]").split("%", 1)[0])
-    except ValueError:
+    ip = parse_ip_canonical(str(raw_ip))
+    if ip is None:
         return True
-    if isinstance(ip, ipaddress.IPv6Address) and ip.ipv4_mapped is not None:
-        ip = ip.ipv4_mapped
-    in_cgnat = isinstance(ip, ipaddress.IPv4Address) and ip in _CGNAT_NET
-    return bool(
-        ip.is_loopback
-        or ip.is_private
-        or ip.is_link_local
-        or ip.is_reserved
-        or ip.is_multicast
-        or ip.is_unspecified
-        or in_cgnat
-    )
+    return check_ip_egress_canonical(ip, allow_loopback=False, allow_private=False) is not None
 
 
 def _resolve_and_pin_public_addrs(

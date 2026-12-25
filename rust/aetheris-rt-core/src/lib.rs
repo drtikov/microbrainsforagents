@@ -18,6 +18,7 @@ pub mod momentum_and_fall;
 pub mod motor_pd;
 pub mod perception_3d;
 pub mod power_cbf;
+pub mod reflex_sentinel;
 pub mod rt_cbf;
 pub mod rt_mppi;
 pub mod security_tcb;

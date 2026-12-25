@@ -318,20 +318,43 @@ def ed25519_sign(
     *,
     allow_non_ct_python_fallback: bool = True,
     policy: Optional[Any] = None,
+    profile: str = "dev",
 ) -> bytes:
     """Produce a 64-byte deterministic RFC 8032 Ed25519 signature, preferring branchless `#![no_std]` Rust."""
     _check_signing_policy()
     if policy is not None and bool(getattr(policy, "forbid_python_ed25519_sign", False)):
         allow_non_ct_python_fallback = False
+    prof = str(profile or "dev").strip().lower()
+    allow_override = str(os.environ.get("AETHERIS_ALLOW_PYTHON_ED25519_IN_PROD") or "").strip() == "1"
     native = ed25519_sign_native(seed32, msg)
     if native is not None:
         return native
+    try:
+        from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey
+
+        seed = coerce_ed25519_key_bytes(seed32, expected_len=32)
+        return Ed25519PrivateKey.from_private_bytes(seed).sign(bytes(msg))
+    except ImportError:
+        pass
+    if prof in ("prod", "embodied") and not allow_override:
+        raise RuntimeError("python_ed25519_verify_only_in_prod")
     if not allow_non_ct_python_fallback or str(os.environ.get("AETHERIS_ED25519_FORBID_PYTHON_SIGN") or "").strip() == "1":
         raise PermissionError(
             "Pure-Python Ed25519 signing uses variable-time PyLong arithmetic and is disabled when "
             "native Rust TCB is unavailable."
         )
     return ed25519_sign_python(seed32, msg)
+
+
+def ed25519_sign_policy_enforced(
+    seed32: bytes | str,
+    msg: bytes,
+    *,
+    profile: str = "dev",
+    policy: Optional[Any] = None,
+) -> bytes:
+    """Profile-aware Ed25519 signing (verify-only for pure Python in ``prod``/``embodied``)."""
+    return ed25519_sign(seed32, msg, profile=profile, policy=policy)
 
 
 def ed25519_verify_python(pubkey32: bytes | str, msg: bytes, sig64: bytes) -> bool:

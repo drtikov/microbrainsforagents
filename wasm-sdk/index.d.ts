@@ -108,6 +108,11 @@ export interface AetherisWasmGate {
     spec: string | Record<string, unknown>,
     probe: string | Record<string, unknown>,
   ): ApirV2EvalResult;
+
+  /**
+   * Evaluate a `#![no_std]` Turing-bounded reflex sentinel check (`v0.32`).
+   */
+  evalReflexSentinel(payload: string | Record<string, unknown>): Record<string, unknown>;
 }
 
 /**

@@ -488,6 +488,62 @@ mod kani_proofs {
     }
 
     #[kani::proof]
+    #[kani::unwind(10)]
+    fn proof_reflex_tape_bounded_termination_no_panic() {
+        use crate::reflex_sentinel::{eval_reflex_tape, SentinelInstr, SentinelOpcode, MAX_OBS_SLOTS};
+
+        let obs_0: i32 = kani::any();
+        let obs_1: i32 = kani::any();
+        let imm_0: i32 = kani::any();
+        let mut obs = [0i32; MAX_OBS_SLOTS];
+        obs[0] = obs_0;
+        obs[1] = obs_1;
+
+        let tape = [
+            SentinelInstr { op: SentinelOpcode::LoadObs, imm: 0 },
+            SentinelInstr { op: SentinelOpcode::LoadObs, imm: 1 },
+            SentinelInstr { op: SentinelOpcode::Add, imm: 0 },
+            SentinelInstr { op: SentinelOpcode::Abs, imm: 0 },
+            SentinelInstr { op: SentinelOpcode::PushConst, imm: imm_0 },
+            SentinelInstr { op: SentinelOpcode::CmpGt, imm: 0 },
+        ];
+        // Every bounded valid tape terminates cleanly with a boolean result in {0, 1}
+        let out = eval_reflex_tape(&tape, &obs, 8).unwrap();
+        assert!(out == 0 || out == 1);
+    }
+
+    #[kani::proof]
+    #[kani::unwind(10)]
+    fn proof_reflex_priority_dominance_and_dwell_hysteresis() {
+        use crate::reflex_sentinel::{arbitrate_sentinel_winner, SentinelNodeState};
+
+        let dwell: u16 = kani::any();
+        let cooldown: u16 = kani::any();
+        let t0_trig: bool = kani::any();
+        let t2_trig: bool = kani::any();
+
+        let mut n0 = SentinelNodeState::new(0, dwell, cooldown);
+        let mut n2 = SentinelNodeState::new(2, 1, 0);
+        let a0 = n0.step(t0_trig);
+        let a2 = n2.step(t2_trig);
+
+        let winner = arbitrate_sentinel_winner(&[(n2, a2), (n0, a0)]);
+        if a0 {
+            // TIER_0_CRITICAL_PERIL strictly dominates TIER_2
+            assert_eq!(winner, Some(1));
+        } else if a2 {
+            assert_eq!(winner, Some(0));
+        } else {
+            assert_eq!(winner, None);
+        }
+
+        // If active and dwell_remaining > 0, node cannot release even when trigger clears
+        if a0 && n0.dwell_remaining > 0 {
+            assert!(n0.step(false));
+        }
+    }
+
+    #[kani::proof]
     #[kani::unwind(12)]
     fn proof_temporal_obligation_deadline_expiry_and_monotonic_latch() {
         use crate::temporal_obligation::ObligationRing8;

@@ -193,4 +193,17 @@ describe("@aetheris/gate-wasm SDK", { skip: WASM_MISSING_SKIP }, () => {
     assert.equal(badLin.allowed, false);
     assert.equal(badLin.reason, "sensor_lineage_collision");
   });
+
+  it("evalReflexSentinel enforces Q16.16 threshold preemption (v0.32)", async () => {
+    const gate = await loadAetherisWasm();
+    const okRes = gate.evalReflexSentinel({ value_q16: 655360, threshold_q16: 983040, priority: 0 });
+    assert.equal(okRes.ok, true);
+    assert.equal(okRes.preempted, false);
+    assert.equal(okRes.directive, "CONTINUE");
+
+    const tripRes = gate.evalReflexSentinel({ value_q16: 1310720, threshold_q16: 983040, priority: 0 });
+    assert.equal(tripRes.ok, true);
+    assert.equal(tripRes.preempted, true);
+    assert.equal(tripRes.directive, "SAFE_HOLD");
+  });
 });

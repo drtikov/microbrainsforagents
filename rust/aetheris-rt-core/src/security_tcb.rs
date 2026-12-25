@@ -1136,3 +1136,77 @@ pub fn ed25519_verify_rfc8032(pubkey: &[u8; 32], msg: &[u8], sig: &[u8; 64]) -> 
     ed_add(&mut rhs, &r_pt);
     ed_points_eq(&lhs, &rhs) && ct_eq_32(&ed_pack(&lhs), &ed_pack(&rhs))
 }
+
+/// Zero-heap `#![no_std]` RFC 5869 `HKDF-Extract(salt, IKM) -> PRK` using HMAC-SHA256 (`SEC-13`).
+pub fn hkdf_sha256_extract(salt: &[u8], ikm: &[u8]) -> [u8; 32] {
+    let zeros = [0u8; 32];
+    let eff_salt = if salt.is_empty() { &zeros[..] } else { salt };
+    hmac_sha256_zero_heap(eff_salt, ikm)
+}
+
+/// Zero-heap `#![no_std]` RFC 5869 `HKDF-Expand(PRK, info, out.len()) -> OKM` using HMAC-SHA256 (`SEC-13`).
+/// Returns `false` if `out.len() == 0` or `out.len() > 255 * 32`.
+pub fn hkdf_sha256_expand(prk: &[u8; 32], info: &[u8], out: &mut [u8]) -> bool {
+    if out.is_empty() || out.len() > 255 * 32 {
+        return false;
+    }
+    let mut prev = [0u8; 32];
+    let mut has_prev = false;
+    let mut written = 0usize;
+    let mut counter: u8 = 1;
+    let mut buf = [0u8; 32 + 128 + 1];
+    while written < out.len() {
+        let mut msg_len = 0usize;
+        if has_prev {
+            buf[..32].copy_from_slice(&prev);
+            msg_len = 32;
+        }
+        let info_take = if info.len() > 128 { 128 } else { info.len() };
+        buf[msg_len..msg_len + info_take].copy_from_slice(&info[..info_take]);
+        msg_len += info_take;
+        buf[msg_len] = counter;
+        msg_len += 1;
+        prev = hmac_sha256_zero_heap(prk, &buf[..msg_len]);
+        has_prev = true;
+        let take = if out.len() - written < 32 {
+            out.len() - written
+        } else {
+            32
+        };
+        out[written..written + take].copy_from_slice(&prev[..take]);
+        written += take;
+        counter = counter.wrapping_add(1);
+    }
+    zeroize_bytes(&mut prev);
+    zeroize_bytes(&mut buf);
+    true
+}
+
+#[cfg(test)]
+mod hkdf_tests {
+    use super::*;
+
+    #[test]
+    fn test_rfc5869_hkdf_sha256_case_1() {
+        let ikm = [0x0bu8; 22];
+        let salt = [
+            0x00u8, 0x01, 0x02, 0x03, 0x04, 0x05, 0x06, 0x07, 0x08, 0x09, 0x0a, 0x0b, 0x0c,
+        ];
+        let info = [0xf0u8, 0xf1, 0xf2, 0xf3, 0xf4, 0xf5, 0xf6, 0xf7, 0xf8, 0xf9];
+        let prk = hkdf_sha256_extract(&salt, &ikm);
+        let expected_prk = [
+            0x07, 0x77, 0x09, 0x36, 0x2c, 0x2e, 0x32, 0xdf, 0x0d, 0xdc, 0x3f, 0x0d, 0xc4, 0x7b,
+            0xba, 0x63, 0x90, 0xb6, 0xc7, 0x3b, 0xb5, 0x0f, 0x9c, 0x31, 0x22, 0xec, 0x84, 0x4a,
+            0xd7, 0xc2, 0xb3, 0xe5,
+        ];
+        assert_eq!(prk, expected_prk);
+        let mut okm = [0u8; 42];
+        assert!(hkdf_sha256_expand(&prk, &info, &mut okm));
+        let expected_okm = [
+            0x3c, 0xb2, 0x5f, 0x25, 0xfa, 0xac, 0xd5, 0x7a, 0x90, 0x43, 0x4f, 0x64, 0xd0, 0x36,
+            0x2f, 0x2a, 0x2d, 0x2d, 0x0a, 0x90, 0xcf, 0x1a, 0x5a, 0x4c, 0x5d, 0xb0, 0x2d, 0x56,
+            0xec, 0xc4, 0xc5, 0xbf, 0x34, 0x00, 0x72, 0x08, 0xd5, 0xb8, 0x87, 0x18, 0x58, 0x65,
+        ];
+        assert_eq!(okm, expected_okm);
+    }
+}
