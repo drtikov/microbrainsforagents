@@ -418,6 +418,7 @@ class CausalIdentificationVerifier:
                     "cost": str(cost),
                     "distinct_signatures": len(signatures),
                     "discriminates_all": discriminates_all,
+                    "discriminates_some": discriminates_some,
                 }
             )
             if discriminates_all and (best_cost is None or (cost, v) < (best_cost, best_var or "")):
@@ -427,7 +428,7 @@ class CausalIdentificationVerifier:
         if best_var is None:
             # Fallback to best partial discriminator if no single variable separates every graph
             for item in evaluated:
-                if item["distinct_signatures"] > 1:
+                if item["discriminates_some"]:
                     c = Decimal(item["cost"])
                     if best_cost is None or (c, item["variable"]) < (best_cost, best_var or ""):
                         best_cost = c

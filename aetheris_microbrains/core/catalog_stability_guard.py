@@ -17,7 +17,7 @@ import hashlib
 import json
 import math
 import re
-from typing import Any, Dict, List, Mapping, Optional, Sequence, Set, Tuple
+from typing import Any, Dict, List, Mapping, Optional, Sequence, Tuple
 
 CATALOG_MODES: Tuple[str, ...] = ("preserve", "annotate_authority", "strict_canonical")
 

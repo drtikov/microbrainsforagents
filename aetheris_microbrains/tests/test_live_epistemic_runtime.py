@@ -6,7 +6,6 @@ from http import HTTPStatus
 from pathlib import Path
 from typing import Any, Dict, Tuple
 
-import pytest
 
 from aetheris_microbrains.core.a2a_gateway import A2AHTTPClient, A2ASecurityProxyServer
 from aetheris_microbrains.core.epistemic_runtime import EpistemicSessionLedger

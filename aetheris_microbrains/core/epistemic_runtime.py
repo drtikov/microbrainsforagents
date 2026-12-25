@@ -18,7 +18,6 @@ packages; zero bare ``assert`` statements so all invariants hold under ``python 
 
 from __future__ import annotations
 
-from decimal import Decimal
 import fnmatch
 import hashlib
 import itertools
@@ -33,7 +32,7 @@ from typing import Any, Callable, Dict, List, Mapping, Optional, Sequence, Set, 
 
 from .claim_evidence_verifier import evaluate as evaluate_claim_predicate
 from .context_provenance import frame_tool_text
-from .measurement_contract import _LOST as _TRANSFORM_LOST_PROPERTIES, digest as canonical_digest, metric_support
+from .measurement_contract import _LOST as _TRANSFORM_LOST_PROPERTIES, digest as canonical_digest
 from .runtime_paths import file_lock, get_state_dir
 from .secrets import redact_secrets
 from .temporal_evidence import finite

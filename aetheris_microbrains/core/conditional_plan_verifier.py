@@ -19,7 +19,7 @@ Security & Integrity Guarantees:
 
 from __future__ import annotations
 
-from dataclasses import dataclass, field
+from dataclasses import dataclass
 from decimal import Decimal, InvalidOperation, localcontext
 import hashlib
 import json
@@ -27,7 +27,7 @@ import os
 from pathlib import Path
 import re
 import stat
-from typing import Any, Callable, Dict, FrozenSet, List, Mapping, Optional, Sequence, Tuple, Union
+from typing import Any, Callable, Dict, FrozenSet, List, Mapping, Optional, Tuple, Union
 
 NANO_SCALE = Decimal("1000000000")
 NANO_QUANT = Decimal("0.000000001")

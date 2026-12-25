@@ -18,12 +18,10 @@ from aetheris_microbrains.core.conditional_plan_verifier import (
     ConditionalPlanValidationError,
     NumericBandSpec,
     compile_to_apir_v2,
-    execute_conditional_plan,
     loads_exact_decimal_json,
     parse_exact_decimal,
     read_untrusted_json_no_follow,
     to_nano_i128,
-    verify_semantic_bounds,
 )
 from aetheris_microbrains.inspection_cases import (
     ACTIONS,
@@ -294,7 +292,6 @@ def test_read_untrusted_json_sets_nonblock_and_rejects_fifo(tmp_path: Path, monk
     import os
     from aetheris_microbrains.core.conditional_plan_verifier import (
         ConditionalPlanValidationError,
-        read_untrusted_json_no_follow,
     )
 
     sample = tmp_path / "decision.json"

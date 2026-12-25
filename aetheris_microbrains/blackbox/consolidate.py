@@ -230,7 +230,6 @@ def _taxonomy(payload: dict[str, Any]) -> str:
     event = _as_text(payload.get("event")).lower()
     failure_class = _as_text(payload.get("failure_class")).lower()
     disposition = _as_text(payload.get("disposition")).lower()
-    reason = _as_text(payload.get("reason")).lower()
     killed = _as_text(payload.get("killed_reason")).lower()
 
     if event in _CRASH_EVENTS:

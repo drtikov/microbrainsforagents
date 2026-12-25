@@ -556,7 +556,7 @@ def test_v14_live_a2a_http_proxy_and_client_loopback(tmp_path: Path):
         srv.stop()
 
 
-def test_v14_live_cua_snapshot_and_execution_guard():
+def test_v14_live_cua_snapshot_and_execution_guard(monkeypatch):
     snap = capture_os_gui_snapshot(include_frame_hash=True)
     for key in (
         "platform",
@@ -571,6 +571,25 @@ def test_v14_live_cua_snapshot_and_execution_guard():
         "frame_capture_available",
     ):
         assert key in snap
+
+    def _fixed_cli_snap(*, include_frame_hash: bool = True, max_capture_dim: int = 256):
+        return {
+            "platform": "test",
+            "capture_backend": "mock_deterministic",
+            "observed_at_s": 100.0,
+            "active_window_title": "Editor - main.py",
+            "screen_width": 1920,
+            "screen_height": 1080,
+            "cursor_x": 10,
+            "cursor_y": 20,
+            "actual_frame_sha256": ("b" * 64) if include_frame_hash else None,
+            "frame_capture_available": bool(include_frame_hash),
+        }
+
+    monkeypatch.setattr(
+        "aetheris_microbrains.core.cua_envelope.capture_os_gui_snapshot",
+        _fixed_cli_snap,
+    )
     assert cli_main(["cua", "snapshot", "--no-frame-hash", "--json"]) == 0
 
     calls = []

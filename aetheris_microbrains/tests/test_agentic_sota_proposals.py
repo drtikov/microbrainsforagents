@@ -2,7 +2,6 @@
 
 from __future__ import annotations
 
-import pytest
 
 from aetheris_microbrains.core.cisa import CisaPlan, CognitiveOp, CognitiveOpKind, authorize_cisa_commit
 from aetheris_microbrains.core.context_provenance import (

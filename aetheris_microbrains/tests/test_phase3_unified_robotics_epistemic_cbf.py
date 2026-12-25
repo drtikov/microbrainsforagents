@@ -5,7 +5,6 @@ from __future__ import annotations
 import importlib.util
 from pathlib import Path
 
-import pytest
 
 from aetheris_microbrains.core.epistemic_cbf_bridge import (
     EpistemicCBFBridge,

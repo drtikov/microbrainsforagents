@@ -29,13 +29,13 @@ sizes, and statistical thresholds:
 
 from __future__ import annotations
 
-from dataclasses import dataclass, field
+from dataclasses import dataclass
 from decimal import Decimal, InvalidOperation
 from fractions import Fraction
 import hashlib
 import json
 import math
-from typing import Any, Dict, Iterable, List, Mapping, Optional, Sequence, Set, Tuple, Union
+from typing import Any, Dict, List, Mapping, Optional, Sequence, Set, Tuple, Union
 
 from .eval_integrity_auditor import PromptEchoCanary, SplitAndCardinalityAuditor
 

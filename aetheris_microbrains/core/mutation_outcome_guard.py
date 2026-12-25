@@ -26,7 +26,7 @@ from pathlib import Path
 import re
 import tempfile
 import time
-from typing import Any, Dict, Iterable, List, Mapping, Optional, Sequence, Set, Tuple
+from typing import Any, Dict, List, Mapping, Optional, Sequence, Set, Tuple
 
 from .runtime_paths import file_lock
 

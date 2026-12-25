@@ -6,7 +6,6 @@ import importlib.util
 import json
 from pathlib import Path
 
-import pytest
 
 from aetheris_microbrains.core.layered_decision_engine import PolicyConfig, analyze_code_diff, analyze_shell_command, decide
 from aetheris_microbrains.hook import evaluate_hook_payload

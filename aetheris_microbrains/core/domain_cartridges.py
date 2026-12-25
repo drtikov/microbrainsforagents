@@ -16,7 +16,7 @@ Defines 10 high-consequence autonomous infrastructure domains using `DomainExten
 from __future__ import annotations
 
 import math
-from typing import Any, Callable, Dict, Mapping, Optional, Set, Tuple
+from typing import Any, Callable, Dict, Mapping, Optional, Tuple
 
 from .domain_cartridges_v026 import CARTRIDGE_DOMAINS_V026, build_v026_domain_specs
 from .domain_cartridges_v031 import CARTRIDGE_DOMAINS_V031, build_v031_domain_specs

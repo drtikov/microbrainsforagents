@@ -1164,7 +1164,7 @@ def test_ssrf_cgnat_alibaba_imds_and_ipv4_mapped_ipv6_blocked() -> None:
             self.send_header("Location", target)
             self.end_headers()
 
-        def log_message(self, format: str, *args: Any) -> None:
+        def log_message(self, format: str, *args: object) -> None:
             pass
 
     srv = http.server.HTTPServer(("127.0.0.1", 0), _RedirectHandler)

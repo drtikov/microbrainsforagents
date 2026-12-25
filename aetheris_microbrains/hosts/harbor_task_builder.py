@@ -12,7 +12,7 @@ import json
 from pathlib import Path
 import re
 import shutil
-from typing import Any, Dict, List, Mapping, Optional
+from typing import Any, Dict, List
 
 from ..core.industrial_eval_dataset import CANARY_STRING, SCENARIO_BY_ID
 

@@ -31,6 +31,7 @@ def _isolate_decision_journal(tmp_path, monkeypatch):
     monkeypatch.setattr(layered_decision_engine, "DEFAULT_JOURNAL_PATH", tmp_journal)
     monkeypatch.setattr(_hook, "_DEFAULT_HOOK_JOURNAL_PATH", tmp_journal)
     monkeypatch.setenv("AETHERIS_JOURNAL_PATH", str(tmp_journal))
+    monkeypatch.setenv("AETHERIS_STATE_DIR", str(tmp_path / "aetheris_state"))
 
 
 @pytest.fixture(scope="session")

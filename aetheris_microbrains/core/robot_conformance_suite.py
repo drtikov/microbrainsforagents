@@ -7,7 +7,6 @@ from typing import Any, Dict, List, Optional, Union
 
 from .capability_tokens import CapabilityCaveat, CapabilityToken, mint_root_capability
 from .robot_capability_registry import (
-    CompatibilityLevel,
     RobotCapabilityRegistry,
     UniversalRobotProfile,
     compatibility_rank,
