@@ -1276,5 +1276,57 @@ class AgentHypervisor:
             strict_override=strict,
         )
 
+    def register_cohort_obligation(self, obligation: Mapping[str, Any]) -> Dict[str, Any]:
+        """Register a retroactive fault-window cohort verification obligation on this session."""
+        return self.epistemic_ledger.register_cohort_obligation(obligation)
+
+    def resolve_cohort_entities(
+        self,
+        obligation_id: str,
+        *,
+        verified_entities: Sequence[str] = (),
+        escalated_missing_entities: Sequence[str] = (),
+        instrument_restored: Optional[bool] = None,
+        reviewer_approved: Optional[bool] = None,
+        approval_revision: Optional[str] = None,
+    ) -> Dict[str, Any]:
+        """Update cohort verification progress for this session."""
+        return self.epistemic_ledger.resolve_cohort_entities(
+            obligation_id,
+            verified_entities=verified_entities,
+            escalated_missing_entities=escalated_missing_entities,
+            instrument_restored=instrument_restored,
+            reviewer_approved=reviewer_approved,
+            approval_revision=approval_revision,
+        )
+
+    def record_frame_check(
+        self,
+        *,
+        resource: str,
+        verdict: Mapping[str, Any],
+        timestamp_s: Optional[float] = None,
+    ) -> Dict[str, Any]:
+        """Append an anti-clobber frame-preservation check verdict to this session ledger."""
+        return self.epistemic_ledger.record_frame_check(
+            resource=resource,
+            verdict=verdict,
+            timestamp_s=timestamp_s,
+        )
+
+    def record_deferral(
+        self,
+        *,
+        target: str,
+        reason: str = "",
+        timestamp_s: Optional[float] = None,
+    ) -> Dict[str, Any]:
+        """Record an explicit deferral/escalation event for action-before-deferral checks."""
+        return self.epistemic_ledger.record_deferral(
+            target=target,
+            reason=reason,
+            timestamp_s=timestamp_s,
+        )
+
 
 __all__ = ["AgentHypervisor"]

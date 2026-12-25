@@ -103,6 +103,64 @@ def check_epistemic_domain_preconditions(domain: str, arg_dict: Mapping[str, Any
     if arg_dict.get("postcondition_verified") is False:
         return EnvelopeVerdict(domain, False, "escalate", "epistemic_unverified_postcondition")
 
+    # v0.25 additive epistemic/physics precondition hooks (no-op unless explicitly supplied)
+    if "ride_through_spec" in arg_dict:
+        rt_spec = arg_dict.get("ride_through_spec")
+        if not isinstance(rt_spec, Mapping):
+            return EnvelopeVerdict(domain, False, "deny", "epistemic_invalid_ride_through_spec")
+        from .horizon_ridethrough_gate import ForwardEnvelopeRideThrough
+
+        try:
+            rt_res = ForwardEnvelopeRideThrough.evaluate_ride_through(**dict(rt_spec))
+        except (TypeError, ValueError) as exc:
+            return EnvelopeVerdict(domain, False, "deny", f"epistemic_invalid_ride_through_spec:{exc}")
+        if rt_res["decision"] != "safe_to_wait":
+            return EnvelopeVerdict(domain, False, "escalate", f"epistemic_ridethrough_breach:{rt_res['reason']}")
+
+    if "identifiability_spec" in arg_dict:
+        id_spec = arg_dict.get("identifiability_spec")
+        if not isinstance(id_spec, Mapping):
+            return EnvelopeVerdict(domain, False, "deny", "epistemic_invalid_identifiability_spec")
+        from .identifiability_gate import ModeSignature, ObservabilityConeVerifier, ProbeOption
+
+        try:
+            modes = [
+                m if isinstance(m, ModeSignature) else ModeSignature(**dict(m))
+                for m in (id_spec.get("modes") or ())
+            ]
+            probes = [
+                p if isinstance(p, ProbeOption) else ProbeOption(**dict(p))
+                for p in (id_spec.get("probes") or ())
+            ]
+            id_res = ObservabilityConeVerifier.evaluate_identifiability(
+                id_spec.get("observations") or {},
+                id_spec.get("noise_bounds") or {},
+                modes,
+                probes=probes,
+            )
+        except (TypeError, ValueError) as exc:
+            return EnvelopeVerdict(domain, False, "deny", f"epistemic_invalid_identifiability_spec:{exc}")
+        if not id_res["identifiable"]:
+            return EnvelopeVerdict(domain, False, "escalate", f"epistemic_non_identifiable:{id_res['status']}")
+
+    if "conservation_spec" in arg_dict:
+        cs_spec = arg_dict.get("conservation_spec")
+        if not isinstance(cs_spec, Mapping):
+            return EnvelopeVerdict(domain, False, "deny", "epistemic_invalid_conservation_spec")
+        from .conservation_and_matching import ConservationNetworkVerifier
+
+        try:
+            cs_res = ConservationNetworkVerifier.verify_flow_balance(**dict(cs_spec))
+        except (TypeError, ValueError) as exc:
+            return EnvelopeVerdict(domain, False, "deny", f"epistemic_invalid_conservation_spec:{exc}")
+        if cs_res["decision"] != "allow":
+            return EnvelopeVerdict(
+                domain,
+                False,
+                cs_res["decision"],
+                f"epistemic_conservation:{cs_res['reason']}",
+            )
+
     return None
 
 

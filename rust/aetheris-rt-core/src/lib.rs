@@ -5,6 +5,7 @@
 #[cfg(test)]
 extern crate std;
 
+pub mod episode_hysteresis;
 pub mod formal_proofs;
 pub mod iso15066;
 pub mod math;

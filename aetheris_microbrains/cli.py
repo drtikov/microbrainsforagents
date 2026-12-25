@@ -1419,6 +1419,11 @@ def main(argv: Optional[List[str]] = None) -> int:
     p_am.add_argument("--index", type=int, default=None, help="Zero-based leaf index for RFC-6962 inclusion proof")
     p_am.add_argument("--json", action="store_true", help="Output Merkle report as JSON")
 
+    p_ae = sub.add_parser("audit-eval", help="Audit a benchmark bundle for prompt-echo shortcuts, split leakage, mixed metrics, and action-before-deferral (v0.25)")
+    p_ae.add_argument("bundle_path", help="Path to evaluation audit bundle JSON file")
+    p_ae.add_argument("--strict", action="store_true", help="Exit non-zero (2) if any integrity finding fails")
+    p_ae.add_argument("--json", action="store_true", help="Output audit report as JSON")
+
     p_be = sub.add_parser("bench-external", help="Score the pre-flight gate on an external embodied-safety benchmark JSONL")
     p_be.add_argument("episodes", help="Path to benchmark JSONL episodes")
     p_be.add_argument("--adapter", default="auto", choices=("auto", "safelab", "vla_risk", "safe_agent_bench", "libero_safety", "safestage", "is_bench", "agentdojo", "injecagent", "assetopsbench"), help="Episode format adapter")
@@ -3151,6 +3156,16 @@ def main(argv: Optional[List[str]] = None) -> int:
         if rc == "compatibility-matrix":
             print(reg.compatibility_matrix(fmt=known.format), end="")
             return 0
+
+    if known.command == "audit-eval":
+        from .core.eval_integrity_auditor import audit_bundle_file
+
+        rep = audit_bundle_file(known.bundle_path)
+        if known.json:
+            print(json.dumps(rep, indent=2, ensure_ascii=False))
+        else:
+            print(f"eval_audit_ok={rep['ok']} decision={rep['decision']} sections={sorted(rep['sections'].keys())}")
+        return 0 if (rep["ok"] or not known.strict) else 2
 
     if known.command == "audit-merkle":
         from .core.security_hardening import MerkleAuditVerifier

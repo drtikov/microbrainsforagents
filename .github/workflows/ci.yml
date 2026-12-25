@@ -292,6 +292,7 @@ jobs:
             --harness proof_mode_crossfade_preconditions_and_damping_anchor
             --harness proof_ifc_subagent_caveat_monotonic_non_laundering
             --harness proof_ed25519_rejects_noncanonical_scalar_and_coordinates
+            --harness proof_hysteretic_episode_clearance_never_implies_repair
 
       - name: Export Kani formal verification evidence artifact
         shell: bash
@@ -316,6 +317,7 @@ jobs:
               "proof_mode_crossfade_preconditions_and_damping_anchor",
               "proof_ifc_subagent_caveat_monotonic_non_laundering",
               "proof_ed25519_rejects_noncanonical_scalar_and_coordinates",
+              "proof_hysteretic_episode_clearance_never_implies_repair",
           }
           evidence = []
           for h in audit["kani_harnesses"]:

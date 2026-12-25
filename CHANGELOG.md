@@ -4,6 +4,24 @@ All notable changes to `aetheris-microbrains` are documented in this file.
 
 ## [Unreleased]
 
+## [0.25.0] - Identifiability Cones, Mutation Finality, Channel Calculus & Catalog-Invariant Governance
+
+- **Epistemic Identifiability Cones & Minimal Discriminating Probes (`core/identifiability_gate.py`):**
+  - Added exact `Decimal` `ExactInterval`, `ModeSignature`, `standard_confound_modes`, `ProbeOption`, and `ObservabilityConeVerifier` blocking conflicting action commitments under overlapping plant/confound cones, preventing point-estimate collapse on straddling intervals, and selecting minimal cost-normalized discriminating probes.
+- **Four-Clock Telemetry Channel Calculus & Cycle-Coherent Barrier (`core/telemetry_channel_calculus.py`):**
+  - Added `ChannelSample`, `ChannelProvenanceCalculus`, and `CycleCoherenceBarrier` distinguishing intentional deadband silence (with fresh heartbeat) from silent dropouts, frozen registers, reconnect-without-refresh, replay/outbox lag, shared-parent gateway partitions, and cycle-torn multi-sensor tuples.
+- **Five-State Mutation Finality, Anti-Clobber Frame Axiom & Cohort Obligations (`core/mutation_outcome_guard.py`):**
+  - Added `MutationFinalityTracker` (`NEVER_DISPATCHED` -> `IN_DOUBT_TRANSPORT` -> `ACK_UNPERSISTED` -> `PERSISTED_UNACTUATED` -> `PHYSICALLY_CONFIRMED`) with blind-retry quarantine on post-dispatch transport drops, `FramePreservationVerifier` enforcing monotonic historical text preservation and sibling record invariance, and `CohortWindowObligation` wired into `EpistemicSessionLedger`, `AgentHypervisor`, and `MCPProxyGateway` (plus `irreversible_action_before_deferral` conduct auditing).
+- **Topological Conservation Networks & Uniqueness-Gated Matcher (`core/conservation_and_matching.py`):**
+  - Added `ConservationNetworkVerifier` (exact `Decimal` mass/flow and thermal enthalpy balance, assay `collected_at_s` checks, degree >= 3 cut-set single-meter blame blocking, and manifold aggregate-masking detection) and `UniquenessGatedMatcher` (global backtracking assignment authorizing writes iff forced singleton across all feasible global solutions).
+- **Certified Time-to-Boundary Ride-Through & Coupled Regret (`core/horizon_ridethrough_gate.py`):**
+  - Added `ForwardEnvelopeRideThrough` (worst-case linear/dissipative Time-to-Boundary vs. lead time and irreversible degradation monotonicity) and `CoupledSetupRegretEvaluator` (exact `Decimal` shared-setup joint maintenance regret and asymmetric late-tail prognostic risk / no-skill baseline dominance checks).
+- **Canonical Tool-Surface Firewall, Fiducial Permanence & 15th `#![no_std]` Kani Proof:**
+  - Added `core/catalog_stability_guard.py` (`CanonicalToolSurfaceCompiler` defaulting to `annotate_authority` and `strict_canonical` under `strict_catalog_mode=True`, plus `SchemaRepairCircuitBreaker`) wired into `MCPProxyGateway`.
+  - Added `core/spatial_permanence_guard.py` (`FiducialPermanenceGuard`, `SkewIntervalAlgebra`, and `HystereticEpisodeAutomaton`) paired with `#![no_std]` `rust/aetheris-rt-core/src/episode_hysteresis.rs` and the 15th Kani bounded proof harness (`proof_hysteretic_episode_clearance_never_implies_repair`, registered in `verify_tcb_formal.py` and CI `kani-proofs`).
+- **Pre-Deployment Evaluation Integrity Auditor & `v0.25.0` Sync (`core/eval_integrity_auditor.py`, `aetheris audit-eval`):**
+  - Added `PromptEchoCanary`, `SplitAndCardinalityAuditor`, `HomogeneousLeaderboardAndCoverageAuditor`, and `audit_trajectories_action_before_deferral` with CLI command `aetheris audit-eval`, registered all `8` new pure-stdlib core modules (`189` core / `154` lab, `31` Tier-0 strict firewall modules), and synced all manifests to `0.25.0`.
+
 ## [0.24.0] - Epistemic Execution Kernel & Verifiable Conditional Autonomy
 
 - **Exact-Decimal Pre-Committed Conditional Plan Kernel (`CISA-Cond` & `.apir v2`):**

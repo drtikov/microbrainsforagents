@@ -251,7 +251,7 @@ def test_verify_tcb_formal_assurance_levels(monkeypatch):
     assert res["kani_executed"] is False
     assert res["harnesses_verified_present"] is True
     evidence = res["proof_evidence"]
-    assert len(evidence) == 14
+    assert len(evidence) == 15
     assert all(item["catalogued"] is True for item in evidence)
     assert all(item["execution_status"] == "not_run_kani_absent" for item in evidence)
     assert set(mod.HARNESS_PROOF_CATALOG) == {
@@ -320,7 +320,7 @@ def test_docs_domain_counts_and_whitepaper_sync():
     assert "integer `MatMulInteger` ONNX is future work" in readme
 
     # WHITEPAPER date/version & Beta readiness posture must reflect December 6, 2026 updates
-    assert "**Technical White Paper — Version 2.0 (`v0.24.0`, Beta)**" in whitepaper
+    assert "**Technical White Paper — Version 2.1 (`v0.25.0`, Beta)**" in whitepaper
     assert "**Date:** December 25, 2026" in whitepaper
     assert "Production hypervisor" not in whitepaper
     assert f"{expected_domains} cross-domain" in whitepaper

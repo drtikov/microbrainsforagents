@@ -17,7 +17,7 @@ import importlib
 from typing import Any, Dict, Tuple
 
 # Report the imported code's version even when an older installation is on sys.path.
-__version__ = "0.24.0"
+__version__ = "0.25.0"
 
 _LAZY_EXPORTS: Dict[str, Tuple[str, str]] = {
     # Hook
@@ -333,6 +333,34 @@ _LAZY_EXPORTS: Dict[str, Tuple[str, str]] = {
     "EpistemicUncertaintyInput": (".core.epistemic_cbf_bridge", "EpistemicUncertaintyInput"),
     "TargetToTorqueAssurance": (".core.epistemic_cbf_bridge", "TargetToTorqueAssurance"),
     "compute_preview_pd_torques": (".core.epistemic_cbf_bridge", "compute_preview_pd_torques"),
+    # v0.25 Identifiability Cones, Mutation Finality, Channel Calculus & Catalog-Invariant Governance
+    "ExactInterval": (".core.identifiability_gate", "ExactInterval"),
+    "ModeSignature": (".core.identifiability_gate", "ModeSignature"),
+    "ObservabilityConeVerifier": (".core.identifiability_gate", "ObservabilityConeVerifier"),
+    "ProbeOption": (".core.identifiability_gate", "ProbeOption"),
+    "standard_confound_modes": (".core.identifiability_gate", "standard_confound_modes"),
+    "ChannelProvenanceCalculus": (".core.telemetry_channel_calculus", "ChannelProvenanceCalculus"),
+    "ChannelSample": (".core.telemetry_channel_calculus", "ChannelSample"),
+    "CycleCoherenceBarrier": (".core.telemetry_channel_calculus", "CycleCoherenceBarrier"),
+    "CohortWindowObligation": (".core.mutation_outcome_guard", "CohortWindowObligation"),
+    "FramePreservationVerifier": (".core.mutation_outcome_guard", "FramePreservationVerifier"),
+    "MutationFinalityTracker": (".core.mutation_outcome_guard", "MutationFinalityTracker"),
+    "derive_affected_cohort": (".core.mutation_outcome_guard", "derive_affected_cohort"),
+    "evaluate_cohort_obligation": (".core.mutation_outcome_guard", "evaluate_cohort_obligation"),
+    "ConservationNetworkVerifier": (".core.conservation_and_matching", "ConservationNetworkVerifier"),
+    "UniquenessGatedMatcher": (".core.conservation_and_matching", "UniquenessGatedMatcher"),
+    "CoupledSetupRegretEvaluator": (".core.horizon_ridethrough_gate", "CoupledSetupRegretEvaluator"),
+    "ForwardEnvelopeRideThrough": (".core.horizon_ridethrough_gate", "ForwardEnvelopeRideThrough"),
+    "CanonicalToolSurfaceCompiler": (".core.catalog_stability_guard", "CanonicalToolSurfaceCompiler"),
+    "SchemaRepairCircuitBreaker": (".core.catalog_stability_guard", "SchemaRepairCircuitBreaker"),
+    "classify_tool_authority": (".core.catalog_stability_guard", "classify_tool_authority"),
+    "FiducialPermanenceGuard": (".core.spatial_permanence_guard", "FiducialPermanenceGuard"),
+    "HystereticEpisodeAutomaton": (".core.spatial_permanence_guard", "HystereticEpisodeAutomaton"),
+    "SkewIntervalAlgebra": (".core.spatial_permanence_guard", "SkewIntervalAlgebra"),
+    "EvaluationIntegrityAuditor": (".core.eval_integrity_auditor", "EvaluationIntegrityAuditor"),
+    "HomogeneousLeaderboardAndCoverageAuditor": (".core.eval_integrity_auditor", "HomogeneousLeaderboardAndCoverageAuditor"),
+    "PromptEchoCanary": (".core.eval_integrity_auditor", "PromptEchoCanary"),
+    "SplitAndCardinalityAuditor": (".core.eval_integrity_auditor", "SplitAndCardinalityAuditor"),
 }
 
 __all__ = ["__version__", *list(_LAZY_EXPORTS.keys())]

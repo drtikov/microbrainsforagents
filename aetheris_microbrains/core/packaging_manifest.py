@@ -193,6 +193,14 @@ CORE_SECURITY_MODULES: Tuple[str, ...] = (
     "core/conditional_plan_verifier",
     "core/epistemic_runtime",
     "core/epistemic_cbf_bridge",
+    "core/identifiability_gate",
+    "core/telemetry_channel_calculus",
+    "core/mutation_outcome_guard",
+    "core/conservation_and_matching",
+    "core/horizon_ridethrough_gate",
+    "core/catalog_stability_guard",
+    "core/spatial_permanence_guard",
+    "core/eval_integrity_auditor",
 )
 
 LAB_RESEARCH_MODULES: Tuple[str, ...] = (

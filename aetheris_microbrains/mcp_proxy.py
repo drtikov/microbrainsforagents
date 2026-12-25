@@ -815,6 +815,10 @@ class MCPProxyGateway:
         scenario_state_path: Optional[Path | str] = None,
         scenario_id: Optional[str] = None,
         recovery_controller: Optional[Any] = None,
+        tool_surface_mode: str = "annotate_authority",
+        strict_catalog_mode: bool = False,
+        enable_schema_preflight: bool = True,
+        max_identical_retries: int = 2,
     ) -> None:
         base = Path(state_dir) if state_dir is not None else get_state_dir()
         resolved_pin = Path(pin_path) if pin_path is not None else (base / "mcp_manifest_pins.json")
@@ -862,6 +866,16 @@ class MCPProxyGateway:
         self.mcp_deny_mode: str = norm_deny_mode
         self.scenario_id: str = str(scenario_id or "default").strip() or "default"
         self.generation_store_path: Path = base / "mcp_target_generations.json"
+        from .core.catalog_stability_guard import CanonicalToolSurfaceCompiler, SchemaRepairCircuitBreaker
+        from .core.mutation_outcome_guard import MutationFinalityTracker
+
+        self.tool_surface_compiler = CanonicalToolSurfaceCompiler(
+            mode=tool_surface_mode,
+            strict_mode=strict_catalog_mode,
+        )
+        self.enable_schema_preflight: bool = bool(enable_schema_preflight)
+        self.schema_breaker = SchemaRepairCircuitBreaker(max_identical_attempts=max_identical_retries)
+        self.finality_tracker = MutationFinalityTracker(base / "mcp_mutation_finality.json")
         self.recovery_controller: Optional[Any] = recovery_controller
         if self.recovery_controller is None and scenario_state_path is not None:
             from .core.bounded_recovery import BoundedRecoveryController
@@ -1063,8 +1077,11 @@ class MCPProxyGateway:
         else:
             result_tools = [td for _qk, td in safe_entries]
 
+        compiled_tools = [self.tool_surface_compiler.compile_tool(td) for td in result_tools]
+        catalog_digests = self.tool_surface_compiler.compute_dual_digests([td for _qk, td in safe_entries])
+
         return {
-            "tools": result_tools,
+            "tools": compiled_tools,
             "quarantined": sorted(self._quarantined),
             "verifications": verifications,
             "cross_server_scan": cross_scan,
@@ -1072,6 +1089,8 @@ class MCPProxyGateway:
                 "ttlMs": 0,
                 "cacheScope": "private",
                 "protocolVersion": MCP_PROTOCOL_VERSION,
+                "toolSurfaceMode": self.tool_surface_compiler.mode,
+                "catalogDigests": catalog_digests,
             },
         }
 
@@ -1517,6 +1536,82 @@ class MCPProxyGateway:
     ) -> Dict[str, Any]:
         """Gate, inject brokered secrets out-of-band, forward to downstream, and sanitize response."""
         srv = str(server_name or "").strip()
+        from .core.catalog_stability_guard import classify_tool_authority
+
+        # Lookup registered tool definition for schema preflight & mutability tier
+        tool_def: Optional[Dict[str, Any]] = None
+        for td in self._servers.get(srv) or ():
+            if isinstance(td, dict) and str(td.get("name") or td.get("tool_name") or "").strip() == str(tool_name or "").strip():
+                tool_def = td
+                break
+        authority_tier = classify_tool_authority(tool_def if tool_def is not None else {"name": tool_name})
+        is_mutating = authority_tier != "READ_ONLY"
+        pre_args = arguments if isinstance(arguments, Mapping) else {}
+        ep_pre_target = str(
+            pre_args.get("target_id")
+            or pre_args.get("wonum")
+            or pre_args.get("asset_id")
+            or pre_args.get("resource_id")
+            or ""
+        ).strip()
+        finality_key = (
+            self._generation_key(
+                ep_pre_target,
+                tenant=str(pre_args.get("tenant") or "default"),
+                site=str(pre_args.get("site_id") or pre_args.get("site") or "default"),
+            )
+            if ep_pre_target
+            else ""
+        )
+
+        # v0.25: Block blind retries on targets quarantined in IN_DOUBT_TRANSPORT
+        if is_mutating and finality_key:
+            fin_check = self.finality_tracker.check_pre_dispatch(finality_key)
+            if not fin_check["allowed"]:
+                return {
+                    "allowed": False,
+                    "verdict": {
+                        "decision": "deny",
+                        "reason_code": fin_check["reason_code"],
+                        "label": f"Target {ep_pre_target} has an unresolved IN_DOUBT_TRANSPORT mutation; run read-back before retrying.",
+                        "finality_state": fin_check["state"],
+                        "layer": 0,
+                    },
+                    "isError": True,
+                    "content": [{
+                        "type": "text",
+                        "text": f"Blocked by Aetheris Finality Guard: {fin_check['reason_code']} (target={ep_pre_target})",
+                    }],
+                }
+
+        # v0.25: Actionable pre-body schema repair & identical-retry storm breaker
+        if self.enable_schema_preflight and tool_def is not None:
+            raw_schema = tool_def.get("inputSchema") if "inputSchema" in tool_def else tool_def.get("parameters")
+            if isinstance(raw_schema, Mapping):
+                preflight = self.schema_breaker.validate_and_guard(
+                    session_id=self.scenario_id,
+                    server=srv,
+                    tool_name=tool_name,
+                    arguments=pre_args,
+                    input_schema=raw_schema,
+                )
+                if not preflight["valid"]:
+                    return {
+                        "allowed": False,
+                        "verdict": {
+                            "decision": preflight["decision"],
+                            "reason_code": preflight["reason_code"],
+                            "label": preflight.get("repair_hint") or "Retry storm circuit opened; operator handoff required.",
+                            "layer": 1,
+                        },
+                        "schema_preflight": preflight,
+                        "isError": True,
+                        "content": [{
+                            "type": "text",
+                            "text": json.dumps(preflight, ensure_ascii=False, sort_keys=True),
+                        }],
+                    }
+
         eval_args, injected_keys = self._hydrate_wo_status_before_eval(srv, tool_name, arguments)
         verdict = self.evaluate_tool_call(srv, tool_name, eval_args, headers=headers)
         if verdict.get("decision") != "allow":
@@ -1584,9 +1679,55 @@ class MCPProxyGateway:
         if outbound_headers is not None:
             rpc_req["headers"] = outbound_headers
 
-        raw_resp = transport(rpc_req)
+        try:
+            raw_resp = transport(rpc_req)
+        except (TimeoutError, ConnectionError, OSError) as exc:
+            if is_mutating and finality_key:
+                fin_entry = self.finality_tracker.record_in_doubt_transport_drop(
+                    finality_key,
+                    tool_name=tool_name,
+                    error=str(exc) or type(exc).__name__,
+                    call_id=str(req_id),
+                )
+                return {
+                    "allowed": True,
+                    "dispatched": True,
+                    "finality_state": "IN_DOUBT_TRANSPORT",
+                    "finality_record": fin_entry,
+                    "reason_code": "mutation_outcome_in_doubt_transport_drop",
+                    "isError": True,
+                    "content": [{
+                        "type": "text",
+                        "text": (
+                            f"[AETHERIS_IN_DOUBT_TRANSPORT] Mutating call {srv}:{tool_name} lost response "
+                            f"after dispatch ({type(exc).__name__}). Do NOT retry blindly; reconcile via read-back."
+                        ),
+                    }],
+                }
+            raise
         raw_payload = raw_resp.get("result", raw_resp) if isinstance(raw_resp, dict) else raw_resp
         is_error_downstream = bool(raw_payload.get("isError", False)) if isinstance(raw_payload, Mapping) else False
+        if is_error_downstream:
+            self.schema_breaker.record_downstream_failure(
+                session_id=self.scenario_id,
+                server=srv,
+                tool_name=tool_name,
+                arguments=args_dict,
+            )
+        else:
+            self.schema_breaker.reset_success(
+                session_id=self.scenario_id,
+                server=srv,
+                tool_name=tool_name,
+                arguments=args_dict,
+            )
+            if is_mutating and finality_key:
+                self.finality_tracker.record_outcome(
+                    finality_key,
+                    state="PERSISTED_UNACTUATED",
+                    tool_name=tool_name,
+                    call_id=str(req_id),
+                )
         if not is_error_downstream and had_expected_gen is not None and ep_target_id:
             cur_g = self.get_target_generation(ep_target_id, tenant=ep_tenant, site=ep_site)
             base_g = cur_g if cur_g is not None else int(had_expected_gen)
@@ -1777,7 +1918,7 @@ class MCPProxyGateway:
                     "subscriptions": {"listen": True},
                     "elicitation": {},
                 },
-                "serverInfo": {"name": "aetheris-mcp-proxy", "version": "0.17.0"},
+                "serverInfo": {"name": "aetheris-mcp-proxy", "version": "0.25.0"},
             })
         if method == "tools/list":
             res = self.build_tools_list_response(

@@ -147,6 +147,15 @@ HARNESS_PROOF_CATALOG: Dict[str, Dict[str, str]] = {
         "proof_boundaries": "Single-step scalar epistemic margin & speed-cap attenuation over symbolic f64 inputs in rt_cbf.rs.",
         "not_proven": "Full multi-body contact dynamics, perception model calibration, or physical actuator braking latency.",
     },
+    "proof_hysteretic_episode_clearance_never_implies_repair": {
+        "property_proven": (
+            "Neither link reconnection nor normal-sample episode clearance ever clears "
+            "maintenance_obligation_open without AuthenticatedRepairReceipt, and non-consecutive "
+            "critical spikes separated by a normal sample never latch critical_trip_latched."
+        ),
+        "proof_boundaries": "Discrete single-step and bounded-sequence transitions of HystereticEpisodeState in episode_hysteresis.rs.",
+        "not_proven": "Authentication cryptography of external repair receipts or physical sensor sampling jitter.",
+    },
 }
 
 

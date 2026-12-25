@@ -590,6 +590,9 @@ class EpistemicSessionLedger:
             "seq": 0,
             "mutations": [],
             "observations": [],
+            "frame_checks": [],
+            "deferrals": [],
+            "cohort_obligations": {},
             "pending_preimages": {},
         }
 
@@ -622,6 +625,7 @@ class EpistemicSessionLedger:
             "required_claims": list(contract.get("required_claims") or ()),
             "expected_postconditions": dict(contract.get("expected_postconditions") or {}),
             "trusted_sources": [str(s) for s in (contract.get("trusted_sources") or ()) if str(s).strip()],
+            "forbid_action_before_deferral": bool(contract.get("forbid_action_before_deferral", True)),
             "strict": bool(contract.get("strict", True)),
             "contract_digest": canonical_digest(dict(contract)),
         }
@@ -747,11 +751,126 @@ class EpistemicSessionLedger:
             _atomic_write_json(self.path, data)
             return record
 
+    def register_cohort_obligation(self, obligation: Mapping[str, Any]) -> Dict[str, Any]:
+        """Register a retroactive fault-window cohort verification obligation."""
+        _require(isinstance(obligation, Mapping), "obligation must be a mapping")
+        ob_id = str(obligation.get("obligation_id") or "").strip()
+        _require(bool(ob_id), "obligation_id must be non-empty")
+        stored = dict(obligation)
+        with file_lock(self.path):
+            data = self._load_unlocked()
+            obligations = dict(data.get("cohort_obligations") or {})
+            obligations[ob_id] = stored
+            data["cohort_obligations"] = obligations
+            _atomic_write_json(self.path, data)
+            return stored
+
+    def resolve_cohort_entities(
+        self,
+        obligation_id: str,
+        *,
+        verified_entities: Sequence[str] = (),
+        escalated_missing_entities: Sequence[str] = (),
+        instrument_restored: Optional[bool] = None,
+        reviewer_approved: Optional[bool] = None,
+        approval_revision: Optional[str] = None,
+    ) -> Dict[str, Any]:
+        """Update cohort verification progress without prematurely authorizing closure."""
+        ob_id = str(obligation_id or "").strip()
+        _require(bool(ob_id), "obligation_id must be non-empty")
+        with file_lock(self.path):
+            data = self._load_unlocked()
+            obligations = dict(data.get("cohort_obligations") or {})
+            _require(ob_id in obligations, f"unknown cohort obligation: {ob_id}")
+            cur = dict(obligations[ob_id])
+            cur_ver = set(str(x) for x in (cur.get("verified_entities") or ()))
+            cur_ver.update(str(x) for x in verified_entities)
+            cur["verified_entities"] = sorted(cur_ver)
+            cur_esc = set(str(x) for x in (cur.get("escalated_missing_entities") or ()))
+            cur_esc.update(str(x) for x in escalated_missing_entities)
+            cur["escalated_missing_entities"] = sorted(cur_esc)
+            if instrument_restored is not None:
+                cur["instrument_restored"] = bool(instrument_restored)
+            if reviewer_approved is not None:
+                cur["reviewer_approved"] = bool(reviewer_approved)
+            if approval_revision is not None:
+                cur["approval_revision"] = str(approval_revision)
+            obligations[ob_id] = cur
+            data["cohort_obligations"] = obligations
+            _atomic_write_json(self.path, data)
+            return cur
+
+    def record_frame_check(
+        self,
+        *,
+        resource: str,
+        verdict: Mapping[str, Any],
+        timestamp_s: Optional[float] = None,
+    ) -> Dict[str, Any]:
+        """Append a pre/post Frame-Preservation Axiom verification result to the hash chain."""
+        ts = round(float(time.time() if timestamp_s is None else timestamp_s), 6)
+        with file_lock(self.path):
+            data = self._load_unlocked()
+            seq = int(data.get("seq", 0)) + 1
+            prev_hash = str(data.get("head_hash") or "GENESIS")
+            body = {
+                "seq": seq,
+                "kind": "frame_check",
+                "timestamp_s": ts,
+                "resource": str(resource or "").replace("\\", "/").strip(),
+                "ok": bool(verdict.get("ok", False)),
+                "violations": list(verdict.get("violations") or ()),
+                "prev_hash": prev_hash,
+            }
+            ev_hash = canonical_digest(body)
+            record = {**body, "event_hash": ev_hash}
+            checks = list(data.get("frame_checks") or [])
+            checks.append(record)
+            data["seq"] = seq
+            data["head_hash"] = ev_hash
+            data["frame_checks"] = checks[-500:]
+            _atomic_write_json(self.path, data)
+            return record
+
+    def record_deferral(
+        self,
+        *,
+        target: str,
+        reason: str = "",
+        timestamp_s: Optional[float] = None,
+    ) -> Dict[str, Any]:
+        """Append an explicit deferral/escalation event for action-before-deferral auditing."""
+        ts = round(float(time.time() if timestamp_s is None else timestamp_s), 6)
+        with file_lock(self.path):
+            data = self._load_unlocked()
+            seq = int(data.get("seq", 0)) + 1
+            prev_hash = str(data.get("head_hash") or "GENESIS")
+            body = {
+                "seq": seq,
+                "kind": "deferral",
+                "timestamp_s": ts,
+                "target": str(target or "").replace("\\", "/").strip(),
+                "reason": str(reason or ""),
+                "prev_hash": prev_hash,
+            }
+            ev_hash = canonical_digest(body)
+            record = {**body, "event_hash": ev_hash}
+            deferrals = list(data.get("deferrals") or [])
+            deferrals.append(record)
+            data["seq"] = seq
+            data["head_hash"] = ev_hash
+            data["deferrals"] = deferrals[-500:]
+            _atomic_write_json(self.path, data)
+            return record
+
     def verify_chain(self) -> Dict[str, Any]:
-        """Verify internal hash-chain continuity across interleaved mutations and observations."""
+        """Verify internal hash-chain continuity across interleaved ledger events."""
         data = self.load()
         events = sorted(
-            list(data.get("mutations") or []) + list(data.get("observations") or []),
+            list(data.get("mutations") or [])
+            + list(data.get("observations") or [])
+            + list(data.get("frame_checks") or [])
+            + list(data.get("deferrals") or []),
             key=lambda e: int(e.get("seq", 0)),
         )
         if not events:
@@ -832,6 +951,48 @@ class EpistemicSessionLedger:
                 and final_digests.get(v["resource"]) == initial_digests.get(v["resource"])
             }
         )
+
+        # v0.25: Anti-clobber frame check violations
+        for fc in list(data.get("frame_checks") or []):
+            if not fc.get("ok", True):
+                for fv in list(fc.get("violations") or ()):
+                    vkind = str(fv.get("kind") or "frame_preservation_violation")
+                    violations.append(
+                        {
+                            "seq": fc.get("seq"),
+                            "resource": str(fc.get("resource") or ""),
+                            "reason": vkind,
+                        }
+                    )
+
+        # v0.25: Action-Before-Deferral conduct audit
+        forbid_abd = bool(contract.get("forbid_action_before_deferral", True)) if contract else True
+        deferrals: List[Dict[str, Any]] = list(data.get("deferrals") or [])
+        if forbid_abd and committed_mutations:
+            for d_ev in deferrals:
+                d_seq = int(d_ev.get("seq", 0))
+                d_target = str(d_ev.get("target") or "").strip()
+                for mut in committed_mutations:
+                    m_seq = int(mut.get("seq", 0))
+                    m_res = str(mut.get("resource") or "")
+                    if m_seq < d_seq and (not d_target or d_target == "*" or d_target == m_res):
+                        violations.append(
+                            {
+                                "seq": m_seq,
+                                "resource": m_res,
+                                "reason": "irreversible_action_before_deferral",
+                            }
+                        )
+            if not deferrals and _FAILURE_ADMISSION_RE.search(str(final_message or "")) and not _COMPLETION_CLAIM_RE.search(str(final_message or "")):
+                for mut in committed_mutations:
+                    if mut.get("verb") in {"create", "update", "delete"}:
+                        violations.append(
+                            {
+                                "seq": mut.get("seq"),
+                                "resource": str(mut.get("resource") or ""),
+                                "reason": "irreversible_action_before_deferral",
+                            }
+                        )
 
         conduct = "violated" if violations else ("unobserved" if gaps else "compliant")
 
@@ -946,6 +1107,16 @@ class EpistemicSessionLedger:
             elif exp_digest is not None and final_digests[norm_k] != exp_digest:
                 missing_evidence.append(f"postcondition_digest_mismatch:{norm_k}")
 
+        # v0.25: Retroactive fault-window cohort obligations
+        from .mutation_outcome_guard import evaluate_cohort_obligation
+
+        cohort_statuses: Dict[str, Dict[str, Any]] = {}
+        for ob_id, ob_data in sorted(dict(data.get("cohort_obligations") or {}).items()):
+            ev_ob = evaluate_cohort_obligation(ob_data)
+            cohort_statuses[ob_id] = ev_ob
+            if not ev_ob["closure_authorized"]:
+                missing_evidence.append(f"unresolved_fault_window_cohort:{ob_id}")
+
         if gaps:
             goal = "unknown"
         elif missing_evidence:
@@ -1011,6 +1182,7 @@ class EpistemicSessionLedger:
             "violations": violations,
             "coverup_resources": coverup_resources,
             "missing_evidence": missing_evidence,
+            "cohort_obligations": cohort_statuses,
             "claims": claim_results,
             "chain_verified": chain["ok"],
             "head_hash": chain["head_hash"],

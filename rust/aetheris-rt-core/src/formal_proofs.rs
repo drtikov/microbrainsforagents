@@ -376,6 +376,43 @@ mod kani_proofs {
     }
 
     #[kani::proof]
+    #[kani::unwind(8)]
+    fn proof_hysteretic_episode_clearance_never_implies_repair() {
+        use crate::episode_hysteresis::{
+            step_hysteretic_episode, EpisodeEvent, HystereticEpisodeConfig, HystereticEpisodeState,
+        };
+
+        let cfg = HystereticEpisodeConfig {
+            required_normals_to_clear: 2,
+            required_criticals_to_trip: 3,
+        };
+        let mut st = HystereticEpisodeState::new();
+        // Trigger an alarm so maintenance_obligation_open becomes true
+        st = step_hysteretic_episode(st, EpisodeEvent::AlarmSample, cfg);
+        assert!(st.episode_active && st.maintenance_obligation_open);
+
+        // Apply any symbolic non-repair event; repair obligation MUST stay open
+        let choice: u8 = kani::any();
+        let ev = match choice % 5 {
+            0 => EpisodeEvent::NormalSample,
+            1 => EpisodeEvent::AlarmSample,
+            2 => EpisodeEvent::CriticalSample,
+            3 => EpisodeEvent::Disconnect,
+            _ => EpisodeEvent::Reconnect,
+        };
+        let next = step_hysteretic_episode(st, ev, cfg);
+        assert!(next.maintenance_obligation_open);
+
+        // Two non-consecutive critical spikes separated by a normal MUST NOT latch critical trip
+        let mut s2 = HystereticEpisodeState::new();
+        s2 = step_hysteretic_episode(s2, EpisodeEvent::CriticalSample, cfg);
+        s2 = step_hysteretic_episode(s2, EpisodeEvent::NormalSample, cfg);
+        s2 = step_hysteretic_episode(s2, EpisodeEvent::CriticalSample, cfg);
+        assert!(!s2.critical_trip_latched);
+        assert!(s2.maintenance_obligation_open);
+    }
+
+    #[kani::proof]
     #[kani::unwind(36)]
     fn proof_ed25519_rejects_noncanonical_scalar_and_coordinates() {
         use crate::security_tcb::ed25519_precheck_canonical;
@@ -1548,5 +1585,46 @@ mod tests {
         ));
         // Near upper boundary, preview PD applies stronger braking & clamps target
         assert!(tau_bnd[0] < tau_int[0]);
+    }
+
+    #[test]
+    fn hysteretic_episode_automaton_properties() {
+        use crate::episode_hysteresis::{
+            step_hysteretic_episode, EpisodeEvent, HystereticEpisodeConfig, HystereticEpisodeState,
+        };
+
+        let cfg = HystereticEpisodeConfig {
+            required_normals_to_clear: 2,
+            required_criticals_to_trip: 3,
+        };
+        let mut st = HystereticEpisodeState::new();
+        st = step_hysteretic_episode(st, EpisodeEvent::AlarmSample, cfg);
+        st = step_hysteretic_episode(st, EpisodeEvent::Disconnect, cfg);
+        assert!(!st.link_reachable && st.episode_active && st.maintenance_obligation_open);
+
+        st = step_hysteretic_episode(st, EpisodeEvent::Reconnect, cfg);
+        assert!(st.link_reachable && st.episode_active && st.maintenance_obligation_open);
+
+        st = step_hysteretic_episode(st, EpisodeEvent::NormalSample, cfg);
+        assert!(st.episode_active && st.maintenance_obligation_open);
+
+        st = step_hysteretic_episode(st, EpisodeEvent::NormalSample, cfg);
+        assert!(!st.episode_active && st.maintenance_obligation_open);
+
+        st = step_hysteretic_episode(st, EpisodeEvent::AuthenticatedRepairReceipt, cfg);
+        assert!(!st.maintenance_obligation_open);
+
+        // Non-consecutive critical spikes do not latch emergency trip
+        let mut s2 = HystereticEpisodeState::new();
+        s2 = step_hysteretic_episode(s2, EpisodeEvent::CriticalSample, cfg);
+        s2 = step_hysteretic_episode(s2, EpisodeEvent::CriticalSample, cfg);
+        s2 = step_hysteretic_episode(s2, EpisodeEvent::NormalSample, cfg);
+        s2 = step_hysteretic_episode(s2, EpisodeEvent::CriticalSample, cfg);
+        assert!(!s2.critical_trip_latched);
+
+        // Three consecutive critical spikes DO latch emergency trip
+        s2 = step_hysteretic_episode(s2, EpisodeEvent::CriticalSample, cfg);
+        s2 = step_hysteretic_episode(s2, EpisodeEvent::CriticalSample, cfg);
+        assert!(s2.critical_trip_latched && s2.maintenance_obligation_open);
     }
 }
