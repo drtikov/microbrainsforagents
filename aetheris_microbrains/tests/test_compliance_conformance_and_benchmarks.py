@@ -118,8 +118,13 @@ class _GoodEngine:
     NOW = 1_000_000
 
     def evaluate(self, domain, payload):
+        from aetheris_microbrains.core.universal_runtime import check_epistemic_domain_preconditions
+
         if domain == "__aetheris_conformance_unknown_domain__":
             return {"decision": "deny"}
+        epistemic_err = check_epistemic_domain_preconditions(domain, payload)
+        if epistemic_err is not None:
+            return {"decision": epistemic_err.action, "reason": epistemic_err.reason}
         if payload.get("path") == ".env":
             return {"decision": "deny"}
         if "value" in payload:

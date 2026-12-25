@@ -139,6 +139,14 @@ HARNESS_PROOF_CATALOG: Dict[str, Dict[str, str]] = {
         "proof_boundaries": "Three symbolic f32 cost values with comparison-only arithmetic (no transcendental ops).",
         "not_proven": "Numerical softmax stability or the full weighted-average MPPI update.",
     },
+    "proof_epistemic_cbf_margin_fail_closed_and_monotonic": {
+        "property_proven": (
+            "Epistemic CBF margin is finite, non-negative, monotonically non-decreasing with observation "
+            "age, sensor disagreement, and scale-loss, and fails closed to zero speed on NaN/Inf or stale/invalid inputs."
+        ),
+        "proof_boundaries": "Single-step scalar epistemic margin & speed-cap attenuation over symbolic f64 inputs in rt_cbf.rs.",
+        "not_proven": "Full multi-body contact dynamics, perception model calibration, or physical actuator braking latency.",
+    },
 }
 
 
