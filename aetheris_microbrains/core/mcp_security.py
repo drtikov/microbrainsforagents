@@ -16,6 +16,7 @@ from __future__ import annotations
 
 import hashlib
 import hmac
+import ipaddress
 import json
 import math
 import os
@@ -761,8 +762,18 @@ _BLOCKED_METADATA_HOSTS = frozenset({
     "instance-data",
     "169.254.169.254",
     "169.254.170.2",
+    "100.100.100.200",
     "fd00:ec2::254",
 })
+
+_BLOCKED_METADATA_IPS = frozenset({
+    "169.254.169.254",
+    "169.254.170.2",
+    "100.100.100.200",
+    "fd00:ec2::254",
+})
+
+_CGNAT_NET = ipaddress.IPv4Network("100.64.0.0/10")
 
 
 def _check_ip_egress_allowed(
@@ -771,17 +782,20 @@ def _check_ip_egress_allowed(
     allow_loopback: bool,
     allow_private: bool,
 ) -> Optional[str]:
-    if ip_obj.is_unspecified or ip_obj.is_multicast:
+    mapped = getattr(ip_obj, "ipv4_mapped", None)
+    target_ip = mapped if mapped is not None else ip_obj
+    if target_ip.is_unspecified or target_ip.is_multicast:
         return f"blocked_special_ip:{ip_obj}"
-    if ip_obj.is_link_local:
+    if target_ip.is_link_local:
         return f"blocked_link_local_ip:{ip_obj}"
-    if str(ip_obj) in {"169.254.169.254", "169.254.170.2", "fd00:ec2::254"}:
+    if str(target_ip) in _BLOCKED_METADATA_IPS:
         return f"blocked_metadata_ip:{ip_obj}"
-    if ip_obj.is_loopback:
+    if target_ip.is_loopback:
         if not allow_loopback:
             return f"blocked_loopback_ip:{ip_obj}"
         return None
-    if (ip_obj.is_private or ip_obj.is_reserved) and not allow_private:
+    in_cgnat = isinstance(target_ip, ipaddress.IPv4Address) and target_ip in _CGNAT_NET
+    if (target_ip.is_private or target_ip.is_reserved or in_cgnat) and not allow_private:
         return f"blocked_private_ip:{ip_obj}"
     return None
 

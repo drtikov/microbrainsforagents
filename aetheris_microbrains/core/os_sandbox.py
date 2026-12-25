@@ -36,6 +36,9 @@ class _BlockedResolvedAddressError(PermissionError):
     """Raised when DNS resolves an allowlisted host to a non-public address."""
 
 
+_CGNAT_NET = ipaddress.IPv4Network("100.64.0.0/10")
+
+
 def _is_disallowed_ip(raw_ip: str) -> bool:
     try:
         ip = ipaddress.ip_address(str(raw_ip).strip("[]").split("%", 1)[0])
@@ -43,6 +46,7 @@ def _is_disallowed_ip(raw_ip: str) -> bool:
         return True
     if isinstance(ip, ipaddress.IPv6Address) and ip.ipv4_mapped is not None:
         ip = ip.ipv4_mapped
+    in_cgnat = isinstance(ip, ipaddress.IPv4Address) and ip in _CGNAT_NET
     return bool(
         ip.is_loopback
         or ip.is_private
@@ -50,6 +54,7 @@ def _is_disallowed_ip(raw_ip: str) -> bool:
         or ip.is_reserved
         or ip.is_multicast
         or ip.is_unspecified
+        or in_cgnat
     )
 
 

@@ -1052,3 +1052,148 @@ def test_zai_audit_remediations_cli_ssrf_redirect_vault_and_netcat(tmp_path, mon
     from aetheris_microbrains.core.hierarchical_moe_cortex import HierarchicalMoECortex  # noqa: F401
     assert hashlib.md5(b"fips-probe", usedforsecurity=False).hexdigest()  # smoke check
 
+
+def test_ssrf_cgnat_alibaba_imds_and_ipv4_mapped_ipv6_blocked() -> None:
+    """Block RFC 6598 CGNAT (100.64.0.0/10), Alibaba Cloud IMDS (100.100.100.200), and IPv4-mapped IPv6 bypasses."""
+    import http.server
+    import threading
+    import urllib.error
+
+    from aetheris_microbrains.core.a2a_gateway import screen_inbound_a2a_artifact
+    from aetheris_microbrains.core.mcp_security import safe_urlopen, validate_outbound_http_url
+    from aetheris_microbrains.core.os_sandbox import _is_disallowed_ip
+
+    # 1. Alibaba Cloud IMDS blocked even when allow_private=True
+    ok_imds, reason_imds = validate_outbound_http_url(
+        "http://100.100.100.200/latest/meta-data/",
+        allow_loopback=False,
+        allow_private=False,
+        resolve_dns=False,
+    )
+    assert ok_imds is False
+    assert reason_imds == "blocked_metadata_host:100.100.100.200"
+
+    ok_imds_priv, reason_imds_priv = validate_outbound_http_url(
+        "http://100.100.100.200/latest/meta-data/",
+        allow_loopback=True,
+        allow_private=True,
+        resolve_dns=False,
+    )
+    assert ok_imds_priv is False
+    assert reason_imds_priv == "blocked_metadata_host:100.100.100.200"
+
+    # 2. RFC 6598 CGNAT blocked when allow_private=False, allowed when allow_private=True
+    ok_cgnat, reason_cgnat = validate_outbound_http_url(
+        "http://100.64.0.1/",
+        allow_loopback=False,
+        allow_private=False,
+        resolve_dns=False,
+    )
+    assert ok_cgnat is False
+    assert reason_cgnat == "blocked_private_ip:100.64.0.1"
+
+    ok_cgnat_priv, _ = validate_outbound_http_url(
+        "http://100.64.0.1/",
+        allow_loopback=False,
+        allow_private=True,
+        resolve_dns=False,
+    )
+    assert ok_cgnat_priv is True
+
+    # 3. IPv4-mapped IPv6 bypass regressions
+    for allow_priv in (False, True):
+        ok_m_ali, reason_m_ali = validate_outbound_http_url(
+            "http://[::ffff:100.100.100.200]/latest/meta-data/",
+            allow_loopback=False,
+            allow_private=allow_priv,
+            resolve_dns=False,
+        )
+        assert ok_m_ali is False
+        assert reason_m_ali.startswith("blocked_metadata_ip:")
+
+        ok_m_aws, reason_m_aws = validate_outbound_http_url(
+            "http://[::ffff:169.254.169.254]/latest/meta-data/",
+            allow_loopback=False,
+            allow_private=allow_priv,
+            resolve_dns=False,
+        )
+        assert ok_m_aws is False
+        assert reason_m_aws.startswith("blocked_link_local_ip:")
+
+    ok_m_loop, reason_m_loop = validate_outbound_http_url(
+        "http://[::ffff:127.0.0.1]/",
+        allow_loopback=False,
+        allow_private=True,
+        resolve_dns=False,
+    )
+    assert ok_m_loop is False
+    assert reason_m_loop.startswith("blocked_loopback_ip:")
+
+    ok_m_cgnat, reason_m_cgnat = validate_outbound_http_url(
+        "http://[::ffff:100.64.0.1]/",
+        allow_loopback=False,
+        allow_private=False,
+        resolve_dns=False,
+    )
+    assert ok_m_cgnat is False
+    assert reason_m_cgnat.startswith("blocked_private_ip:")
+
+    # 4. Inbound A2A FilePart URI screening rejects Alibaba IMDS & CGNAT
+    for bad_uri, expected_tag in (
+        ("http://100.100.100.200/latest/meta-data/", "blocked_metadata_host:100.100.100.200"),
+        ("http://100.64.0.1/", "blocked_private_ip:100.64.0.1"),
+    ):
+        res = screen_inbound_a2a_artifact(
+            {"parts": [{"type": "file", "file": {"uri": bad_uri}}]},
+            session_id="s-ssrf-cgnat",
+            source_agent_id="peer",
+        )
+        assert res["safe"] is False
+        assert res["decision"] != "allow"
+        assert any(expected_tag in f for f in res["findings"])
+
+    # 5. safe_urlopen rejects 302 redirects to Alibaba IMDS and CGNAT before connecting
+    class _RedirectHandler(http.server.BaseHTTPRequestHandler):
+        def do_GET(self) -> None:
+            target = (
+                "http://100.100.100.200/latest/meta-data/"
+                if self.path == "/to-imds"
+                else "http://100.64.0.1/"
+            )
+            self.send_response(302)
+            self.send_header("Location", target)
+            self.end_headers()
+
+        def log_message(self, format: str, *args: Any) -> None:
+            pass
+
+    srv = http.server.HTTPServer(("127.0.0.1", 0), _RedirectHandler)
+    port = srv.server_address[1]
+    thread = threading.Thread(target=srv.serve_forever, daemon=True)
+    thread.start()
+    try:
+        with pytest.raises(urllib.error.URLError, match="blocked_metadata_host:100.100.100.200"):
+            safe_urlopen(
+                f"http://127.0.0.1:{port}/to-imds",
+                timeout=3.0,
+                allow_loopback=True,
+                allow_private=False,
+            )
+        with pytest.raises(urllib.error.URLError, match="blocked_private_ip:100.64.0.1"):
+            safe_urlopen(
+                f"http://127.0.0.1:{port}/to-cgnat",
+                timeout=3.0,
+                allow_loopback=True,
+                allow_private=False,
+            )
+    finally:
+        srv.shutdown()
+        srv.server_close()
+        thread.join(timeout=2.0)
+
+    # 6. os_sandbox parity
+    assert _is_disallowed_ip("100.100.100.200") is True
+    assert _is_disallowed_ip("100.64.0.1") is True
+    assert _is_disallowed_ip("::ffff:100.100.100.200") is True
+
+
