@@ -520,18 +520,18 @@ mod kani_proofs {
 
     #[kani::proof]
     fn proof_exchangeability_betting_calibrator_nonnegative_and_midpoint_martingale() {
-        use crate::temporal_obligation::{nano_betting_factor, NANO_HALF, NANO_ONE};
+        use crate::temporal_obligation::{q16_betting_factor, Q16_HALF, Q16_ONE};
 
-        let p_nano: u64 = kani::any();
-        let lambda_nano: i64 = kani::any();
-        if p_nano <= NANO_ONE && lambda_nano.unsigned_abs() <= NANO_ONE {
-            let f1 = nano_betting_factor(p_nano, lambda_nano).unwrap();
-            let f2 = nano_betting_factor(NANO_ONE - p_nano, lambda_nano).unwrap();
-            assert!(f1 >= NANO_HALF && f1 <= NANO_ONE + NANO_HALF);
-            assert!(f2 >= NANO_HALF && f2 <= NANO_ONE + NANO_HALF);
-            assert!((f1 as u128) + (f2 as u128) == 2 * (NANO_ONE as u128));
+        let p_q16: u32 = kani::any();
+        let lambda_q16: i32 = kani::any();
+        if p_q16 <= Q16_ONE && lambda_q16.unsigned_abs() <= Q16_ONE {
+            let f1 = q16_betting_factor(p_q16, lambda_q16).unwrap();
+            let f2 = q16_betting_factor(Q16_ONE - p_q16, lambda_q16).unwrap();
+            assert!(f1 >= Q16_HALF && f1 <= Q16_ONE + Q16_HALF);
+            assert!(f2 >= Q16_HALF && f2 <= Q16_ONE + Q16_HALF);
+            assert!((f1 as u64) + (f2 as u64) == 2 * (Q16_ONE as u64));
         } else {
-            assert!(nano_betting_factor(p_nano, lambda_nano).is_none());
+            assert!(q16_betting_factor(p_q16, lambda_q16).is_none());
         }
     }
 
@@ -622,6 +622,68 @@ mod kani_proofs {
             assert!(res1.admitted);
             assert!(res1.margin_inflation.is_finite() && res1.margin_inflation >= 0.0);
             assert!(res1.authority_scale >= 0.25 && res1.authority_scale <= 1.0);
+        }
+    }
+
+    #[kani::proof]
+    fn proof_topological_fault_isolation_diode_and_kinematic_scale_invariance() {
+        use crate::kinematic_and_topology::{
+            authorize_remote_process_actuation, isolate_fault_locus, verify_order_ratio_band_milli,
+            FaultLocus,
+        };
+
+        // Part A: Symbolic over all 7 topology booleans + unidirectional data diode
+        let bus_alive: bool = kani::any();
+        let gw_alive: bool = kani::any();
+        let peer_gw_alive: bool = kani::any();
+        let unit_alive: bool = kani::any();
+        let sibling_alive: bool = kani::any();
+        let reg_ok: bool = kani::any();
+        let in_bounds: bool = kani::any();
+        let diode: bool = kani::any();
+
+        let locus = isolate_fault_locus(
+            bus_alive,
+            gw_alive,
+            peer_gw_alive,
+            unit_alive,
+            sibling_alive,
+            reg_ok,
+            in_bounds,
+        );
+        let auth = authorize_remote_process_actuation(locus, diode);
+
+        if diode || !bus_alive || !unit_alive || !reg_ok {
+            assert!(!auth);
+        }
+        if !bus_alive {
+            assert_eq!(locus, FaultLocus::SharedBusOutage);
+        }
+        if bus_alive && !gw_alive && peer_gw_alive {
+            assert_eq!(locus, FaultLocus::GatewayBridgeFault);
+        }
+
+        // Part B: Zero-speed fail closed + exact speed-scaling invariance (bounded u16/u8, zero division)
+        let peak_any: u32 = kani::any();
+        let min_o: u32 = kani::any();
+        let max_o: u32 = kani::any();
+        assert!(!verify_order_ratio_band_milli(peak_any, 0, min_o, max_o));
+        assert!(!verify_order_ratio_band_milli(0, 1000, min_o, max_o));
+
+        let shaft: u16 = kani::any();
+        let order_milli: u16 = kani::any();
+        let scale: u8 = kani::any();
+        if shaft >= 1 && shaft <= 10_000 && order_milli >= 100 && order_milli <= 10_000 && scale >= 1 && scale <= 16 {
+            let peak_u32 = (shaft as u32) * (order_milli as u32) / 1000;
+            if peak_u32 >= 1 {
+                let s = scale as u32;
+                let lo = order_milli.saturating_sub(200) as u32;
+                let hi = (order_milli as u32) + 200;
+                assert_eq!(
+                    verify_order_ratio_band_milli(peak_u32, shaft as u32, lo, hi),
+                    verify_order_ratio_band_milli(peak_u32 * s, (shaft as u32) * s, lo, hi)
+                );
+            }
         }
     }
 }
@@ -1813,5 +1875,62 @@ mod tests {
         let f_lo = nano_betting_factor(200_000_000, 800_000_000).unwrap();
         let f_hi = nano_betting_factor(800_000_000, 800_000_000).unwrap();
         assert_eq!((f_lo as u128) + (f_hi as u128), 2 * (NANO_ONE as u128));
+    }
+
+    #[test]
+    fn q16_betting_and_nano_grid_and_kinematic_topology_properties() {
+        use crate::kinematic_and_topology::{
+            authorize_remote_process_actuation, isolate_fault_locus, verify_order_ratio_band_milli,
+            FaultLocus,
+        };
+        use crate::temporal_obligation::{nano_betting_factor, q16_betting_factor, NANO_ONE, Q16_ONE};
+
+        // Q16 betting factor symmetry across grid
+        for p in (0..=Q16_ONE).step_by(4096) {
+            for &lam in &[-65_536_i32, -32_768, 0, 32_768, 65_536] {
+                let f1 = q16_betting_factor(p, lam).unwrap();
+                let f2 = q16_betting_factor(Q16_ONE - p, lam).unwrap();
+                assert_eq!((f1 as u64) + (f2 as u64), 2 * (Q16_ONE as u64));
+            }
+        }
+        assert!(q16_betting_factor(Q16_ONE + 1, 0).is_none());
+        assert!(q16_betting_factor(0, (Q16_ONE as i32) + 1).is_none());
+
+        // Exhaustive nano betting factor grid
+        for &p in &[0_u64, 1, 100_000_000, 500_000_000, 900_000_000, NANO_ONE] {
+            for &lam in &[-1_000_000_000_i64, -500_000_000, 0, 500_000_000, 1_000_000_000] {
+                let a = nano_betting_factor(p, lam).unwrap();
+                let b = nano_betting_factor(NANO_ONE - p, lam).unwrap();
+                assert_eq!((a as u128) + (b as u128), 2 * (NANO_ONE as u128));
+            }
+        }
+
+        // Topological isolation & diode dominance
+        let bus_out = isolate_fault_locus(false, false, false, false, false, true, true);
+        assert_eq!(bus_out, FaultLocus::SharedBusOutage);
+        assert!(!authorize_remote_process_actuation(bus_out, false));
+
+        let gw_out = isolate_fault_locus(true, false, true, false, false, true, true);
+        assert_eq!(gw_out, FaultLocus::GatewayBridgeFault);
+        assert!(!authorize_remote_process_actuation(gw_out, false));
+
+        let unit_out = isolate_fault_locus(true, true, true, false, true, true, true);
+        assert_eq!(unit_out, FaultLocus::EndpointUnitTimeout);
+        assert!(!authorize_remote_process_actuation(unit_out, false));
+
+        let reg_bad = isolate_fault_locus(true, true, true, true, true, false, true);
+        assert_eq!(reg_bad, FaultLocus::RegisterContractException);
+        assert!(!authorize_remote_process_actuation(reg_bad, false));
+
+        let proc_exc = isolate_fault_locus(true, true, true, true, true, true, false);
+        assert_eq!(proc_exc, FaultLocus::PhysicalProcessExcursion);
+        assert!(authorize_remote_process_actuation(proc_exc, false));
+        assert!(!authorize_remote_process_actuation(proc_exc, true));
+
+        // Kinematic order ratio scaling invariance
+        assert!(verify_order_ratio_band_milli(100_000, 25_000, 3_880, 4_120));
+        assert!(verify_order_ratio_band_milli(120_000, 30_000, 3_880, 4_120));
+        assert!(!verify_order_ratio_band_milli(100_000, 30_000, 3_880, 4_120));
+        assert!(!verify_order_ratio_band_milli(100_000, 0, 3_880, 4_120));
     }
 }

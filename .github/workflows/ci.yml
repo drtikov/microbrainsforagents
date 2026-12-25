@@ -297,6 +297,7 @@ jobs:
             --harness proof_affine_unit_multiplicative_firewall_and_derivative_order_algebra
             --harness proof_temporal_obligation_deadline_expiry_and_monotonic_latch
             --harness proof_exchangeability_betting_calibrator_nonnegative_and_midpoint_martingale
+            --harness proof_topological_fault_isolation_diode_and_kinematic_scale_invariance
 
       - name: Export Kani formal verification evidence artifact
         shell: bash
@@ -326,6 +327,7 @@ jobs:
               "proof_affine_unit_multiplicative_firewall_and_derivative_order_algebra",
               "proof_temporal_obligation_deadline_expiry_and_monotonic_latch",
               "proof_exchangeability_betting_calibrator_nonnegative_and_midpoint_martingale",
+              "proof_topological_fault_isolation_diode_and_kinematic_scale_invariance",
           }
           evidence = []
           for h in audit["kani_harnesses"]:

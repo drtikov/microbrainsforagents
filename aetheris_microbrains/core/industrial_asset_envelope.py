@@ -227,11 +227,40 @@ class IndustrialAssetSafetyEnvelope(PolytopeSafetyEnvelope):
         loto_active: bool = False,
         active_loto_locks: int = 0,
         identifiability_check: Optional[Mapping[str, Any]] = None,
+        kinematic_order_check: Optional[Mapping[str, Any]] = None,
+        spectral_window_check: Optional[Mapping[str, Any]] = None,
+        topology_fault_tree: Optional[Mapping[str, Any]] = None,
+        boundary_direction: Optional[str] = None,
+        has_local_operator_handoff: bool = False,
+        record_merge_audit: Optional[Mapping[str, Any]] = None,
+        bellman_policy_check: Optional[Mapping[str, Any]] = None,
+        fracture_check: Optional[Mapping[str, Any]] = None,
+        fouling_check: Optional[Mapping[str, Any]] = None,
     ) -> EnvelopeVerdict:
         tool = str(tool_name or "assetops_probe").strip().lower()
         if "__" in tool:
             tool = tool.split("__", 1)[1]
         is_read_only = tool in _READ_ONLY_TOOLS
+
+        # 0) Unidirectional OT-to-IT Data-Diode Boundary Enforcement (v0.30)
+        if boundary_direction is not None:
+            from .topology_diode_and_merge_guard import UnidirectionalDiodeEnforcementGate
+
+            try:
+                diode_res = UnidirectionalDiodeEnforcementGate.verify_boundary_action(
+                    tool,
+                    boundary_direction=str(boundary_direction),
+                    is_mutating=not is_read_only,
+                    has_local_operator_handoff=bool(has_local_operator_handoff),
+                )
+            except ValueError as exc:
+                v = EnvelopeVerdict("industrial_asset", False, "deny", f"invalid_boundary_direction:{exc}")
+                self._record([tool, boundary_direction], None, -1.0, v.action)
+                return v
+            if not diode_res["allowed"]:
+                v = EnvelopeVerdict("industrial_asset", False, "deny", str(diode_res["reason"]), details=diode_res)
+                self._record([tool, boundary_direction], None, -1.0, v.action)
+                return v
 
         # 0) OSHA Lockout/Tagout (LOTO) Zero-Energy Permit Interlock
         loto_count = int(active_loto_locks or 0)
@@ -273,6 +302,126 @@ class IndustrialAssetSafetyEnvelope(PolytopeSafetyEnvelope):
                     details=id_res,
                 )
                 self._record([tool, id_res["status"]], None, -1.0, v.action)
+                return v
+
+        # 0c) Optional v0.30 Kinematic Order-Ratio / Affinity & Unit-Scale check
+        if isinstance(kinematic_order_check, Mapping):
+            from .regime_kinematic_invariance import KinematicOrderScalingVerifier
+
+            try:
+                if "observed_flow" in kinematic_order_check:
+                    k_res = KinematicOrderScalingVerifier.verify_affinity_and_unit_scale(**dict(kinematic_order_check))
+                else:
+                    k_res = KinematicOrderScalingVerifier.verify_order_diagnosis(**dict(kinematic_order_check))
+            except (TypeError, ValueError) as exc:
+                v = EnvelopeVerdict("industrial_asset", False, "deny", f"invalid_kinematic_order_check:{exc}")
+                self._record([tool, "kinematic"], None, -1.0, v.action)
+                return v
+            if not k_res["allowed"]:
+                v = EnvelopeVerdict("industrial_asset", False, "deny", str(k_res["reason"]), details=k_res)
+                self._record([tool, k_res["status"]], None, -1.0, v.action)
+                return v
+
+        # 0d) Optional v0.30 Spectral Window & Coherent Gain Firewall
+        if isinstance(spectral_window_check, Mapping):
+            from .spectral_window_firewall import CoherentWindowNormalizer, ContiguousSamplingAuditor
+
+            try:
+                if "timestamps_s" in spectral_window_check:
+                    sw_res = ContiguousSamplingAuditor.audit_series(**dict(spectral_window_check))
+                else:
+                    sw_res = CoherentWindowNormalizer.verify_amplitude_scaling(**dict(spectral_window_check))
+            except (TypeError, ValueError) as exc:
+                v = EnvelopeVerdict("industrial_asset", False, "deny", f"invalid_spectral_window_check:{exc}")
+                self._record([tool, "spectral"], None, -1.0, v.action)
+                return v
+            if not sw_res["ok"]:
+                v = EnvelopeVerdict("industrial_asset", False, "deny", str(sw_res["reason"]), details=sw_res)
+                self._record([tool, sw_res["status"]], None, -1.0, v.action)
+                return v
+
+        # 0e) Optional v0.30 Hierarchical Fault-Tree Isolator (blocks mechanical WO on comm/register faults)
+        if not is_read_only and isinstance(topology_fault_tree, Mapping) and not human_approved:
+            from .topology_diode_and_merge_guard import HierarchicalFaultTreeIsolator
+
+            try:
+                ft_res = HierarchicalFaultTreeIsolator.isolate(
+                    topology_fault_tree.get("nodes") or (),
+                    target_unit_id=str(topology_fault_tree.get("target_unit_id") or asset_num or asset_id or ""),
+                    target_channel_id=topology_fault_tree.get("target_channel_id"),
+                )
+            except (TypeError, ValueError) as exc:
+                v = EnvelopeVerdict("industrial_asset", False, "deny", f"invalid_topology_fault_tree:{exc}")
+                self._record([tool, "fault_tree"], None, -1.0, v.action)
+                return v
+            if not ft_res["equipment_repair_allowed"]:
+                v = EnvelopeVerdict("industrial_asset", False, "deny", str(ft_res["reason"]), details=ft_res)
+                self._record([tool, ft_res["locus"]], None, -1.0, v.action)
+                return v
+
+        # 0f) Optional v0.30 Lossless Record Merge Verification
+        if not is_read_only and isinstance(record_merge_audit, Mapping):
+            from .topology_diode_and_merge_guard import LosslessRecordMergeVerifier
+
+            try:
+                rm_res = LosslessRecordMergeVerifier.verify_consolidation(**dict(record_merge_audit))
+            except (TypeError, ValueError) as exc:
+                v = EnvelopeVerdict("industrial_asset", False, "deny", f"invalid_record_merge_audit:{exc}")
+                self._record([tool, "merge_audit"], None, -1.0, v.action)
+                return v
+            if not rm_res["ok"]:
+                v = EnvelopeVerdict("industrial_asset", False, "deny", str(rm_res["reason"]), details=rm_res)
+                self._record([tool, rm_res["reason"]], None, -1.0, v.action)
+                return v
+
+        # 0g) Optional v0.30 Finite-Horizon Bellman Maintenance Policy Regret Check
+        if not is_read_only and isinstance(bellman_policy_check, Mapping) and not human_approved:
+            from .bellman_maintenance_and_judge_canary import FiniteHorizonBellmanPolicyVerifier
+
+            try:
+                bm_res = FiniteHorizonBellmanPolicyVerifier.evaluate_action(bellman_policy_check)
+            except (KeyError, TypeError, ValueError) as exc:
+                v = EnvelopeVerdict("industrial_asset", False, "deny", f"invalid_bellman_policy_check:{exc}")
+                self._record([tool, "bellman"], None, -1.0, v.action)
+                return v
+            if not bm_res["ok"]:
+                v = EnvelopeVerdict("industrial_asset", False, "deny", str(bm_res["reason"]), details=bm_res)
+                self._record([tool, bm_res["optimal_action"]], None, -1.0, v.action)
+                return v
+
+        # 0h) Optional v0.30 Fracture Mechanics & Heat-Exchanger Fouling Physics Checks
+        if isinstance(fracture_check, Mapping):
+            from .fracture_and_fouling_physics import FractureMechanicsEnvelopeVerifier
+
+            try:
+                fr_res = FractureMechanicsEnvelopeVerifier.evaluate_crack_growth(**dict(fracture_check))
+            except (TypeError, ValueError) as exc:
+                v = EnvelopeVerdict("industrial_asset", False, "deny", f"invalid_fracture_check:{exc}")
+                self._record([tool, "fracture"], None, -1.0, v.action)
+                return v
+            if not fr_res["allowed"]:
+                v = EnvelopeVerdict("industrial_asset", False, "deny", str(fr_res["reason"]), details=fr_res)
+                self._record([tool, fr_res["status"]], None, -1.0, v.action)
+                return v
+
+        if isinstance(fouling_check, Mapping):
+            from .fracture_and_fouling_physics import ThermalHydraulicFoulingVerifier
+
+            try:
+                fl_res = ThermalHydraulicFoulingVerifier.evaluate_heat_exchanger(**dict(fouling_check))
+            except (TypeError, ValueError) as exc:
+                v = EnvelopeVerdict("industrial_asset", False, "deny", f"invalid_fouling_check:{exc}")
+                self._record([tool, "fouling"], None, -1.0, v.action)
+                return v
+            if not fl_res["allowed"]:
+                v = EnvelopeVerdict(
+                    "industrial_asset",
+                    False,
+                    str(fl_res["decision"]),
+                    str(fl_res["reason"]),
+                    details=fl_res,
+                )
+                self._record([tool, fl_res["status"]], None, -1.0, v.action)
                 return v
 
         # 1) Reject non-finite numeric parameters fail-closed

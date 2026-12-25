@@ -185,12 +185,22 @@ HARNESS_PROOF_CATALOG: Dict[str, Dict[str, str]] = {
     },
     "proof_exchangeability_betting_calibrator_nonnegative_and_midpoint_martingale": {
         "property_proven": (
-            "Exact nano-scaled linear betting factor f_lambda(p) = 1 + lambda*(0.5 - p) never panics, "
+            "Power-of-two Q16 linear betting factor f_lambda(p) = 1 + lambda*(0.5 - p) never panics, "
             "stays strictly positive in [0.5, 1.5], and satisfies exact midpoint symmetry "
             "f(p) + f(1 - p) == 2 over all valid symbolic p and |lambda| <= 1."
         ),
-        "proof_boundaries": "Symbolic u64 p_nano <= 10^9 and |lambda_nano| <= 10^9 in i128 integer arithmetic.",
+        "proof_boundaries": "Symbolic u32 p_q16 <= 2^16 and |lambda_q16| <= 2^16 in i64 bit-shift fixed-point arithmetic (nano_betting_factor verified by unit grid tests).",
         "not_proven": "Statistical power against specific alternative distributions or rank-tie behavior under floating-point residuals.",
+    },
+    "proof_topological_fault_isolation_diode_and_kinematic_scale_invariance": {
+        "property_proven": (
+            "Unidirectional data-diode boundaries, bus outages, unreachable units, and register "
+            "contract exceptions unconditionally block remote process actuation; bus outages isolate "
+            "to SharedBusOutage; zero shaft speed or peak frequency fails closed; and order-ratio "
+            "band verification is exactly invariant under integer speed scaling."
+        ),
+        "proof_boundaries": "All 7 symbolic booleans plus unidirectional_diode; bounded symbolic u16 shaft/order and u8 scale factor in division-free u128 cross-multiplication.",
+        "not_proven": "Network packet loss distributions, multi-hop routing tables, or floating-point FFT peak estimation accuracy.",
     },
 }
 

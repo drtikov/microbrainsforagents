@@ -2259,6 +2259,98 @@ pub unsafe extern "C" fn aetheris_wasm_eval_temporal_obligations(
     write_output_buf(&res, out_len)
 }
 
+/// Evaluate topological fault-locus isolation, unidirectional data-diode policy,
+/// and overflow-safe kinematic order-ratio invariance using `#![no_std]` kernels (`v0.30`).
+pub fn eval_kinematic_and_topology_json(payload_json: &str) -> String {
+    use aetheris_rt_core::kinematic_and_topology::{
+        authorize_remote_process_actuation, isolate_fault_locus, verify_order_ratio_band_milli,
+    };
+
+    let parsed = match parse_json(payload_json.trim()) {
+        Ok(v) if v.as_object().is_some() => v,
+        _ => {
+            return to_json_string(&obj(vec![
+                ("ok", JsonValue::Bool(false)),
+                ("reason", JsonValue::Str("malformed_payload_json".to_string())),
+            ]));
+        }
+    };
+
+    let bus_any_alive = parsed.get("bus_any_alive").and_then(|v| v.as_bool()).unwrap_or(true);
+    let gateway_any_alive = parsed.get("gateway_any_alive").and_then(|v| v.as_bool()).unwrap_or(true);
+    let peer_gateway_alive = parsed.get("peer_gateway_alive").and_then(|v| v.as_bool()).unwrap_or(false);
+    let unit_alive = parsed.get("unit_alive").and_then(|v| v.as_bool()).unwrap_or(true);
+    let sibling_unit_alive = parsed.get("sibling_unit_alive").and_then(|v| v.as_bool()).unwrap_or(true);
+    let register_contract_ok = parsed.get("register_contract_ok").and_then(|v| v.as_bool()).unwrap_or(true);
+    let reading_in_bounds = parsed.get("reading_in_bounds").and_then(|v| v.as_bool()).unwrap_or(true);
+    let unidirectional_diode = parsed.get("unidirectional_diode").and_then(|v| v.as_bool()).unwrap_or(false);
+
+    let locus = isolate_fault_locus(
+        bus_any_alive,
+        gateway_any_alive,
+        peer_gateway_alive,
+        unit_alive,
+        sibling_unit_alive,
+        register_contract_ok,
+        reading_in_bounds,
+    );
+    let actuation_allowed = authorize_remote_process_actuation(locus, unidirectional_diode);
+
+    let mut order_ok = true;
+    let mut order_checked = false;
+    if parsed.get("peak_milli_hz").is_some() || parsed.get("shaft_milli_hz").is_some() {
+        order_checked = true;
+        let peak = parsed.get("peak_milli_hz").and_then(json_val_to_exact_i128_int).unwrap_or(0);
+        let shaft = parsed.get("shaft_milli_hz").and_then(json_val_to_exact_i128_int).unwrap_or(0);
+        let min_o = parsed.get("min_order_milli").and_then(json_val_to_exact_i128_int).unwrap_or(0);
+        let max_o = parsed.get("max_order_milli").and_then(json_val_to_exact_i128_int).unwrap_or(0);
+        if peak <= 0 || shaft <= 0 || min_o < 0 || max_o < min_o
+            || peak > u32::MAX as i128 || shaft > u32::MAX as i128
+            || min_o > u32::MAX as i128 || max_o > u32::MAX as i128
+        {
+            order_ok = false;
+        } else {
+            order_ok = verify_order_ratio_band_milli(peak as u32, shaft as u32, min_o as u32, max_o as u32);
+        }
+    }
+
+    let ok = actuation_allowed && order_ok;
+    let reason = if unidirectional_diode {
+        "remote_write_impossible_across_unidirectional_data_diode"
+    } else if !actuation_allowed {
+        locus.as_str()
+    } else if order_checked && !order_ok {
+        "kinematic_order_ratio_mismatch"
+    } else {
+        "kinematic_and_topology_verified"
+    };
+
+    to_json_string(&obj(vec![
+        ("ok", JsonValue::Bool(ok)),
+        ("locus", JsonValue::Str(locus.as_str().to_string())),
+        ("actuation_allowed", JsonValue::Bool(actuation_allowed)),
+        ("order_checked", JsonValue::Bool(order_checked)),
+        ("order_ok", JsonValue::Bool(order_ok)),
+        ("reason", JsonValue::Str(reason.to_string())),
+    ]))
+}
+
+/// WASM/C-ABI `#![no_std]` kinematic order-ratio & topological fault-isolation evaluator (`v0.30`).
+///
+/// # Safety
+/// `payload_ptr` must be null or valid for reading `payload_len` bytes; `out_len` must be null or writable.
+#[no_mangle]
+pub unsafe extern "C" fn aetheris_wasm_eval_kinematic_and_topology(
+    payload_ptr: *const u8,
+    payload_len: usize,
+    out_len: *mut usize,
+) -> *mut u8 {
+    // SAFETY: Caller guarantees `payload_ptr` is null or readable for `payload_len` bytes.
+    let payload = unsafe { read_utf8_cow(payload_ptr, payload_len) };
+    let res = eval_kinematic_and_topology_json(&payload);
+    write_output_buf(&res, out_len)
+}
+
 /// WASM/C-ABI `.apir v2` exact `i128` nano-scaled conditional branch evaluator (`v0.24`).
 ///
 /// # Safety

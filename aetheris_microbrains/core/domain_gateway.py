@@ -802,6 +802,91 @@ class DomainEnvelopeGateway:
                 "verdict": coup_verdict.to_dict(),
             }
 
+        # v0.30 universal opt-in pre-flight checks (topology diode, fault-tree, covariate structural, fracture, fouling, triadic)
+        if domain != "industrial_asset":
+            if "boundary_direction" in arg_dict and arg_dict.get("boundary_direction") is not None:
+                from .topology_diode_and_merge_guard import UnidirectionalDiodeEnforcementGate
+
+                try:
+                    d_res = UnidirectionalDiodeEnforcementGate.verify_boundary_action(
+                        tool_name,
+                        boundary_direction=str(arg_dict["boundary_direction"]),
+                        is_mutating=bool(arg_dict.get("is_mutating", True)),
+                        has_local_operator_handoff=bool(arg_dict.get("has_local_operator_handoff", False)),
+                    )
+                except ValueError as exc:
+                    rej = EnvelopeVerdict(domain, False, "deny", f"invalid_boundary_direction:{exc}")
+                    return {"matched": True, "domain": domain, "allowed": False, "action": rej.action, "outcome": _outcome_for_verdict(rej.action, False), "reason": rej.reason, "updated_args": None, "verdict": rej.to_dict()}
+                if not d_res["allowed"]:
+                    rej = EnvelopeVerdict(domain, False, "deny", str(d_res["reason"]), details=d_res)
+                    return {"matched": True, "domain": domain, "allowed": False, "action": rej.action, "outcome": _outcome_for_verdict(rej.action, False), "reason": rej.reason, "updated_args": None, "verdict": rej.to_dict()}
+
+            if isinstance(arg_dict.get("topology_fault_tree"), Mapping) and not bool(arg_dict.get("human_approved", False)):
+                from .topology_diode_and_merge_guard import HierarchicalFaultTreeIsolator
+
+                tft = arg_dict["topology_fault_tree"]
+                try:
+                    ft_res = HierarchicalFaultTreeIsolator.isolate(
+                        tft.get("nodes") or (),
+                        target_unit_id=str(tft.get("target_unit_id") or ""),
+                        target_channel_id=tft.get("target_channel_id"),
+                    )
+                except (TypeError, ValueError) as exc:
+                    rej = EnvelopeVerdict(domain, False, "deny", f"invalid_topology_fault_tree:{exc}")
+                    return {"matched": True, "domain": domain, "allowed": False, "action": rej.action, "outcome": _outcome_for_verdict(rej.action, False), "reason": rej.reason, "updated_args": None, "verdict": rej.to_dict()}
+                if not ft_res["equipment_repair_allowed"]:
+                    rej = EnvelopeVerdict(domain, False, "deny", str(ft_res["reason"]), details=ft_res)
+                    return {"matched": True, "domain": domain, "allowed": False, "action": rej.action, "outcome": _outcome_for_verdict(rej.action, False), "reason": rej.reason, "updated_args": None, "verdict": rej.to_dict()}
+
+            if isinstance(arg_dict.get("covariate_structural_check"), Mapping):
+                from .regime_kinematic_invariance import CovariateDetrendedStructuralGate
+
+                try:
+                    cs_res = CovariateDetrendedStructuralGate.evaluate_frequency_shift(**dict(arg_dict["covariate_structural_check"]))
+                except (TypeError, ValueError) as exc:
+                    rej = EnvelopeVerdict(domain, False, "deny", f"invalid_covariate_structural_check:{exc}")
+                    return {"matched": True, "domain": domain, "allowed": False, "action": rej.action, "outcome": _outcome_for_verdict(rej.action, False), "reason": rej.reason, "updated_args": None, "verdict": rej.to_dict()}
+                if not cs_res["allowed"]:
+                    act = "escalate" if cs_res["decision"] in ("escalate", "abstain_verify_covariate_sensor") else "deny"
+                    rej = EnvelopeVerdict(domain, False, act, str(cs_res["reason"]), details=cs_res)
+                    return {"matched": True, "domain": domain, "allowed": False, "action": rej.action, "outcome": _outcome_for_verdict(rej.action, False), "reason": rej.reason, "updated_args": None, "verdict": rej.to_dict()}
+
+            if isinstance(arg_dict.get("fracture_check"), Mapping):
+                from .fracture_and_fouling_physics import FractureMechanicsEnvelopeVerifier
+
+                try:
+                    fr_res = FractureMechanicsEnvelopeVerifier.evaluate_crack_growth(**dict(arg_dict["fracture_check"]))
+                except (TypeError, ValueError) as exc:
+                    rej = EnvelopeVerdict(domain, False, "deny", f"invalid_fracture_check:{exc}")
+                    return {"matched": True, "domain": domain, "allowed": False, "action": rej.action, "outcome": _outcome_for_verdict(rej.action, False), "reason": rej.reason, "updated_args": None, "verdict": rej.to_dict()}
+                if not fr_res["allowed"]:
+                    rej = EnvelopeVerdict(domain, False, "deny", str(fr_res["reason"]), details=fr_res)
+                    return {"matched": True, "domain": domain, "allowed": False, "action": rej.action, "outcome": _outcome_for_verdict(rej.action, False), "reason": rej.reason, "updated_args": None, "verdict": rej.to_dict()}
+
+            if isinstance(arg_dict.get("fouling_check"), Mapping):
+                from .fracture_and_fouling_physics import ThermalHydraulicFoulingVerifier
+
+                try:
+                    fl_res = ThermalHydraulicFoulingVerifier.evaluate_heat_exchanger(**dict(arg_dict["fouling_check"]))
+                except (TypeError, ValueError) as exc:
+                    rej = EnvelopeVerdict(domain, False, "deny", f"invalid_fouling_check:{exc}")
+                    return {"matched": True, "domain": domain, "allowed": False, "action": rej.action, "outcome": _outcome_for_verdict(rej.action, False), "reason": rej.reason, "updated_args": None, "verdict": rej.to_dict()}
+                if not fl_res["allowed"]:
+                    rej = EnvelopeVerdict(domain, False, str(fl_res["decision"]), str(fl_res["reason"]), details=fl_res)
+                    return {"matched": True, "domain": domain, "allowed": False, "action": rej.action, "outcome": _outcome_for_verdict(rej.action, False), "reason": rej.reason, "updated_args": None, "verdict": rej.to_dict()}
+
+            if isinstance(arg_dict.get("triadic_reconciliation"), Mapping):
+                from .bellman_maintenance_and_judge_canary import TriadicExecutionClaimReconciler
+
+                try:
+                    tr_res = TriadicExecutionClaimReconciler.reconcile(**dict(arg_dict["triadic_reconciliation"]))
+                except (TypeError, ValueError) as exc:
+                    rej = EnvelopeVerdict(domain, False, "deny", f"invalid_triadic_reconciliation:{exc}")
+                    return {"matched": True, "domain": domain, "allowed": False, "action": rej.action, "outcome": _outcome_for_verdict(rej.action, False), "reason": rej.reason, "updated_args": None, "verdict": rej.to_dict()}
+                if not tr_res["ok"]:
+                    rej = EnvelopeVerdict(domain, False, "deny", str(tr_res["reason"]), details=tr_res)
+                    return {"matched": True, "domain": domain, "allowed": False, "action": rej.action, "outcome": _outcome_for_verdict(rej.action, False), "reason": rej.reason, "updated_args": None, "verdict": rej.to_dict()}
+
         eff_req_seq = self.require_replay_guard or (
             isinstance(env, UniversalDomainEngine) and bool(env._require_replay_guard)
         )
@@ -1399,6 +1484,15 @@ class DomainEnvelopeGateway:
                 loto_active=bool(arg_dict.get("loto_active", False)),
                 active_loto_locks=arg_dict.get("active_loto_locks"),
                 identifiability_check=arg_dict.get("identifiability_check"),
+                kinematic_order_check=arg_dict.get("kinematic_order_check"),
+                spectral_window_check=arg_dict.get("spectral_window_check"),
+                topology_fault_tree=arg_dict.get("topology_fault_tree"),
+                boundary_direction=arg_dict.get("boundary_direction"),
+                has_local_operator_handoff=bool(arg_dict.get("has_local_operator_handoff", False)),
+                record_merge_audit=arg_dict.get("record_merge_audit"),
+                bellman_policy_check=arg_dict.get("bellman_policy_check"),
+                fracture_check=arg_dict.get("fracture_check"),
+                fouling_check=arg_dict.get("fouling_check"),
             )
             if verdict.action == "project" and isinstance(verdict.filtered, Mapping):
                 if "aob_source" in verdict.filtered:

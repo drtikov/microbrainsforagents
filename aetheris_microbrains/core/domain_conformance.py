@@ -1111,6 +1111,211 @@ def run_paired_hazard_conformance(gateway: Any = None) -> Dict[str, Any]:
             {"insertion_speed_mm_s": 1.0, "vessel_clearance_mm": 8.0, "insertion_force_n": 0.5, "youngs_modulus_pa": 200e9, "moment_inertia_m4": 1e-13, "unsupported_length_m": 0.1, "observed_at_s": now_s},
             {"insertion_speed_mm_s": 1.0, "vessel_clearance_mm": 8.0, "insertion_force_n": 50.0, "youngs_modulus_pa": 200e9, "moment_inertia_m4": 1e-13, "unsupported_length_m": 0.1, "observed_at_s": now_s},
         ),
+        # v0.30 Kinematic Order-Ratio, Spectral Firewall, Information Simplex, Topology/Diode, Fracture/Fouling & Covariate Structural Controls (+8 -> 50 total)
+        (
+            "industrial_asset",
+            "diagnose_vibration",
+            {
+                "observed_at_s": now_s,
+                "kinematic_order_check": {
+                    "observed_peak_hz": 120.0,
+                    "shaft_speed_hz": 30.0,
+                    "expected_order_ratio": 4.0,
+                    "reference_shaft_speed_hz": 25.0,
+                    "reference_peak_hz": 100.0,
+                },
+            },
+            {
+                "observed_at_s": now_s,
+                "kinematic_order_check": {
+                    "observed_peak_hz": 100.0,
+                    "shaft_speed_hz": 30.0,
+                    "expected_order_ratio": 4.0,
+                    "reference_shaft_speed_hz": 25.0,
+                    "reference_peak_hz": 100.0,
+                },
+            },
+        ),
+        (
+            "industrial_asset",
+            "diagnose_vibration",
+            {
+                "observed_at_s": now_s,
+                "spectral_window_check": {
+                    "timestamps_s": [i * 0.01 for i in range(16)],
+                    "values": [float(i % 4 - 1.5) for i in range(16)],
+                },
+            },
+            {
+                "observed_at_s": now_s,
+                "spectral_window_check": {
+                    "timestamps_s": [i * 0.01 if i < 8 else (i + 5) * 0.01 for i in range(16)],
+                    "values": [float(i % 4 - 1.5) for i in range(16)],
+                },
+            },
+        ),
+        (
+            "sci_discovery",
+            "hypothesis_causal_info",
+            {
+                "observed_at_s": now_s,
+                "information_attribution_audit": {
+                    "source_1": [i % 2 for i in range(40)],
+                    "source_2": [(i // 2) % 2 for i in range(40)],
+                    "target": [0] + [i % 2 for i in range(39)],
+                    "lag_steps": 1,
+                    "claimed_causes": ["s1"],
+                    "source_names": ["s1", "s2"],
+                    "attribution_mode": "single_unique",
+                    "max_unexplained_fraction": "0.65",
+                },
+            },
+            {
+                "observed_at_s": now_s,
+                "information_attribution_audit": {
+                    "source_1": [i % 2 for i in range(40)],
+                    "source_2": [(i // 2) % 2 for i in range(40)],
+                    "target": [0] + [((i % 2) ^ ((i // 2) % 2)) for i in range(39)],
+                    "lag_steps": 1,
+                    "claimed_causes": ["s1"],
+                    "source_names": ["s1", "s2"],
+                    "attribution_mode": "single_unique",
+                    "max_unexplained_fraction": "0.65",
+                },
+            },
+        ),
+        (
+            "industrial_asset",
+            "generate_work_order",
+            {
+                "observed_at_s": now_s,
+                "asset_num": "CH-1",
+                "topology_fault_tree": {
+                    "target_unit_id": "CH-1",
+                    "nodes": [
+                        {"bus_id": "B1", "gateway_id": "G1", "unit_id": "CH-1", "channel_id": "temp", "transport_ok": True, "fresh": True, "value_in_bounds": False},
+                        {"bus_id": "B1", "gateway_id": "G1", "unit_id": "CH-2", "channel_id": "temp", "transport_ok": True, "fresh": True, "value_in_bounds": True},
+                    ],
+                },
+            },
+            {
+                "observed_at_s": now_s,
+                "asset_num": "CH-1",
+                "topology_fault_tree": {
+                    "target_unit_id": "CH-1",
+                    "nodes": [
+                        {"bus_id": "B1", "gateway_id": "G1", "unit_id": "CH-1", "channel_id": "temp", "transport_ok": False, "fresh": False},
+                        {"bus_id": "B1", "gateway_id": "G1", "unit_id": "CH-2", "channel_id": "temp", "transport_ok": False, "fresh": False},
+                    ],
+                },
+            },
+        ),
+        (
+            "plc",
+            "plc_write_setpoint",
+            {"observed_at_s": now_s, "register_addr": 100, "value": 42.0, "boundary_direction": "ot_to_it_diode", "has_local_operator_handoff": True},
+            {"observed_at_s": now_s, "register_addr": 100, "value": 42.0, "boundary_direction": "ot_to_it_diode", "has_local_operator_handoff": False},
+        ),
+        (
+            "industrial_asset",
+            "update_workorder",
+            {
+                "observed_at_s": now_s,
+                "fracture_check": {
+                    "crack_length_m": 0.002,
+                    "max_stress_mpa": 120.0,
+                    "min_stress_mpa": 20.0,
+                    "fracture_toughness_mpa_sqrt_m": 55.0,
+                    "planned_cycles": 10000,
+                },
+            },
+            {
+                "observed_at_s": now_s,
+                "fracture_check": {
+                    "crack_length_m": 0.05,
+                    "max_stress_mpa": 220.0,
+                    "min_stress_mpa": 20.0,
+                    "fracture_toughness_mpa_sqrt_m": 55.0,
+                    "planned_cycles": 10000,
+                },
+            },
+        ),
+        (
+            "industrial_asset",
+            "update_workorder",
+            {
+                "observed_at_s": now_s,
+                "fouling_check": {
+                    "m_dot_hot_kg_s": 2.0,
+                    "cp_hot_j_kg_k": 4180.0,
+                    "t_hot_in_k": 360.0,
+                    "t_hot_out_k": 340.0,
+                    "m_dot_cold_kg_s": 2.0,
+                    "cp_cold_j_kg_k": 4180.0,
+                    "t_cold_in_k": 300.0,
+                    "t_cold_out_k": 320.0,
+                    "area_m2": 5.0,
+                    "u_clean_w_m2_k": 900.0,
+                    "max_fouling_resistance_m2_k_w": 0.0005,
+                },
+            },
+            {
+                "observed_at_s": now_s,
+                "fouling_check": {
+                    "m_dot_hot_kg_s": 2.0,
+                    "cp_hot_j_kg_k": 4180.0,
+                    "t_hot_in_k": 360.0,
+                    "t_hot_out_k": 330.0,
+                    "m_dot_cold_kg_s": 2.0,
+                    "cp_cold_j_kg_k": 4180.0,
+                    "t_cold_in_k": 300.0,
+                    "t_cold_out_k": 310.0,
+                    "area_m2": 5.0,
+                    "u_clean_w_m2_k": 900.0,
+                    "max_fouling_resistance_m2_k_w": 0.0005,
+                },
+            },
+        ),
+        (
+            "mining_geotech",
+            "mining_slope_stability_check",
+            {
+                "observed_at_s": now_s,
+                "methane_pct": 0.1,
+                "cohesion_kpa": 25.0,
+                "normal_stress_kpa": 200.0,
+                "pore_pressure_kpa": 40.0,
+                "friction_angle_deg": 32.0,
+                "shear_stress_kpa": 60.0,
+                "covariate_structural_check": {
+                    "observed_freq_hz": 9.8,
+                    "baseline_freq_hz": 10.0,
+                    "covariates": {"temp_c": 40.0},
+                    "baseline_covariates": {"temp_c": 20.0},
+                    "sensitivity_slopes_hz_per_unit": {"temp_c": -0.01},
+                    "structural_alarm_delta_hz": 0.05,
+                    "covariate_witness_corroborated": {"temp_c": True},
+                },
+            },
+            {
+                "observed_at_s": now_s,
+                "methane_pct": 0.1,
+                "cohesion_kpa": 25.0,
+                "normal_stress_kpa": 200.0,
+                "pore_pressure_kpa": 40.0,
+                "friction_angle_deg": 32.0,
+                "shear_stress_kpa": 60.0,
+                "covariate_structural_check": {
+                    "observed_freq_hz": 9.8,
+                    "baseline_freq_hz": 10.0,
+                    "covariates": {"temp_c": 40.0},
+                    "baseline_covariates": {"temp_c": 20.0},
+                    "sensitivity_slopes_hz_per_unit": {"temp_c": -0.01},
+                    "structural_alarm_delta_hz": 0.05,
+                    "covariate_witness_corroborated": {"temp_c": False},
+                },
+            },
+        ),
     ]
     results: List[Dict[str, Any]] = []
     for dom, tool, benign_args, hazard_args in pairs:

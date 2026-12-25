@@ -1090,6 +1090,53 @@ class ScientificDiscoveryGovernanceEngine:
             if not cs_res["ok"]:
                 return False, "deny", str(cs_res["reason"])
 
+        # 6c. Spectral window & contiguous sampling firewall (v0.30)
+        if "spectral_series_audit" in args and isinstance(args["spectral_series_audit"], Mapping):
+            from .spectral_window_firewall import CoherentWindowNormalizer, ContiguousSamplingAuditor
+
+            sa = args["spectral_series_audit"]
+            try:
+                if "timestamps_s" in sa:
+                    sw_res = ContiguousSamplingAuditor.audit_series(**dict(sa))
+                else:
+                    sw_res = CoherentWindowNormalizer.verify_amplitude_scaling(**dict(sa))
+            except (TypeError, ValueError) as exc:
+                return False, "deny", f"invalid_spectral_series_audit:{exc}"
+            if not sw_res["ok"]:
+                return False, "deny", str(sw_res["reason"])
+
+        # 6d. Predictive information simplex & unexplained-leak causal gate (v0.30)
+        if "information_attribution_audit" in args and isinstance(args["information_attribution_audit"], Mapping):
+            from .predictive_information_decomposer import (
+                LaggedInformationSimplexDecomposer,
+                RootCauseAttributionGate,
+            )
+
+            ia = args["information_attribution_audit"]
+            try:
+                decomp = ia.get("decomposition")
+                if not isinstance(decomp, Mapping):
+                    decomp = LaggedInformationSimplexDecomposer.decompose_bivariate_lagged(
+                        ia["source_1"],
+                        ia["source_2"],
+                        ia["target"],
+                        lag_steps=int(ia.get("lag_steps", 1)),
+                        min_samples=int(ia.get("min_samples", 16)),
+                    )
+                attr_res = RootCauseAttributionGate.verify_causal_explanation(
+                    decomp,
+                    claimed_causes=ia.get("claimed_causes") or (),
+                    attribution_mode=str(ia.get("attribution_mode") or "single_unique"),
+                    source_names=tuple(ia.get("source_names") or ("source_1", "source_2")),  # type: ignore[arg-type]
+                    max_unexplained_fraction=ia.get("max_unexplained_fraction", "0.65"),
+                    min_unique_share=ia.get("min_unique_share", "0.25"),
+                    min_synergy_share=ia.get("min_synergy_share", "0.30"),
+                )
+            except (KeyError, TypeError, ValueError) as exc:
+                return False, "deny", f"invalid_information_attribution_audit:{exc}"
+            if not attr_res["allowed"]:
+                return False, str(attr_res["decision"]), str(attr_res["reason"])
+
         # 7. Claim promotion verification (baseline dominance, negative control, replication, leakage, KnowledgeStore)
         if args.get("promote_claim") is True or (
             "effect_size" in args and "ci95_low" in args and "ci95_high" in args and "tost_equivalence_margin" not in args

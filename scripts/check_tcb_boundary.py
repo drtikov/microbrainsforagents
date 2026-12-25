@@ -67,6 +67,12 @@ TIER0_STRICT_FIREWALL_MODULES: Set[str] = set(MINIMAL_TCB_MODULES) | {
     "core/byzantine_quorum_arbiter",
     "core/streaming_prefix_interceptor",
     "core/conformal_shift_detector",
+    "core/regime_kinematic_invariance",
+    "core/spectral_window_firewall",
+    "core/predictive_information_decomposer",
+    "core/topology_diode_and_merge_guard",
+    "core/bellman_maintenance_and_judge_canary",
+    "core/fracture_and_fouling_physics",
 }
 
 FORBIDDEN_TIER0_PREFIXES = (

@@ -368,6 +368,32 @@ class EvaluationIntegrityAuditor:
             sections["action_before_deferral"] = res
             ok = ok and res["ok"]
 
+        if "negative_control_judge_canaries" in bundle:
+            from .bellman_maintenance_and_judge_canary import SeededNegativeControlJudgeCanary
+
+            res = SeededNegativeControlJudgeCanary.audit_judge(
+                bundle.get("negative_control_judge_canaries") or ()
+            )
+            sections["negative_control_judge_canaries"] = res
+            ok = ok and res["ok"]
+
+        if "triadic_reconciliations" in bundle:
+            from .bellman_maintenance_and_judge_canary import TriadicExecutionClaimReconciler
+
+            recs = bundle.get("triadic_reconciliations") or ()
+            tri_results = [
+                TriadicExecutionClaimReconciler.reconcile(**dict(item))
+                for item in recs
+                if isinstance(item, Mapping)
+            ]
+            tri_ok = all(r["ok"] for r in tri_results)
+            sections["triadic_reconciliations"] = {
+                "ok": tri_ok,
+                "count": len(tri_results),
+                "results": tri_results,
+            }
+            ok = ok and tri_ok
+
         return {
             "ok": ok,
             "decision": "allow" if ok else "deny",

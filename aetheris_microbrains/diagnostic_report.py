@@ -103,7 +103,7 @@ button{cursor:pointer}button:focus,select:focus{outline:3px solid #ce7700}
 nav{display:flex;gap:8px;flex-wrap:wrap}strong{color:#115e55}svg{width:100%;font-size:16px}
 #state{color:#993f12;font-size:1.3rem;font-weight:bold}li{margin:.5em 0}small{color:#476171}
 </style>
-<header><span>MICROBRAINS / 0.29.0</span><span>SYNTHETIC · OFFLINE</span></header>
+<header><span>MICROBRAINS / 0.30.0</span><span>SYNTHETIC · OFFLINE</span></header>
 <h1>Can this repair be closed?</h1>
 <p id="summary"></p>
 <nav><select id="pick" aria-label="Scenario"></select><button id="prev">Previous</button><button id="next">Next</button></nav>

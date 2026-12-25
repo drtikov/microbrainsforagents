@@ -9,6 +9,7 @@ pub mod episode_hysteresis;
 pub mod epistemic_science;
 pub mod formal_proofs;
 pub mod iso15066;
+pub mod kinematic_and_topology;
 pub mod math;
 pub mod micro_os;
 pub mod mode_crossfade;

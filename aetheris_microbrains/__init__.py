@@ -17,7 +17,7 @@ import importlib
 from typing import Any, Dict, Tuple
 
 # Report the imported code's version even when an older installation is on sys.path.
-__version__ = "0.29.0"
+__version__ = "0.30.0"
 
 _LAZY_EXPORTS: Dict[str, Tuple[str, str]] = {
     # Hook
@@ -418,6 +418,21 @@ _LAZY_EXPORTS: Dict[str, Tuple[str, str]] = {
     "ReasoningSpiralBreaker": (".core.streaming_prefix_interceptor", "ReasoningSpiralBreaker"),
     "ConformalShiftMartingale": (".core.conformal_shift_detector", "ConformalShiftMartingale"),
     "compile_kv_aligned_view": (".core.epistemic_runtime", "compile_kv_aligned_view"),
+    # v0.30 Kinematic Order-Ratio, Spectral Firewall, Information Simplex, Topology/Diode, Bellman, Canary & Physics
+    "KinematicOrderScalingVerifier": (".core.regime_kinematic_invariance", "KinematicOrderScalingVerifier"),
+    "CovariateDetrendedStructuralGate": (".core.regime_kinematic_invariance", "CovariateDetrendedStructuralGate"),
+    "ContiguousSamplingAuditor": (".core.spectral_window_firewall", "ContiguousSamplingAuditor"),
+    "CoherentWindowNormalizer": (".core.spectral_window_firewall", "CoherentWindowNormalizer"),
+    "LaggedInformationSimplexDecomposer": (".core.predictive_information_decomposer", "LaggedInformationSimplexDecomposer"),
+    "RootCauseAttributionGate": (".core.predictive_information_decomposer", "RootCauseAttributionGate"),
+    "HierarchicalFaultTreeIsolator": (".core.topology_diode_and_merge_guard", "HierarchicalFaultTreeIsolator"),
+    "UnidirectionalDiodeEnforcementGate": (".core.topology_diode_and_merge_guard", "UnidirectionalDiodeEnforcementGate"),
+    "LosslessRecordMergeVerifier": (".core.topology_diode_and_merge_guard", "LosslessRecordMergeVerifier"),
+    "FiniteHorizonBellmanPolicyVerifier": (".core.bellman_maintenance_and_judge_canary", "FiniteHorizonBellmanPolicyVerifier"),
+    "SeededNegativeControlJudgeCanary": (".core.bellman_maintenance_and_judge_canary", "SeededNegativeControlJudgeCanary"),
+    "TriadicExecutionClaimReconciler": (".core.bellman_maintenance_and_judge_canary", "TriadicExecutionClaimReconciler"),
+    "FractureMechanicsEnvelopeVerifier": (".core.fracture_and_fouling_physics", "FractureMechanicsEnvelopeVerifier"),
+    "ThermalHydraulicFoulingVerifier": (".core.fracture_and_fouling_physics", "ThermalHydraulicFoulingVerifier"),
 }
 
 __all__ = ["__version__", *list(_LAZY_EXPORTS.keys())]

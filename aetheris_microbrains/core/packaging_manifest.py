@@ -217,6 +217,12 @@ CORE_SECURITY_MODULES: Tuple[str, ...] = (
     "core/byzantine_quorum_arbiter",
     "core/streaming_prefix_interceptor",
     "core/conformal_shift_detector",
+    "core/regime_kinematic_invariance",
+    "core/spectral_window_firewall",
+    "core/predictive_information_decomposer",
+    "core/topology_diode_and_merge_guard",
+    "core/bellman_maintenance_and_judge_canary",
+    "core/fracture_and_fouling_physics",
 )
 
 LAB_RESEARCH_MODULES: Tuple[str, ...] = (

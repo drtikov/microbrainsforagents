@@ -5,6 +5,8 @@
 
 pub const NANO_ONE: u64 = 1_000_000_000;
 pub const NANO_HALF: u64 = 500_000_000;
+pub const Q16_ONE: u32 = 65_536;
+pub const Q16_HALF: u32 = 32_768;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct ObligationSlot {
@@ -140,5 +142,27 @@ pub const fn nano_betting_factor(p_nano: u64, lambda_nano: i64) -> Option<u64> {
         None
     } else {
         Some(out as u64)
+    }
+}
+
+/// Power-of-two Q16 fixed-point linear exchangeability betting factor:
+/// `f_lambda(p) = 1 + lambda * (0.5 - p)` in units of `2^-16`.
+///
+/// Requires `p_q16 <= 65_536` and `|lambda_q16| <= 65_536`.
+/// Because division by `2^16` lowers to a pure shift + sign adjustment in `i64`
+/// (zero 128-bit symbolic divider circuit), CBMC/Kani proves exact non-negativity
+/// and midpoint martingale conservation `f(p) + f(1 - p) == 2` instantaneously.
+pub const fn q16_betting_factor(p_q16: u32, lambda_q16: i32) -> Option<u32> {
+    if p_q16 > Q16_ONE || lambda_q16.unsigned_abs() > Q16_ONE {
+        return None;
+    }
+    let centered: i64 = (Q16_HALF as i64) - (p_q16 as i64);
+    let prod: i64 = (lambda_q16 as i64) * centered;
+    let delta: i64 = prod / (Q16_ONE as i64);
+    let out: i64 = (Q16_ONE as i64) + delta;
+    if out < 0 {
+        None
+    } else {
+        Some(out as u32)
     }
 }

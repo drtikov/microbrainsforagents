@@ -4,6 +4,21 @@ All notable changes to `aetheris-microbrains` are documented in this file.
 
 ## [Unreleased]
 
+## [0.30.0] - Kinematic Invariance, Spectral Firewall, Information Simplex, Topology/Diode, Bellman Verifier & Physics
+
+- **Operating-Regime Kinematic Scaling & Covariate-Detrended Structural Gate (`core/regime_kinematic_invariance.py`):**
+  - Added `KinematicOrderScalingVerifier` (`verify_order_diagnosis` rejecting fixed-Hz carry-over across speed shifts; `verify_affinity_and_unit_scale` catching amplitude drops masked by high shape similarity and reconciling verified unit conversions) and `CovariateDetrendedStructuralGate` (requiring corroborated covariate witnesses).
+- **Spectral & Windowed Feature Extraction Firewall (`core/spectral_window_firewall.py`):**
+  - Added `ContiguousSamplingAuditor` (rejecting short, null/non-finite, non-monotonic, gapped/jittered, zero-imputed-dropout, Nyquist-aliased, and low-resolution windows) and `CoherentWindowNormalizer` (`sum(w)` coherent gain scaling + pure-stdlib single-bin Goertzel/DFT verifier).
+- **Information-Theoretic Predictive Attribution Simplex (`core/predictive_information_decomposer.py`):**
+  - Added `LaggedInformationSimplexDecomposer` (non-negative KL-based specific mutual information yielding exact `R + U_1 + U_2 + S == I_joint` and unexplained entropy leak) and `RootCauseAttributionGate` (blocking single-cause claims under synergy, redundancy, or dominant leak).
+- **Hierarchical Fault-Tree Isolator, Unidirectional Diode Gate & Lossless Merge Verifier (`core/topology_diode_and_merge_guard.py`):**
+  - Added `HierarchicalFaultTreeIsolator` (`bus -> gateway -> unit -> channel` root locus blocking mechanical WOs on comm/register faults), `UnidirectionalDiodeEnforcementGate` (blocking remote mutations across `ot_to_it_diode` / `airgapped_mirror` boundaries without local OT handoff), and `LosslessRecordMergeVerifier`.
+- **Finite-Horizon Bellman Verifier, Judge Canary, Triadic Reconciler & Physics (`core/bellman_maintenance_and_judge_canary.py`, `core/fracture_and_fouling_physics.py`):**
+  - Added exact `Decimal` single- and two-component `FiniteHorizonBellmanPolicyVerifier` (shared visit setup cost), `SeededNegativeControlJudgeCanary` (wired into `EvaluationIntegrityAuditor`), `TriadicExecutionClaimReconciler`, `FractureMechanicsEnvelopeVerifier` (Paris–Erdogan `m == 2` and `m != 2` + `K_Ic` margin), and `ThermalHydraulicFoulingVerifier` (enthalpy balance + LMTD fouling resistance).
+- **`#![no_std]` Rust/WASM Kernel, Fast `Q16` Kani Fix (`20` Harnesses) & `50` Paired Hazards:**
+  - Added power-of-two `q16_betting_factor` in `temporal_obligation.rs` eliminating 128-bit symbolic division stalls in Kani, added `#![no_std]` `rust/aetheris-rt-core/src/kinematic_and_topology.rs` + `20th` Kani proof (`15` PR + `5` nightly), exposed `evalKinematicAndTopology` in `aetheris-gate` and `@aetheris/gate-wasm`, expanded `domain_conformance.py` to `50/50` paired hazards, and synced all manifests to `0.30.0` (`211` core / `154` lab, `53` Tier-0 firewall modules).
+
 ## [0.29.0] - Temporal Obligation Calculus, Proof-Carrying Receipts, Provenance-DAG IFC, CEGAR Repair & KV-Aligned Streaming
 
 - **3-Valued $\text{MTL}_f$ Temporal Obligation Monitor & Workflow DAG Verifier (`core/temporal_ltl_monitor.py`):**
