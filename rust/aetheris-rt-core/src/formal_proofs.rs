@@ -670,20 +670,17 @@ mod kani_proofs {
         assert!(!verify_order_ratio_band_milli(peak_any, 0, min_o, max_o));
         assert!(!verify_order_ratio_band_milli(0, 1000, min_o, max_o));
 
+        let peak: u16 = kani::any();
         let shaft: u16 = kani::any();
-        let order_milli: u16 = kani::any();
+        let min_o: u16 = kani::any();
+        let max_o: u16 = kani::any();
         let scale: u8 = kani::any();
-        if shaft >= 1 && shaft <= 10_000 && order_milli >= 100 && order_milli <= 10_000 && scale >= 1 && scale <= 16 {
-            let peak_u32 = (shaft as u32) * (order_milli as u32) / 1000;
-            if peak_u32 >= 1 {
-                let s = scale as u32;
-                let lo = order_milli.saturating_sub(200) as u32;
-                let hi = (order_milli as u32) + 200;
-                assert_eq!(
-                    verify_order_ratio_band_milli(peak_u32, shaft as u32, lo, hi),
-                    verify_order_ratio_band_milli(peak_u32 * s, (shaft as u32) * s, lo, hi)
-                );
-            }
+        if peak >= 1 && shaft >= 1 && min_o <= max_o && scale >= 1 && scale <= 16 {
+            let s = scale as u32;
+            assert_eq!(
+                verify_order_ratio_band_milli(peak as u32, shaft as u32, min_o as u32, max_o as u32),
+                verify_order_ratio_band_milli((peak as u32) * s, (shaft as u32) * s, min_o as u32, max_o as u32)
+            );
         }
     }
 }
