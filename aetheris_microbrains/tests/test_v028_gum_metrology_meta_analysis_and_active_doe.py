@@ -192,3 +192,37 @@ def test_gum_kink_tie_and_full_covariance_psd_rejection() -> None:
     assert res_psd["ok"] is False
     assert res_psd["decision"] == "deny"
     assert res_psd["reason"] == "non_psd_covariance_matrix_negative_variance"
+
+    # 3. Zero-pivot Schur remainder must be checked across ALL entries (order-independent):
+    # cov(x,y)=cov(x,z)=1, cov(y,z)=0 leaves [[0,-1],[-1,0]] after eliminating x;
+    # renaming y -> a must produce the exact same deny.
+    res_order_xyz = GUMUncertaintyPropagator.propagate(
+        expr="x + y - z",
+        values={"x": 1.0, "y": 1.0, "z": 1.0},
+        uncertainties={"x": 1.0, "y": 1.0, "z": 1.0},
+        covariances=[("x", "y", 1.0), ("x", "z", 1.0), ("y", "z", 0.0)],
+    )
+    assert res_order_xyz["ok"] is False
+    assert res_order_xyz["decision"] == "deny"
+    assert res_order_xyz["reason"] == "non_psd_covariance_matrix_negative_variance"
+
+    res_order_xaz = GUMUncertaintyPropagator.propagate(
+        expr="x + a - z",
+        values={"x": 1.0, "a": 1.0, "z": 1.0},
+        uncertainties={"x": 1.0, "a": 1.0, "z": 1.0},
+        covariances=[("x", "a", 1.0), ("x", "z", 1.0), ("a", "z", 0.0)],
+    )
+    assert res_order_xaz["ok"] is False
+    assert res_order_xaz["decision"] == "deny"
+    assert res_order_xaz["reason"] == "non_psd_covariance_matrix_negative_variance"
+
+    # 4. Positive control: singular but genuinely PSD matrix (perfect correlation) stays allowed
+    res_singular_psd = GUMUncertaintyPropagator.propagate(
+        expr="x + y",
+        values={"x": 1.0, "y": 1.0},
+        uncertainties={"x": 1.0, "y": 1.0},
+        covariances=[("x", "y", 1.0)],
+    )
+    assert res_singular_psd["ok"] is True
+    assert res_singular_psd["decision"] == "allow"
+    assert abs(res_singular_psd["u_combined"] - 2.0) < 1e-9

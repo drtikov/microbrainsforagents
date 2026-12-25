@@ -396,9 +396,10 @@ class GUMUncertaintyPropagator:
                     "decision": "deny",
                     "reason": "non_psd_covariance_matrix_negative_variance",
                 }
-            if diag <= 1e-15 * trace_scale:
-                # Remaining diagonal entries must also be >= psd_tol
-                if any(sigma[r][r] < psd_tol for r in rem):
+            zero_tol = 1e-12 * trace_scale
+            if diag <= zero_tol:
+                # PSD with (near-)zero max diagonal => entire remaining Schur complement must be ~0
+                if any(abs(sigma[r][c]) > zero_tol for r in rem for c in rem):
                     return {
                         "ok": False,
                         "decision": "deny",
