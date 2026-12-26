@@ -20,6 +20,7 @@ from typing import Any, Callable, Dict, Mapping, Optional, Tuple
 
 from .domain_cartridges_v026 import CARTRIDGE_DOMAINS_V026, build_v026_domain_specs
 from .domain_cartridges_v031 import CARTRIDGE_DOMAINS_V031, build_v031_domain_specs
+from .domain_cartridges_v033 import CARTRIDGE_DOMAINS_V033, build_v033_domain_specs
 from .domain_envelopes import EnvelopeVerdict
 from .scientific_discovery_engine import ScientificDiscoveryGovernanceEngine
 from .universal_runtime import (
@@ -48,6 +49,7 @@ CARTRIDGE_DOMAINS: Tuple[str, ...] = (
     "rehab_exoskeleton",
     *CARTRIDGE_DOMAINS_V026,
     *CARTRIDGE_DOMAINS_V031,
+    *CARTRIDGE_DOMAINS_V033,
 )
 
 PROTECTED_SECOPS_CRITICALITIES = frozenset(
@@ -121,6 +123,7 @@ def _make_sci_validator(
     latched_flags: Dict[str, Any] = {
         "harking_detected": False,
         "holdout_contaminated": False,
+        "numerical_instability_detected": False,
         "retracted_claims": set(),
     }
 
@@ -130,6 +133,7 @@ def _make_sci_validator(
                 "kind": kind,
                 "harking_detected": bool(latched_flags["harking_detected"]),
                 "holdout_contaminated": bool(latched_flags["holdout_contaminated"]),
+                "numerical_instability_detected": bool(latched_flags["numerical_instability_detected"]),
                 "retracted_claims": sorted(latched_flags["retracted_claims"]),
             }
             if extra:
@@ -207,6 +211,9 @@ def _make_sci_validator(
         if gov.harking_detected and not latched_flags["harking_detected"]:
             latched_flags["harking_detected"] = True
             _emit_integrity("harking_detected")
+        if gov.numerical_instability_detected and not latched_flags["numerical_instability_detected"]:
+            latched_flags["numerical_instability_detected"] = True
+            _emit_integrity("numerical_instability_detected")
         if (gov.holdout_guard.contaminated or gov.thresholdout_vault.contaminated) and not latched_flags["holdout_contaminated"]:
             latched_flags["holdout_contaminated"] = True
             _emit_integrity("holdout_contaminated")
@@ -970,6 +977,7 @@ def build_builtin_domain_specs(
         exo_spec,
         *build_v026_domain_specs(cfg, integrity_sink=integrity_sink),
         *build_v031_domain_specs(cfg, integrity_sink=integrity_sink),
+        *build_v033_domain_specs(cfg, integrity_sink=integrity_sink),
     )
 
 

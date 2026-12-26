@@ -116,6 +116,14 @@ SUPPORTED_DOMAIN_MODES = frozenset({
     "precision_optics_astronomy",
     "food_haccp_pasteurization",
     "av_traffic_v2x_corridor",
+    "offshore_wind_hvdc",
+    "geothermal_ccs_subsurface",
+    "smart_building_ashrae_smoke",
+    "pharma_lyophilization_sterile",
+    "metallurgy_foundry_molten",
+    "paper_textile_web_converting",
+    "aquaculture_recirculating_ras",
+    "heritage_archival_conservation",
 })
 
 
@@ -194,6 +202,14 @@ BUILTIN_DOMAIN_TOOL_PREFIXES: Dict[str, Tuple[str, ...]] = {
     "precision_optics_astronomy": ("observatory_", "deformable_mirror_", "guide_star_", "telescope_", "focal_shutter_"),
     "food_haccp_pasteurization": ("pasteurizer_", "haccp_", "cip_allergen_", "aseptic_fill_", "retort_cook_"),
     "av_traffic_v2x_corridor": ("v2x_spat_", "signal_phase_", "cacc_platoon_", "reversible_lane_", "corridor_ramp_"),
+    "offshore_wind_hvdc": ("wind_turbine_", "hvdc_"),
+    "geothermal_ccs_subsurface": ("geotherm_", "ccs_well_"),
+    "smart_building_ashrae_smoke": ("smoke_damper_", "stairwell_", "dhw_loop_"),
+    "pharma_lyophilization_sterile": ("lyo_shelf_", "isolator_", "vhp_"),
+    "metallurgy_foundry_molten": ("eaf_charge_", "ladle_", "caster_"),
+    "paper_textile_web_converting": ("web_tension_", "solvent_dryer_", "roll_nip_"),
+    "aquaculture_recirculating_ras": ("ras_tank_", "biofilter_", "ozone_ras_"),
+    "heritage_archival_conservation": ("gallery_hvac_", "archive_light_", "anoxic_chamber_"),
 }
 
 

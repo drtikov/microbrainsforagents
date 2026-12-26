@@ -113,6 +113,11 @@ export interface AetherisWasmGate {
    * Evaluate a `#![no_std]` Turing-bounded reflex sentinel check (`v0.32`).
    */
   evalReflexSentinel(payload: string | Record<string, unknown>): Record<string, unknown>;
+
+  /**
+   * Evaluate `#![no_std]` winding thermal derating, wave-variable passivity, and tether/impact gate (`v0.33`).
+   */
+  evalTetherThermalAndWave(payload: string | Record<string, unknown>): Record<string, unknown>;
 }
 
 /**

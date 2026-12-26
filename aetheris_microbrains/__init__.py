@@ -17,7 +17,7 @@ import importlib
 from typing import Any, Dict, Tuple
 
 # Report the imported code's version even when an older installation is on sys.path.
-__version__ = "0.32.0"
+__version__ = "0.33.0"
 
 _LAZY_EXPORTS: Dict[str, Tuple[str, str]] = {
     # Hook

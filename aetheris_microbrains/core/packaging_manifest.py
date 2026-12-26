@@ -236,6 +236,11 @@ CORE_SECURITY_MODULES: Tuple[str, ...] = (
     "core/skill_capsule_orchestrator",
     "core/morphology_and_vault",
     "core/cross_modal_scope_shield",
+    "core/deformable_tether_and_thermal_derating",
+    "core/teleop_delay_smith_and_impact_cbf",
+    "core/numerical_pde_and_conservation_auditor",
+    "core/chemical_kinetics_and_equivalence_stats",
+    "core/domain_cartridges_v033",
 )
 
 LAB_RESEARCH_MODULES: Tuple[str, ...] = (

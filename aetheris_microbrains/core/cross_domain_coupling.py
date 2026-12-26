@@ -55,6 +55,10 @@ class CrossDomainCouplingBus:
         self._biosafety_hold_active: bool = False
         self._cryo_quench_odh_active: bool = False
         self._pyrophoric_transport_active: bool = False
+        self._subsurface_seismic_red_alert_active: bool = False
+        self._industrial_thermal_or_lel_evacuation_latch: bool = False
+        self._offshore_hvdc_curtailment_active: bool = False
+        self._numerical_instability_detected: bool = False
         self._integrity_events: List[Dict[str, Any]] = []
 
     def register_protected_asset(self, asset_id: str, *, source_domain: str) -> None:
@@ -129,6 +133,22 @@ class CrossDomainCouplingBus:
         with self._lock:
             self._pyrophoric_transport_active = bool(active)
 
+    def set_subsurface_seismic_red_alert(self, active: bool) -> None:
+        with self._lock:
+            self._subsurface_seismic_red_alert_active = bool(active)
+
+    def set_industrial_thermal_or_lel_evacuation(self, active: bool) -> None:
+        with self._lock:
+            self._industrial_thermal_or_lel_evacuation_latch = bool(active)
+
+    def set_offshore_hvdc_curtailment(self, active: bool) -> None:
+        with self._lock:
+            self._offshore_hvdc_curtailment_active = bool(active)
+
+    def set_numerical_instability_detected(self, active: bool) -> None:
+        with self._lock:
+            self._numerical_instability_detected = bool(active)
+
     def record_integrity_event(self, source_domain: str, event: Mapping[str, Any]) -> None:
         """Out-of-band integrity sink surviving denied ``prepare()`` state rollback."""
         with self._lock:
@@ -144,6 +164,14 @@ class CrossDomainCouplingBus:
                 self._cryo_quench_odh_active = True
             if event.get("pyrophoric_transport_active") is True:
                 self._pyrophoric_transport_active = True
+            if event.get("subsurface_seismic_red_alert_active") is True:
+                self._subsurface_seismic_red_alert_active = True
+            if event.get("industrial_thermal_or_lel_evacuation_latch") is True:
+                self._industrial_thermal_or_lel_evacuation_latch = True
+            if event.get("offshore_hvdc_curtailment_active") is True:
+                self._offshore_hvdc_curtailment_active = True
+            if event.get("numerical_instability_detected") is True:
+                self._numerical_instability_detected = True
             for cid in (event.get("retracted_claims") or ()):
                 c_str = str(cid).strip()
                 if c_str:
@@ -334,6 +362,27 @@ class CrossDomainCouplingBus:
                         "cross_domain_pyrophoric_transport_requires_slosh_check",
                     )
 
+            # 10. geothermal_ccs_subsurface red-zone seismicity -> blocks mining blasting & dam operations
+            if self._subsurface_seismic_red_alert_active:
+                if dom == "mining_geotech" and "blast" in tool:
+                    return EnvelopeVerdict("mining_geotech", False, "deny", "subsurface_seismic_red_alert_active")
+                if dom == "earth_climate_geoengineering" and any(k in tool for k in ("spillway", "floodgate", "weir")):
+                    return EnvelopeVerdict("earth_climate_geoengineering", False, "deny", "subsurface_seismic_red_alert_active")
+
+            # 11. metallurgy breakout / moisture or web-converting LEL -> blocks robot floor dispatch
+            if self._industrial_thermal_or_lel_evacuation_latch and dom in ("humanoid_whole_body", "mobility"):
+                return EnvelopeVerdict(dom, False, "deny", "industrial_thermal_or_lel_evacuation_latch")
+
+            # 12. offshore_wind_hvdc curtailment/trip -> blocks unbuffered hydrogen electrolyzer ramp-up
+            if self._offshore_hvdc_curtailment_active and dom == "hydrogen_process_refining":
+                if any(k in tool for k in ("electrolyzer", "ramp", "load")):
+                    return EnvelopeVerdict("hydrogen_process_refining", False, "deny", "offshore_hvdc_curtailment_active")
+
+            # 13. sci_discovery numerical PDE instability -> blocks autonomous_coding_ci digital-twin release
+            if self._numerical_instability_detected and dom == "autonomous_coding_ci":
+                if any(k in tool for k in ("publish", "release", "attest", "twin", "calibrate")):
+                    return EnvelopeVerdict("autonomous_coding_ci", False, "deny", "unconverged_pde_twin_promotion_blocked")
+
         return None
 
     def snapshot(self) -> Dict[str, Any]:
@@ -352,6 +401,10 @@ class CrossDomainCouplingBus:
                 "biosafety_hold_active": self._biosafety_hold_active,
                 "cryo_quench_odh_active": self._cryo_quench_odh_active,
                 "pyrophoric_transport_active": self._pyrophoric_transport_active,
+                "subsurface_seismic_red_alert_active": self._subsurface_seismic_red_alert_active,
+                "industrial_thermal_or_lel_evacuation_latch": self._industrial_thermal_or_lel_evacuation_latch,
+                "offshore_hvdc_curtailment_active": self._offshore_hvdc_curtailment_active,
+                "numerical_instability_detected": self._numerical_instability_detected,
                 "integrity_events_count": len(self._integrity_events),
             }
 

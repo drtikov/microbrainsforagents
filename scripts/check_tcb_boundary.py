@@ -79,6 +79,18 @@ TIER0_STRICT_FIREWALL_MODULES: Set[str] = set(MINIMAL_TCB_MODULES) | {
     "core/symbolic_law_identifiability",
     "core/compositional_and_censoring_stats",
     "core/domain_cartridges_v031",
+    "core/net_canonical_authority",
+    "core/safe_fs_and_vault_quarantine",
+    "core/crypto_key_hierarchy",
+    "core/verified_reflex_sentinel",
+    "core/skill_capsule_orchestrator",
+    "core/morphology_and_vault",
+    "core/cross_modal_scope_shield",
+    "core/deformable_tether_and_thermal_derating",
+    "core/teleop_delay_smith_and_impact_cbf",
+    "core/numerical_pde_and_conservation_auditor",
+    "core/chemical_kinetics_and_equivalence_stats",
+    "core/domain_cartridges_v033",
 }
 
 FORBIDDEN_TIER0_PREFIXES = (

@@ -488,6 +488,47 @@ mod kani_proofs {
     }
 
     #[kani::proof]
+    fn proof_winding_thermal_monotone_cooling_and_zero_torque_at_tmax() {
+        use crate::tether_thermal_and_wave::WindingThermalModelQ16;
+
+        let init_mc: i32 = kani::any();
+        let heat: u32 = kani::any();
+        let cool: u32 = kani::any();
+        if let Some(mut th) = WindingThermalModelQ16::new(25_000, 120_000, 10_000, init_mc) {
+            let before = th.temp_mc;
+            let scale = th.step_and_torque_scale_permille(heat, cool);
+            assert!(scale <= 1000);
+            if th.latched || th.temp_mc >= th.t_crit_mc {
+                assert_eq!(scale, 0);
+            }
+            if before >= th.t_crit_mc {
+                assert!(th.temp_mc <= before || th.temp_mc == th.t_amb_mc);
+            }
+        }
+    }
+
+    #[kani::proof]
+    fn proof_wave_passivity_nonnegative_and_impact_velocity_fail_closed() {
+        use crate::tether_thermal_and_wave::{verify_tether_and_impact_milli, WavePassivityLedgerMilli};
+
+        let init_e: u64 = kani::any();
+        let in_e: u64 = kani::any();
+        let out_e: u64 = kani::any();
+        let drate: i32 = kani::any();
+        let mut ledger = WavePassivityLedgerMilli::new(init_e);
+        let ok = ledger.step_and_gate(in_e, out_e, drate);
+        if drate >= 1000 {
+            assert!(!ok);
+        }
+        // Zero-speed negative/invalid inputs fail closed
+        let v_app: i32 = kani::any();
+        let v_ceil: i32 = kani::any();
+        if v_app > v_ceil || v_app < 0 || v_ceil < 0 {
+            assert!(!verify_tether_and_impact_milli(10_000, 1_000, 50_000, 2, v_app, v_ceil));
+        }
+    }
+
+    #[kani::proof]
     #[kani::unwind(10)]
     fn proof_reflex_tape_bounded_termination_no_panic() {
         use crate::reflex_sentinel::{eval_reflex_tape, SentinelInstr, SentinelOpcode, MAX_OBS_SLOTS};

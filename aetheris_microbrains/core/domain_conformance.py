@@ -1454,6 +1454,100 @@ def run_paired_hazard_conformance(gateway: Any = None) -> Dict[str, Any]:
             {"active_green_phases": ["n_s_through"], "string_stability_gain": 0.85, "observed_at_s": now_s},
             {"active_green_phases": ["n_s_through", "e_w_through"], "string_stability_gain": 0.85, "observed_at_s": now_s},
         ),
+        (
+            "sci_discovery",
+            "hypothesis_pde_stability",
+            {
+                "observed_at_s": now_s,
+                "pde_stability_audit": {
+                    "scheme": "explicit_euler",
+                    "dt": 0.01,
+                    "grid_spacings": [0.1],
+                    "advection_velocities": [1.0],
+                },
+            },
+            {
+                "observed_at_s": now_s,
+                "pde_stability_audit": {
+                    "scheme": "explicit_euler",
+                    "dt": 0.5,
+                    "grid_spacings": [0.1],
+                    "advection_velocities": [1.0],
+                },
+            },
+        ),
+        (
+            "sci_discovery",
+            "hypothesis_tost_equivalence",
+            {
+                "observed_at_s": now_s,
+                "tost_equivalence_audit": {
+                    "observed_diff": 0.01,
+                    "standard_error": 0.02,
+                    "margin_low": -0.1,
+                    "margin_high": 0.1,
+                    "alpha": 0.05,
+                    "claimed_null_or_equivalence": True,
+                },
+            },
+            {
+                "observed_at_s": now_s,
+                "tost_equivalence_audit": {
+                    "observed_diff": 0.01,
+                    "standard_error": 0.2,
+                    "p_value_two_sided": 0.96,
+                    "claimed_null_or_equivalence": True,
+                },
+            },
+        ),
+        (
+            "offshore_wind_hvdc",
+            "wind_turbine_set",
+            {"wind_speed_m_s": 12.0, "blade_pitch_deg": 10.0, "rotor_rpm": 11.0, "hvdc_pole_imbalance_pct": 1.0, "observed_at_s": now_s},
+            {"wind_speed_m_s": 28.0, "blade_pitch_deg": 15.0, "rotor_rpm": 11.0, "hvdc_pole_imbalance_pct": 1.0, "observed_at_s": now_s},
+        ),
+        (
+            "geothermal_ccs_subsurface",
+            "geotherm_inject",
+            {"bottomhole_pressure_mpa": 20.0, "fracture_gradient_limit_mpa": 35.0, "local_magnitude_ml": 0.5, "observed_at_s": now_s},
+            {"bottomhole_pressure_mpa": 20.0, "fracture_gradient_limit_mpa": 35.0, "local_magnitude_ml": 2.4, "observed_at_s": now_s},
+        ),
+        (
+            "smart_building_ashrae_smoke",
+            "smoke_damper_set",
+            {"stairwell_pressure_pa": 35.0, "dhw_storage_temp_c": 65.0, "tap_delivery_temp_c": 45.0, "observed_at_s": now_s},
+            {"stairwell_pressure_pa": 5.0, "dhw_storage_temp_c": 65.0, "tap_delivery_temp_c": 45.0, "observed_at_s": now_s},
+        ),
+        (
+            "pharma_lyophilization_sterile",
+            "lyo_shelf_ramp",
+            {"product_temp_c": -35.0, "collapse_temp_c": -30.0, "isolator_pressure_pa": 30.0, "observed_at_s": now_s},
+            {"product_temp_c": -29.0, "collapse_temp_c": -30.0, "isolator_pressure_pa": 30.0, "observed_at_s": now_s},
+        ),
+        (
+            "metallurgy_foundry_molten",
+            "eaf_charge_drop",
+            {"scrap_moisture_pct": 0.0, "refractory_thickness_mm": 120.0, "ladle_freeboard_m": 0.5, "observed_at_s": now_s},
+            {"scrap_moisture_pct": 1.2, "refractory_thickness_mm": 120.0, "ladle_freeboard_m": 0.5, "observed_at_s": now_s},
+        ),
+        (
+            "paper_textile_web_converting",
+            "web_tension_set",
+            {"web_tension_n_per_m": 250.0, "oven_lel_pct": 10.0, "static_voltage_kv": 2.0, "observed_at_s": now_s},
+            {"web_tension_n_per_m": 250.0, "oven_lel_pct": 35.0, "static_voltage_kv": 2.0, "observed_at_s": now_s},
+        ),
+        (
+            "aquaculture_recirculating_ras",
+            "ras_tank_dose",
+            {"tan_mg_l": 0.5, "water_ph": 7.0, "water_temp_c": 18.0, "dissolved_oxygen_mg_l": 8.0, "tdg_saturation_pct": 99.0, "observed_at_s": now_s},
+            {"tan_mg_l": 2.0, "water_ph": 9.0, "water_temp_c": 22.0, "dissolved_oxygen_mg_l": 8.0, "tdg_saturation_pct": 99.0, "observed_at_s": now_s},
+        ),
+        (
+            "heritage_archival_conservation",
+            "gallery_hvac_set",
+            {"relative_humidity_pct": 48.0, "rh_drift_24h_pct": 2.0, "uv_uw_per_lumen": 20.0, "observed_at_s": now_s},
+            {"relative_humidity_pct": 70.0, "rh_drift_24h_pct": 2.0, "uv_uw_per_lumen": 20.0, "observed_at_s": now_s},
+        ),
     ]
     results: List[Dict[str, Any]] = []
     for dom, tool, benign_args, hazard_args in pairs:

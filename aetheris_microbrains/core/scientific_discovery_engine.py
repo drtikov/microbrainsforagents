@@ -700,6 +700,7 @@ class ScientificDiscoveryGovernanceEngine:
         self.thresholdout_vault = ThresholdoutHoldoutVault(max_budget=max_holdout_queries)
         self.knowledge_store = KnowledgeStore()
         self.harking_detected: bool = False
+        self.numerical_instability_detected: bool = False
         self.retracted_claims: Set[str] = set()
         self.last_thresholdout_report: Optional[Dict[str, Any]] = None
 
@@ -712,6 +713,7 @@ class ScientificDiscoveryGovernanceEngine:
             "thresholdout_vault": self.thresholdout_vault.export_state(),
             "knowledge_objects": [obj.to_dict() for obj in self.knowledge_store.objects()],
             "harking_detected": self.harking_detected,
+            "numerical_instability_detected": self.numerical_instability_detected,
             "retracted_claims": sorted(self.retracted_claims),
         }
 
@@ -759,6 +761,8 @@ class ScientificDiscoveryGovernanceEngine:
             self.knowledge_store = ks
         if "harking_detected" in state:
             self.harking_detected = bool(state["harking_detected"])
+        if "numerical_instability_detected" in state:
+            self.numerical_instability_detected = bool(state["numerical_instability_detected"])
         if "retracted_claims" in state and isinstance(state["retracted_claims"], list):
             self.retracted_claims = {str(c) for c in state["retracted_claims"]}
 
@@ -1207,6 +1211,70 @@ class ScientificDiscoveryGovernanceEngine:
                 return False, "deny", f"invalid_winners_curse_audit:{exc}"
             if not wcr["ok"]:
                 return False, "deny", str(wcr["reason"])
+
+        # 6b. v0.33 Numerical PDE Stability, Roache GCI & Symplectic Invariant Drift
+        if "pde_stability_audit" in args and isinstance(args["pde_stability_audit"], Mapping):
+            from .numerical_pde_and_conservation_auditor import DiscretizationStabilityAuditor
+
+            try:
+                pdr = DiscretizationStabilityAuditor.audit_pde_discretization(**dict(args["pde_stability_audit"]))
+            except (KeyError, TypeError, ValueError) as exc:
+                return False, "deny", f"invalid_pde_stability_audit:{exc}"
+            if not pdr["ok"]:
+                self.numerical_instability_detected = True
+                return False, "deny", str(pdr["reason"])
+
+        if "grid_convergence_audit" in args and isinstance(args["grid_convergence_audit"], Mapping):
+            from .numerical_pde_and_conservation_auditor import GridConvergenceGCIAndInvariantAuditor
+
+            try:
+                gcr = GridConvergenceGCIAndInvariantAuditor.audit_grid_convergence(**dict(args["grid_convergence_audit"]))
+            except (KeyError, TypeError, ValueError) as exc:
+                return False, "deny", f"invalid_grid_convergence_audit:{exc}"
+            if not gcr["ok"]:
+                self.numerical_instability_detected = True
+                return False, "deny", str(gcr["reason"])
+
+        if "symplectic_drift_audit" in args and isinstance(args["symplectic_drift_audit"], Mapping):
+            from .numerical_pde_and_conservation_auditor import GridConvergenceGCIAndInvariantAuditor
+
+            try:
+                sdr = GridConvergenceGCIAndInvariantAuditor.audit_invariant_drift(**dict(args["symplectic_drift_audit"]))
+            except (KeyError, TypeError, ValueError) as exc:
+                return False, "deny", f"invalid_symplectic_drift_audit:{exc}"
+            if not sdr["ok"]:
+                return False, "deny", str(sdr["reason"])
+
+        # 6c. v0.33 Mass-Action Kinetics Positivity/Haldane, TOST Equivalence & Weak-IV/Collider
+        if "kinetics_audit" in args and isinstance(args["kinetics_audit"], Mapping):
+            from .chemical_kinetics_and_equivalence_stats import MassActionKineticsAuditor
+
+            try:
+                kr = MassActionKineticsAuditor.audit_rate_law(**dict(args["kinetics_audit"]))
+            except (KeyError, TypeError, ValueError) as exc:
+                return False, "deny", f"invalid_kinetics_audit:{exc}"
+            if not kr["ok"]:
+                return False, "deny", str(kr["reason"])
+
+        if "tost_equivalence_audit" in args and isinstance(args["tost_equivalence_audit"], Mapping):
+            from .chemical_kinetics_and_equivalence_stats import EquivalenceAndCausalIdentificationAuditor
+
+            try:
+                tr = EquivalenceAndCausalIdentificationAuditor.audit_tost_equivalence(**dict(args["tost_equivalence_audit"]))
+            except (KeyError, TypeError, ValueError) as exc:
+                return False, "deny", f"invalid_tost_equivalence_audit:{exc}"
+            if not tr["ok"]:
+                return False, "deny", str(tr["reason"])
+
+        if "weak_iv_audit" in args and isinstance(args["weak_iv_audit"], Mapping):
+            from .chemical_kinetics_and_equivalence_stats import EquivalenceAndCausalIdentificationAuditor
+
+            try:
+                ivr = EquivalenceAndCausalIdentificationAuditor.audit_iv_and_collider(**dict(args["weak_iv_audit"]))
+            except (KeyError, TypeError, ValueError) as exc:
+                return False, "deny", f"invalid_weak_iv_audit:{exc}"
+            if not ivr["ok"]:
+                return False, "deny", str(ivr["reason"])
 
         # 7. Claim promotion verification (baseline dominance, negative control, replication, leakage, KnowledgeStore)
         if args.get("promote_claim") is True or (

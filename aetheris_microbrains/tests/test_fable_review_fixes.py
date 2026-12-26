@@ -1358,8 +1358,12 @@ def test_fable_41_critic_round2_fixes(tmp_path, monkeypatch, capsys):
     )
     from aetheris_microbrains.tools import microbrain as mb_tools
 
-    # 10. Package version & server version parity
-    assert mb.__version__ == "0.31.0"
+    # 10. Package version & server version parity (dynamic against pyproject.toml)
+    import re
+    pyproject_text = (Path(__file__).resolve().parents[2] / "pyproject.toml").read_text(encoding="utf-8")
+    m_ver = re.search(r'^version\s*=\s*"([^"]+)"', pyproject_text, re.MULTILINE)
+    assert m_ver is not None
+    assert mb.__version__ == m_ver.group(1)
     if microbrain_server is not None:
         assert microbrain_server.app.version == mb.__version__
 

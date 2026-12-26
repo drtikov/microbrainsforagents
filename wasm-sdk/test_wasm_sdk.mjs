@@ -206,4 +206,33 @@ describe("@aetheris/gate-wasm SDK", { skip: WASM_MISSING_SKIP }, () => {
     assert.equal(tripRes.preempted, true);
     assert.equal(tripRes.directive, "SAFE_HOLD");
   });
+
+  it("evalTetherThermalAndWave gates thermal latch, wave bursts, and tether/impact bounds (v0.33)", async () => {
+    const gate = await loadAetherisWasm();
+    const ok = gate.evalTetherThermalAndWave({
+      init_mc: 30000,
+      heat_gain_mc: 5000,
+      delay_rate_milli: 100,
+      initial_energy_mj: 100,
+      in_mj: 20,
+      out_mj: 30,
+      tension_mn: 20000,
+      min_preload_mn: 5000,
+      break_tension_mn: 100000,
+      safety_factor_int: 2,
+      v_approach_mm_s: 100,
+      v_ceiling_mm_s: 250,
+    });
+    assert.equal(ok.ok, true);
+    assert.equal(ok.torque_scale_permille, 1000);
+
+    const hot = gate.evalTetherThermalAndWave({ init_mc: 121000, heat_gain_mc: 0, cool_drop_mc: 1000 });
+    assert.equal(hot.ok, false);
+    assert.equal(hot.thermal_ok, false);
+    assert.equal(hot.torque_scale_permille, 0);
+
+    const burst = gate.evalTetherThermalAndWave({ delay_rate_milli: 1000, initial_energy_mj: 100 });
+    assert.equal(burst.ok, false);
+    assert.equal(burst.wave_ok, false);
+  });
 });

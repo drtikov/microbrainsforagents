@@ -2501,6 +2501,101 @@ pub fn eval_reflex_sentinel_json(payload_json: &str) -> String {
     ]))
 }
 
+/// Evaluate `#![no_std]` winding thermal derating, wave-variable passivity, and tether/impact gate (`v0.33`).
+pub fn eval_tether_thermal_and_wave_json(payload_json: &str) -> String {
+    use aetheris_rt_core::tether_thermal_and_wave::{
+        verify_tether_and_impact_milli, WavePassivityLedgerMilli, WindingThermalModelQ16,
+    };
+
+    let parsed = match parse_json(payload_json.trim()) {
+        Ok(v) if v.as_object().is_some() => v,
+        _ => {
+            return to_json_string(&obj(vec![
+                ("ok", JsonValue::Bool(false)),
+                ("reason", JsonValue::Str("malformed_payload_json".to_string())),
+            ]));
+        }
+    };
+
+    let mut torque_scale: u16 = 1000;
+    let mut thermal_ok = true;
+    if parsed.get("init_mc").is_some() {
+        let amb = parsed.get("t_amb_mc").and_then(json_val_to_exact_i128_int).unwrap_or(25_000) as i32;
+        let crit = parsed.get("t_crit_mc").and_then(json_val_to_exact_i128_int).unwrap_or(120_000) as i32;
+        let hyst = parsed.get("hysteresis_mc").and_then(json_val_to_exact_i128_int).unwrap_or(10_000) as i32;
+        let init = parsed.get("init_mc").and_then(json_val_to_exact_i128_int).unwrap_or(amb as i128) as i32;
+        let heat = parsed.get("heat_gain_mc").and_then(json_val_to_exact_i128_int).unwrap_or(0).max(0) as u32;
+        let cool = parsed.get("cool_drop_mc").and_then(json_val_to_exact_i128_int).unwrap_or(0).max(0) as u32;
+        match WindingThermalModelQ16::new(amb, crit, hyst, init) {
+            Some(mut m) => {
+                torque_scale = m.step_and_torque_scale_permille(heat, cool);
+                thermal_ok = !m.latched && torque_scale > 0;
+            }
+            None => {
+                torque_scale = 0;
+                thermal_ok = false;
+            }
+        }
+    }
+
+    let mut wave_ok = true;
+    if parsed.get("delay_rate_milli").is_some() {
+        let init_e = parsed.get("initial_energy_mj").and_then(json_val_to_exact_i128_int).unwrap_or(0).max(0) as u64;
+        let in_e = parsed.get("in_mj").and_then(json_val_to_exact_i128_int).unwrap_or(0).max(0) as u64;
+        let out_e = parsed.get("out_mj").and_then(json_val_to_exact_i128_int).unwrap_or(0).max(0) as u64;
+        let dr = parsed.get("delay_rate_milli").and_then(json_val_to_exact_i128_int).unwrap_or(0) as i32;
+        let mut ledger = WavePassivityLedgerMilli::new(init_e);
+        wave_ok = ledger.step_and_gate(in_e, out_e, dr);
+    }
+
+    let mut tether_ok = true;
+    if parsed.get("tension_mn").is_some() {
+        let t = parsed.get("tension_mn").and_then(json_val_to_exact_i128_int).unwrap_or(0) as i32;
+        let tmin = parsed.get("min_preload_mn").and_then(json_val_to_exact_i128_int).unwrap_or(0) as i32;
+        let tbrk = parsed.get("break_tension_mn").and_then(json_val_to_exact_i128_int).unwrap_or(100_000) as i32;
+        let sf = parsed.get("safety_factor_int").and_then(json_val_to_exact_i128_int).unwrap_or(2).max(1) as u32;
+        let va = parsed.get("v_approach_mm_s").and_then(json_val_to_exact_i128_int).unwrap_or(0) as i32;
+        let vc = parsed.get("v_ceiling_mm_s").and_then(json_val_to_exact_i128_int).unwrap_or(1000) as i32;
+        tether_ok = verify_tether_and_impact_milli(t, tmin, tbrk, sf, va, vc);
+    }
+
+    let ok = thermal_ok && wave_ok && tether_ok;
+    let reason = if !thermal_ok {
+        "winding_thermal_cutoff_latch"
+    } else if !wave_ok {
+        "wave_passivity_clamped"
+    } else if !tether_ok {
+        "tether_or_impact_violation"
+    } else {
+        "tether_thermal_and_wave_verified"
+    };
+
+    to_json_string(&obj(vec![
+        ("ok", JsonValue::Bool(ok)),
+        ("thermal_ok", JsonValue::Bool(thermal_ok)),
+        ("torque_scale_permille", JsonValue::Number(torque_scale as f64)),
+        ("wave_ok", JsonValue::Bool(wave_ok)),
+        ("tether_ok", JsonValue::Bool(tether_ok)),
+        ("reason", JsonValue::Str(reason.to_string())),
+    ]))
+}
+
+/// WASM/C-ABI `#![no_std]` tether, thermal derating, and wave-passivity evaluator (`v0.33`).
+///
+/// # Safety
+/// `payload_ptr` must be null or valid for reading `payload_len` bytes; `out_len` must be null or writable.
+#[no_mangle]
+pub unsafe extern "C" fn aetheris_wasm_eval_tether_thermal_and_wave(
+    payload_ptr: *const u8,
+    payload_len: usize,
+    out_len: *mut usize,
+) -> *mut u8 {
+    // SAFETY: Caller guarantees `payload_ptr` is null or readable for `payload_len` bytes.
+    let payload = unsafe { read_utf8_cow(payload_ptr, payload_len) };
+    let res = eval_tether_thermal_and_wave_json(&payload);
+    write_output_buf(&res, out_len)
+}
+
 /// WASM/C-ABI `#![no_std]` reflex sentinel evaluator (`v0.32`).
 ///
 /// # Safety

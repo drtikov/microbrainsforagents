@@ -13,6 +13,7 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
 import pytest
 
+from aetheris_microbrains import __version__
 from aetheris_microbrains.core import ifc_journal
 from aetheris_microbrains.core.ifc_journal import (
     IFCTaintLattice,
@@ -196,7 +197,7 @@ def test_streamable_http_server_and_client_json_and_sse(tmp_path):
         # StreamableHTTPMCPDownstreamClient: initialize + tools/list + Mcp-Session-Id pinning
         client = StreamableHTTPMCPDownstreamClient(f"{base_url}/mcp", headers=auth_hdr)
         init_res = client.send_rpc({"jsonrpc": "2.0", "id": 1, "method": "initialize", "params": {}})
-        assert init_res["result"]["serverInfo"]["version"] == "0.31.0"
+        assert init_res["result"]["serverInfo"]["version"] == __version__
         assert client.session_id is not None
         pinned_sid = client.session_id
 

@@ -24,14 +24,14 @@ REPO_ROOT = Path(__file__).resolve().parents[2]
 def test_56_domains_zero_collisions_and_62_paired_hazards() -> None:
     assert find_domain_prefix_collisions(BUILTIN_DOMAIN_TOOL_PREFIXES) == []
     gw = DomainEnvelopeGateway()
-    assert len(gw.list_domains()) == 56
+    assert len(gw.list_domains()) == 64
     inv = domain_inventory(local=True)
-    assert inv["total"] == 56
-    assert inv["validated"] == 56
+    assert inv["total"] == 64
+    assert inv["validated"] == 64
     assert inv["ok"] is True
 
     ph = run_paired_hazard_conformance()
-    assert ph["total"] == 62, f"Expected 62 paired hazards, got {ph['total']}"
+    assert ph["total"] == 72, f"Expected 72 paired hazards, got {ph['total']}"
     assert ph["ok"] is True, f"Failed: {[p for p in ph['pairs'] if not p['ok']]}"
 
 

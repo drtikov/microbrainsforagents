@@ -235,6 +235,22 @@ HARNESS_PROOF_CATALOG: Dict[str, Dict[str, str]] = {
         "proof_boundaries": "Symbolic dwell/cooldown u16 counters and boolean trigger inputs across two priority tiers.",
         "not_proven": "Continuous physical sensor noise filtering.",
     },
+    "proof_winding_thermal_monotone_cooling_and_zero_torque_at_tmax": {
+        "property_proven": (
+            "WindingThermalModelQ16 always returns torque scale in [0, 1000], outputs 0 torque whenever "
+            "latched or at/above T_crit, and cools monotonically while latched."
+        ),
+        "proof_boundaries": "Symbolic i32 initial temperature and u32 heating/cooling deltas in milli-Celsius.",
+        "not_proven": "3D distributed stator winding hot-spot geometry.",
+    },
+    "proof_wave_passivity_nonnegative_and_impact_velocity_fail_closed": {
+        "property_proven": (
+            "WavePassivityLedgerMilli rejects delay bursts (dT_d/dt >= 1.0) and never leaves negative energy; "
+            "verify_tether_and_impact_milli fails closed on excess or negative approach velocity."
+        ),
+        "proof_boundaries": "Symbolic u64 wave energies, i32 delay rate in permille, and i32 approach/ceiling velocities.",
+        "not_proven": "Packet-loss statistical modeling on physical wireless links.",
+    },
 }
 
 

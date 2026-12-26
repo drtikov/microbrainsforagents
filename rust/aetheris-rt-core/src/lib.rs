@@ -24,3 +24,4 @@ pub mod rt_mppi;
 pub mod security_tcb;
 pub mod seqlock;
 pub mod temporal_obligation;
+pub mod tether_thermal_and_wave;

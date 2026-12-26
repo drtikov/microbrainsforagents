@@ -36,6 +36,7 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from typing import Any, Callable, Dict, List, Mapping, Optional, Sequence, Set, Tuple
 
+from . import __version__
 from .core.mcp_security import MCPManifestPinner, detect_prompt_injection, safe_urlopen, validate_outbound_http_url
 from .core.runtime_paths import get_state_dir
 from .core.secret_broker import SecretBroker
@@ -1918,7 +1919,7 @@ class MCPProxyGateway:
                     "subscriptions": {"listen": True},
                     "elicitation": {},
                 },
-                "serverInfo": {"name": "aetheris-mcp-proxy", "version": "0.31.0"},
+                "serverInfo": {"name": "aetheris-mcp-proxy", "version": __version__},
             })
         if method == "tools/list":
             res = self.build_tools_list_response(
