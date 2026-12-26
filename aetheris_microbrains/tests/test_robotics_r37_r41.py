@@ -186,7 +186,7 @@ def test_cli_readiness_and_flight(tmp_path, capsys):
         return json.loads(capsys.readouterr().out)
 
     rows = run("domains", "list", "--local")
-    assert rows["total"] == 64 and rows["validated"] == 64
+    assert rows["total"] == 72 and rows["validated"] == 72
     assert all(r["routed"] for r in rows["domains"])
     row = run("domains", "doctor", "mobility")["domains"][0]
     assert row["readiness"] == "VALIDATED" and row["checks"] == "passed"

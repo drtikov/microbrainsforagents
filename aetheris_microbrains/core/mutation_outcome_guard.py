@@ -208,6 +208,9 @@ class FramePreservationVerifier:
         pre_siblings: Optional[Mapping[str, Mapping[str, Any]]] = None,
         post_siblings: Optional[Mapping[str, Mapping[str, Any]]] = None,
         require_target_change: bool = False,
+        target_record_id: str = "target",
+        intermediate_events: Optional[Sequence[Mapping[str, Any]]] = None,
+        require_complete_audit_log: bool = False,
     ) -> Dict[str, Any]:
         """Verify non-target invariance, monotonic historical text preservation, and sibling stability."""
         if not isinstance(pre_record, Mapping) or not isinstance(post_record, Mapping):
@@ -273,18 +276,44 @@ class FramePreservationVerifier:
                 }
             )
 
+        trajectory_report: Optional[Dict[str, Any]] = None
+        if intermediate_events is not None or require_complete_audit_log:
+            from .trajectory_frame_invariance import TrajectoryFrameInvariantMonitor
+
+            trajectory_report = TrajectoryFrameInvariantMonitor.verify_trajectory(
+                initial_state=pre_record,
+                final_state=post_record,
+                events=intermediate_events,
+                target_record_id=target_record_id,
+                permitted_write_fields=permitted_write_fields,
+                require_target_change=require_target_change,
+                require_trajectory_invariance=require_complete_audit_log or (intermediate_events is not None),
+            )
+            if not trajectory_report["ok"]:
+                seen_keys = {(v.get("kind"), v.get("field")) for v in violations}
+                for tv in trajectory_report["violations"]:
+                    tk = (tv.get("kind"), tv.get("field"))
+                    if tk not in seen_keys:
+                        seen_keys.add(tk)
+                        violations.append(dict(tv))
+
         ok = len(violations) == 0
         finality = "PERSISTED_UNACTUATED" if (ok and changed_permitted) else ("ACK_UNPERSISTED" if not changed_permitted and require_target_change else "NEVER_DISPATCHED")
         if not ok and any(v["kind"] == "ack_unpersisted_no_target_change" for v in violations):
             finality = "ACK_UNPERSISTED"
 
-        return {
+        out: Dict[str, Any] = {
             "ok": ok,
             "decision": "allow" if ok else "deny",
             "finality_state": finality,
             "changed_permitted_fields": changed_permitted,
             "violations": violations,
         }
+        if trajectory_report is not None:
+            out["invariance_status"] = trajectory_report["invariance_status"]
+            out["endpoint_target_persisted"] = trajectory_report["endpoint_target_persisted"]
+            out["excursion_windows"] = trajectory_report["excursion_windows"]
+        return out
 
 
 @dataclass(frozen=True)

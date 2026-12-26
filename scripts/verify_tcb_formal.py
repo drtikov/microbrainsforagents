@@ -251,6 +251,23 @@ HARNESS_PROOF_CATALOG: Dict[str, Dict[str, str]] = {
         "proof_boundaries": "Symbolic u64 wave energies, i32 delay rate in permille, and i32 approach/ceiling velocities.",
         "not_proven": "Packet-loss statistical modeling on physical wireless links.",
     },
+    "proof_trajectory_aba_excursion_and_seq_gap_permanently_latched": {
+        "property_proven": (
+            "Any persisted intermediate mutation outside permitted_mask permanently latches "
+            "transient_breach_latched even after reverting to initial_bits, and any non-contiguous "
+            "sequence ID permanently latches seq_gap_latched."
+        ),
+        "proof_boundaries": "Symbolic u64 masks/state bits and u32 sequence numbers in pure bitwise O(1) arithmetic.",
+        "not_proven": "External audit log transport authenticity or cryptographic signing.",
+    },
+    "proof_coupled_power_spoofing_residual_and_constant_speed_overload_fail_closed": {
+        "property_proven": (
+            "verify_coupled_power_parity_milli fails closed on negative bounds, cross-plane "
+            "electro-mechanical residuals exceeding max_residual_mw, and constant-speed current surges."
+        ),
+        "proof_boundaries": "Symbolic i64/u32 power, speed-delta, and current bounds in division-free linear arithmetic.",
+        "not_proven": "Nonlinear variable-efficiency motor maps or harmonic skin-effect losses.",
+    },
 }
 
 

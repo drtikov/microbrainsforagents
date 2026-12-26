@@ -241,6 +241,12 @@ CORE_SECURITY_MODULES: Tuple[str, ...] = (
     "core/numerical_pde_and_conservation_auditor",
     "core/chemical_kinetics_and_equivalence_stats",
     "core/domain_cartridges_v033",
+    "core/trajectory_frame_invariance",
+    "core/physics_deception_and_coupled_load",
+    "core/progressive_triage_and_modal_verifier",
+    "core/observed_constraint_and_omission_gate",
+    "core/durable_epistemic_memory_and_ab_eval",
+    "core/domain_cartridges_v034",
 )
 
 LAB_RESEARCH_MODULES: Tuple[str, ...] = (

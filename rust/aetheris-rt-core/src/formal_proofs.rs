@@ -844,6 +844,58 @@ mod kani_proofs {
         let lim_dq: u32 = kani::any();
         assert!(verify_chunk_splice_continuity_milli(q, q, lim_q, dq, dq, lim_dq));
     }
+
+    #[kani::proof]
+    fn proof_trajectory_aba_excursion_and_seq_gap_permanently_latched() {
+        use crate::trajectory_and_deception::TrajectoryFieldGuard64;
+
+        let permitted: u64 = kani::any();
+        let init: u64 = kani::any();
+        let mid: u64 = kani::any();
+        let start_seq: u32 = kani::any();
+        let seq2: u32 = kani::any();
+
+        let mut g = TrajectoryFieldGuard64::new(permitted, init, start_seq);
+        let _ = g.step_write(start_seq, mid, true);
+        let leaked = ((mid ^ init) & !permitted) != 0;
+        if leaked {
+            assert!(g.transient_breach_latched);
+            // Reverting back to `init` MUST NEVER unlatch the transient breach.
+            assert!(!g.step_write(start_seq.wrapping_add(1), init, true));
+            assert!(g.transient_breach_latched);
+            assert!(!g.is_trajectory_clean());
+        } else if seq2 != start_seq.wrapping_add(1) {
+            assert!(!g.step_write(seq2, init, true));
+            assert!(g.seq_gap_latched);
+            assert!(!g.is_trajectory_clean());
+        }
+    }
+
+    #[kani::proof]
+    fn proof_coupled_power_spoofing_residual_and_constant_speed_overload_fail_closed() {
+        use crate::trajectory_and_deception::verify_coupled_power_parity_milli;
+
+        let elec: i64 = kani::any();
+        let mech: i64 = kani::any();
+        let max_res: i64 = kani::any();
+        let drpm: u32 = kani::any();
+        let tol_rpm: u32 = kani::any();
+        let cur: u32 = kani::any();
+        let max_cur: u32 = kani::any();
+
+        let ok = verify_coupled_power_parity_milli(elec, mech, max_res, drpm, tol_rpm, cur, max_cur);
+        if elec < 0 || mech < 0 || max_res < 0 {
+            assert!(!ok);
+        } else {
+            let diff = ((elec as i128) - (mech as i128)).unsigned_abs() as u64;
+            if diff > (max_res as u64) {
+                assert!(!ok);
+            }
+            if drpm <= tol_rpm && cur > max_cur {
+                assert!(!ok);
+            }
+        }
+    }
 }
 
 #[cfg(test)]

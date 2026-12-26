@@ -251,7 +251,7 @@ def test_verify_tcb_formal_assurance_levels(monkeypatch):
     assert res["kani_executed"] is False
     assert res["harnesses_verified_present"] is True
     evidence = res["proof_evidence"]
-    assert len(evidence) == 26
+    assert len(evidence) == 28
     assert all(item["catalogued"] is True for item in evidence)
     assert all(item["execution_status"] == "not_run_kani_absent" for item in evidence)
     assert set(mod.HARNESS_PROOF_CATALOG) == {
@@ -306,7 +306,7 @@ def test_docs_domain_counts_and_whitepaper_sync():
     from aetheris_microbrains.core.domain_gateway import DomainEnvelopeGateway
 
     expected_domains = len(DomainEnvelopeGateway().list_domains())
-    assert expected_domains == 64
+    assert expected_domains == 72
 
     readme = (REPO_ROOT / "README.md").read_text(encoding="utf-8")
     whitepaper = (REPO_ROOT / "WHITEPAPER.md").read_text(encoding="utf-8")
@@ -320,7 +320,7 @@ def test_docs_domain_counts_and_whitepaper_sync():
     assert "integer `MatMulInteger` ONNX is future work" in readme
 
     # WHITEPAPER date/version & Beta readiness posture must reflect December 6, 2026 updates
-    assert "**Technical White Paper — Version 2.9 (`v0.33.0`, Beta)**" in whitepaper
+    assert "**Technical White Paper — Version 3.0 (`v0.34.0`, Beta)**" in whitepaper
     assert "**Date:** December 25, 2026" in whitepaper
     assert "Production hypervisor" not in whitepaper
     assert f"{expected_domains} cross-domain" in whitepaper

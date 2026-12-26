@@ -124,6 +124,14 @@ SUPPORTED_DOMAIN_MODES = frozenset({
     "paper_textile_web_converting",
     "aquaculture_recirculating_ras",
     "heritage_archival_conservation",
+    "bridge_civil_shm",
+    "rotating_machinery_tribology",
+    "discrete_packaging_lineops",
+    "ics_ot_historian_integrity",
+    "district_heating_chp_steam",
+    "water_desalination_ro_membrane",
+    "lng_cryogenic_boiloff_terminal",
+    "elevator_ropeway_vertical_transit",
 })
 
 
@@ -210,6 +218,14 @@ BUILTIN_DOMAIN_TOOL_PREFIXES: Dict[str, Tuple[str, ...]] = {
     "paper_textile_web_converting": ("web_tension_", "solvent_dryer_", "roll_nip_"),
     "aquaculture_recirculating_ras": ("ras_tank_", "biofilter_", "ozone_ras_"),
     "heritage_archival_conservation": ("gallery_hvac_", "archive_light_", "anoxic_chamber_"),
+    "bridge_civil_shm": ("bridge_shm_", "viaduct_span_", "pier_scour_"),
+    "rotating_machinery_tribology": ("tribology_", "centrifugal_pump_", "bearing_diag_"),
+    "discrete_packaging_lineops": ("conveyor_drive_", "packaging_line_", "checkweigher_"),
+    "ics_ot_historian_integrity": ("ot_historian_", "dcs_parity_", "data_diode_"),
+    "district_heating_chp_steam": ("chp_boiler_", "steam_header_", "condensate_trap_"),
+    "water_desalination_ro_membrane": ("ro_membrane_", "desal_train_", "permeate_stage_"),
+    "lng_cryogenic_boiloff_terminal": ("lng_tank_", "bog_compressor_", "perc_coupler_"),
+    "elevator_ropeway_vertical_transit": ("traction_hoist_", "hoist_car_", "ropeway_gondola_"),
 }
 
 
@@ -299,6 +315,14 @@ CRITICAL_PHYSICAL_DOMAINS: frozenset[str] = frozenset(
         "precision_optics_astronomy",
         "food_haccp_pasteurization",
         "av_traffic_v2x_corridor",
+        "bridge_civil_shm",
+        "rotating_machinery_tribology",
+        "discrete_packaging_lineops",
+        "ics_ot_historian_integrity",
+        "district_heating_chp_steam",
+        "water_desalination_ro_membrane",
+        "lng_cryogenic_boiloff_terminal",
+        "elevator_ropeway_vertical_transit",
     }
 )
 

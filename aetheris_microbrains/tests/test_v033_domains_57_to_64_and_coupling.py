@@ -11,8 +11,8 @@ from aetheris_microbrains.core.domain_gateway import DomainEnvelopeGateway
 def test_v033_eight_new_domains_and_72_paired_hazards() -> None:
     res = run_paired_hazard_conformance()
     assert res["ok"] is True, [p for p in res["pairs"] if not p["ok"]]
-    assert res["total"] == 72
-    assert res["passed"] == 72
+    assert res["total"] == 82
+    assert res["passed"] == 82
 
 
 def test_v033_four_new_cross_domain_coupling_interlocks() -> None:

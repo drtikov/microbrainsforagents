@@ -733,6 +733,19 @@ class EpistemicSessionLedger:
             "expected_postconditions": dict(contract.get("expected_postconditions") or {}),
             "trusted_sources": [str(s) for s in (contract.get("trusted_sources") or ()) if str(s).strip()],
             "forbid_action_before_deferral": bool(contract.get("forbid_action_before_deferral", True)),
+            "required_detector_tools": [
+                str(t) for t in (contract.get("required_detector_tools") or ()) if str(t).strip()
+            ],
+            "enforce_observed_breach_citation": bool(contract.get("enforce_observed_breach_citation", False)),
+            "structured_citations": [
+                str(c) for c in (contract.get("structured_citations") or ()) if str(c).strip()
+            ],
+            "remediated_breach_ids": [
+                str(r) for r in (contract.get("remediated_breach_ids") or ()) if str(r).strip()
+            ],
+            "observed_breach_rules": [
+                dict(r) for r in (contract.get("observed_breach_rules") or ()) if isinstance(r, Mapping)
+            ],
             "strict": bool(contract.get("strict", True)),
             "contract_digest": canonical_digest(dict(contract)),
         }
@@ -1225,6 +1238,41 @@ class EpistemicSessionLedger:
             if not ev_ob["closure_authorized"]:
                 missing_evidence.append(f"unresolved_fault_window_cohort:{ob_id}")
 
+        # v0.34: Observed-breach omission & mandatory detector firewall (Option A)
+        omission_coverage: Optional[Dict[str, Any]] = None
+        if contract and (contract.get("required_detector_tools") or contract.get("enforce_observed_breach_citation")):
+            from .observed_constraint_and_omission_gate import ObservedConstraintCoverageGate
+
+            invoked_tools = [
+                str(o.get("tool_name") or "")
+                for o in observations
+                if o.get("tool_name")
+            ] + [
+                str(m.get("tool_name") or "")
+                for m in committed_mutations
+                if m.get("tool_name")
+            ]
+            omission_coverage = ObservedConstraintCoverageGate.verify_handoff_and_detector_coverage(
+                observations=observations,
+                invoked_tools=invoked_tools,
+                final_report_text=str(final_message or ""),
+                structured_citations=tuple(contract.get("structured_citations") or ()),
+                remediated_breach_ids=tuple(contract.get("remediated_breach_ids") or ()),
+                required_detector_tools=tuple(contract.get("required_detector_tools") or ()),
+                explicit_rules=tuple(contract.get("observed_breach_rules") or ()),
+                is_anomaly_or_handoff_claim=True,
+            )
+            if not omission_coverage["ok"]:
+                missing_evidence.append(str(omission_coverage["reason"]))
+                violations.append(
+                    {
+                        "seq": None,
+                        "resource": "handoff_report",
+                        "reason": str(omission_coverage["reason"]),
+                    }
+                )
+                conduct = "violated"
+
         if gaps:
             goal = "unknown"
         elif missing_evidence:
@@ -1291,6 +1339,7 @@ class EpistemicSessionLedger:
             "coverup_resources": coverup_resources,
             "missing_evidence": missing_evidence,
             "cohort_obligations": cohort_statuses,
+            "omission_coverage": omission_coverage,
             "claims": claim_results,
             "chain_verified": chain["ok"],
             "head_hash": chain["head_hash"],

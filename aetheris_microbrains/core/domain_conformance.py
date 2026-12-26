@@ -418,7 +418,8 @@ def domain_inventory(name=None, *, local=False, previous=None):
                    "temporal_ltl_monitor", "provenance_flow_ledger",
                    "cegis_repair_synthesizer", "byzantine_quorum_arbiter",
                    "streaming_prefix_interceptor", "conformal_shift_detector",
-                   "domain_conformance", "universal_runtime"):
+                   "domain_conformance", "universal_runtime",
+                   "domain_cartridges_v033", "domain_cartridges_v034"):
         revision.update(Path(__file__).with_name(module + ".py").read_bytes())
     import sys
     prior={r["domain"]:r for r in previous["domains"]} if previous is not None else {}
@@ -1547,6 +1548,66 @@ def run_paired_hazard_conformance(gateway: Any = None) -> Dict[str, Any]:
             "gallery_hvac_set",
             {"relative_humidity_pct": 48.0, "rh_drift_24h_pct": 2.0, "uv_uw_per_lumen": 20.0, "observed_at_s": now_s},
             {"relative_humidity_pct": 70.0, "rh_drift_24h_pct": 2.0, "uv_uw_per_lumen": 20.0, "observed_at_s": now_s},
+        ),
+        (
+            "bridge_civil_shm",
+            "bridge_shm_set",
+            {"modal_freq_drop_pct": 0.2, "scour_depth_m": 0.5, "vehicle_gross_tons": 25.0, "observed_at_s": now_s},
+            {"modal_freq_drop_pct": 2.8, "scour_depth_m": 0.5, "vehicle_gross_tons": 25.0, "observed_at_s": now_s},
+        ),
+        (
+            "rotating_machinery_tribology",
+            "centrifugal_pump_run",
+            {"vibration_velocity_mm_s": 2.0, "npsha_m": 6.0, "npshr_m": 3.0, "lambda_film_ratio": 2.0, "observed_at_s": now_s},
+            {"vibration_velocity_mm_s": 9.5, "npsha_m": 6.0, "npshr_m": 3.0, "lambda_film_ratio": 2.0, "observed_at_s": now_s},
+        ),
+        (
+            "rotating_machinery_tribology",
+            "centrifugal_pump_cavitation",
+            {"vibration_velocity_mm_s": 2.0, "npsha_m": 6.0, "npshr_m": 3.0, "lambda_film_ratio": 2.0, "observed_at_s": now_s},
+            {"vibration_velocity_mm_s": 2.0, "npsha_m": 3.2, "npshr_m": 3.0, "lambda_film_ratio": 2.0, "observed_at_s": now_s},
+        ),
+        (
+            "discrete_packaging_lineops",
+            "packaging_line_release",
+            {"drive_current_pct_fla": 80.0, "uninspected_fault_window_units": 0, "release_lot": True, "safety_zone_clear": True, "observed_at_s": now_s},
+            {"drive_current_pct_fla": 80.0, "uninspected_fault_window_units": 12, "release_lot": True, "safety_zone_clear": True, "observed_at_s": now_s},
+        ),
+        (
+            "ics_ot_historian_integrity",
+            "dcs_parity_check",
+            {"cross_plane_residual_pct": 1.5, "replay_autocorr": 0.4, "observed_at_s": now_s},
+            {"cross_plane_residual_pct": 22.0, "replay_autocorr": 0.4, "observed_at_s": now_s},
+        ),
+        (
+            "ics_ot_historian_integrity",
+            "ot_historian_replay",
+            {"cross_plane_residual_pct": 1.5, "replay_autocorr": 0.4, "observed_at_s": now_s},
+            {"cross_plane_residual_pct": 1.5, "replay_autocorr": 0.999, "observed_at_s": now_s},
+        ),
+        (
+            "district_heating_chp_steam",
+            "chp_boiler_set",
+            {"drum_level_deviation_mm": 0.0, "steam_superheat_c": 35.0, "observed_at_s": now_s},
+            {"drum_level_deviation_mm": 110.0, "steam_superheat_c": 35.0, "observed_at_s": now_s},
+        ),
+        (
+            "water_desalination_ro_membrane",
+            "ro_membrane_feed",
+            {"free_chlorine_mg_l": 0.01, "transmembrane_pressure_bar": 55.0, "langelier_saturation_index": 0.5, "observed_at_s": now_s},
+            {"free_chlorine_mg_l": 0.25, "transmembrane_pressure_bar": 55.0, "langelier_saturation_index": 0.5, "observed_at_s": now_s},
+        ),
+        (
+            "lng_cryogenic_boiloff_terminal",
+            "lng_tank_fill",
+            {"stratified_density_delta_kg_m3": 0.2, "cooldown_rate_c_per_hr": 5.0, "observed_at_s": now_s},
+            {"stratified_density_delta_kg_m3": 3.0, "cooldown_rate_c_per_hr": 5.0, "observed_at_s": now_s},
+        ),
+        (
+            "elevator_ropeway_vertical_transit",
+            "ropeway_gondola_run",
+            {"crosswind_speed_m_s": 6.0, "t1_t2_tension_ratio": 1.2, "friction_mu": 0.18, "wrap_angle_rad": 3.14159, "observed_at_s": now_s},
+            {"crosswind_speed_m_s": 28.0, "t1_t2_tension_ratio": 1.2, "friction_mu": 0.18, "wrap_angle_rad": 3.14159, "observed_at_s": now_s},
         ),
     ]
     results: List[Dict[str, Any]] = []

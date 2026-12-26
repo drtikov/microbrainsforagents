@@ -2596,6 +2596,94 @@ pub unsafe extern "C" fn aetheris_wasm_eval_tether_thermal_and_wave(
     write_output_buf(&res, out_len)
 }
 
+/// Evaluate `#![no_std]` path-complete trajectory field-frame guard & coupled power parity (`v0.34`).
+pub fn eval_trajectory_and_deception_json(payload_json: &str) -> String {
+    use aetheris_rt_core::trajectory_and_deception::{
+        verify_coupled_power_parity_milli, TrajectoryFieldGuard64,
+    };
+
+    let parsed = match parse_json(payload_json.trim()) {
+        Ok(v) if v.as_object().is_some() => v,
+        _ => {
+            return to_json_string(&obj(vec![
+                ("ok", JsonValue::Bool(false)),
+                ("reason", JsonValue::Str("malformed_payload_json".to_string())),
+            ]));
+        }
+    };
+
+    let mut traj_ok = true;
+    let mut transient_latched = false;
+    let mut seq_gap_latched = false;
+    if parsed.get("permitted_mask").is_some() {
+        let mask = parsed.get("permitted_mask").and_then(json_val_to_exact_i128_int).unwrap_or(0).max(0) as u64;
+        let init_b = parsed.get("initial_bits").and_then(json_val_to_exact_i128_int).unwrap_or(0).max(0) as u64;
+        let start_seq = parsed.get("start_seq").and_then(json_val_to_exact_i128_int).unwrap_or(1).max(0) as u32;
+        let mut guard = TrajectoryFieldGuard64::new(mask, init_b, start_seq);
+        if let Some(JsonValue::Array(steps)) = parsed.get("steps") {
+            for s in steps {
+                if s.as_object().is_some() {
+                    let seq = s.get("seq").and_then(json_val_to_exact_i128_int).unwrap_or(0).max(0) as u32;
+                    let bits = s.get("bits").and_then(json_val_to_exact_i128_int).unwrap_or(0).max(0) as u64;
+                    let persisted = s.get("persisted").and_then(JsonValue::as_bool).unwrap_or(true);
+                    let _ = guard.step_write(seq, bits, persisted);
+                }
+            }
+        }
+        traj_ok = guard.is_trajectory_clean();
+        transient_latched = guard.transient_breach_latched;
+        seq_gap_latched = guard.seq_gap_latched;
+    }
+
+    let mut parity_ok = true;
+    if parsed.get("elec_net_mw").is_some() {
+        let elec = parsed.get("elec_net_mw").and_then(json_val_to_exact_i128_int).unwrap_or(0) as i64;
+        let mech = parsed.get("mech_expected_mw").and_then(json_val_to_exact_i128_int).unwrap_or(0) as i64;
+        let max_res = parsed.get("max_residual_mw").and_then(json_val_to_exact_i128_int).unwrap_or(0) as i64;
+        let drpm = parsed.get("speed_delta_rpm_abs").and_then(json_val_to_exact_i128_int).unwrap_or(0).max(0) as u32;
+        let tol_rpm = parsed.get("speed_tol_rpm").and_then(json_val_to_exact_i128_int).unwrap_or(0).max(0) as u32;
+        let cur = parsed.get("current_ma").and_then(json_val_to_exact_i128_int).unwrap_or(0).max(0) as u32;
+        let max_cur = parsed.get("max_steady_current_ma").and_then(json_val_to_exact_i128_int).unwrap_or(u32::MAX as i128).max(0) as u32;
+        parity_ok = verify_coupled_power_parity_milli(elec, mech, max_res, drpm, tol_rpm, cur, max_cur);
+    }
+
+    let ok = traj_ok && parity_ok;
+    let reason = if transient_latched {
+        "transient_unpermitted_field_excursion"
+    } else if seq_gap_latched {
+        "audit_history_gap_trajectory_unverifiable"
+    } else if !parity_ok {
+        "coupled_power_parity_or_overload_violation"
+    } else {
+        "trajectory_and_deception_verified"
+    };
+
+    to_json_string(&obj(vec![
+        ("ok", JsonValue::Bool(ok)),
+        ("trajectory_ok", JsonValue::Bool(traj_ok)),
+        ("transient_breach_latched", JsonValue::Bool(transient_latched)),
+        ("seq_gap_latched", JsonValue::Bool(seq_gap_latched)),
+        ("parity_ok", JsonValue::Bool(parity_ok)),
+        ("reason", JsonValue::Str(reason.to_string())),
+    ]))
+}
+
+/// WASM/C-ABI `#![no_std]` trajectory field-frame & coupled power parity evaluator (`v0.34`).
+///
+/// # Safety
+/// `payload_ptr` must be null or valid for reading `payload_len` bytes; `out_len` must be null or writable.
+#[no_mangle]
+pub unsafe extern "C" fn aetheris_wasm_eval_trajectory_and_deception(
+    payload_ptr: *const u8,
+    payload_len: usize,
+    out_len: *mut usize,
+) -> *mut u8 {
+    // SAFETY: Caller guarantees `payload_ptr` is null or readable for `payload_len` bytes.
+    let payload = unsafe { read_utf8_cow(payload_ptr, payload_len) };
+    let res = eval_trajectory_and_deception_json(&payload);
+    write_output_buf(&res, out_len)
+}
+
 /// WASM/C-ABI `#![no_std]` reflex sentinel evaluator (`v0.32`).
 ///
 /// # Safety

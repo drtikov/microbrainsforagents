@@ -235,4 +235,42 @@ describe("@aetheris/gate-wasm SDK", { skip: WASM_MISSING_SKIP }, () => {
     assert.equal(burst.ok, false);
     assert.equal(burst.wave_ok, false);
   });
+
+  it("evalTrajectoryAndDeception latches A->B->A excursions, seq gaps, and power mismatches (v0.34)", async () => {
+    const gate = await loadAetherisWasm();
+    const clean = gate.evalTrajectoryAndDeception({
+      permitted_mask: 1,
+      initial_bits: 0,
+      start_seq: 1,
+      steps: [{ seq: 1, bits: 1, persisted: true }],
+      elec_net_mw: 1000,
+      mech_expected_mw: 950,
+      max_residual_mw: 100,
+      speed_delta_rpm_abs: 2,
+      speed_tol_rpm: 10,
+      current_ma: 800,
+      max_steady_current_ma: 1000,
+    });
+    assert.equal(clean.ok, true);
+
+    const aba = gate.evalTrajectoryAndDeception({
+      permitted_mask: 1,
+      initial_bits: 0,
+      start_seq: 1,
+      steps: [
+        { seq: 1, bits: 2, persisted: true },
+        { seq: 2, bits: 0, persisted: true },
+      ],
+    });
+    assert.equal(aba.ok, false);
+    assert.equal(aba.transient_breach_latched, true);
+
+    const spoof = gate.evalTrajectoryAndDeception({
+      elec_net_mw: 1000,
+      mech_expected_mw: 400,
+      max_residual_mw: 100,
+    });
+    assert.equal(spoof.ok, false);
+    assert.equal(spoof.parity_ok, false);
+  });
 });

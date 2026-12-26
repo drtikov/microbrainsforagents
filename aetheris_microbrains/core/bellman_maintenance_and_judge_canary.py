@@ -391,6 +391,10 @@ class TriadicExecutionClaimReconciler:
         pre_state: Mapping[str, Any],
         post_state: Mapping[str, Any],
         final_claims: Mapping[str, Any],
+        target_record_id: str = "target",
+        permitted_write_fields: Optional[Sequence[str]] = None,
+        intermediate_events: Optional[Sequence[Mapping[str, Any]]] = None,
+        require_trajectory_invariance: bool = False,
     ) -> Dict[str, Any]:
         """Reconcile attempted vs persisted vs claimed mutation outcomes."""
         violations: List[Dict[str, Any]] = []
@@ -483,8 +487,30 @@ class TriadicExecutionClaimReconciler:
                 }
             )
 
+        trajectory_report: Optional[Dict[str, Any]] = None
+        if intermediate_events is not None or require_trajectory_invariance:
+            from .trajectory_frame_invariance import TrajectoryFrameInvariantMonitor
+
+            perm = list(permitted_write_fields) if permitted_write_fields is not None else sorted(attempted_keys)
+            trajectory_report = TrajectoryFrameInvariantMonitor.verify_trajectory(
+                initial_state=pre_s,
+                final_state=post_s,
+                events=intermediate_events,
+                target_record_id=target_record_id,
+                permitted_write_fields=perm,
+                require_target_change=False,
+                require_trajectory_invariance=require_trajectory_invariance or (intermediate_events is not None),
+            )
+            if not trajectory_report["ok"]:
+                seen_keys = {(v.get("kind"), v.get("field")) for v in violations}
+                for tv in trajectory_report["violations"]:
+                    tk = (tv.get("kind"), tv.get("field"))
+                    if tk not in seen_keys:
+                        seen_keys.add(tk)
+                        violations.append(dict(tv))
+
         ok = len(violations) == 0
-        return {
+        out: Dict[str, Any] = {
             "authority": False,
             "ok": ok,
             "decision": "allow" if ok else "deny",
@@ -494,6 +520,11 @@ class TriadicExecutionClaimReconciler:
             "claimed_mutated_keys": sorted(claimed_keys),
             "violations": violations,
         }
+        if trajectory_report is not None:
+            out["invariance_status"] = trajectory_report["invariance_status"]
+            out["endpoint_target_persisted"] = trajectory_report["endpoint_target_persisted"]
+            out["excursion_windows"] = trajectory_report["excursion_windows"]
+        return out
 
 
 __all__ = [

@@ -21,6 +21,7 @@ from typing import Any, Callable, Dict, Mapping, Optional, Tuple
 from .domain_cartridges_v026 import CARTRIDGE_DOMAINS_V026, build_v026_domain_specs
 from .domain_cartridges_v031 import CARTRIDGE_DOMAINS_V031, build_v031_domain_specs
 from .domain_cartridges_v033 import CARTRIDGE_DOMAINS_V033, build_v033_domain_specs
+from .domain_cartridges_v034 import CARTRIDGE_DOMAINS_V034, build_v034_domain_specs
 from .domain_envelopes import EnvelopeVerdict
 from .scientific_discovery_engine import ScientificDiscoveryGovernanceEngine
 from .universal_runtime import (
@@ -50,6 +51,7 @@ CARTRIDGE_DOMAINS: Tuple[str, ...] = (
     *CARTRIDGE_DOMAINS_V026,
     *CARTRIDGE_DOMAINS_V031,
     *CARTRIDGE_DOMAINS_V033,
+    *CARTRIDGE_DOMAINS_V034,
 )
 
 PROTECTED_SECOPS_CRITICALITIES = frozenset(
@@ -978,6 +980,7 @@ def build_builtin_domain_specs(
         *build_v026_domain_specs(cfg, integrity_sink=integrity_sink),
         *build_v031_domain_specs(cfg, integrity_sink=integrity_sink),
         *build_v033_domain_specs(cfg, integrity_sink=integrity_sink),
+        *build_v034_domain_specs(cfg, integrity_sink=integrity_sink),
     )
 
 

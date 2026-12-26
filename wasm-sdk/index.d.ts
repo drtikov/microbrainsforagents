@@ -118,6 +118,11 @@ export interface AetherisWasmGate {
    * Evaluate `#![no_std]` winding thermal derating, wave-variable passivity, and tether/impact gate (`v0.33`).
    */
   evalTetherThermalAndWave(payload: string | Record<string, unknown>): Record<string, unknown>;
+
+  /**
+   * Evaluate `#![no_std]` path-complete trajectory field-frame guard & coupled power parity (`v0.34`).
+   */
+  evalTrajectoryAndDeception(payload: string | Record<string, unknown>): Record<string, unknown>;
 }
 
 /**

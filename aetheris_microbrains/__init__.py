@@ -17,7 +17,7 @@ import importlib
 from typing import Any, Dict, Tuple
 
 # Report the imported code's version even when an older installation is on sys.path.
-__version__ = "0.33.0"
+__version__ = "0.34.0"
 
 _LAZY_EXPORTS: Dict[str, Tuple[str, str]] = {
     # Hook
@@ -452,6 +452,21 @@ _LAZY_EXPORTS: Dict[str, Tuple[str, str]] = {
     "WinnersCurseShrinkageGate": (".core.compositional_and_censoring_stats", "WinnersCurseShrinkageGate"),
     "CARTRIDGE_DOMAINS_V031": (".core.domain_cartridges_v031", "CARTRIDGE_DOMAINS_V031"),
     "build_v031_domain_specs": (".core.domain_cartridges_v031", "build_v031_domain_specs"),
+    # v0.34 Trajectory Frame Invariance, Physics Deception, Progressive/Modal Triage, Omission Gate, Durable Capsules & Domains 65-72
+    "TrajectoryFrameInvariantMonitor": (".core.trajectory_frame_invariance", "TrajectoryFrameInvariantMonitor"),
+    "AmbiguousTargetZeroWriteGate": (".core.trajectory_frame_invariance", "AmbiguousTargetZeroWriteGate"),
+    "CrossPlanePhysicsParityObserver": (".core.physics_deception_and_coupled_load", "CrossPlanePhysicsParityObserver"),
+    "ConstantSpeedImplicitTorqueEstimator": (".core.physics_deception_and_coupled_load", "ConstantSpeedImplicitTorqueEstimator"),
+    "CyclicReplayAndFlatlineSpoofDetector": (".core.physics_deception_and_coupled_load", "CyclicReplayAndFlatlineSpoofDetector"),
+    "QualityMaskedSequentialTrendGate": (".core.progressive_triage_and_modal_verifier", "QualityMaskedSequentialTrendGate"),
+    "SpeedShiftedHarmonicSidebandVerifier": (".core.progressive_triage_and_modal_verifier", "SpeedShiftedHarmonicSidebandVerifier"),
+    "MultiModeCovariateEigenfrequencyGate": (".core.progressive_triage_and_modal_verifier", "MultiModeCovariateEigenfrequencyGate"),
+    "ObservedConstraintCoverageGate": (".core.observed_constraint_and_omission_gate", "ObservedConstraintCoverageGate"),
+    "OmissionCanarySynthesizer": (".core.observed_constraint_and_omission_gate", "OmissionCanarySynthesizer"),
+    "DurableEpistemicCapsuleStore": (".core.durable_epistemic_memory_and_ab_eval", "DurableEpistemicCapsuleStore"),
+    "PairedContextArchitectureEvaluator": (".core.durable_epistemic_memory_and_ab_eval", "PairedContextArchitectureEvaluator"),
+    "CARTRIDGE_DOMAINS_V034": (".core.domain_cartridges_v034", "CARTRIDGE_DOMAINS_V034"),
+    "build_v034_domain_specs": (".core.domain_cartridges_v034", "build_v034_domain_specs"),
 }
 
 __all__ = ["__version__", *list(_LAZY_EXPORTS.keys())]

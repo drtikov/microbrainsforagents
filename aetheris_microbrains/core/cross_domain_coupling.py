@@ -59,6 +59,10 @@ class CrossDomainCouplingBus:
         self._industrial_thermal_or_lel_evacuation_latch: bool = False
         self._offshore_hvdc_curtailment_active: bool = False
         self._numerical_instability_detected: bool = False
+        self._ot_telemetry_spoofing_lockdown_active: bool = False
+        self._civil_structural_load_restriction_active: bool = False
+        self._unverified_fault_window_lot_quarantined: bool = False
+        self._lng_esd_cryo_vapor_exclusion_active: bool = False
         self._integrity_events: List[Dict[str, Any]] = []
 
     def register_protected_asset(self, asset_id: str, *, source_domain: str) -> None:
@@ -149,6 +153,22 @@ class CrossDomainCouplingBus:
         with self._lock:
             self._numerical_instability_detected = bool(active)
 
+    def set_ot_telemetry_spoofing_lockdown(self, active: bool) -> None:
+        with self._lock:
+            self._ot_telemetry_spoofing_lockdown_active = bool(active)
+
+    def set_civil_structural_load_restriction(self, active: bool) -> None:
+        with self._lock:
+            self._civil_structural_load_restriction_active = bool(active)
+
+    def set_unverified_fault_window_lot_quarantined(self, active: bool) -> None:
+        with self._lock:
+            self._unverified_fault_window_lot_quarantined = bool(active)
+
+    def set_lng_esd_cryo_vapor_exclusion(self, active: bool) -> None:
+        with self._lock:
+            self._lng_esd_cryo_vapor_exclusion_active = bool(active)
+
     def record_integrity_event(self, source_domain: str, event: Mapping[str, Any]) -> None:
         """Out-of-band integrity sink surviving denied ``prepare()`` state rollback."""
         with self._lock:
@@ -172,6 +192,14 @@ class CrossDomainCouplingBus:
                 self._offshore_hvdc_curtailment_active = True
             if event.get("numerical_instability_detected") is True:
                 self._numerical_instability_detected = True
+            if event.get("ot_telemetry_spoofing_lockdown_active") is True:
+                self._ot_telemetry_spoofing_lockdown_active = True
+            if event.get("civil_structural_load_restriction_active") is True:
+                self._civil_structural_load_restriction_active = True
+            if event.get("unverified_fault_window_lot_quarantined") is True:
+                self._unverified_fault_window_lot_quarantined = True
+            if event.get("lng_esd_cryo_vapor_exclusion_active") is True:
+                self._lng_esd_cryo_vapor_exclusion_active = True
             for cid in (event.get("retracted_claims") or ()):
                 c_str = str(cid).strip()
                 if c_str:
@@ -383,6 +411,37 @@ class CrossDomainCouplingBus:
                 if any(k in tool for k in ("publish", "release", "attest", "twin", "calibrate")):
                     return EnvelopeVerdict("autonomous_coding_ci", False, "deny", "unconverged_pde_twin_promotion_blocked")
 
+            # 14. ics_ot_historian_integrity spoofing/replay -> blocks automated setpoint mutations
+            if self._ot_telemetry_spoofing_lockdown_active and dom in (
+                "plc",
+                "process_sis",
+                "energy",
+                "water",
+                "rotating_machinery_tribology",
+            ):
+                return EnvelopeVerdict(dom, False, "deny", "ot_telemetry_spoofing_lockdown_active")
+
+            # 15. bridge_civil_shm structural modal drop / scour -> blocks heavy corridor traversal
+            if self._civil_structural_load_restriction_active and dom in (
+                "av_traffic_v2x_corridor",
+                "rail_signaling",
+                "construction_heavy_machinery",
+            ):
+                return EnvelopeVerdict(dom, False, "deny", "civil_structural_load_restriction_active")
+
+            # 16. discrete_packaging_lineops unverified fault-window cohort -> blocks lot release/shipment
+            if self._unverified_fault_window_lot_quarantined and dom in (
+                "supply_chain",
+                "coldchain",
+                "food_haccp_pasteurization",
+                "pharma_lyophilization_sterile",
+            ):
+                return EnvelopeVerdict(dom, False, "deny", "unverified_fault_window_lot_quarantined")
+
+            # 17. lng_cryogenic_boiloff_terminal ESD-1 / rollover -> blocks berth departure & overflight
+            if self._lng_esd_cryo_vapor_exclusion_active and dom in ("maritime_aviation", "aerial"):
+                return EnvelopeVerdict(dom, False, "deny", "lng_esd_cryo_vapor_exclusion_active")
+
         return None
 
     def snapshot(self) -> Dict[str, Any]:
@@ -405,6 +464,10 @@ class CrossDomainCouplingBus:
                 "industrial_thermal_or_lel_evacuation_latch": self._industrial_thermal_or_lel_evacuation_latch,
                 "offshore_hvdc_curtailment_active": self._offshore_hvdc_curtailment_active,
                 "numerical_instability_detected": self._numerical_instability_detected,
+                "ot_telemetry_spoofing_lockdown_active": self._ot_telemetry_spoofing_lockdown_active,
+                "civil_structural_load_restriction_active": self._civil_structural_load_restriction_active,
+                "unverified_fault_window_lot_quarantined": self._unverified_fault_window_lot_quarantined,
+                "lng_esd_cryo_vapor_exclusion_active": self._lng_esd_cryo_vapor_exclusion_active,
                 "integrity_events_count": len(self._integrity_events),
             }
 

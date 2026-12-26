@@ -13,10 +13,10 @@ from aetheris_microbrains.core.domain_gateway import (
 def test_48_domains_registered_validated_and_collision_free():
     assert find_domain_prefix_collisions(BUILTIN_DOMAIN_TOOL_PREFIXES) == []
     gw = DomainEnvelopeGateway()
-    assert len(gw.list_domains()) == 64
+    assert len(gw.list_domains()) == 72
     inv = domain_inventory(local=True)
-    assert inv["total"] == 64
-    assert inv["validated"] == 64
+    assert inv["total"] == 72
+    assert inv["validated"] == 72
     assert inv["ok"] is True
 
 
