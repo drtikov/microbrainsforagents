@@ -212,3 +212,39 @@ def test_speed_shifted_sidebands_and_multimode_modal_triage() -> None:
     assert single["verdict"] == "REQUEST_INDEPENDENT_MEASUREMENT"
     assert single["request_measurement"] is True
     assert math.isfinite(single["modal_shifts_pct"][0])
+
+
+def test_v034_malformed_and_zero_intercept_inputs_fail_closed() -> None:
+    # MultiModeCovariateEigenfrequencyGate: zero intercept, NaN, missing keys -> fail closed
+    for bad_modes in [
+        [{"mode_id": "m1", "intercept_hz": 0, "temp_slope_hz_per_c": -0.01, "observed_hz": 2.8}] * 3,
+        [{"mode_id": "m1", "intercept_hz": float("nan"), "temp_slope_hz_per_c": -0.01, "observed_hz": 2.8}] * 3,
+        [{"mode_id": "m1", "intercept_hz": 3.0, "temp_slope_hz_per_c": -0.01}] * 3,
+    ]:
+        res = MultiModeCovariateEigenfrequencyGate.evaluate_modal_alarm(
+            modes=bad_modes, thermometers={"T1": 20.0, "T2": 20.0}
+        )
+        assert res["ok"] is False and res["reason"].startswith("invalid_modal_param:")
+
+    # SpeedShiftedHarmonicSidebandVerifier: NaN, Inf, string, list -> fail closed
+    for bad_fr in [float("nan"), float("inf"), "bad", []]:
+        res = SpeedShiftedHarmonicSidebandVerifier.verify_shifted_bearing_diagnosis(
+            prior_fault_type="outer_race",
+            prior_shaft_hz=20.0,
+            current_shaft_hz=bad_fr,
+            characteristic_orders={"outer_race": 3.5},
+            spectrum_peaks_hz_amp=[(70.0, 1.0)],
+            proposed_decision="accept",
+            proposed_fault_type="outer_race",
+        )
+        assert res["ok"] is False and res["reason"].startswith("invalid_bearing_param:")
+
+    # QualityMaskedSequentialTrendGate: NaN / bool baseline_means -> fail closed
+    for bad_mu in [float("nan"), True]:
+        res = QualityMaskedSequentialTrendGate.evaluate_maintenance_evidence(
+            channels={"v": [{"ts": 1, "value": 1}, {"ts": 2, "value": 2}, {"ts": 3, "value": 3}, {"ts": 4, "value": 4}]},
+            baseline_means={"v": bad_mu},
+            cusum_slack_k={"v": 0.1},
+            cusum_threshold_h={"v": 1.0},
+        )
+        assert res["ok"] is False and res["reason"].startswith("invalid_trend_param:")

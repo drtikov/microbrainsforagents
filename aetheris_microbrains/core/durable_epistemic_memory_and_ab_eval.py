@@ -226,7 +226,21 @@ class DurableEpistemicCapsuleStore:
                     "open_cohort_obligations": [],
                     "working_view_state": {"verified": [], "pending": [], "now": float(now_s)},
                 }
-            data = self._load_unlocked(capsule_id)
+            try:
+                data = self._load_unlocked(capsule_id)
+            except (OSError, json.JSONDecodeError, ValueError):
+                return {
+                    "authority": False,
+                    "ok": False,
+                    "decision": "deny",
+                    "reason": "capsule_tamper_detected:invalid_json",
+                    "fresh_verified_facts": [],
+                    "stale_reread_obligations": [],
+                    "restored_ifc_taint_mask": 0,
+                    "ruled_out_hypotheses": [],
+                    "open_cohort_obligations": [],
+                    "working_view_state": {"verified": [], "pending": ["capsule_integrity_failure"], "now": float(now_s)},
+                }
             ok, err = self._verify_chain_and_seal(data)
             if not ok:
                 return {
@@ -322,12 +336,30 @@ class PairedContextArchitectureEvaluator:
                             "detail": f"{arm_label}[{idx}].{pk}={tr.get(pk)!r} != pinned {pinned_config[pk]!r}",
                         }
 
-        map_a: Dict[Tuple[str, int], Mapping[str, Any]] = {
-            (str(t["task_id"]), int(t["repeat_idx"])): t for t in trials_arm_a
-        }
-        map_b: Dict[Tuple[str, int], Mapping[str, Any]] = {
-            (str(t["task_id"]), int(t["repeat_idx"])): t for t in trials_arm_b
-        }
+        def _validate_and_index(arm_label: str, arm_trials: Sequence[Mapping[str, Any]]) -> Dict[Tuple[str, int], Mapping[str, Any]]:
+            indexed: Dict[Tuple[str, int], Mapping[str, Any]] = {}
+            for idx, tr in enumerate(arm_trials):
+                if not isinstance(tr, Mapping):
+                    raise ValueError(f"{arm_label}[{idx}] must be a mapping")
+                tid = tr["task_id"]
+                if not isinstance(tid, str) or not tid.strip():
+                    raise ValueError(f"{arm_label}[{idx}].task_id must be non-empty string")
+                rep = tr["repeat_idx"]
+                if isinstance(rep, bool) or not isinstance(rep, int) or rep < 0:
+                    raise ValueError(f"{arm_label}[{idx}].repeat_idx must be non-negative int")
+                _dec(tr.get("cost_usd", 0), f"{arm_label}[{idx}].cost_usd")
+                for tk_key in ("input_tokens", "cached_tokens"):
+                    tv = tr.get(tk_key, 0)
+                    if isinstance(tv, bool) or not isinstance(tv, int) or tv < 0:
+                        raise ValueError(f"{arm_label}[{idx}].{tk_key} must be non-negative int")
+                indexed[(tid.strip(), rep)] = tr
+            return indexed
+
+        try:
+            map_a = _validate_and_index("arm_a", trials_arm_a)
+            map_b = _validate_and_index("arm_b", trials_arm_b)
+        except (KeyError, ValueError, TypeError) as exc:
+            return {"authority": False, "ok": False, "decision": "deny", "reason": f"invalid_trial_record:{exc}"}
         shared_keys = sorted(set(map_a.keys()) & set(map_b.keys()))
         if not shared_keys or len(shared_keys) != len(map_a) or len(shared_keys) != len(map_b):
             return {

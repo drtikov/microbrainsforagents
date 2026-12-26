@@ -825,7 +825,6 @@ def validate_outbound_http_url(
     resolve_dns: bool = True,
 ) -> Tuple[bool, str]:
     """Validate an outbound HTTP(S) URL against SSRF, ``file://`` local reads, and metadata/private IPs."""
-    import ipaddress
     import socket
     import urllib.parse
 
@@ -893,7 +892,6 @@ def safe_urlopen(
 ) -> Any:
     """Open an HTTP(S) URL with per-hop redirect SSRF validation and DNS-pinned socket connections."""
     import http.client
-    import ipaddress
     import socket
     import urllib.error
     import urllib.parse

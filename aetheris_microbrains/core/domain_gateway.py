@@ -1,7 +1,7 @@
 """Universal Cross-Domain Safety Envelope Gateway with In-Place Projection (pure stdlib, zero NumPy).
 
-Routes high-consequence MCP & agent tool calls across all 48 domains (23 specialized
-legacy `PolytopeSafetyEnvelope` classes + 25 declarative `UniversalDomainEngine` cartridges):
+Routes high-consequence MCP & agent tool calls across all 72 domains (23 specialized
+legacy `PolytopeSafetyEnvelope` classes + 49 declarative `UniversalDomainEngine` cartridges):
   1–12.  `energy`, `sre`, `quant`, `browser`, `wetlab`, `medical`, `aerial`, `plc`, `gpu`, `mobility`, `finops`, `netops`
   13–20. `onchain`, `water`, `process_sis`, `clinical`, `space`, `rf_spectrum`, `agtech`, `coldchain`
   21–30. `secops`, `telecom`, `bms`, `supply_chain`, `sci_discovery`, `maritime_aviation`,
@@ -340,7 +340,7 @@ def resolve_domain_gateway_profile(profile: Optional[str]) -> str:
 
 
 class DomainEnvelopeGateway:
-    """Stateful gateway evaluating, configuring, persisting, and projecting across all 48 domains."""
+    """Stateful gateway evaluating, configuring, persisting, and projecting across all 72 domains."""
 
     def __init__(
         self,

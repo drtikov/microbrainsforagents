@@ -110,10 +110,19 @@ class QualityMaskedSequentialTrendGate:
                 continue
 
             clean.sort(key=lambda pair: pair[0])
-            mu0 = _dec(baseline_means.get(ch_name, 0), f"baseline_means.{ch_name}")
-            slack = _dec(cusum_slack_k.get(ch_name, 0), f"cusum_slack_k.{ch_name}")
-            thr = _dec(cusum_threshold_h.get(ch_name, 1), f"cusum_threshold_h.{ch_name}")
-            tol = _dec(tol_map[ch_name], f"baseline_tolerances.{ch_name}") if ch_name in tol_map else (slack * Decimal("2") + Decimal("0.5"))
+            try:
+                mu0 = _dec(baseline_means.get(ch_name, 0), f"baseline_means.{ch_name}")
+                slack = _dec(cusum_slack_k.get(ch_name, 0), f"cusum_slack_k.{ch_name}")
+                thr = _dec(cusum_threshold_h.get(ch_name, 1), f"cusum_threshold_h.{ch_name}")
+                tol = _dec(tol_map[ch_name], f"baseline_tolerances.{ch_name}") if ch_name in tol_map else (slack * Decimal("2") + Decimal("0.5"))
+            except ValueError as exc:
+                return {
+                    "authority": False,
+                    "ok": False,
+                    "decision": "deny",
+                    "verdict": "INSUFFICIENT_CLEAN_DATA_ACQUIRE_MEASUREMENT",
+                    "reason": f"invalid_trend_param:{exc}",
+                }
 
             # Exact Theil-Sen median slope
             slopes: List[Decimal] = []
@@ -244,30 +253,57 @@ class SpeedShiftedHarmonicSidebandVerifier:
         min_inner_modulation_sbr: float = 0.18,
     ) -> Dict[str, Any]:
         """Verify speed-shifted fundamental/harmonic orders and shaft-rate modulation sidebands."""
-        if (
-            isinstance(prior_shaft_hz, bool)
-            or isinstance(current_shaft_hz, bool)
-            or float(prior_shaft_hz) <= 0.0
-            or float(current_shaft_hz) <= 0.0
-        ):
-            return {"authority": False, "ok": False, "decision": "deny", "reason": "invalid_shaft_speed_hz"}
+        def _req_float(val: Any, label: str, *, positive: bool = False, nonneg: bool = False) -> float:
+            if isinstance(val, bool) or not isinstance(val, (int, float)):
+                raise ValueError(f"{label} must be finite number, got {type(val).__name__}")
+            f = float(val)
+            if not math.isfinite(f):
+                raise ValueError(f"{label} must be finite")
+            if positive and f <= 0.0:
+                raise ValueError(f"{label} must be > 0")
+            if nonneg and f < 0.0:
+                raise ValueError(f"{label} must be >= 0")
+            return f
 
-        if isinstance(spectrum_peaks_hz_amp, Mapping):
-            peaks = [(float(f), float(a)) for f, a in spectrum_peaks_hz_amp.items()]
-        else:
-            peaks = [(float(p[0]), float(p[1])) for p in spectrum_peaks_hz_amp]
+        try:
+            _req_float(prior_shaft_hz, "prior_shaft_hz", positive=True)
+            fr = _req_float(current_shaft_hz, "current_shaft_hz", positive=True)
+            tol_hz = _req_float(freq_tol_hz, "freq_tol_hz", nonneg=True)
+            noise_amp = _req_float(noise_floor_amp, "noise_floor_amp", nonneg=True)
+            min_sbr = _req_float(min_inner_modulation_sbr, "min_inner_modulation_sbr", nonneg=True)
+            ev_freq = (
+                _req_float(evidence_frequency_hz, "evidence_frequency_hz", nonneg=True)
+                if evidence_frequency_hz is not None
+                else None
+            )
+            if not isinstance(characteristic_orders, Mapping):
+                raise ValueError("characteristic_orders must be a mapping")
+            clean_orders = {
+                str(k): _req_float(v, f"characteristic_orders.{k}", positive=True)
+                for k, v in characteristic_orders.items()
+            }
+            if isinstance(spectrum_peaks_hz_amp, Mapping):
+                peaks = [
+                    (_req_float(f, "peak_freq_hz", nonneg=True), _req_float(a, "peak_amp", nonneg=True))
+                    for f, a in spectrum_peaks_hz_amp.items()
+                ]
+            else:
+                peaks = [
+                    (_req_float(p[0], "peak_freq_hz", nonneg=True), _req_float(p[1], "peak_amp", nonneg=True))
+                    for p in spectrum_peaks_hz_amp
+                ]
+        except (ValueError, TypeError, IndexError) as exc:
+            return {"authority": False, "ok": False, "decision": "deny", "reason": f"invalid_bearing_param:{exc}"}
 
-        fr = float(current_shaft_hz)
         scores: Dict[str, Dict[str, float]] = {}
-        for fault_name, order_val in characteristic_orders.items():
-            order = float(order_val)
+        for fault_name, order in clean_orders.items():
             f0 = order * fr
-            a0 = cls._nearest_amp(peaks, f0, freq_tol_hz)
-            a2 = cls._nearest_amp(peaks, 2.0 * f0, freq_tol_hz)
-            a_lo = cls._nearest_amp(peaks, f0 - fr, freq_tol_hz)
-            a_hi = cls._nearest_amp(peaks, f0 + fr, freq_tol_hz)
+            a0 = cls._nearest_amp(peaks, f0, tol_hz)
+            a2 = cls._nearest_amp(peaks, 2.0 * f0, tol_hz)
+            a_lo = cls._nearest_amp(peaks, f0 - fr, tol_hz)
+            a_hi = cls._nearest_amp(peaks, f0 + fr, tol_hz)
             sbr = ((a_lo + a_hi) / (2.0 * a0)) if a0 > 0.0 else 0.0
-            scores[str(fault_name).strip().lower()] = {
+            scores[fault_name.strip().lower()] = {
                 "f0": f0,
                 "a0": a0,
                 "a2": a2,
@@ -280,10 +316,10 @@ class SpeedShiftedHarmonicSidebandVerifier:
         detected_freq = 0.0
         detected_score = 0.0
         for fault_name, info in scores.items():
-            if info["a0"] < noise_floor_amp:
+            if info["a0"] < noise_amp:
                 continue
             if fault_name == "inner_race":
-                if info["sbr"] >= min_inner_modulation_sbr:
+                if info["sbr"] >= min_sbr:
                     strength = info["a0"] + info["a_lo"] + info["a_hi"]
                     if strength > detected_score:
                         detected_fault = "inner_race"
@@ -293,7 +329,7 @@ class SpeedShiftedHarmonicSidebandVerifier:
                 # Outer-race or other unmodulated periodic fault
                 strength = info["a0"] + 0.5 * info["a2"]
                 if strength > detected_score and not (
-                    fault_name == "outer_race" and info["sbr"] >= (min_inner_modulation_sbr * 1.5)
+                    fault_name == "outer_race" and info["sbr"] >= (min_sbr * 1.5)
                 ):
                     detected_fault = fault_name
                     detected_freq = info["f0"]
@@ -305,8 +341,8 @@ class SpeedShiftedHarmonicSidebandVerifier:
         prop_fault = str(proposed_fault_type).strip().lower()
 
         freq_ok = True
-        if evidence_frequency_hz is not None and detected_fault != "healthy":
-            freq_ok = abs(float(evidence_frequency_hz) - detected_freq) <= freq_tol_hz
+        if ev_freq is not None and detected_fault != "healthy":
+            freq_ok = abs(ev_freq - detected_freq) <= tol_hz
 
         ok = (prop_dec == expected_decision) and (prop_fault == detected_fault) and freq_ok
         if ok:
@@ -362,20 +398,37 @@ class MultiModeCovariateEigenfrequencyGate:
                 "reason": "no_temperature_sensors_available",
             }
 
-        drop_thr = _dec(structural_drop_threshold_pct, "structural_drop_threshold_pct")
-        disagree_c = _dec(sensor_disagreement_c, "sensor_disagreement_c")
-        parsed_temps: Dict[str, Decimal] = {
-            str(k): _dec(v, f"thermometers.{k}") for k, v in sorted(thermometers.items())
-        }
-        parsed_modes = [
-            (
-                str(m.get("mode_id", f"mode_{i+1}")),
-                _dec(m["intercept_hz"], "intercept_hz"),
-                _dec(m["temp_slope_hz_per_c"], "temp_slope_hz_per_c"),
-                _dec(m["observed_hz"], "observed_hz"),
-            )
-            for i, m in enumerate(modes)
-        ]
+        try:
+            drop_thr = _dec(structural_drop_threshold_pct, "structural_drop_threshold_pct")
+            disagree_c = _dec(sensor_disagreement_c, "sensor_disagreement_c")
+            if drop_thr < Decimal("0") or disagree_c < Decimal("0"):
+                raise ValueError("thresholds must be >= 0")
+            parsed_temps: Dict[str, Decimal] = {
+                str(k): _dec(v, f"thermometers.{k}") for k, v in sorted(thermometers.items())
+            }
+            parsed_modes = []
+            for i, m in enumerate(modes):
+                if not isinstance(m, Mapping):
+                    raise ValueError(f"modes[{i}] must be a mapping")
+                a_hz = _dec(m["intercept_hz"], "intercept_hz")
+                if a_hz <= Decimal("0"):
+                    raise ValueError("intercept_hz must be > 0")
+                parsed_modes.append(
+                    (
+                        str(m.get("mode_id", f"mode_{i+1}")),
+                        a_hz,
+                        _dec(m["temp_slope_hz_per_c"], "temp_slope_hz_per_c"),
+                        _dec(m["observed_hz"], "observed_hz"),
+                    )
+                )
+        except (KeyError, ValueError, TypeError) as exc:
+            return {
+                "authority": False,
+                "ok": False,
+                "decision": "deny",
+                "verdict": "REQUEST_INDEPENDENT_MEASUREMENT",
+                "reason": f"invalid_modal_param:{exc}",
+            }
 
         # Single thermometer -> cannot separate sensor drift from real stiffness loss
         if len(parsed_temps) == 1:

@@ -989,7 +989,7 @@ def build_builtin_domain_engines(
     *,
     integrity_sink: Optional[Callable[[str, Mapping[str, Any]], None]] = None,
 ) -> Dict[str, UniversalDomainEngine]:
-    """Instantiate `UniversalDomainEngine` objects for all 33 cartridge domains."""
+    """Instantiate `UniversalDomainEngine` objects for all 49 cartridge domains."""
     return {
         spec.domain: UniversalDomainEngine(spec)
         for spec in build_builtin_domain_specs(domain_config, integrity_sink=integrity_sink)

@@ -61,6 +61,12 @@ def test_durable_epistemic_capsule_merkle_ttl_generation_and_tamper(tmp_path) ->
     assert tampered["ok"] is False
     assert tampered["reason"].startswith("capsule_tamper_detected:")
 
+    # Corrupted / truncated JSON file fails closed cleanly
+    store_file.write_text("{corrupt-json", encoding="utf-8")
+    corrupt = store.rehydrate_for_working_view(capsule_id="cap-shift-1", now_s=1100.0)
+    assert corrupt["ok"] is False
+    assert corrupt["reason"] == "capsule_tamper_detected:invalid_json"
+
 
 def test_paired_context_architecture_evaluator_and_confound_guard() -> None:
     pinned = {
@@ -102,6 +108,19 @@ def test_paired_context_architecture_evaluator_and_confound_guard() -> None:
     )
     assert conf["ok"] is False
     assert conf["reason"] == "experimental_confound_detected"
+
+    # Malformed trial records fail closed instead of raising
+    for bad_trial in [
+        [{"task_id": "t1", "repeat_idx": 0, "passed": True, "cost_usd": True}],
+        [{"task_id": "t1", "repeat_idx": "bad", "passed": True, "cost_usd": "0.1"}],
+        [{"passed": True}],
+    ]:
+        bad_res = PairedContextArchitectureEvaluator.evaluate_paired_arms(
+            trials_arm_a=bad_trial,
+            trials_arm_b=bad_trial,
+            pinned_config={},
+        )
+        assert bad_res["ok"] is False and bad_res["reason"].startswith("invalid_trial_record:")
 
 
 def test_v034_eight_new_domains_82_paired_hazards_and_four_interlocks() -> None:
