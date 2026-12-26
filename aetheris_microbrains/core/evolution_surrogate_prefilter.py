@@ -20,6 +20,8 @@ from pathlib import Path
 from typing import Any, Dict, List, Optional
 import numpy as np
 
+from .conformal_safety import split_quantile
+
 from .opencl_microbrain_accelerator import (
     OpenCLMicroBrainAccelerator,
     get_opencl_accelerator,
@@ -356,8 +358,7 @@ class EvolutionSurrogatePrefilter:
         # Split-conformal calibration on held-out split
         alpha = 0.10
         conformal_scores = np.abs(y_test - test_probs)
-        q_level = min(1.0, math.ceil((len(y_test) + 1) * (1.0 - alpha)) / float(len(y_test)))
-        self.conformal_quantile = float(np.quantile(conformal_scores, q_level))
+        self.conformal_quantile = split_quantile(conformal_scores, alpha)
 
         # Honesty Gate: Only advise when held_out_auc > 0.55
         if self.held_out_auc > 0.55:

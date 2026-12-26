@@ -49,22 +49,18 @@ class EpistemicOracle:
 
     def load_or_initialize(self) -> None:
         if ORACLE_WEIGHTS_FILE.exists():
-            try:
-                data = np.load(ORACLE_WEIGHTS_FILE)
-                self.W_target = data["W_target"]
-                self.W_predictor = data["W_predictor"]
-            except Exception as e:
-                logger.warning(f"Failed to load Epistemic Oracle weights: {e}")
-                self.save_weights()
+            with np.load(ORACLE_WEIGHTS_FILE, allow_pickle=False) as data:
+                target, predictor = data["W_target"], data["W_predictor"]
+            for matrix in (target, predictor):
+                if matrix.shape != (self.d_in, self.d_repr) or not np.isfinite(matrix).all():
+                    raise ValueError("Incompatible oracle weights")
+            self.W_target, self.W_predictor = target, predictor
         else:
             self.save_weights()
 
     def save_weights(self) -> None:
-        np.savez_compressed(
-            ORACLE_WEIGHTS_FILE,
-            W_target=self.W_target,
-            W_predictor=self.W_predictor,
-        )
+        from .wsp_substrate import save_arrays
+        save_arrays(ORACLE_WEIGHTS_FILE, W_target=self.W_target, W_predictor=self.W_predictor)
 
     def compute_uncertainty(self, feature_vec: np.ndarray) -> Dict[str, Any]:
         """
@@ -75,12 +71,8 @@ class EpistemicOracle:
             confidence: float in [0.0, 1.0]
         """
         x = np.asarray(feature_vec, dtype=np.float32).flatten()
-        if len(x) != self.d_in:
-            # Resize or pad/truncate to match d_in
-            if len(x) < self.d_in:
-                x = np.pad(x, (0, self.d_in - len(x)))
-            else:
-                x = x[: self.d_in]
+        if len(x) != self.d_in or not np.isfinite(x).all() or not np.any(x):
+            raise ValueError("Expected a finite nonzero feature vector of the configured width")
 
         # Normalization
         norm = np.linalg.norm(x) + 1e-12
@@ -106,11 +98,8 @@ class EpistemicOracle:
         Zero GPU, single-step CPU gradient: Delta W = lr * (x^T @ (target - pred))
         """
         x = np.asarray(feature_vec, dtype=np.float32).flatten()
-        if len(x) != self.d_in:
-            if len(x) < self.d_in:
-                x = np.pad(x, (0, self.d_in - len(x)))
-            else:
-                x = x[: self.d_in]
+        if len(x) != self.d_in or not np.isfinite(x).all() or not np.any(x):
+            raise ValueError("Expected a finite nonzero feature vector of the configured width")
 
         x_norm = (x / (np.linalg.norm(x) + 1e-12)).reshape(1, -1)  # (1, d_in)
         target_y = np.matmul(x_norm, self.W_target)  # (1, d_repr)

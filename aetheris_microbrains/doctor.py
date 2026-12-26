@@ -119,12 +119,22 @@ def _check_settings(rep: _Report, project_dir: Path, *, allow_uninstalled: bool 
     claude_dir = project_dir / ".claude"
     target: Optional[Path] = None
     for cand in (claude_dir / _SETTINGS_LOCAL.name, claude_dir / _SETTINGS_SHARED.name):
-        if cand.is_file():
+        try:
+            found = cand.is_file()
+        except OSError:
+            rep.fail("settings", f"could not inspect {cand}")
+            return
+        if found:
             target = cand
             break
     if target is None:
         user_global = Path.home() / ".claude" / "settings.json"
-        if user_global.is_file():
+        try:
+            has_global = user_global.is_file()
+        except OSError:
+            rep.warn("settings:user_global", f"could not inspect {user_global}")
+            has_global = False
+        if has_global:
             try:
                 ug_data = json.loads(user_global.read_text(encoding="utf-8"))
                 ug_hooks = ug_data.get("hooks", {}) if isinstance(ug_data, dict) else {}
@@ -274,10 +284,19 @@ def _check_daemon(rep: _Report, state_dir: Optional[Path] = None) -> None:
         info = json.loads(daemon_file.read_text(encoding="utf-8"))
         if not isinstance(info, dict):
             raise ValueError("daemon state is not a JSON object")
-    except Exception:
+    except FileNotFoundError:
         rep.ok("daemon", "not running (hook falls back to in-process evaluation)")
         return
-    port = int(info.get("port") or 0)
+    except (OSError, ValueError):
+        rep.warn("daemon", "daemon state unavailable or malformed")
+        return
+    try:
+        port = int(info.get("port") or 0)
+    except (TypeError, ValueError, OverflowError):
+        port = 0
+    if not 1 <= port <= 65535:
+        rep.warn("daemon", "invalid daemon port")
+        return
     raw_ver = info.get("version")
     ver = str(raw_ver if raw_ver is not None else "?")
     has_auth = bool(str(info.get("auth") or "").strip())
@@ -391,24 +410,32 @@ def pin_command(server: str, unpin: bool, project_dir: Path, state_dir: Optional
     return 0
 
 
-def _check_opencode(rep: _Report, project_dir: Path) -> None:
+def _check_opencode(rep: _Report, project_dir: Path, state_dir: Optional[Path] = None) -> None:
     """Verify the OpenCode ESM plugin install and the daemon token it depends on."""
     plugin_name = "aetheris-microbrains.js"
     candidates = [
         project_dir / ".opencode" / "plugins" / plugin_name,
         Path.home() / ".config" / "opencode" / "plugins" / plugin_name,
     ]
-    installed = next((p for p in candidates if p.is_file()), None)
-    if installed is None:
+    installed = None
+    unreadable = False
+    for candidate in candidates:
+        try:
+            if not candidate.is_file():
+                continue
+            low = candidate.read_text(encoding="utf-8").lower()
+        except (OSError, UnicodeError):
+            unreadable = True
+            rep.warn("opencode:plugin", f"could not inspect {candidate}")
+            continue
+        installed = candidate
+        break
+    if installed is None and not unreadable:
         rep.warn(
             "opencode:plugin",
             "not installed; run `aetheris install opencode --workspace .` (or without --workspace for global)",
         )
-    else:
-        try:
-            low = installed.read_text(encoding="utf-8", errors="ignore").lower()
-        except OSError:
-            low = ""
+    elif installed is not None:
         if "i:\\" in low or "i:/" in low or "c:\\users\\" in low or "c:/users/" in low:
             rep.fail("opencode:plugin", f"contains a machine-specific path: {installed}")
         else:
@@ -420,13 +447,15 @@ def _check_opencode(rep: _Report, project_dir: Path) -> None:
     if not token:
         # Mirror the plugin: it falls back to the token in hook_daemon.json.
         try:
-            state = json.loads((get_state_dir() / "hook_daemon.json").read_text(encoding="utf-8"))
+            state = json.loads(((state_dir or get_state_dir()) / "hook_daemon.json").read_text(encoding="utf-8"))
         except (OSError, ValueError):
             state = {}
         url_port = re.search(r":(\d+)(?:/|$)", daemon_url)
+        if not isinstance(state, dict):
+            state = {}
         port_matches = not url_port or str(state.get("port")) == url_port.group(1)
-        if isinstance(state, dict) and state.get("auth") and port_matches:
-            token = str(state["auth"])
+        if isinstance(state.get("auth"), str) and port_matches:
+            token = state["auth"].strip()
             token_source = "hook_daemon.json"
     if token:
         rep.ok("opencode:token", f"daemon token available via {token_source}")
@@ -605,7 +634,7 @@ def run_doctor(
     _check_policy(rep, policy_path)
     _check_journal(rep, state_dir=state_dir)
     _check_mcp_pins(rep, root, state_dir=state_dir)
-    _check_opencode(rep, root)
+    _check_opencode(rep, root, state_dir=state_dir)
     _check_daemon(rep, state_dir=state_dir)
     _check_secret_vault(rep, state_dir=state_dir)
     _check_rust_shim(rep)
@@ -767,6 +796,7 @@ def main(argv: Optional[List[str]] = None) -> int:
     parser.add_argument("--max-chars", type=int, default=10_000, help="Character ceiling for --check-budget (default: 10000)")
     parser.add_argument("--compliance", action="store_true", help="Print the ISO 10218 / IEC 62443 evidence gap analysis (not a certification)")
     parser.add_argument("--stop-cert", default=None, metavar="FILE", help="Verify a sealed T0/T1/T2 stop-latency certificate JSON")
+    parser.add_argument("--hardware", action="store_true", help="Inspect local accelerator and runtime availability")
     parser.add_argument("--rt", action="store_true", help="Inspect real-time host readiness (PREEMPT_RT, CPU isolation, mlockall)")
     parser.add_argument("--bench", action="store_true", help="With --rt, run cyclic jitter & safety-filter WCET benchmark")
     parser.add_argument("--bench-iters", type=int, default=100, help="Iterations for --rt --bench (default: 100)")
@@ -787,6 +817,15 @@ def main(argv: Optional[List[str]] = None) -> int:
     parser.add_argument("--require-mcp",action="store_true")
     parser.add_argument("--previous-runtime",type=Path)
     args = parser.parse_args(argv)
+    if args.hardware:
+        from .core.hardware_router import get_hardware_report
+        hardware = get_hardware_report()
+        if args.json:
+            print(json.dumps(hardware, sort_keys=True))
+        else:
+            for key, value in hardware.items():
+                print(f"{key} = {value}")
+        return 0
     if (args.require_native or args.require_mcp or args.previous_runtime) and not args.probe_runtime:
         parser.error("runtime requirements need --probe-runtime")
     if args.probe_runtime and not args.overview:

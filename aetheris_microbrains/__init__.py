@@ -116,6 +116,8 @@ _LAZY_EXPORTS: Dict[str, Tuple[str, str]] = {
     "HyperdimensionalVSAEngine": (".core.hyperdimensional_vsa_engine", "HyperdimensionalVSAEngine"),
     "WSPNeuralSurgeon": (".core.wsp_neural_surgeon", "WSPNeuralSurgeon"),
     # Meta-cognitive
+    "ActiveInferenceCluster": (".core.active_inference", "ActiveInferenceCluster"),
+    "run_active_inference_simulation": (".core.active_inference", "run_active_inference_simulation"),
     "StructuralCausalModel": (".core.causal_world_model", "StructuralCausalModel"),
     "CausalWorldModel": (".core.causal_world_model", "CausalWorldModel"),
     "CausalVariable": (".core.causal_world_model", "CausalVariable"),

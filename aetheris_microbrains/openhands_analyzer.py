@@ -8,7 +8,12 @@ from typing import Any, Dict, Optional
 try:
     from openhands.sdk.security.analyzer import SecurityAnalyzerBase  # type: ignore[import-not-found]
     from openhands.sdk.security.risk import SecurityRisk  # type: ignore[import-not-found]
-except Exception:
+    SDK_AVAILABLE = True
+except ModuleNotFoundError as exc:
+    if exc.name not in {"openhands", "openhands.sdk"}:
+        raise
+    SDK_AVAILABLE = False
+
     class SecurityRisk(str, Enum):  # type: ignore[no-redef]
         """Fallback OpenHands SecurityRisk enum when openhands-sdk is not installed."""
 

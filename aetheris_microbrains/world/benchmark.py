@@ -82,6 +82,10 @@ def run_mpc_benchmark(
     seed: int = 0,
 ) -> BenchmarkResult:
     """Compare MPC-through-the-model against a random policy, paired by seed."""
+    if episodes < 1 or max_steps < 1:
+        raise ValueError("episodes and max_steps must be positive")
+    if model is None:
+        raise ValueError("MPC requires a fitted model")
     # The uncertainty penalty is not optional in practice: the ensemble is
     # accurate on-distribution but optimistic off it, and MPPI will exploit
     # that unless imagined states that disagree between members are penalized.

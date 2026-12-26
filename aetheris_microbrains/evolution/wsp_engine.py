@@ -29,9 +29,8 @@ WSP_LEDGER_FILE = STORE_DIR / "wsp_ledger.jsonl"
 REPETITIVE_FAILURES_FILE = STORE_DIR / "wsp_failure_tracker.json"
 
 
-class WSPSpectralInvariantViolation(Exception):
+class WSPSpectralInvariantViolation(ValueError):
     """Raised when a candidate weight patch violates formal stability invariants."""
-    pass
 
 
 class WSPEngine:
@@ -50,6 +49,9 @@ class WSPEngine:
         max_condition_number: float = 250.0,
         max_frobenius_ratio: float = 1.35,
     ):
+        if (not math.isfinite(max_condition_number) or max_condition_number < 1
+                or not math.isfinite(max_frobenius_ratio) or max_frobenius_ratio <= 0):
+            raise ValueError("Invalid spectral limits")
         self.router = router or CPUMicroRouter()
         self.assoc_mem = assoc_mem or ROMEAssociativeMemory()
         self.sae = sae or ConceptSparseAutoencoder(d_model=self.router.d_hidden)
@@ -71,18 +73,24 @@ class WSPEngine:
         2. Frobenius Norm Ratio: ||W_cand||_F / ||W_base||_F <= max_frobenius_ratio (prevents exploding weights).
         3. NaN / Inf check.
         """
+        if layer_name not in ("W1", "W2") or W_candidate.shape != W_base.shape:
+            raise WSPSpectralInvariantViolation("Invalid layer or matrix shape")
+        if not np.isfinite(W_base).all() or not np.any(W_base):
+            raise WSPSpectralInvariantViolation("Invalid reference weights")
         if not np.all(np.isfinite(W_candidate)):
             raise WSPSpectralInvariantViolation(f"Candidate weight matrix for {layer_name} contains NaN or Inf.")
 
-        U, S, Vt = np.linalg.svd(W_candidate, full_matrices=False)
-        cond_num = float(S[0] / (S[-1] + 1e-12))
+        S = np.linalg.svd(W_candidate.astype(float), compute_uv=False)
+        if S[-1] <= 0 or not np.isfinite(S).all():
+            raise WSPSpectralInvariantViolation("Degenerate candidate matrix")
+        cond_num = float(S[0] / S[-1])
         if cond_num > self.max_condition_number:
             raise WSPSpectralInvariantViolation(
                 f"Candidate condition number {cond_num:.2f} exceeds safety threshold {self.max_condition_number}."
             )
 
-        norm_cand = float(np.linalg.norm(W_candidate, ord="fro"))
-        norm_base = float(np.linalg.norm(W_base, ord="fro")) + 1e-12
+        norm_cand = float(np.linalg.norm(W_candidate.astype(float), ord="fro"))
+        norm_base = float(np.linalg.norm(W_base.astype(float), ord="fro"))
         ratio = norm_cand / norm_base
         if ratio > self.max_frobenius_ratio:
             raise WSPSpectralInvariantViolation(
@@ -101,6 +109,8 @@ class WSPEngine:
     # Spectral Inspection & SVD Manipulation
     # -------------------------------------------------------------------------
     def inspect_spectrum(self, layer_name: str = "W1") -> Dict[str, Any]:
+        if layer_name not in ("W1", "W2"):
+            raise ValueError("Unknown layer")
         W = self.router.W1_effective if layer_name == "W1" else self.router.W2_effective
         U, S, Vt = np.linalg.svd(W, full_matrices=False)
         total_energy = float(np.sum(S**2))
@@ -114,7 +124,7 @@ class WSPEngine:
             "condition_number": round(cond_number, 2),
             "top3_energy_ratio": round(top_3_ratio, 4),
             "has_dominant_rut": bool(top_3_ratio > 0.65),
-            "is_degenerate": bool(cond_number > 150.0),
+            "is_degenerate": bool(S[-1] <= 0 or cond_number > 150.0),
         }
 
     def regularize_spectrum(self, layer_name: str = "W1", max_condition: float = 50.0) -> Dict[str, Any]:
@@ -130,6 +140,8 @@ class WSPEngine:
         U, S, Vt = np.linalg.svd(W_eff, full_matrices=False)
         old_cond = float(S[0] / (S[-1] + 1e-12))
 
+        if not math.isfinite(max_condition) or max_condition < 1:
+            raise ValueError("Invalid maximum condition number")
         min_allowed_s = S[0] / max_condition
         new_S = np.maximum(S, min_allowed_s)
 
@@ -139,8 +151,7 @@ class WSPEngine:
         cand_W = W_eff + total_delta
         self.verify_spectral_invariants(cand_W, W_base, layer_name)
 
-        delta_target += total_delta
-        self.router.save_active_patches()
+        self.router.commit_patches(**{"delta_" + layer_name: delta_target + total_delta})
 
         new_cond = float(new_S[0] / (new_S[-1] + 1e-12))
         record = {
@@ -173,6 +184,8 @@ class WSPEngine:
         old_top_s = float(S[0])
         old_energy = float(np.sum(S**2))
 
+        if not 0 < damping_factor <= 1:
+            raise ValueError("Invalid damping factor")
         new_S = S.copy()
         new_S[0] = S[0] * damping_factor
 
@@ -195,8 +208,7 @@ class WSPEngine:
         # Formal Invariant Check
         self.verify_spectral_invariants(cand_effective, W_base, layer_name)
 
-        delta_target += total_delta
-        self.router.save_active_patches()
+        self.router.commit_patches(**{"delta_" + layer_name: delta_target + total_delta})
 
         record = {
             "timestamp": datetime.datetime.now(datetime.timezone.utc).isoformat(),
@@ -223,7 +235,6 @@ class WSPEngine:
         beta: float = 0.35,
     ) -> Dict[str, Any]:
         """
-        Implements the exact MIT CSAIL GPT-6 Astra weight editing mechanism:
         Identifies columns contributing most heavily to the cyclic attractor vector v_attractor
         and subtracts the directional projection:
             W_col = W_col - beta * (v_attractor^T @ W_col) * v_attractor
@@ -234,7 +245,10 @@ class WSPEngine:
         delta_target = self.router.delta_W1 if layer_name == "W1" else self.router.delta_W2
 
         v = np.asarray(v_attractor, dtype=np.float32).flatten()
-        v_norm = np.linalg.norm(v) + 1e-12
+        v_norm = np.linalg.norm(v)
+        if (len(v) not in W_eff.shape or not np.isfinite(v_norm) or v_norm <= 0
+                or type(n_columns) is not int or n_columns < 1 or not 0 < beta <= 1):
+            raise ValueError("Invalid direction, count or projection factor")
         v_unit = (v / v_norm).reshape(-1, 1)  # Column vector (d_target, 1)
 
         # For W of shape (d_in, d_out), column W[:, j] is in R^{d_in} while output row is in R^{d_out}.
@@ -268,9 +282,9 @@ class WSPEngine:
         # Formal safety gate
         self.verify_spectral_invariants(cand_effective, W_base, layer_name)
 
-        # Apply surgical patch
-        delta_target += subtraction_delta
-        self.router.save_active_patches()
+        if not np.any(subtraction_delta):
+            raise ValueError("No component along requested direction")
+        self.router.commit_patches(**{"delta_" + layer_name: delta_target + subtraction_delta})
 
         n_patched = int(k_cols if len(v) == d_in else k_rows)
         params_touched = int(np.count_nonzero(subtraction_delta))
@@ -300,8 +314,7 @@ class WSPEngine:
         cand_effective = W_base + (delta_target + patch)
         self.verify_spectral_invariants(cand_effective, W_base, layer_name)
 
-        delta_target += patch
-        self.router.save_active_patches()
+        self.router.commit_patches(**{"delta_" + layer_name: delta_target + patch})
 
         record = {
             "timestamp": datetime.datetime.now(datetime.timezone.utc).isoformat(),
@@ -379,15 +392,16 @@ class WSPEngine:
         d_W2 = lens["delta_W2"]
 
         # Validate Invariants before committing
+        if d_W1.shape != self.router.W1_base.shape or d_W2.shape != self.router.W2_base.shape:
+            raise ValueError("Incompatible lens dimensions")
         cand_W1 = self.router.W1_base + d_W1
         cand_W2 = self.router.W2_base + d_W2
         self.verify_spectral_invariants(cand_W1, self.router.W1_base, "W1")
         self.verify_spectral_invariants(cand_W2, self.router.W2_base, "W2")
 
         # Apply lens deltas
-        self.router.delta_W1[:] = d_W1
-        self.router.delta_W2[:] = d_W2
-        self.router.save_active_patches()
+        self.router.commit_patches(delta_W1=d_W1, delta_W2=d_W2)
+        self.lens_manager.active_lens_name = lens_name
 
         record = {
             "timestamp": datetime.datetime.now(datetime.timezone.utc).isoformat(),
@@ -434,7 +448,11 @@ class WSPEngine:
             W' = W + (v - W @ k) @ (C_inv @ k)^T / (k^T @ C_inv @ k)
         Grafts new facts or routing behaviors into weights in closed form without backpropagation.
         """
-        # Convert string representations to deterministic semantic dense feature vectors if needed
+        if layer_target not in ("W1", "W2"):
+            raise ValueError("Unknown layer")
+        # String keys are deterministic identifiers, not semantic embeddings.
+        if any(isinstance(x, str) and not x.strip() for x in (key_concept, target_response)):
+            raise ValueError("Empty associative key or target")
         if isinstance(key_concept, str):
             k_hash = int(hashlib.md5(key_concept.encode("utf-8"), usedforsecurity=False).hexdigest()[:8], 16)
             rng_k = np.random.default_rng(k_hash)
@@ -455,7 +473,9 @@ class WSPEngine:
             if len(v_vec) != self.assoc_mem.d_val:
                 v_vec = np.pad(v_vec, (0, max(0, self.assoc_mem.d_val - len(v_vec))))[:self.assoc_mem.d_val]
 
-        rome_result = self.assoc_mem.apply_rome_edit(k_vec, v_vec)
+        from copy import deepcopy
+        candidate_memory = deepcopy(self.assoc_mem)
+        rome_result = candidate_memory.apply_rome_edit(k_vec, v_vec)
 
         # Graft rank-1 associative delta into router layer matching CPUMicroRouter (d_in, d_out) layout
         W_target = self.router.W2_effective if layer_target == "W2" else self.router.W1_effective
@@ -467,7 +487,7 @@ class WSPEngine:
         v_proj = np.pad(v_vec, (0, max(0, d_out - len(v_vec))))[:d_out].reshape(-1, 1)
         denom = float(np.dot(k_proj.flatten(), k_proj.flatten()))
         if denom < 1e-8:
-            rank1_delta = np.zeros_like(W_target)
+            raise ValueError("Key has no projection on the selected layer")
         else:
             curr_pred = np.matmul(W_target.T, k_proj)  # (d_out, 1) for row-vector forward x @ W
             err = v_proj - curr_pred
@@ -484,14 +504,12 @@ class WSPEngine:
 
         # Verify stability
         cand_W = W_target + rank1_delta
-        try:
-            self.verify_spectral_invariants(cand_W, W_base, layer_target)
-            delta_target += rank1_delta.astype(np.float32)
-            self.router.save_active_patches()
-            layer_patched = True
-        except Exception as e:
-            layer_patched = False
-            logger.debug(f"Router layer grafting bypassed due to spectral guard: {e}")
+        self.verify_spectral_invariants(cand_W, W_base, layer_target)
+        if not np.any(rank1_delta):
+            raise ValueError("Graft produced no router change")
+        self.router.commit_patches(**{"delta_" + layer_target: delta_target + rank1_delta})
+        self.assoc_mem.W_mem = candidate_memory.W_mem
+        self.assoc_mem.C_inv = candidate_memory.C_inv
 
         record = {
             "timestamp": datetime.datetime.now(datetime.timezone.utc).isoformat(),
@@ -500,7 +518,9 @@ class WSPEngine:
             "target_response": str(target_response)[:60],
             "residual_norm": round(float(rome_result["residual_norm"]), 6),
             "delta_norm": round(float(rome_result["delta_norm"]), 6),
-            "layer_grafted": layer_patched,
+            "layer_grafted": True,
+            "key_encoding": "seeded_identifier" if isinstance(key_concept, str) else "vector",
+            "router_residual_norm": float(np.linalg.norm(v_proj - cand_W.T @ k_proj)),
             "layer_target": layer_target,
         }
         self._record_ledger(record)

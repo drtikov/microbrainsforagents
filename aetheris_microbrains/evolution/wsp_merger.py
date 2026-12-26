@@ -14,6 +14,8 @@ from typing import Dict, List, Optional, Tuple, Any
 
 import numpy as np
 
+from .wsp_substrate import save_arrays
+
 logger = logging.getLogger(__name__)
 
 STORE_DIR = Path("memory/store")
@@ -66,8 +68,8 @@ class WeightSpaceMerger:
         """
         if not deltas:
             raise ValueError("Deltas list cannot be empty for TIES-merging.")
-        if len(deltas) == 1:
-            return deltas[0].copy()
+        if not 0 < k_sparsity <= 1 or any(not d.size or not np.isfinite(d).all() for d in deltas):
+            raise ValueError("Expected finite nonempty matrices and sparsity in (0, 1]")
 
         shape = deltas[0].shape
         for d in deltas:
@@ -75,8 +77,13 @@ class WeightSpaceMerger:
                 raise ValueError(f"Mismatched shapes in TIES merge: {d.shape} vs {shape}")
 
         n_models = len(deltas)
-        w = np.array(weights if weights else [1.0 / n_models] * n_models, dtype=np.float32)
+        w = np.asarray(weights if weights is not None else np.ones(n_models), dtype=float)
+        if w.shape != (n_models,) or not np.isfinite(w).all() or np.any(w < 0) or not np.any(w):
+            raise ValueError("Expected one finite nonnegative weight per matrix and a positive sum")
+        w = w / np.max(w)
         w = w / np.sum(w)
+        if len(deltas) == 1:
+            return deltas[0].copy()
 
         # Step 1: Trim (keep top k_sparsity by magnitude)
         trimmed_deltas = []
@@ -90,7 +97,7 @@ class WeightSpaceMerger:
         trimmed_stack = np.stack(trimmed_deltas, axis=0)  # (N, *shape)
 
         # Step 2: Elect Sign
-        signed_sums = np.sum(trimmed_stack, axis=0)  # (*shape)
+        signed_sums = np.average(trimmed_stack, weights=w, axis=0)  # (*shape)
         elected_sign = np.sign(signed_sums)
         # Ties/zeros defaulted to positive
         elected_sign[elected_sign == 0] = 1.0
@@ -144,7 +151,13 @@ class WeightSpaceMerger:
         if not attempt_deltas:
             raise ValueError("No attempt deltas provided to brew soup.")
 
+        if not name or not all(c.isalnum() or c in "_-" for c in name):
+            raise ValueError("Invalid soup name")
+        if not attempt_deltas[0] or any(d.keys() != attempt_deltas[0].keys() for d in attempt_deltas):
+            raise ValueError("All attempts must supply the same nonempty set of layers")
         scores = np.array(performance_scores, dtype=np.float32)
+        if scores.shape != (len(attempt_deltas),) or not np.isfinite(scores).all():
+            raise ValueError("Expected one finite score per attempt")
         if use_greedy:
             # Softmax / normalized score weighting
             exp_s = np.exp(scores - np.max(scores))
@@ -162,7 +175,7 @@ class WeightSpaceMerger:
             soup_dict[l_name] = self.ties_merge(layer_deltas, k_sparsity=0.3, weights=weights)
 
         save_path = self.soups_dir / f"{name}.npz"
-        np.savez_compressed(save_path, **soup_dict)
+        save_arrays(save_path, **soup_dict)
 
         return {
             "name": name,

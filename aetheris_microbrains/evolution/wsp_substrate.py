@@ -6,13 +6,27 @@ Runs purely on NumPy / PyTorch CPU with zero GPU requirement (< 10 MB RAM, < 1ms
 """
 
 from __future__ import annotations
-import logging
+import os
+import tempfile
 from pathlib import Path
 from typing import Dict, Any
 
 import numpy as np
 
-logger = logging.getLogger(__name__)
+from ..core.atomic import atomic_replace
+
+
+def save_arrays(path: Path, **arrays: Any) -> None:
+    """Only publish a complete archive, including when a write fails."""
+    path.parent.mkdir(parents=True, exist_ok=True)
+    fd, filename = tempfile.mkstemp(dir=path.parent, suffix=".npz")
+    try:
+        with os.fdopen(fd, "wb") as stream:
+            np.savez_compressed(stream, **arrays)
+        atomic_replace(filename, str(path))
+    finally:
+        Path(filename).unlink(missing_ok=True)
+
 
 STORE_DIR = Path("memory/store")
 BASE_WEIGHTS_FILE = STORE_DIR / "wsp_base_weights.npz"
@@ -58,40 +72,33 @@ class CPUMicroRouter:
 
     def load_or_initialize(self) -> None:
         """Loads base weights and active patches if they exist, or saves initial base state."""
+        def read_arrays(path, expected):
+            with np.load(path, allow_pickle=False) as data:
+                values = [data[key] for key in expected]
+            for value, reference in zip(values, expected.values()):
+                if (value.shape != reference.shape or value.dtype != reference.dtype
+                        or not np.isfinite(value).all()):
+                    raise ValueError(f"Incompatible router weights in {path.name}")
+            return values
+
         if BASE_WEIGHTS_FILE.exists():
-            try:
-                data = np.load(BASE_WEIGHTS_FILE)
-                # Ensure saved weights match current dimension configuration
-                if data["W1"].shape == (self.d_in, self.d_hidden):
-                    self.W1_base = data["W1"]
-                    self.b1_base = data["b1"]
-                    self.W2_base = data["W2"]
-                    self.b2_base = data["b2"]
-                else:
-                    self.save_base_weights()
-            except Exception as e:
-                logger.warning(f"Failed to load existing base weights, reinitializing: {e}")
-                self.save_base_weights()
+            self.W1_base, self.b1_base, self.W2_base, self.b2_base = read_arrays(
+                BASE_WEIGHTS_FILE, dict(W1=self.W1_base, b1=self.b1_base, W2=self.W2_base, b2=self.b2_base)
+            )
+        elif ACTIVE_PATCHES_FILE.exists():
+            raise ValueError("Cannot load patches without their base weights")
         else:
             self.save_base_weights()
 
         if ACTIVE_PATCHES_FILE.exists():
-            try:
-                pdata = np.load(ACTIVE_PATCHES_FILE)
-                if pdata["delta_W1"].shape == self.W1_base.shape:
-                    self.delta_W1 = pdata["delta_W1"]
-                    self.delta_b1 = pdata["delta_b1"]
-                    self.delta_W2 = pdata["delta_W2"]
-                    self.delta_b2 = pdata["delta_b2"]
-                else:
-                    self.reset_patches()
-            except Exception as e:
-                logger.warning(f"Failed to load active patches: {e}")
-                self.reset_patches()
+            self.delta_W1, self.delta_b1, self.delta_W2, self.delta_b2 = read_arrays(
+                ACTIVE_PATCHES_FILE, dict(delta_W1=self.delta_W1, delta_b1=self.delta_b1,
+                                          delta_W2=self.delta_W2, delta_b2=self.delta_b2)
+            )
 
     def save_base_weights(self) -> None:
         """Saves base weights to disk."""
-        np.savez_compressed(
+        save_arrays(
             BASE_WEIGHTS_FILE,
             W1=self.W1_base,
             b1=self.b1_base,
@@ -101,7 +108,7 @@ class CPUMicroRouter:
 
     def save_active_patches(self) -> None:
         """Saves active delta patches to disk."""
-        np.savez_compressed(
+        save_arrays(
             ACTIVE_PATCHES_FILE,
             delta_W1=self.delta_W1,
             delta_b1=self.delta_b1,
@@ -109,13 +116,24 @@ class CPUMicroRouter:
             delta_b2=self.delta_b2,
         )
 
+    def commit_patches(self, **updates: np.ndarray) -> None:
+        """Stage a replacement and publish in memory only after a successful write."""
+        arrays = {key: getattr(self, key) for key in ("delta_W1", "delta_W2", "delta_b1", "delta_b2")}
+        for key, value in updates.items():
+            value = np.asarray(value, dtype=np.float32)
+            if key not in arrays or value.shape != arrays[key].shape or not np.isfinite(value).all():
+                raise ValueError("Invalid patch array")
+            arrays[key] = value.copy()
+        save_arrays(ACTIVE_PATCHES_FILE, **arrays)
+        for key, value in arrays.items():
+            setattr(self, key, value)
+
     def reset_patches(self) -> None:
-        """Rolls back all active patches to base state."""
-        self.delta_W1.fill(0)
-        self.delta_b1.fill(0)
-        self.delta_W2.fill(0)
-        self.delta_b2.fill(0)
-        self.save_active_patches()
+        """Roll back all active patches to base state."""
+        self.commit_patches(
+            delta_W1=np.zeros_like(self.W1_base), delta_b1=np.zeros_like(self.b1_base),
+            delta_W2=np.zeros_like(self.W2_base), delta_b2=np.zeros_like(self.b2_base),
+        )
 
     @property
     def W1_effective(self) -> np.ndarray:
@@ -139,7 +157,8 @@ class CPUMicroRouter:
         x: (batch_size, d_in) or (d_in,)
         """
         x_in = np.asarray(x, dtype=np.float32)
-        if x_in.ndim == 1:
+        single = x_in.ndim == 1
+        if single:
             x_in = x_in[np.newaxis, :]
 
         if use_patches:
@@ -153,7 +172,7 @@ class CPUMicroRouter:
         h = np.maximum(0.0, np.matmul(x_in, W1) + b1)
         # Layer 2: logits = h @ W2 + b2
         logits = np.matmul(h, W2) + b2
-        return logits.squeeze(0) if x.ndim == 1 else logits
+        return logits.squeeze(0) if single else logits
 
     def route_decision(self, feature_vec: np.ndarray) -> int:
         """Returns the top predicted routing category index."""
@@ -190,6 +209,9 @@ class ROMEAssociativeMemory:
         k = np.asarray(key, dtype=np.float32).reshape(-1, 1)  # (d_key, 1)
         v = np.asarray(target_val, dtype=np.float32).reshape(-1, 1)  # (d_val, 1)
 
+        if (k.shape != (self.d_key, 1) or v.shape != (self.d_val, 1)
+                or not np.isfinite(k).all() or not np.isfinite(v).all() or not np.any(k)):
+            raise ValueError("Invalid associative memory input")
         # Current prediction
         curr_v = np.matmul(self.W_mem, k)
         err = v - curr_v  # (d_val, 1)

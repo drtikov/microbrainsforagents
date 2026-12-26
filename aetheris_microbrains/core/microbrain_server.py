@@ -16,6 +16,7 @@ import os
 import re
 import socket
 import time
+import threading
 import yaml
 from contextlib import asynccontextmanager
 from pathlib import Path
@@ -96,7 +97,7 @@ except ImportError as e:
 
 # Global accelerator instance
 _accelerator: Optional["OpenCLMicroBrainAccelerator"] = None
-_nursery: Optional["BrainNursery"] = None
+_brain_lock = threading.Lock()
 _available_brains: Dict[str, Any] = {}
 _brain_cache: Dict[str, Any] = {}
 
@@ -184,7 +185,8 @@ _start_time = time.time()
 
 @asynccontextmanager
 async def lifespan(app: FastAPI):
-    global _accelerator, _nursery, _available_brains
+    global _accelerator, _available_brains
+    _brain_cache.clear()
     
     log.info("Starting Microbrain HTTP Server...")
     
@@ -195,13 +197,6 @@ async def lifespan(app: FastAPI):
         except Exception as e:
             log.warning(f"Failed to initialize accelerator: {e}")
             _accelerator = None
-        
-        try:
-            _nursery = BrainNursery.get_instance()
-            log.info("BrainNursery initialized")
-        except Exception as e:
-            log.warning(f"Failed to initialize nursery: {e}")
-            _nursery = None
         
         # Discover available brains
         _available_brains = await _discover_brains()
@@ -224,74 +219,64 @@ async def lifespan(app: FastAPI):
     log.info("Shutting down Microbrain HTTP Server...")
     if _accelerator:
         try:
-            _accelerator.cleanup()
+            if hasattr(_accelerator, "cleanup"):
+                _accelerator.cleanup()
         except (RuntimeError, OSError, AttributeError) as exc:
             log.debug("Accelerator cleanup skipped during shutdown: %s", exc)
 
 
+_ALIASES = {
+    "intent_classifier": "neuro_fast_intent_classifier",
+    "syntax_validator": "neuro_code_edit_verifier",
+    "type_checker": "neuro_code_edit_verifier",
+    "surrogate_prefilter": "neuro_speculative_tool_drafter",
+}
+
+
 async def _discover_brains() -> Dict[str, Any]:
-    """Discover available microbrains from the neuro_brains store."""
+    """Advertise complete registry pairs, including activated user revisions."""
+    from ..model_registry import artifacts
+    from ..tools.microbrain import _sources
+
     brains = {}
-    neuro_dir = PROJECT_ROOT / "memory" / "store" / "neuro_brains"
-    
-    if neuro_dir.exists():
-        for f in neuro_dir.glob("*.json"):
-            name = f.stem.replace("_weights", "").replace("_meta", "").replace(".weights", "")
-            if name not in brains:
-                brains[name] = {"meta_file": str(f), "type": "json"}
-        for f in neuro_dir.glob("*.npz"):
-            name = f.stem.replace("_weights", "").replace(".weights", "")
-            if name not in brains:
-                brains[name] = {"weight_file": str(f), "type": "npz"}
-    
-    # Add known built-in brain types
-    builtin_brains = {
-        "intent_classifier": {"type": "builtin", "description": "Task intent classification"},
-        "syntax_validator": {"type": "builtin", "description": "Python syntax validation"},
-        "type_checker": {"type": "builtin", "description": "Python type checking"},
-        "surrogate_prefilter": {"type": "builtin", "description": "Evolution candidate prefiltering"},
-        "code_complexity": {"type": "builtin", "description": "Code complexity analysis"},
-    }
-    
-    brains.update(builtin_brains)
+    for name, folder in _sources().items():
+        if not re.fullmatch(r"[A-Za-z0-9_-]{1,80}", name):
+            continue
+        try:
+            meta, weights = artifacts(folder, name)
+            if meta.is_file() and weights.is_file():
+                brains[name] = {"type": "npz", "meta_file": str(meta), "weight_file": str(weights)}
+        except (OSError, ValueError, TypeError, KeyError):
+            log.warning("Incomplete registry entry for %s", name)
+    for alias, target in _ALIASES.items():
+        if target in brains:
+            brains[alias] = dict(brains[target], description=f"Alias for {target}")
     return brains
 
 
-def _get_accelerator() -> Optional[Any]:
-    return _accelerator
-
-
-def _get_nursery() -> Optional[Any]:
-    return _nursery
-
-
 def _load_brain(brain_name: str) -> Any:
-    """Load a brain into cache if not already loaded."""
-    if brain_name in _brain_cache:
-        return _brain_cache[brain_name]
-    
-    # Map generic names if needed
-    name_mapping = {
-        "intent_classifier": "fast_intent_classifier",
-        "syntax_validator": "code_edit_verifier",
-        "surrogate_prefilter": "speculative_tool_drafter",
-        "type_checker": "code_edit_verifier",
-    }
-    target_domain = name_mapping.get(brain_name, brain_name)
-    
-    if _nursery:
-        try:
-            brain = _nursery._get_or_load_or_grow(target_domain)
-            _brain_cache[brain_name] = brain
-            return brain
-        except Exception as e:
-            log.warning(f"Failed to load brain {brain_name} from nursery: {e}")
-    
-    if _accelerator:
-        _brain_cache[brain_name] = {"name": brain_name, "accelerator": _accelerator}
-        return _brain_cache[brain_name]
-        
-    raise RuntimeError(f"Brain {brain_name} not found")
+    """Load verified weights. Recheck retirement and revision even on a cache hit."""
+    from .. import model_registry
+    from ..tools.microbrain import _load_brain as load_weights
+
+    name = _ALIASES.get(brain_name, brain_name)
+    with _brain_lock:
+        create = os.getenv("AETHERIS_ALLOW_DYNAMIC_BRAIN_CREATE") == "1" and brain_name not in _ALIASES
+        if create and name not in model_registry.discover():
+            name = BrainNursery._normalize_brain_name(name)
+        limit = max(1, int(os.getenv("AETHERIS_MAX_CACHED_BRAINS", "64")))
+        if name not in _brain_cache and len(_brain_cache) >= limit:
+            raise HTTPException(status_code=429, detail="Brain cache capacity limit reached")
+        brain = load_weights(name, cache=_brain_cache)
+        if brain is None:
+            _brain_cache.pop(name, None)
+            if (create and re.fullmatch(r"[A-Za-z0-9_-]{1,80}", name)
+                    and name not in model_registry.discover() and not model_registry.retired(name)):
+                BrainNursery.get_instance().grow_brain_for_domain(name)
+                brain = load_weights(name, cache=_brain_cache)
+        if brain is None:
+            raise LookupError("Model unavailable")
+        return brain
 
 
 # --- FastAPI App ---
@@ -599,7 +584,7 @@ async def health():
             log.debug("Accelerator GPU availability check failed: %s", exc)
     
     return HealthResponse(
-        status="healthy" if (_accelerator or _nursery) else "degraded",
+        status="healthy" if (_accelerator or _available_brains) else "degraded",
         accelerator_ready=_accelerator is not None,
         available_brains=list(_available_brains.keys()),
         loaded_brains=list(_brain_cache.keys()),
@@ -641,59 +626,41 @@ async def prometheus_metrics():
     try:
         from .microbrain_telemetry import get_microbrain_telemetry
 
-        report = get_microbrain_telemetry().generate_dashboard(window_size=100)
+        report = await asyncio.to_thread(get_microbrain_telemetry().generate_dashboard, window_size=100)
     except Exception as exc:
         log.warning("Live telemetry unavailable for /metrics: %s", exc)
 
-    if report is None or report.total_events == 0:
+    if report is None:
+        lines.append("microbrain_telemetry_available 0")
+    else:
         lines += [
-            "",
-            "# No telemetry events recorded yet; per-domain gauges omitted (no fabricated values).",
+            "microbrain_telemetry_available 1",
             "# TYPE microbrain_telemetry_events_total counter",
-            "microbrain_telemetry_events_total 0",
+            f"microbrain_telemetry_events_total {report.total_events}",
+            "# TYPE microbrain_verified_events_total counter",
+            f"microbrain_verified_events_total {report.verified_events}",
         ]
-        return PlainTextResponse("\n".join(lines), media_type="text/plain; version=0.0.4")
+        for metric, value in (
+            ("conformal_coverage", report.conformal_empirical_coverage),
+            ("conformal_pass_rate", report.conformal_pass_rate),
+            ("sliding_window_coverage", report.sliding_window_coverage),
+            ("expected_calibration_error", report.expected_calibration_error),
+            ("abstention_rate", report.escalation_rate),
+            ("ood_shift_ratio", report.ood_shift_ratio),
+        ):
+            if value is not None:
+                lines += [f"# TYPE microbrain_{metric} gauge", f"microbrain_{metric} {value}"]
 
-    lines += [
-        "",
-        "# HELP microbrain_telemetry_events_total Telemetry events in the live log",
-        "# TYPE microbrain_telemetry_events_total counter",
-        f"microbrain_telemetry_events_total {report.total_events}",
-        "",
-        "# HELP microbrain_conformal_coverage Empirical verified conformal coverage (passed_conformal and verified_accurate) across the live log",
-        "# TYPE microbrain_conformal_coverage gauge",
-        f"microbrain_conformal_coverage {report.conformal_empirical_coverage}",
-        "",
-        "# HELP microbrain_conformal_pass_rate Share of events passing the conformal gate across the live log",
-        "# TYPE microbrain_conformal_pass_rate gauge",
-        f"microbrain_conformal_pass_rate {report.conformal_pass_rate}",
-        "",
-        "# HELP microbrain_sliding_window_coverage Conformal+accuracy coverage over the recent window",
-        "# TYPE microbrain_sliding_window_coverage gauge",
-        f"microbrain_sliding_window_coverage {report.sliding_window_coverage}",
-        "",
-        "# HELP microbrain_expected_calibration_error ECE over the live log",
-        "# TYPE microbrain_expected_calibration_error gauge",
-        f"microbrain_expected_calibration_error {report.expected_calibration_error}",
-        "",
-        "# HELP microbrain_abstention_rate Share of recent events escalated to a stronger system",
-        "# TYPE microbrain_abstention_rate gauge",
-        f"microbrain_abstention_rate {report.escalation_rate}",
-        "",
-        "# HELP microbrain_ood_shift_ratio Share of events flagged out-of-distribution",
-        "# TYPE microbrain_ood_shift_ratio gauge",
-        f"microbrain_ood_shift_ratio {report.ood_shift_ratio}",
-    ]
+        for domain, stats in report.domain_breakdown.items():
+            label = domain.replace("\\", "\\\\").replace("\n", "\\n").replace('"', '\\"')
+            for metric in ("conformal_coverage", "conformal_pass_rate"):
+                if stats[metric] is not None:
+                    lines.append(f'microbrain_{metric}{{domain="{label}"}} {stats[metric]}')
+            latency = stats["mean_latency_ms"]
+            if latency is not None:
+                lines.append(f'microbrain_inference_latency_ms{{domain="{label}",stat="mean"}} {latency}')
 
-    for domain, stats in (report.domain_breakdown or {}).items():
-        safe_domain = str(domain).replace('"', "")
-        lines += [
-            f'microbrain_conformal_coverage{{domain="{safe_domain}"}} {stats.get("conformal_coverage", 0.0)}',
-            f'microbrain_conformal_pass_rate{{domain="{safe_domain}"}} {stats.get("conformal_pass_rate", 0.0)}',
-            f'microbrain_inference_latency_ms{{domain="{safe_domain}",stat="mean"}} {stats.get("mean_latency_ms", 0.0)}',
-        ]
-
-    return PlainTextResponse("\n".join(lines), media_type="text/plain; version=0.0.4")
+    return PlainTextResponse("\n".join(lines) + "\n", media_type="text/plain; version=0.0.4")
 
 
 _HTML_SECURITY_HEADERS: Dict[str, str] = {
@@ -717,9 +684,10 @@ async def telemetry_dashboard():
     try:
         from .microbrain_telemetry import get_microbrain_telemetry
 
-        report = get_microbrain_telemetry().generate_dashboard(window_size=100)
+        report = await asyncio.to_thread(get_microbrain_telemetry().generate_dashboard, window_size=100)
     except Exception as exc:
-        tel_error = f"{type(exc).__name__}: {exc}"
+        log.warning("Dashboard unavailable: %s", exc)
+        tel_error = type(exc).__name__
 
     if tel_error:
         status_banner = f'<div class="warn-banner">Telemetry unavailable: {html.escape(tel_error)}</div>'
@@ -735,11 +703,14 @@ async def telemetry_dashboard():
             f'Prometheus: <a href="/metrics">/metrics</a> | Layout demo: <a href="/demo/dashboard">/demo/dashboard</a></div>'
         )
 
-    total_ev = str(report.total_events) if report is not None else "0"
-    cov_str = f"{report.conformal_empirical_coverage:.1%}" if (report and report.total_events > 0) else "N/A (0 events)"
-    win_str = f"{report.sliding_window_coverage:.1%}" if (report and report.total_events > 0) else "N/A (0 events)"
-    esc_str = f"{report.escalation_rate:.1%}" if (report and report.total_events > 0) else "N/A (0 events)"
-    ece_str = f"{report.expected_calibration_error:.4f}" if (report and report.total_events > 0) else "N/A"
+    def display(value, fmt=".1%", unit=""):
+        return format(value, fmt) + unit if value is not None else "N/A"
+
+    total_ev = str(report.total_events) if report else "N/A"
+    cov_str = display(report.conformal_empirical_coverage if report else None)
+    win_str = display(report.sliding_window_coverage if report else None)
+    esc_str = display(report.escalation_rate if report else None)
+    ece_str = display(report.expected_calibration_error if report else None, ".4f")
 
     domain_rows = []
     if report and report.total_events > 0 and report.domain_breakdown:
@@ -748,8 +719,8 @@ async def telemetry_dashboard():
                 "<tr>"
                 f"<td>{html.escape(str(dom))}</td>"
                 f"<td>{int(st.get('count', st.get('events', 0)))}</td>"
-                f"<td>{float(st.get('conformal_coverage', 0.0)):.3f}</td>"
-                f"<td>{float(st.get('mean_latency_ms', 0.0)):.3f} ms</td>"
+                f"<td>{display(st.get('conformal_coverage'), '.3f')}</td>"
+                f"<td>{display(st.get('mean_latency_ms'), '.3f', ' ms')}</td>"
                 "</tr>"
             )
     if not domain_rows:
@@ -902,40 +873,49 @@ async def demo_dashboard():
 async def classify_intent(req: IntentRequest):
     """Classify the intent of a text (task classification for DSH)."""
     def _sync_intent() -> IntentResponse:
+        tokens = re.findall(r"\w+", req.text.lower())[:16]
+        result = {}
+        started = time.perf_counter()
         try:
             brain = _load_brain("intent_classifier")
-            tokens = [t.lower() for t in req.text.split()[:16]]
-            if hasattr(brain, "forward"):
+            if tokens and hasattr(brain, "infer_conformal"):
+                result = brain.infer_conformal(tokens, top_k=req.top_k)
+            elif tokens:
                 result = brain.forward(tokens)
-                if isinstance(result, dict):
-                    raw_pred = (
-                        result.get("predicted_token")
-                        or result.get("prediction")
-                        or result.get("top_candidate")
-                    )
-                    if raw_pred:
-                        raw_conf = result.get("confidence")
-                        return IntentResponse(
-                            intent=str(raw_pred),
-                            # Never invent a confidence: 0.0 marks "uncalibrated".
-                            confidence=float(raw_conf) if raw_conf is not None else 0.0,
-                            alternatives=[],
-                            status="ok" if raw_conf is not None else "ok_uncalibrated",
-                            source="microbrain",
-                        )
-            intent = _simple_intent_classify(req.text)
-            return IntentResponse(intent=intent, confidence=0.0, alternatives=[], status="fallback", source="fallback_keyword")
-        except Exception as e:
-            log.warning(f"Intent classification failed: {e}")
-            intent = _simple_intent_classify(req.text)
-            return IntentResponse(
-                intent=intent,
-                confidence=0.0,
-                alternatives=[],
-                status="fallback_on_error",
-                source="fallback_keyword",
-                error=f"{type(e).__name__}: {e}",
+            pred = result.get("predicted_token") or result.get("prediction")
+            labels = getattr(brain, "per_class_counts", {})
+            if (pred and not str(pred).startswith("<") and not result.get("abstained")
+                    and (not labels or pred in labels)):
+                confidence = result.get("confidence")
+                response = IntentResponse(
+                    intent=str(pred), confidence=float(confidence or 0.0),
+                    alternatives=result.get("alternatives", []),
+                    status="ok" if confidence is not None else "ok_uncalibrated",
+                )
+            else:
+                response = IntentResponse(intent=_simple_intent_classify(req.text), confidence=0.0,
+                                          status="fallback", source="fallback_keyword")
+        except Exception as exc:
+            log.warning("Intent classification failed: %s", exc)
+            response = IntentResponse(intent=_simple_intent_classify(req.text), confidence=0.0,
+                                      status="fallback_on_error", source="fallback_keyword",
+                                      error=type(exc).__name__)
+
+        elapsed = (time.perf_counter() - started) * 1000
+        try:
+            from .microbrain_telemetry import get_microbrain_telemetry
+
+            # Never persist request text or infer correctness from a gate pass.
+            get_microbrain_telemetry().record_event(
+                domain="fast_intent_classifier", backend="unknown", latency_ms=elapsed,
+                action=response.source, confidence=result.get("confidence"),
+                conformal_quantile=result.get("conformal_quantile"),
+                passed_conformal=not result["abstained"] if "abstained" in result else None,
+                escalated=response.source != "microbrain",
             )
+        except Exception as exc:
+            log.warning("Intent telemetry unavailable: %s", type(exc).__name__)
+        return response
 
     return await asyncio.to_thread(_sync_intent)
 
@@ -960,129 +940,19 @@ def _simple_intent_classify(text: str) -> str:
 @app.post("/microbrain/validate", response_model=ValidationResponse, deprecated=True)
 async def validate_code(req: ValidationRequest):
     """Validate Python code (syntax + AST type/handler inspection)."""
-    import ast
+    from ..evolution.dsh_microbrain_client import lint_python
 
-    def _sync_validate() -> ValidationResponse:
-        issues = []
-        metrics = {"lines": len(req.code.splitlines()), "chars": len(req.code)}
-        parsed_tree = None
-
-        if req.check_syntax or req.check_types:
-            try:
-                parsed_tree = ast.parse(req.code)
-            except SyntaxError as e:
-                if req.check_syntax:
-                    issues.append(ValidationIssue(
-                        severity="error",
-                        message=f"Syntax error: {e.msg}",
-                        line=e.lineno,
-                        column=e.offset,
-                        rule="syntax",
-                    ))
-            except Exception as e:
-                if req.check_syntax:
-                    issues.append(ValidationIssue(
-                        severity="error",
-                        message=f"Parse error: {type(e).__name__}: {e}",
-                        rule="syntax",
-                    ))
-
-        if req.check_types and parsed_tree is not None:
-            for node in ast.walk(parsed_tree):
-                if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef)) and node.returns is None:
-                    issues.append(ValidationIssue(
-                        severity="warning" if not req.strict_mode else "error",
-                        message=f"Function '{node.name}' missing return type annotation",
-                        line=getattr(node, "lineno", None),
-                        rule="type_hints",
-                    ))
-                elif isinstance(node, ast.ExceptHandler) and node.type is None:
-                    issues.append(ValidationIssue(
-                        severity="warning",
-                        message="Bare 'except:' clause - consider specifying exception type",
-                        line=getattr(node, "lineno", None),
-                        rule="bare_except",
-                    ))
-
-        success = not any(i.severity == "error" for i in issues)
-        return ValidationResponse(success=success, issues=issues, metrics=metrics)
-
-    return await asyncio.to_thread(_sync_validate)
+    result = await asyncio.to_thread(lint_python, req.code, req.check_syntax, req.check_types, req.strict_mode)
+    return ValidationResponse(**vars(result))
 
 
 @app.post("/microbrain/prefilter", response_model=PrefilterResponse)
 async def prefilter_candidates(req: PrefilterRequest):
     """Batch prefilter evolution candidates via Python AST security & structural heuristics."""
-    from .layered_decision_engine import analyze_code_diff
+    from ..evolution.dsh_microbrain_client import score_candidates
 
-    def _sync_prefilter() -> PrefilterResponse:
-        results = []
-        try:
-            for i, cand in enumerate(req.candidates):
-                code = str(cand.get("code", "") or "")
-                cand_id = cand.get("id", f"cand_{i}")
-                diff_res = analyze_code_diff("candidate.py", code)
-
-                if not diff_res.get("syntax_valid", False) or not diff_res.get("security_clean", True):
-                    score = 0.05
-                    passed = False
-                    findings = diff_res.get("findings") or ["prefilter_rejected"]
-                    reason = ",".join(findings)
-                else:
-                    ast_nodes = set(diff_res.get("ast_nodes") or [])
-                    hazards = diff_res.get("interface_hazards") or []
-                    complexity = int(diff_res.get("cyclomatic_complexity") or 0)
-                    score = 0.50
-                    if "ast_node_function_def" in ast_nodes or "ast_node_class_def" in ast_nodes:
-                        score += 0.25
-                    elif "ast_node_import" in ast_nodes or "ast_node_import_from" in ast_nodes:
-                        score += 0.10
-                    if "ast_node_assert_stmt" in ast_nodes or re.search(r"(?m)^\s*def\s+test_", code):
-                        score += 0.15
-                    if "ast_node_try_except" in ast_nodes:
-                        score += 0.05
-                    if complexity > 25:
-                        score -= 0.10
-                    if hazards:
-                        score -= 0.20 * min(2, len(hazards))
-                    score = round(max(0.05, min(0.99, score)), 4)
-                    passed = score >= req.threshold
-                    reason = "syntax_and_security_ok" if not hazards else f"interface_hazards:{','.join(hazards[:2])}"
-
-                results.append(PrefilterResult(
-                    candidate_id=cand_id,
-                    score=score,
-                    passed=passed,
-                    reason=reason,
-                ))
-
-            results.sort(key=lambda r: (r.passed, r.score), reverse=True)
-            limited = results[: req.max_results]
-            filtered = sum(1 for r in limited if r.passed)
-            return PrefilterResponse(
-                results=limited,
-                filtered_count=filtered,
-                total_count=len(req.candidates),
-            )
-        except Exception as e:
-            log.warning(f"Prefilter failed: {e}")
-            results = []
-            for i, cand in enumerate(req.candidates):
-                results.append(PrefilterResult(
-                    candidate_id=cand.get("id", f"cand_{i}"),
-                    score=0.0,
-                    passed=False,
-                    reason=f"prefilter_error_uncertain:{type(e).__name__}",
-                ))
-            return PrefilterResponse(
-                results=results,
-                filtered_count=0,
-                total_count=len(results),
-                status="error",
-                error=f"{type(e).__name__}: {e}",
-            )
-
-    return await asyncio.to_thread(_sync_prefilter)
+    result = await asyncio.to_thread(score_candidates, req.candidates, req.max_results, req.threshold)
+    return PrefilterResponse(**vars(result))
 
 
 @app.post("/microbrain/validate_code", response_model=ValidationResponse)
@@ -1119,20 +989,13 @@ async def load_brain_endpoint(brain_name: str):
     """Explicitly load a known brain into a capacity-bounded cache."""
     if not re.fullmatch(r"[A-Za-z0-9_\-]{1,80}", brain_name):
         raise HTTPException(status_code=400, detail="Invalid brain name")
-    if brain_name not in _brain_cache:
-        allow_dynamic = os.getenv("AETHERIS_ALLOW_DYNAMIC_BRAIN_CREATE") == "1"
-        if not allow_dynamic and brain_name not in _available_brains:
-            raise HTTPException(status_code=404, detail=f"Brain not found: {brain_name}")
-        max_cached = max(1, int(os.getenv("AETHERIS_MAX_CACHED_BRAINS", "64")))
-        if len(_brain_cache) >= max_cached:
-            raise HTTPException(status_code=429, detail="Brain cache capacity limit reached")
     try:
         await asyncio.to_thread(_load_brain, brain_name)
-        return {"success": True, "brain": brain_name, "cached": brain_name in _brain_cache}
+        return {"success": True, "brain": brain_name, "cached": True}
     except HTTPException:
         raise
     except Exception as e:
-        raise HTTPException(status_code=404, detail=f"Brain not found: {e}") from e
+        raise HTTPException(status_code=404, detail="Brain not found or unavailable") from e
 
 
 # --- Robotics gating endpoint (2026-11-18) ---
@@ -1372,7 +1235,10 @@ async def robotics_vla_gate(req: VLAGateV1Request):
             _vla_skill_library = SkillLibrary()
         if req.calibration_scores is not None:
             action_gate = ConformalActionGate()
-            action_gate.calibrate(req.calibration_scores)
+            try:
+                action_gate.calibrate(req.calibration_scores)
+            except ValueError as exc:
+                raise HTTPException(status_code=422, detail="Invalid calibration scores") from exc
         else:
             if _vla_action_gate is None:
                 _vla_action_gate = ConformalActionGate()

@@ -159,6 +159,11 @@ def _write(path: Path, config: Dict[str, Any], dry_run: bool) -> None:
 
 def self_test() -> int:
     from .hook import evaluate_hook_payload
+    from .openhands_analyzer import SDK_AVAILABLE, AetherisSecurityAnalyzer, SecurityRisk
+
+    analyzer = AetherisSecurityAnalyzer()
+    blocked = analyzer.security_risk({"tool_name": "terminal", "arguments": {"command": "rm -rf /"}})
+    allowed = analyzer.security_risk({"tool_name": "terminal", "arguments": {"command": "git status"}})
 
     deny_term = evaluate_hook_payload(
         {"tool_name": "terminal", "tool_input": {"command": "rm -rf /"}},
@@ -187,14 +192,17 @@ def self_test() -> int:
         log_decisions=False,
     )
     ok = (
-        deny_term.get("decision") == "deny"
+        blocked == SecurityRisk.HIGH
+        and allowed == SecurityRisk.LOW
+        and deny_term.get("decision") == "deny"
         and deny_term.get("exit_code") == 2
         and allow_term.get("decision") == "allow"
         and allow_term.get("exit_code") == 0
         and deny_cfg.get("decision") == "deny"
         and deny_ast.get("decision") == "deny"
     )
-    print("OPENHANDS SELF-TEST PASSED" if ok else "OPENHANDS SELF-TEST FAILED")
+    adapter = "installed SDK" if SDK_AVAILABLE else "local compatibility adapter, SDK unavailable"
+    print(f"OPENHANDS SELF-TEST {'PASSED' if ok else 'FAILED'} (hooks and {adapter})")
     return 0 if ok else 1
 
 

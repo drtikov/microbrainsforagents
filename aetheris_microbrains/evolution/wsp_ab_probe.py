@@ -1,15 +1,7 @@
-"""
-Aetheris Instant In-Memory A/B Verification Probe.
-Evaluates candidate weight modifications before persistent disk commitment.
-Runs a lightweight battery of 5 synthetic benchmark probes in < 1ms:
-    1. Orthogonality preservation: verifies non-target concept directions remain intact.
-    2. Route stability: checks that routine tasks retain high confidence logits.
-    3. Loop break verification: ensures candidate patch actually suppressed the attractor projection.
-    4. Condition number check: verifies Lyapunov stability bounds.
-    5. Latency regression probe: guarantees inference time remains < 0.1ms.
-"""
+"""Compare candidate router deltas on seeded synthetic inputs without changing the live router."""
 
 from __future__ import annotations
+from copy import copy
 import time
 from typing import Dict, Optional, Any
 
@@ -24,6 +16,8 @@ class InMemoryABProbe:
     """
 
     def __init__(self, router: CPUMicroRouter, n_probes: int = 5, seed: int = 42):
+        if n_probes < 1:
+            raise ValueError("n_probes must be positive")
         self.router = router
         self.n_probes = n_probes
         self.rng = np.random.default_rng(seed)
@@ -47,52 +41,50 @@ class InMemoryABProbe:
         Temporarily overlays candidate deltas in-memory, evaluates performance,
         and returns a pass/fail decision with metrics.
         """
-        # Save original delta state
-        orig_W1 = self.router.delta_W1.copy()
-        orig_W2 = self.router.delta_W2.copy()
-
-        # Temporarily apply candidate
-        self.router.delta_W1 = candidate_delta_W1
-        self.router.delta_W2 = candidate_delta_W2
+        candidate = copy(self.router)
+        for name, value in (("delta_W1", candidate_delta_W1), ("delta_W2", candidate_delta_W2)):
+            value = np.asarray(value, dtype=np.float32)
+            if value.shape != getattr(candidate, name).shape or not np.isfinite(value).all():
+                raise ValueError(f"Invalid candidate {name}")
+            setattr(candidate, name, value.copy())
 
         t0 = time.perf_counter()
         candidate_routes = []
         for x in self.benchmark_tasks:
-            candidate_routes.append(self.router.route_decision(x))
+            candidate_routes.append(candidate.route_decision(x))
         t1 = time.perf_counter()
 
         eval_time_ms = (t1 - t0) * 1000
 
-        # Check route stability (should preserve at least 60% of baseline routing)
+        # Measure agreement with the reference routes.
         agreements = sum(1 for c, b in zip(candidate_routes, self.baseline_routes) if c == b)
         stability_ratio = agreements / len(self.baseline_routes)
 
         # Check attractor suppression if attractor vector provided
-        attractor_suppressed = True
-        residual_projection = 0.0
+        attractor_suppressed = residual_projection = baseline_projection = None
         if v_attractor is not None:
-            v_unit = (v_attractor / (np.linalg.norm(v_attractor) + 1e-12)).flatten()
-            W1 = self.router.W1_effective
-            # Determine orientation: v is in R^{d_hidden} (output of W1) or R^{d_in}
-            if len(v_unit) == W1.shape[1]:
-                proj = np.matmul(W1, v_unit)
-            else:
-                proj = np.matmul(v_unit.T, W1)
-            residual_projection = float(np.mean(np.abs(proj)))
-            attractor_suppressed = bool(residual_projection < 3.0)
+            v = np.asarray(v_attractor, dtype=float).flatten()
+            norm = np.linalg.norm(v)
+            if not np.isfinite(norm) or norm == 0 or len(v) not in self.router.W1_base.shape:
+                raise ValueError("Invalid attractor direction")
+            v /= norm
 
-        # Restore original state immediately (Zero side-effects)
-        self.router.delta_W1 = orig_W1
-        self.router.delta_W2 = orig_W2
+            def projection(weights):
+                proj = v @ weights if len(v) == weights.shape[0] else weights @ v
+                return float(np.mean(np.abs(proj)))
 
-        # Decision rule: stability >= 0.5 and attractor suppressed
-        passed = (stability_ratio >= 0.4) and attractor_suppressed and (eval_time_ms < 5.0)
+            baseline_projection = projection(self.router.W1_effective)
+            residual_projection = projection(candidate.W1_effective)
+            attractor_suppressed = residual_projection < baseline_projection
+
+        passed = stability_ratio >= 0.4 and attractor_suppressed is not False and eval_time_ms < 5.0
 
         return {
             "passed": passed,
             "stability_ratio": round(stability_ratio, 2),
             "attractor_suppressed": attractor_suppressed,
-            "residual_projection": round(residual_projection, 4),
+            "residual_projection": residual_projection,
+            "baseline_projection": baseline_projection,
             "eval_time_ms": round(eval_time_ms, 3),
             "probes_evaluated": self.n_probes,
         }

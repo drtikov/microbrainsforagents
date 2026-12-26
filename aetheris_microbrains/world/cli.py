@@ -52,6 +52,20 @@ def gap(model, contract, sim, real, horizon=10):
 
 def execute(a):
     op = a.op
+    if op == "benchmark":
+        from .adapters import ToyLinearEnv, collect_episodes
+        from .benchmark import run_mpc_benchmark
+        from .training import train_ensemble
+
+        if a.size < 2 or min(a.steps, a.epochs, a.episodes) < 1 or a.seed < 0:
+            raise ValueError("need at least two training episodes and positive run lengths")
+        dataset = collect_episodes(ToyLinearEnv(), a.size, a.steps, a.seed)
+        model, metrics = train_ensemble(dataset, EnsembleConfig(epochs=a.epochs, seed=a.seed))
+        # Keep evaluation seeds disjoint from both training and validation.
+        result = run_mpc_benchmark(
+            ToyLinearEnv(), model, episodes=a.episodes, max_steps=a.steps, seed=a.seed + a.size
+        )
+        return dict(training=metrics, evaluation=result.to_dict(), evaluation_seed=a.seed + a.size)
     if op == "fixtures":
         return dict(
             manifest=str(
@@ -137,6 +151,7 @@ def main(argv=None):
     parser = argparse.ArgumentParser(prog="aetheris world")
     subs = parser.add_subparsers(dest="op", required=True)
     for name in (
+        "benchmark",
         "fixtures",
         "coverage",
         "inspect",
@@ -154,6 +169,13 @@ def main(argv=None):
         "gap",
     ):
         p = subs.add_parser(name)
+        if name == "benchmark":
+            p.add_argument("--size", type=int, default=10, help="training and validation episodes")
+            p.add_argument("--episodes", type=int, default=3, help="paired evaluation episodes")
+            p.add_argument("--steps", type=int, default=40)
+            p.add_argument("--epochs", type=int, default=50)
+            p.add_argument("--seed", type=int, default=0)
+            continue
 
         def path(key, required=True):
             p.add_argument("--" + key, type=Path, required=required)

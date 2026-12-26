@@ -17,8 +17,8 @@ def get_best_execution_provider(batch_size: int = 1) -> str:
                 return p
         if "CPUExecutionProvider" in providers:
             return "CPUExecutionProvider"
-    except ImportError:
-        pass
+    except (ImportError, OSError, RuntimeError) as exc:
+        log.debug("ONNX Runtime unavailable: %s", exc)
 
     return "CPUExecutionProvider"
 
@@ -89,17 +89,9 @@ def get_hardware_report() -> Dict[str, Any]:
         log.debug("OpenCL capability report fallback: %s", exc)
 
     best_provider = get_best_execution_provider(batch_size=1)
-    if best_provider == "DmlExecutionProvider":
-        report["gpu_detected"] = True
-        report["gpu_type"] = "DirectML Compatible"
-        report["best_provider"] = "DirectML"
-    elif best_provider == "OpenVINOExecutionProvider":
-        report["npu_detected"] = True
-        report["npu_type"] = "Intel NPU/CPU (OpenVINO)"
-        report["best_provider"] = "OpenVINO"
-    elif best_provider == "CUDAExecutionProvider":
-        report["gpu_detected"] = True
-        report["gpu_type"] = "NVIDIA CUDA"
+    # A provider in a runtime build is not evidence of physical hardware.
+    report["onnx_provider"] = best_provider
+    if best_provider == "CUDAExecutionProvider" and report.get("cuda_driver_present"):
         report["best_provider"] = "CUDA"
 
     return report

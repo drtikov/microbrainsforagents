@@ -4,6 +4,7 @@ from __future__ import annotations
 import json
 import logging
 import os
+import re
 import time
 from dataclasses import dataclass
 from typing import Any, Dict, List, Optional
@@ -61,17 +62,121 @@ class PrefilterResponse:
     error: Optional[str] = None
 
 
+def lint_python(code: str, check_syntax: bool, check_types: bool, strict_mode: bool) -> ValidationResult:
+    """Shared AST checks for the HTTP service and offline worker."""
+    import ast
+
+    metrics = {"lines": len(code.splitlines()), "chars": len(code)}
+    issues = []
+    if not (check_syntax or check_types):
+        return ValidationResult(False, [dict(severity="error", rule="no_checks", message="No checks enabled")], metrics)
+    try:
+        tree = ast.parse(code)
+        if check_syntax:
+            # Also check context-sensitive syntax (e.g. return outside a function).
+            compile(tree, "<candidate>", "exec", dont_inherit=True)
+    except SyntaxError as exc:
+        issues.append(dict(severity="error", message=f"Syntax error: {exc.msg}",
+                           line=exc.lineno, column=exc.offset, rule="syntax"))
+    except (ValueError, TypeError, RecursionError, OverflowError) as exc:
+        issues.append(dict(severity="error", message=f"Parse error: {type(exc).__name__}", rule="syntax"))
+    else:
+        if check_types:
+            for node in ast.walk(tree):
+                if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef)) and node.returns is None:
+                    issues.append(dict(severity="error" if strict_mode else "warning",
+                                       message=f"Function '{node.name}' missing return type annotation",
+                                       line=node.lineno, rule="type_hints"))
+                elif isinstance(node, ast.ExceptHandler) and node.type is None:
+                    issues.append(dict(severity="warning", message="Bare 'except:' clause - consider specifying exception type",
+                                       line=node.lineno, rule="bare_except"))
+    return ValidationResult(not any(i["severity"] == "error" for i in issues), issues, metrics)
+
+
+def score_candidates(candidates: List[Dict[str, Any]], max_results: int, threshold: float) -> PrefilterResponse:
+    from ..core.ast_inspector import analyze_code_diff
+
+    if (type(max_results) is not int or not 1 <= max_results <= 50
+            or not 0 <= threshold <= 1 or len(candidates) > 200
+            or any(not isinstance(c, dict) for c in candidates)):
+        return PrefilterResponse([], 0, len(candidates), status="error", error="Invalid batch")
+
+    results = []
+    try:
+        for i, cand in enumerate(candidates):
+            code = cand.get("code")
+            cand_id = str(cand.get("id", f"cand_{i}"))
+            if not isinstance(code, str) or not code.strip():
+                results.append(dict(candidate_id=cand_id, score=0.0, passed=False, reason="missing_code"))
+                continue
+            diff_res = analyze_code_diff("candidate.py", code)
+
+            if not diff_res.get("syntax_valid", False) or diff_res.get("security_clean") is not True:
+                score = 0.05
+                passed = False
+                findings = diff_res.get("findings") or ["prefilter_rejected"]
+                reason = ",".join(findings) if diff_res.get("syntax_valid") else "syntax_error"
+            else:
+                ast_nodes = set(diff_res.get("ast_nodes") or [])
+                hazards = diff_res.get("interface_hazards") or []
+                complexity = int(diff_res.get("cyclomatic_complexity") or 0)
+                score = 0.50
+                if "ast_node_function_def" in ast_nodes or "ast_node_class_def" in ast_nodes:
+                    score += 0.25
+                elif "ast_node_import" in ast_nodes or "ast_node_import_from" in ast_nodes:
+                    score += 0.10
+                if "ast_node_assert_stmt" in ast_nodes or re.search(r"(?m)^\s*def\s+test_", code):
+                    score += 0.15
+                if "ast_node_try_except" in ast_nodes:
+                    score += 0.05
+                if complexity > 25:
+                    score -= 0.10
+                if hazards:
+                    score -= 0.20 * min(2, len(hazards))
+                score = round(max(0.05, min(0.99, score)), 4)
+                passed = score >= threshold
+                reason = "syntax_and_security_ok" if not hazards else f"interface_hazards:{','.join(hazards[:2])}"
+
+            results.append(dict(
+                candidate_id=cand_id,
+                score=score,
+                passed=passed,
+                reason=reason,
+            ))
+
+        results.sort(key=lambda r: (r["passed"], r["score"]), reverse=True)
+        limited = results[:max_results]
+        filtered = sum(1 for r in limited if r["passed"])
+        return PrefilterResponse(
+            results=limited,
+            filtered_count=filtered,
+            total_count=len(candidates),
+        )
+    except Exception as e:
+        log.warning(f"Prefilter failed: {e}")
+        results = []
+        for i, cand in enumerate(candidates[:max_results]):
+            results.append(dict(
+                candidate_id=str(cand.get("id", f"cand_{i}")),
+                score=0.0,
+                passed=False,
+                reason=f"prefilter_error_uncertain:{type(e).__name__}",
+            ))
+        return PrefilterResponse(
+            results=results,
+            filtered_count=0,
+            total_count=len(candidates),
+            status="error",
+            error=type(e).__name__,
+        )
+
+
 class DSHMicrobrainClient:
     """HTTP client for DSH worker to call microbrain HTTP server."""
     
     def __init__(self, config: Optional[MicrobrainConfig] = None):
-        self.config = config or MicrobrainConfig(
-            endpoint=os.environ.get("MICROBRAIN_ENDPOINT", "http://127.0.0.1:8080"),
-            timeout_s=float(os.environ.get("MICROBRAIN_TIMEOUT_S", "30")),
-            enabled=os.environ.get("MICROBRAIN_ENABLED", "1") == "1",
-        )
-        self._session: Optional[Any] = None
-    
+        self.config = config or get_microbrain_config()
+
     def _request(self, method: str, path: str, body: Optional[Dict] = None) -> Dict[str, Any]:
         """Make HTTP request to microbrain server."""
         from ..core.mcp_security import safe_urlopen, validate_outbound_http_url
@@ -129,6 +234,8 @@ class DSHMicrobrainClient:
                 alternatives=result.get("alternatives", []),
             )
         except Exception as e:
+            if not self.config.fallback_to_cpu:
+                raise
             log.warning(f"Intent classification failed: {e}, using fallback")
             intent = self._simple_classify(text)
             return IntentResult(intent=intent, confidence=0.0, alternatives=[])
@@ -151,59 +258,26 @@ class DSHMicrobrainClient:
     def validate_code(self, code: str, check_syntax: bool = True, check_types: bool = True, strict_mode: bool = False) -> ValidationResult:
         """Validate Python code (syntax + optional type checking)."""
         if not self.config.enabled:
-            # Basic fallback validation
-            try:
-                import ast
-                ast.parse(code)
-            except SyntaxError as e:
-                return ValidationResult(
-                    success=False,
-                    issues=[{"severity": "error", "message": f"Syntax error: {e.msg}", "line": e.lineno, "column": e.offset, "rule": "syntax"}],
-                    metrics={}
-                )
-            except Exception as e:
-                return ValidationResult(
-                    success=False,
-                    issues=[{"severity": "error", "message": f"Parse error: {type(e).__name__}: {e}", "rule": "syntax"}],
-                    metrics={}
-                )
-            return ValidationResult(success=True, issues=[], metrics={"lines": len(code.splitlines())})
-        
+            return lint_python(code, check_syntax, check_types, strict_mode)
+
         try:
-            result = self._request("POST", "/microbrain/validate", {
+            result = self._request("POST", "/microbrain/lint", {
                 "code": code,
                 "check_syntax": check_syntax,
                 "check_types": check_types,
                 "strict_mode": strict_mode,
             })
             return ValidationResult(
-                success=result.get("success", False),
+                success=result.get("success") is True,
                 issues=result.get("issues", []),
                 metrics=result.get("metrics", {}),
             )
         except Exception as e:
-            log.warning(f"Code validation failed: {e}, using fallback")
-            # Fallback
-            return self._fallback_validate(code)
-    
-    def _fallback_validate(self, code: str) -> ValidationResult:
-        try:
-            import ast
-            ast.parse(code)
-        except SyntaxError as e:
-            return ValidationResult(
-                success=False,
-                issues=[{"severity": "error", "message": f"Syntax error: {e.msg}", "line": e.lineno, "column": e.offset, "rule": "syntax"}],
-                metrics={}
-            )
-        except Exception as e:
-            return ValidationResult(
-                success=False,
-                issues=[{"severity": "error", "message": f"Parse error: {type(e).__name__}: {e}", "rule": "syntax"}],
-                metrics={}
-            )
-        return ValidationResult(success=True, issues=[], metrics={"lines": len(code.splitlines())})
-    
+            if not self.config.fallback_to_cpu:
+                return ValidationResult(False, [dict(severity="error", rule="unavailable", message=type(e).__name__)], {})
+            log.warning("Code validation failed, using local checks: %s", type(e).__name__)
+            return lint_python(code, check_syntax, check_types, strict_mode)
+
     def prefilter_candidates(self, candidates: List[Dict[str, Any]], max_results: int = 10, threshold: float = 0.5) -> PrefilterResponse:
         """Batch prefilter evolution candidates using HTTP AST/structural prefilter endpoint (or local AST fallback)."""
         if not self.config.enabled:
@@ -223,7 +297,9 @@ class DSHMicrobrainClient:
                 error=result.get("error"),
             )
         except Exception as e:
-            log.warning(f"Prefilter failed: {e}, using fallback")
+            if not self.config.fallback_to_cpu:
+                return PrefilterResponse([], 0, len(candidates), status="error", error=type(e).__name__)
+            log.warning("Prefilter failed, using local checks: %s", type(e).__name__)
             return self._fallback_prefilter(
                 candidates,
                 max_results,
@@ -241,49 +317,14 @@ class DSHMicrobrainClient:
         error: Optional[str] = None,
     ) -> PrefilterResponse:
         """Fail-closed local Python AST + structural heuristic fallback when HTTP prefilter is unavailable."""
-        import ast
+        response = score_candidates(candidates, max_results, threshold)
+        if response.status == "ok":
+            response.status = status
+            response.error = error
+            for result in response.results:
+                result["reason"] = "fallback_" + result["reason"]
+        return response
 
-        results = []
-        for i, cand in enumerate(candidates[:max_results]):
-            code = str(cand.get("code", "") or "")
-            cand_id = cand.get("id", f"cand_{i}")
-            score = 0.5
-            passed = True
-            reason = "fallback_ast_syntax_ok"
-
-            try:
-                ast.parse(code)
-                if "def " in code and "def test_" in code:
-                    score = 0.85
-                elif "def " in code:
-                    score = 0.70
-                elif "import" in code:
-                    score = 0.45
-            except SyntaxError as syn_err:
-                score = 0.10
-                passed = False
-                reason = f"fallback_syntax_error: {syn_err.msg}"
-            except Exception as exc:
-                score = 0.0
-                passed = False
-                reason = f"fallback_error:{type(exc).__name__}"
-
-            results.append({
-                "candidate_id": cand_id,
-                "score": score,
-                "passed": bool(passed and (score >= threshold)),
-                "reason": reason,
-            })
-        
-        filtered = sum(1 for r in results if r["passed"])
-        return PrefilterResponse(
-            results=results,
-            filtered_count=filtered,
-            total_count=len(results),
-            status=status,
-            error=error,
-        )
-    
     def list_brains(self) -> Dict[str, Any]:
         """List available microbrains."""
         try:
@@ -353,7 +394,8 @@ class DSHMicrobrainIntegration:
         response = self.prefilter_evolution_candidates_detailed(candidates, threshold=threshold)
         if getattr(response, "status", "ok") == "error":
             log.warning("Evolution prefilter reported error status=%s error=%s", response.status, response.error)
-        return [cand for cand in response.results if cand.get("passed")]
+            return []
+        return [cand for cand in response.results if cand.get("passed") is True]
     
     def is_available(self) -> bool:
         """Check if microbrain server is available."""

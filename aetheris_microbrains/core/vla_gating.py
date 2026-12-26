@@ -138,13 +138,20 @@ class ConformalActionGate:
     """Split-conformal gate over gate decisions. Uncalibrated = never allow."""
 
     def __init__(self, alpha: float = 0.05):
+        if not 0 < alpha < 1:
+            raise ValueError("alpha must be in (0, 1)")
         self.alpha = float(alpha)
         self.q_hat: Optional[float] = None
         self.n_calibration: int = 0
         self._telemetry = MicrobrainTelemetry()
 
     def calibrate(self, risk_scores: Sequence[float]) -> Dict[str, Any]:
-        out = self._telemetry.recalibrate_from_window(list(risk_scores), alpha=self.alpha)
+        self.q_hat = None
+        self.n_calibration = 0
+        scores = list(risk_scores)
+        if any(isinstance(v, (bool, np.bool_)) or not 0 <= v <= 1 for v in scores):
+            raise ValueError("Risk scores must be in [0, 1]")
+        out = self._telemetry.recalibrate_from_window(scores, alpha=self.alpha)
         if out.get("status") == "recalibrated":
             self.q_hat = float(out["q_hat"])
             self.n_calibration = int(out["n_samples"])
@@ -154,7 +161,7 @@ class ConformalActionGate:
         if self.q_hat is None:
             return {"allowed": False, "calibrated": False, "reason": "uncalibrated_fail_closed"}
         return {
-            "allowed": bool(float(risk_score) <= self.q_hat),
+            "allowed": bool(not isinstance(risk_score, (bool, np.bool_)) and 0 <= float(risk_score) <= self.q_hat),
             "calibrated": True,
             "q_hat": self.q_hat,
             "risk_score": float(risk_score),

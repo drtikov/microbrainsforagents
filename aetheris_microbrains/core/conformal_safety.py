@@ -28,6 +28,20 @@ from dataclasses import dataclass, field
 from typing import Any, Callable, Dict, List, Optional, Sequence
 
 
+def split_quantile(scores: Sequence[float], alpha: float) -> float:
+    """Return the finite-sample order statistic, capped at the sample maximum.
+
+    A capped rank alone cannot establish coverage for undersized samples.
+    Callers track sample sufficiency and provenance separately.
+    """
+    if not 0 < alpha < 1:
+        raise ValueError("alpha must be in (0, 1)")
+    if not len(scores) or not all(math.isfinite(x) and x >= 0 for x in scores):
+        raise ValueError("expected non-empty, finite nonnegative scores")
+    rank = min(len(scores), math.ceil((len(scores) + 1) * (1 - alpha)))
+    return float(sorted(scores)[rank - 1])
+
+
 # ---------------------------------------------------------------------------
 # Drift detection
 # ---------------------------------------------------------------------------
@@ -606,13 +620,11 @@ class ConformalPerceptionCalibrator:
         self._scores: List[float] = []
 
     def calibrate(self, errors: Sequence[float]) -> float:
-        scores = sorted(float(e) for e in errors)
-        if not scores:
-            raise ValueError("calibration errors must be non-empty")
-        n = len(scores)
-        rank = min(n, int(math.ceil((n + 1) * (1.0 - self.alpha))))
-        self._scores = scores
-        self.q = max(0.0, scores[rank - 1])
+        self.q = None
+        self._scores = []
+        scores = [float(e) for e in errors]
+        self.q = split_quantile(scores, self.alpha)
+        self._scores = sorted(scores)
         return self.q
 
     def error_bound(self) -> float:

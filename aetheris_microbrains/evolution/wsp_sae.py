@@ -8,14 +8,14 @@ prevention of catastrophic forgetting during continuous adaptation.
 
 from __future__ import annotations
 import json
-import logging
 from typing import Dict, Any
 
 import numpy as np
 
 from ..core.runtime_paths import get_state_dir
 
-logger = logging.getLogger(__name__)
+from ..core.atomic import atomic_write
+from .wsp_substrate import save_arrays
 
 STORE_DIR = get_state_dir() / "wsp_store"
 SAE_DICTIONARY_FILE = STORE_DIR / "wsp_sae_dictionary.npz"
@@ -63,61 +63,31 @@ class ConceptSparseAutoencoder:
 
     def load_or_initialize(self) -> None:
         if SAE_DICTIONARY_FILE.exists():
-            try:
-                data = np.load(SAE_DICTIONARY_FILE)
-                if data["W_enc"].shape == (self.d_model, self.d_sae) and data["W_dec"].shape == (self.d_sae, self.d_model):
-                    self.W_enc = data["W_enc"]
-                    self.W_dec = data["W_dec"]
-                    self.b_enc = data["b_enc"]
-                    self.b_dec = data["b_dec"]
-                else:
-                    self.save_dictionary()
-            except Exception as e:
-                logger.warning(f"Failed to load SAE dictionary: {e}")
-                self.save_dictionary()
+            with np.load(SAE_DICTIONARY_FILE, allow_pickle=False) as data:
+                arrays = {key: data[key] for key in ("W_enc", "W_dec", "b_enc", "b_dec")}
+            for key, array in arrays.items():
+                if array.shape != getattr(self, key).shape or not np.isfinite(array).all():
+                    raise ValueError(f"Incompatible dictionary array {key}")
+            self.W_enc, self.W_dec = arrays["W_enc"], arrays["W_dec"]
+            self.b_enc, self.b_dec = arrays["b_enc"], arrays["b_dec"]
         else:
             self.save_dictionary()
 
         if CONCEPT_REGISTRY_FILE.exists():
-            try:
-                with open(CONCEPT_REGISTRY_FILE, "r", encoding="utf-8") as f:
-                    raw = json.load(f)
-                    self.concept_labels = {int(k): str(v) for k, v in raw.items()}
-            except Exception as e:
-                logger.warning(f"Failed to load concept registry: {e}")
-                self._init_default_concept_labels()
+            raw = json.loads(CONCEPT_REGISTRY_FILE.read_text(encoding="utf-8"))
+            if not isinstance(raw, dict):
+                raise ValueError("Invalid concept registry")
+            self.concept_labels = {int(k): str(v) for k, v in raw.items()}
         else:
-            self._init_default_concept_labels()
-
-    def _init_default_concept_labels(self) -> None:
-        default_concepts = {
-            0: "core_safety_invariant",
-            1: "code_syntax_verification",
-            2: "tool_selection_dynamic",
-            3: "epistemic_hypothesis_search",
-            4: "memory_store_retrieval",
-            5: "spectral_loop_prevention",
-            6: "test_scaffold_rigor",
-            7: "error_recovery_grace",
-        }
-        self.concept_labels.update(default_concepts)
-        self.save_concept_registry()
+            # Randomly initialized features have no measured semantic labels.
+            self.save_concept_registry()
 
     def save_dictionary(self) -> None:
-        np.savez_compressed(
-            SAE_DICTIONARY_FILE,
-            W_enc=self.W_enc,
-            W_dec=self.W_dec,
-            b_enc=self.b_enc,
-            b_dec=self.b_dec,
-        )
+        save_arrays(SAE_DICTIONARY_FILE, W_enc=self.W_enc, W_dec=self.W_dec,
+                    b_enc=self.b_enc, b_dec=self.b_dec)
 
     def save_concept_registry(self) -> None:
-        try:
-            with open(CONCEPT_REGISTRY_FILE, "w", encoding="utf-8") as f:
-                json.dump({str(k): v for k, v in self.concept_labels.items()}, f, indent=2)
-        except Exception as e:
-            logger.warning(f"Failed to save concept registry: {e}")
+        atomic_write(CONCEPT_REGISTRY_FILE, self.concept_labels)
 
     def encode(self, x: np.ndarray) -> np.ndarray:
         """

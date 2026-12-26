@@ -34,8 +34,69 @@ def clean_wsp_env(tmp_path, monkeypatch):
     monkeypatch.setattr("aetheris_microbrains.evolution.wsp_engine.STORE_DIR", test_store)
     monkeypatch.setattr("aetheris_microbrains.evolution.wsp_engine.WSP_LEDGER_FILE", test_store / "wsp_ledger.jsonl")
     monkeypatch.setattr("aetheris_microbrains.evolution.wsp_engine.REPETITIVE_FAILURES_FILE", test_store / "wsp_failure_tracker.json")
+    monkeypatch.setattr("aetheris_microbrains.evolution.wsp_epistemic_oracle.STORE_DIR", test_store)
+    monkeypatch.setattr("aetheris_microbrains.evolution.wsp_epistemic_oracle.ORACLE_WEIGHTS_FILE", test_store / "oracle.npz")
 
     return test_store
+
+
+def test_surgeon_uses_measured_direction_and_registered_lenses(clean_wsp_env):
+    from aetheris_microbrains import run_wsp_surgeon
+
+    router = CPUMicroRouter()
+    before = router.W2_effective
+    direction = np.linalg.svd(before, full_matrices=False)[2][0]
+    listed = run_wsp_surgeon("list_lenses")
+    assert listed["count"] == len(listed["lenses"]) >= 2
+    assert run_wsp_surgeon("audit_safety")["spectral_norm_w2"] == pytest.approx(np.linalg.norm(before, 2))
+    result = run_wsp_surgeon("apply_column_subtraction", layer_name="W2", beta=0.25, n_columns=64)
+    assert result["success"], result
+    actual = CPUMicroRouter().W2_effective
+    assert np.allclose(actual @ direction, 0.75 * (before @ direction), atol=1e-6)
+    assert not run_wsp_surgeon("apply_column_subtraction", n_columns=0)["success"]
+    assert not run_wsp_surgeon("damp_attractor", layer_name="bad")["success"]
+    assert not run_wsp_surgeon("graft_knowledge")["success"]
+    assert np.array_equal(CPUMicroRouter().W2_effective, actual)
+
+
+def test_trace_and_patch_probe_use_real_router_without_committing(clean_wsp_env):
+    from aetheris_microbrains import run_wsp_surgeon
+    from aetheris_microbrains.evolution.wsp_ab_probe import InMemoryABProbe
+
+    router = CPUMicroRouter()
+    trace = run_wsp_surgeon("diagnose_trace", features=[[1.0] * router.d_in] * 6)
+    assert trace["success"] and trace["diagnosis"]["is_cyclic_rut"]
+    assert len(trace["diagnosis"]["v_attractor"]) == router.d_hidden
+    result = run_wsp_surgeon("probe_patch", candidate_delta=router.delta_W2.tolist(), layer_name="W2")
+    assert result["result"]["stability_ratio"] == 1
+    assert result["result"]["attractor_suppressed"] is None
+    original = router.delta_W1
+    with pytest.raises(ValueError):
+        InMemoryABProbe(router).evaluate_candidate_patch(original + 0.1, router.delta_W2, np.ones(3))
+    assert router.delta_W1 is original and not original.any()
+    assert not (clean_wsp_env / "wsp_active_patches.npz").exists()
+
+
+def test_rejected_and_failed_writes_preserve_weights(clean_wsp_env, monkeypatch):
+    engine = WSPEngine()
+    router = engine.router
+    router.save_active_patches()
+    archive = clean_wsp_env / "wsp_active_patches.npz"
+    original = archive.read_bytes()
+    with pytest.raises(WSPSpectralInvariantViolation):
+        engine.verify_spectral_invariants(np.zeros_like(router.W1_base), router.W1_base, "W1")
+
+    def failed(*args, **kwargs):
+        raise OSError("storage unavailable")
+
+    monkeypatch.setattr("aetheris_microbrains.evolution.wsp_substrate.atomic_replace", failed)
+    with pytest.raises(OSError):
+        engine.damp_dominant_eigenvalue()
+    assert not router.delta_W1.any() and archive.read_bytes() == original
+    archive.write_bytes(b"bad archive")
+    with pytest.raises(ValueError):
+        CPUMicroRouter()
+    assert archive.read_bytes() == b"bad archive"
 
 
 # -----------------------------------------------------------------------------

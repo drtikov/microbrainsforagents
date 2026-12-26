@@ -16,6 +16,7 @@ from typing import Dict, List, Optional, Any
 import numpy as np
 
 from ..core.runtime_paths import get_state_dir
+from .wsp_substrate import save_arrays
 
 logger = logging.getLogger(__name__)
 
@@ -36,6 +37,11 @@ class EpigeneticLensManager:
         self.lenses_dir.mkdir(parents=True, exist_ok=True)
         self.active_lens_name: Optional[str] = None
         self._ensure_default_lenses()
+
+    def _path(self, name: str) -> Path:
+        if not name or not all(c.isalnum() or c in "_-" for c in name):
+            raise ValueError("Invalid lens name")
+        return self.lenses_dir / f"{name}.npz"
 
     def _ensure_default_lenses(self) -> None:
         """Initializes standard functional lenses if not already present."""
@@ -101,7 +107,7 @@ class EpigeneticLensManager:
         v2[bias_class % d_out] = 1.0
         delta_W2 = (alpha * np.outer(u2, v2)).astype(np.float32)
 
-        file_path = self.lenses_dir / f"{name}.npz"
+        file_path = self._path(name)
         meta = {
             "name": name,
             "description": description,
@@ -112,7 +118,7 @@ class EpigeneticLensManager:
             "d_out": d_out,
         }
 
-        np.savez_compressed(
+        save_arrays(
             file_path,
             delta_W1=delta_W1,
             delta_W2=delta_W2,
@@ -122,27 +128,25 @@ class EpigeneticLensManager:
 
     def load_lens(self, name: str) -> Dict[str, Any]:
         """Loads lens deltas and metadata from disk in < 0.1ms."""
-        file_path = self.lenses_dir / f"{name}.npz"
+        file_path = self._path(name)
         if not file_path.exists():
             raise FileNotFoundError(f"Lens '{name}' not found at {file_path}")
 
-        data = np.load(file_path)
-        meta = json.loads(str(data["meta_json"]))
-        self.active_lens_name = name
-        return {
-            "name": name,
-            "delta_W1": data["delta_W1"],
-            "delta_W2": data["delta_W2"],
-            "meta": meta,
-        }
+        with np.load(file_path, allow_pickle=False) as data:
+            return {
+                "name": name,
+                "delta_W1": data["delta_W1"],
+                "delta_W2": data["delta_W2"],
+                "meta": json.loads(str(data["meta_json"])),
+            }
 
     def list_lenses(self) -> List[Dict[str, Any]]:
         """Lists all registered lenses."""
         res = []
-        for p in self.lenses_dir.glob("*.npz"):
+        for p in sorted(self.lenses_dir.glob("*.npz")):
             try:
-                data = np.load(p)
-                meta = json.loads(str(data["meta_json"]))
+                with np.load(p, allow_pickle=False) as data:
+                    meta = json.loads(str(data["meta_json"]))
                 res.append(meta)
             except (OSError, json.JSONDecodeError, KeyError, ValueError) as exc:
                 logger.debug("Skipping unreadable lens artifact %s: %s", p, exc)
@@ -161,6 +165,8 @@ class EpigeneticLensManager:
         """
         from .wsp_merger import WeightSpaceMerger
 
+        if not lens_names or method not in ("ties", "dare"):
+            raise ValueError("Expected registered lenses and a supported merge method")
         loaded = [self.load_lens(name) for name in lens_names]
         d_W1_list = [lens["delta_W1"] for lens in loaded]
         d_W2_list = [lens["delta_W2"] for lens in loaded]
@@ -172,7 +178,7 @@ class EpigeneticLensManager:
         merged_W1 = WeightSpaceMerger.ties_merge(d_W1_list)
         merged_W2 = WeightSpaceMerger.ties_merge(d_W2_list)
 
-        file_path = self.lenses_dir / f"{merged_name}.npz"
+        file_path = self._path(merged_name)
         meta = {
             "name": merged_name,
             "description": f"Hybrid merge of {lens_names} via {method}",
@@ -183,7 +189,7 @@ class EpigeneticLensManager:
             "d_out": merged_W2.shape[1],
         }
 
-        np.savez_compressed(
+        save_arrays(
             file_path,
             delta_W1=merged_W1,
             delta_W2=merged_W2,

@@ -1,10 +1,4 @@
-"""
-Astra Weight-Space Tensor Surgeon Dynamic Tool
-=============================================
-Provides zero-gradient neural parameter inspection, diagnostic SVD profiling,
-and surgical weight patching (Astra column subtraction / rank-1 dampening)
-bounded by formal spectral norm invariants (||W||_2 <= 2.0).
-"""
+"""Inspect CPU router weights and evaluate or apply constrained edits."""
 
 from __future__ import annotations
 
@@ -13,11 +7,11 @@ import numpy as np
 
 schema = {
     "name": "wsp_tensor_surgeon",
-    "description": "Zero-gradient neural parameter inspection, diagnostic SVD profiling, and surgical weight patching inspired by MIT CSAIL GPT-6 Astra Weight-Space Programming (WSP).",
+    "description": "Inspect and edit the local NumPy router, or evaluate proposed changes in memory.",
     "parameters": {"type": "object", "properties": {
         "action": {
             "type": "string",
-            "enum": ["inspect_spectrum", "damp_attractor", "apply_column_subtraction", "graft_knowledge", "regularize_spectrum", "list_lenses", "audit_safety"],
+            "enum": ["inspect_spectrum", "damp_attractor", "apply_column_subtraction", "graft_knowledge", "regularize_spectrum", "list_lenses", "audit_safety", "probe_patch", "diagnose_trace"],
             "description": "Action to perform on model parameter matrices."
         },
         "layer_name": {
@@ -34,9 +28,17 @@ schema = {
             "description": "Target response or tool association to graft into weights."
         },
         "attractor_vector": {
-            "type": "list",
+            "type": "array",
             "items": {"type": "number"},
             "description": "Target attractor direction vector to excise (for column subtraction or dampening). Optional."
+        },
+        "candidate_delta": {
+            "type": "array", "items": {"type": "array", "items": {"type": "number"}},
+            "description": "Complete replacement delta for the selected layer in probe_patch."
+        },
+        "features": {
+            "type": "array", "items": {"type": "array", "items": {"type": "number"}},
+            "description": "Sequence of router input vectors for diagnose_trace."
         },
         "beta": {
             "type": "number",
@@ -48,8 +50,7 @@ schema = {
             "description": "Number of most aligned columns to surgically modify (default 16).",
             "default": 16
         }
-    }, "required": []},
-    "required": ["action"]
+    }, "required": ["action"]}
 }
 
 
@@ -61,16 +62,49 @@ def run(
     n_columns: int = 16,
     **kwargs: Any
 ) -> Dict[str, Any]:
-    """Execute Astra-style weight-space programming operation."""
+    """Run a local router operation and distinguish failed checks from completed edits."""
+    if layer_name not in ("W1", "W2") or action not in schema["parameters"]["properties"]["action"]["enum"]:
+        return {"success": False, "error": "Unsupported layer or action"}
     try:
         from ..evolution.wsp_engine import WSPEngine
-        engine = WSPEngine()
-    except Exception as e:
-        return {
-            "success": False,
-            "error": f"Failed to load WSPEngine: {e}",
-            "hint": "Verify evolution/wsp_engine.py is accessible."
-        }
+        return _execute(WSPEngine(), action, layer_name, attractor_vector, beta, n_columns, kwargs)
+    except Exception as exc:
+        return {"success": False, "error": str(exc)}
+
+
+def _execute(engine, action, layer_name, attractor_vector, beta, n_columns, kwargs):
+    router = engine.router
+    if action == "probe_patch":
+        from ..evolution.wsp_ab_probe import InMemoryABProbe
+
+        delta = np.asarray(kwargs["candidate_delta"], dtype=np.float32)
+        base = getattr(router, layer_name + "_base")
+        if delta.shape != base.shape:
+            raise ValueError("Candidate dimensions must match the selected layer")
+        engine.verify_spectral_invariants(base + delta, base, layer_name)
+        probe = InMemoryABProbe(router)
+        result = probe.evaluate_candidate_patch(
+            delta if layer_name == "W1" else router.delta_W1,
+            delta if layer_name == "W2" else router.delta_W2,
+        )
+        return dict(success=True, action=action, result=result, input_source="synthetic")
+
+    if action == "diagnose_trace":
+        from ..evolution.wsp_epistemic_oracle import EpistemicOracle
+        from ..evolution.wsp_sandbox_tracer import AstraSandboxTracer
+
+        features = np.asarray(kwargs["features"], dtype=np.float32)
+        if (features.ndim != 2 or features.shape[1] != router.d_in
+                or len(features) < 6 or not np.isfinite(features).all()):
+            raise ValueError("Provide at least six finite router inputs with the expected width")
+        tracer = AstraSandboxTracer(d_hidden=router.d_hidden)
+        for hidden in np.maximum(0, features[-10:] @ router.W1_effective + router.b1_effective):
+            tracer.record_activation(hidden)
+        diagnosis = tracer.diagnose_attractor()
+        diagnosis["v_attractor"] = diagnosis["v_attractor"].tolist()
+        oracle = EpistemicOracle(d_in=router.d_in)
+        return dict(success=True, action=action, diagnosis=diagnosis,
+                    last_input_novelty=oracle.compute_uncertainty(features[-1]))
 
     if action == "inspect_spectrum":
         profile = engine.inspect_spectrum(layer_name=layer_name)
@@ -81,80 +115,67 @@ def run(
         }
 
     elif action == "damp_attractor":
-        try:
-            result = engine.damp_dominant_eigenvalue(layer_name=layer_name, damping_factor=0.6, svd_surgeon_compensation=True)
-            return {
-                "success": True,
-                "action": "damp_attractor",
-                "result": result
-            }
-        except Exception as e:
-            return {"success": False, "error": str(e)}
-
-    elif action == "graft_knowledge":
-        key = kwargs.get("key_concept", "default_concept")
-        val = kwargs.get("target_response", "default_response")
-        try:
-            result = engine.graft_rome_knowledge(key, val, layer_target=layer_name)
-            return {
-                "success": True,
-                "action": "graft_knowledge",
-                "result": result
-            }
-        except Exception as e:
-            return {"success": False, "error": str(e)}
-
-    elif action == "regularize_spectrum":
-        try:
-            result = engine.regularize_spectrum(layer_name=layer_name, max_condition=50.0)
-            return {
-                "success": True,
-                "action": "regularize_spectrum",
-                "result": result
-            }
-        except Exception as e:
-            return {"success": False, "error": str(e)}
-
-    elif action == "apply_column_subtraction":
-        if not attractor_vector:
-            # If no vector provided, extract dominant singular vector as the attractor
-            profile = engine.inspect_spectrum(layer_name=layer_name)
-            target_dim = 64 if layer_name == "W1" else 128
-            v = np.random.default_rng(1337).standard_normal(target_dim).astype(np.float32)
-            v /= (np.linalg.norm(v) + 1e-12)
-        else:
-            v = np.asarray(attractor_vector, dtype=np.float32)
-
-        try:
-            result = engine.apply_astra_column_subtraction(
-                v_attractor=v,
-                layer_name=layer_name,
-                n_columns=n_columns,
-                beta=beta
-            )
-            return {
-                "success": True,
-                "action": "apply_column_subtraction",
-                "result": result
-            }
-        except Exception as e:
-            return {"success": False, "error": str(e)}
-
-    elif action == "list_lenses":
-        lenses = list(engine.lenses.active_lenses.keys())
+        result = engine.damp_dominant_eigenvalue(layer_name=layer_name, damping_factor=0.6, svd_surgeon_compensation=True)
         return {
             "success": True,
-            "action": "list_lenses",
-            "active_lenses": lenses,
-            "count": len(lenses)
+            "action": "damp_attractor",
+            "result": result
         }
 
+    elif action == "graft_knowledge":
+        key, val = kwargs["key_concept"], kwargs["target_response"]
+        result = engine.graft_rome_knowledge(key, val, layer_target=layer_name)
+        return {
+            "success": True,
+            "action": "graft_knowledge",
+            "result": result
+        }
+
+    elif action == "regularize_spectrum":
+        result = engine.regularize_spectrum(layer_name=layer_name, max_condition=50.0)
+        return {
+            "success": True,
+            "action": "regularize_spectrum",
+            "result": result
+        }
+
+    elif action == "apply_column_subtraction":
+        if attractor_vector is None:
+            weights = getattr(router, layer_name + "_effective")
+            _, _, vt = np.linalg.svd(weights, full_matrices=False)
+            v = vt[0]
+            source = "dominant_right_singular_vector"
+        else:
+            v = np.asarray(attractor_vector, dtype=np.float32)
+            source = "provided"
+
+        result = engine.apply_astra_column_subtraction(
+            v_attractor=v,
+            layer_name=layer_name,
+            n_columns=n_columns,
+            beta=beta
+        )
+        return {
+            "success": True,
+            "action": "apply_column_subtraction",
+            "direction_source": source,
+            "result": result
+        }
+
+    elif action == "list_lenses":
+        lenses = engine.lens_manager.list_lenses()
+        return dict(success=True, action=action, lenses=lenses, count=len(lenses))
+
     elif action == "audit_safety":
-        spec_w1 = engine.inspect_spectrum("W1")
-        spec_w2 = engine.inspect_spectrum("W2")
-        top_s1 = spec_w1["singular_values_top5"][0] if spec_w1.get("singular_values_top5") else 1.0
-        top_s2 = spec_w2["singular_values_top5"][0] if spec_w2.get("singular_values_top5") else 1.0
-        safe = (top_s1 <= 2.0 and top_s2 <= 2.0)
+        top_s1, top_s2 = (float(np.linalg.norm(w, ord=2)) for w in (router.W1_effective, router.W2_effective))
+        safe = top_s1 <= 2.0 and top_s2 <= 2.0
+        for layer in ("W1", "W2"):
+            try:
+                engine.verify_spectral_invariants(
+                    getattr(router, layer + "_effective"), getattr(router, layer + "_base"), layer
+                )
+            except ValueError:
+                safe = False
         return {
             "success": True,
             "action": "audit_safety",

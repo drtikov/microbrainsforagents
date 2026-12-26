@@ -4,6 +4,9 @@ All notable changes to `aetheris-microbrains` are documented in this file.
 
 ## [Unreleased]
 
+- Fixed model loading, intent alternatives, missing-outcome telemetry, DSH offline checks, and calibration rank selection. Unavailable dashboard measurements now use null values or omitted gauges.
+- Connected the OpenHands analyzer self-test, hardware diagnostics, world benchmark, and router diagnostics. Fixed weight editing, archive handling and lens listing. See the [runtime wiring audit](docs/RUNTIME_WIRING_AUDIT.md) for compatibility notes and verification commands.
+
 ## [0.31.0] - Tier-0 Contact-Rich Robotics, VLA Passivity, Stoichiometry/Identifiability/Censoring Science & Domains 49–56
 
 - **Tier-0 Contact-Rich Robotics (`core/contact_wrench_and_bimanual.py`, `core/passivity_and_chunk_splicer.py`):**

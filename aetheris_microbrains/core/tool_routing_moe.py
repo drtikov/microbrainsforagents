@@ -31,6 +31,8 @@ from typing import Any, Dict, List, Optional, Sequence, Tuple
 
 import numpy as np
 
+from .conformal_safety import split_quantile
+
 log = logging.getLogger(__name__)
 
 
@@ -622,9 +624,8 @@ class ToolRoutingMoE:
             if holdout_n > 0:
                 for exp_name, scores in per_expert_scores.items():
                     n_e = len(scores)
-                    q_level = min(1.0, math.ceil((n_e + 1) * (1.0 - float(alpha))) / float(n_e))
-                    q_hat = float(np.quantile(scores, q_level))
-                    self.per_expert_quantiles[exp_name] = round(q_hat, 4)
+                    q_hat = split_quantile(scores, alpha)
+                    self.per_expert_quantiles[exp_name] = q_hat
                     covered = sum(1 for sc in scores if sc <= q_hat + 1e-7)
                     self.per_expert_coverage[exp_name] = round(covered / float(n_e), 4)
                 self.verified_episodes = holdout_n
@@ -714,9 +715,8 @@ class ToolRoutingMoE:
                 scores.append(float(1.0 - probs[e_idx]))
 
             n = len(scores)
-            q_level = min(1.0, math.ceil((n + 1) * (1.0 - float(alpha))) / float(n))
-            q_hat = float(np.quantile(scores, q_level))
-            self.per_expert_quantiles[expert_name] = round(q_hat, 4)
+            q_hat = split_quantile(scores, alpha)
+            self.per_expert_quantiles[expert_name] = q_hat
             covered = sum(1 for s in scores if s <= q_hat + 1e-7)
             self.per_expert_coverage[expert_name] = round(covered / float(n), 4)
 

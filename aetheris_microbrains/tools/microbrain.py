@@ -36,9 +36,15 @@ from ..model_registry import artifacts, discover, retired
 
 
 def _sources():
-    return {name: folder for name, folder in
-            discover(None if BRAINS_DIR == _PKG_BRAINS_DIR else [BRAINS_DIR]).items()
-            if not retired(name)}
+    folders = None if BRAINS_DIR == _PKG_BRAINS_DIR else [BRAINS_DIR]
+    sources = {}
+    for name, folder in discover(folders).items():
+        try:
+            if not retired(name):
+                sources[name] = folder
+        except ValueError:
+            log.warning("Ignoring invalid model name %r", name)
+    return sources
 
 
 _META_CACHE: Dict[str, Any] = {}
@@ -87,15 +93,17 @@ def _brain_vocab(meta: Dict[str, Any]) -> Dict[str, int]:
     return v if isinstance(v, dict) else {}
 
 
-def _load_brain(name: str):
+def _load_brain(name: str, *, cache=None):
     """Load one brain's weights (cached; reloads when the npz changes)."""
+    if cache is None:
+        cache = _LOADED
     try:
         folder = _sources()[name]
         meta, weights = artifacts(folder, name)
         mt = (str(weights), weights.stat().st_mtime_ns, meta.stat().st_mtime_ns)
     except (OSError, ValueError, KeyError, TypeError):
         return None
-    hit = _LOADED.get(name)
+    hit = cache.get(name)
     if hit and hit[0] == mt:
         return hit[1]
     try:
@@ -106,7 +114,7 @@ def _load_brain(name: str):
         return None
     if brain is None:
         return None
-    _LOADED[name] = (mt, brain)
+    cache[name] = (mt, brain)
     return brain
 
 

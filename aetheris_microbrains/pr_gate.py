@@ -21,7 +21,9 @@ import tempfile
 from pathlib import Path
 from typing import Any, Dict, List, Mapping, Optional, Sequence, Tuple
 
-from .core.layered_decision_engine import PolicyConfig, analyze_code_diff, analyze_shell_command, is_protected_path
+from .core.ast_inspector import analyze_code_diff
+from .core.policy_paths import PolicyConfig, is_protected_path
+from .core.shell_inspector import analyze_shell_command
 from .core.mcp_security import detect_prompt_injection, scan_mcp_tools
 
 _SKIP_DIRS = frozenset({".git", "node_modules", "__pycache__", ".venv", "venv", "target", ".pytest_cache"})

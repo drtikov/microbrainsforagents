@@ -2611,7 +2611,7 @@ def main(argv: Optional[List[str]] = None) -> int:
         return 0 if rep.get("quarantined_count", 0) == 0 else 2
 
     if known.command == "policy-ir-check":
-        from .core.policy_ir import verify_policy_ir_parity
+        from .core.l0_policy import verify_policy_ir_parity
 
         rep = verify_policy_ir_parity()
         if known.json:

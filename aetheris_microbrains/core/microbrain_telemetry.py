@@ -22,6 +22,9 @@ from typing import Any, Dict, List, Optional
 
 import numpy as np
 
+from .atomic import atomic_write
+from .conformal_safety import split_quantile
+
 from .runtime_paths import get_state_dir
 
 log = logging.getLogger(__name__)
@@ -37,17 +40,31 @@ class TelemetryEvent:
 
     timestamp: str
     domain: str
-    backend: str  # "opencl_gpu" | "cpu"
-    latency_ms: float
-    confidence: float
-    verified_accurate: bool
-    ood_score: float
-    conformal_quantile: float
-    passed_conformal: bool
+    backend: str  # "opencl_gpu" | "cpu" | "unknown"
+    latency_ms: Optional[float]
+    confidence: Optional[float]
+    verified_accurate: Optional[bool]
+    ood_score: Optional[float]
+    conformal_quantile: Optional[float]
+    passed_conformal: Optional[bool]
     action: str = "infer"
     prediction: str = ""
     decision_layer: int = 2
     escalated: bool = False
+
+    def __post_init__(self) -> None:
+        if not isinstance(self.domain, str) or not self.domain.strip() or not isinstance(self.backend, str):
+            raise ValueError("Invalid telemetry domain or backend")
+        for value in (self.verified_accurate, self.passed_conformal):
+            if value is not None and type(value) is not bool:
+                raise ValueError("Invalid telemetry outcome")
+        if type(self.escalated) is not bool:
+            raise ValueError("Invalid escalation flag")
+        for value in (self.latency_ms, self.confidence, self.ood_score, self.conformal_quantile):
+            if value is not None and (type(value) not in (int, float) or not math.isfinite(value) or value < 0):
+                raise ValueError("Invalid telemetry measurement")
+        if self.confidence is not None and self.confidence > 1:
+            raise ValueError("Confidence outside [0, 1]")
 
 
 @dataclass
@@ -55,19 +72,20 @@ class DashboardReport:
     """Aggregated dashboard telemetry metrics including sliding-window drift monitoring."""
 
     total_events: int
-    mean_latency_gpu_ms: float
-    mean_latency_cpu_ms: float
-    expected_calibration_error: float
-    conformal_empirical_coverage: float
-    ood_shift_ratio: float
+    mean_latency_gpu_ms: Optional[float]
+    mean_latency_cpu_ms: Optional[float]
+    expected_calibration_error: Optional[float]
+    conformal_empirical_coverage: Optional[float]
+    ood_shift_ratio: Optional[float]
     domain_breakdown: Dict[str, Dict[str, Any]]
     status: str
-    sliding_window_coverage: float = 1.0
-    local_resolution_rate: float = 1.0
-    escalation_rate: float = 0.0
-    local_error_rate: float = 0.0
+    sliding_window_coverage: Optional[float] = None
+    local_resolution_rate: Optional[float] = None
+    escalation_rate: Optional[float] = None
+    local_error_rate: Optional[float] = None
     drift_detected: bool = False
-    conformal_pass_rate: float = 1.0
+    conformal_pass_rate: Optional[float] = None
+    verified_events: int = 0
 
 
 class MicrobrainTelemetry:
@@ -77,6 +95,7 @@ class MicrobrainTelemetry:
 
     def __init__(self, log_path: Optional[Path] = None, dashboard_path: Optional[Path] = None):
         state_dir = get_state_dir()
+        self._default_root = state_dir if log_path is None and dashboard_path is None else None
         self.log_path = log_path or (state_dir / "microbrain_telemetry.jsonl")
         self.dashboard_path = dashboard_path or (state_dir / "microbrain_telemetry_dashboard.json")
 
@@ -94,12 +113,12 @@ class MicrobrainTelemetry:
         self,
         domain: str,
         backend: str = "cpu",
-        latency_ms: float = 0.0,
-        confidence: float = 1.0,
-        verified_accurate: bool = True,
-        ood_score: float = 0.05,
-        conformal_quantile: float = 0.0125,
-        passed_conformal: bool = True,
+        latency_ms: Optional[float] = None,
+        confidence: Optional[float] = None,
+        verified_accurate: Optional[bool] = None,
+        ood_score: Optional[float] = None,
+        conformal_quantile: Optional[float] = None,
+        passed_conformal: Optional[bool] = None,
         action: str = "infer",
         prediction: str = "",
         decision_layer: int = 2,
@@ -110,11 +129,11 @@ class MicrobrainTelemetry:
             timestamp=utc_now_iso(),
             domain=domain,
             backend=backend,
-            latency_ms=round(latency_ms, 3),
-            confidence=round(confidence, 4),
+            latency_ms=latency_ms,
+            confidence=confidence,
             verified_accurate=verified_accurate,
-            ood_score=round(ood_score, 4),
-            conformal_quantile=round(conformal_quantile, 4),
+            ood_score=ood_score,
+            conformal_quantile=conformal_quantile,
             passed_conformal=passed_conformal,
             action=action,
             prediction=prediction,
@@ -182,18 +201,19 @@ class MicrobrainTelemetry:
         alpha: float = 0.05,
     ) -> Dict[str, Any]:
         """Recompute split-conformal threshold and standard error from a recent sliding window."""
+        if not 0 < alpha < 1:
+            raise ValueError("alpha must be in (0, 1)")
         if not scores:
-            return {"status": "empty_window", "q_hat": 0.5, "n_samples": 0, "conformal_guarantee_valid": False}
+            return {"status": "empty_window", "q_hat": None, "n_samples": 0, "conformal_guarantee_valid": False}
         n = len(scores)
-        q_level = min(1.0, math.ceil((n + 1) * (1.0 - float(alpha))) / float(n))
-        q_hat = float(np.quantile(scores, q_level))
+        q_hat = split_quantile(scores, alpha)
         min_req = max(1, math.ceil(1.0 / max(1e-6, float(alpha))) - 1)
         cov_std = round(math.sqrt(max(0.0, float(alpha) * (1.0 - float(alpha))) / float(n + 2)), 4)
         return {
             "status": "recalibrated",
             "n_samples": n,
             "alpha": float(alpha),
-            "q_hat": round(q_hat, 4),
+            "q_hat": q_hat,
             "coverage_std_error": cov_std,
             "conformal_guarantee_valid": n >= min_req,
         }
@@ -202,90 +222,86 @@ class MicrobrainTelemetry:
         """Parse telemetry events and synthesize sliding-window health & drift report."""
         events: List[TelemetryEvent] = []
         if self.log_path.exists():
-            with open(self.log_path, "r", encoding="utf-8") as f:
+            with open(self.log_path, "rb") as f:
                 for line in f:
                     if line.strip():
                         try:
                             d = json.loads(line)
                             events.append(TelemetryEvent(**d))
-                        except (json.JSONDecodeError, TypeError, ValueError) as exc:
+                        except (TypeError, ValueError, OverflowError, RecursionError) as exc:
                             log.debug("Skipping malformed telemetry event line: %s", exc)
                             continue
 
-        if not events:
-            return DashboardReport(
-                total_events=0,
-                mean_latency_gpu_ms=0.0,
-                mean_latency_cpu_ms=0.0,
-                expected_calibration_error=0.0,
-                conformal_empirical_coverage=1.0,
-                ood_shift_ratio=0.0,
-                domain_breakdown={},
-                status="no_data",
-            )
+        def mean(values, digits=4):
+            observed = [v for v in values if v is not None]
+            return round(float(np.mean(observed)), digits) if observed else None
 
-        gpu_latencies = [e.latency_ms for e in events if e.backend == "opencl_gpu"]
-        cpu_latencies = [e.latency_ms for e in events if e.backend == "cpu"]
+        def coverage(rows):
+            return mean(e.passed_conformal and e.verified_accurate for e in rows
+                        if e.passed_conformal is not None and e.verified_accurate is not None)
 
-        confidences = [e.confidence for e in events]
-        accuracies = [e.verified_accurate for e in events]
-        ece = self.compute_ece(confidences, accuracies)
+        def calibration(rows):
+            labeled = [e for e in rows if e.confidence is not None and e.verified_accurate is not None]
+            if not labeled:
+                return None
+            return round(self.compute_ece(
+                [e.confidence for e in labeled], [e.verified_accurate for e in labeled]
+            ), 4)
 
-        conformal_passes = sum(1 for e in events if e.passed_conformal)
-        pass_rate = conformal_passes / len(events)
-        cov = sum(1 for e in events if e.passed_conformal and e.verified_accurate) / len(events)
+        def ood(rows):
+            return mean(e.ood_score > 0.40 for e in rows if e.ood_score is not None)
 
-        ood_events = sum(1 for e in events if e.ood_score > 0.40)
-        ood_ratio = ood_events / len(events)
-
-        # Sliding-window coverage, local resolution rate, and drift alarm
-        recent = events[-max(1, int(window_size)) :]
-        window_cov = sum(1 for e in recent if e.passed_conformal and e.verified_accurate) / float(len(recent))
-        local_events = [e for e in recent if not e.escalated]
-        local_res_rate = len(local_events) / float(len(recent))
-        escalation_rate = 1.0 - local_res_rate
-        local_err_rate = (
-            sum(1 for e in local_events if not e.verified_accurate) / float(len(local_events))
-            if local_events
-            else 0.0
+        recent = events[-max(1, int(window_size)):]
+        cov, ece = coverage(events), calibration(events)
+        window_cov, recent_ood = coverage(recent), ood(recent)
+        local_err_rate = mean(not e.verified_accurate for e in recent
+                              if not e.escalated and e.verified_accurate is not None)
+        drift_detected = (
+            (window_cov is not None and window_cov < 0.90)
+            or (recent_ood is not None and recent_ood > 0.35)
+            or (local_err_rate is not None and local_err_rate > 0.05)
         )
-        recent_ood = sum(1 for e in recent if e.ood_score > 0.40) / float(len(recent))
-        drift_detected = bool(window_cov < 0.90 or recent_ood > 0.35 or local_err_rate > 0.05)
-
         domain_data: Dict[str, List[TelemetryEvent]] = {}
         for e in events:
             domain_data.setdefault(e.domain, []).append(e)
-
-        breakdown = {}
-        for dom, evts in domain_data.items():
-            breakdown[dom] = {
-                "count": len(evts),
-                "mean_latency_ms": round(float(np.mean([e.latency_ms for e in evts])), 2),
-                "conformal_coverage": round(sum(1 for e in evts if e.passed_conformal and e.verified_accurate) / len(evts), 3),
-                "conformal_pass_rate": round(sum(1 for e in evts if e.passed_conformal) / len(evts), 3),
-                "ece": round(self.compute_ece([e.confidence for e in evts], [e.verified_accurate for e in evts]), 4),
+        breakdown = {
+            dom: {
+                "count": len(rows),
+                "verified_events": sum(e.verified_accurate is not None for e in rows),
+                "mean_latency_ms": mean((e.latency_ms for e in rows), 3),
+                "conformal_coverage": coverage(rows),
+                "conformal_pass_rate": mean(e.passed_conformal for e in rows),
+                "ece": calibration(rows),
             }
+            for dom, rows in domain_data.items()
+        }
 
-        status = "drift_detected" if drift_detected else ("healthy" if (cov >= 0.90 and ece <= 0.15) else "attention_required")
+        if not events:
+            status = "no_data"
+        elif drift_detected:
+            status = "drift_detected"
+        elif cov is None or ece is None:
+            status = "insufficient_evidence"
+        else:
+            status = "healthy" if cov >= 0.90 and ece <= 0.15 else "attention_required"
         report = DashboardReport(
             total_events=len(events),
-            mean_latency_gpu_ms=round(float(np.mean(gpu_latencies)), 2) if gpu_latencies else 0.0,
-            mean_latency_cpu_ms=round(float(np.mean(cpu_latencies)), 2) if cpu_latencies else 0.0,
-            expected_calibration_error=round(ece, 4),
-            conformal_empirical_coverage=round(cov, 4),
-            conformal_pass_rate=round(pass_rate, 4),
-            ood_shift_ratio=round(ood_ratio, 4),
+            verified_events=sum(e.verified_accurate is not None for e in events),
+            mean_latency_gpu_ms=mean((e.latency_ms for e in events if e.backend == "opencl_gpu"), 3),
+            mean_latency_cpu_ms=mean((e.latency_ms for e in events if e.backend == "cpu"), 3),
+            expected_calibration_error=ece,
+            conformal_empirical_coverage=cov,
+            conformal_pass_rate=mean(e.passed_conformal for e in events),
+            ood_shift_ratio=ood(events),
             domain_breakdown=breakdown,
             status=status,
-            sliding_window_coverage=round(window_cov, 4),
-            local_resolution_rate=round(local_res_rate, 4),
-            escalation_rate=round(escalation_rate, 4),
-            local_error_rate=round(local_err_rate, 4),
+            sliding_window_coverage=window_cov,
+            local_resolution_rate=mean(not e.escalated for e in recent),
+            escalation_rate=mean(e.escalated for e in recent),
+            local_error_rate=local_err_rate,
             drift_detected=drift_detected,
         )
-
-        self.dashboard_path.parent.mkdir(parents=True, exist_ok=True)
-        self.dashboard_path.write_text(json.dumps(asdict(report), indent=2), encoding="utf-8")
+        atomic_write(self.dashboard_path, asdict(report))
         return report
 
 
@@ -295,6 +311,8 @@ _telemetry_singleton: Optional[MicrobrainTelemetry] = None
 def get_microbrain_telemetry() -> MicrobrainTelemetry:
     """Singleton getter for MicrobrainTelemetry."""
     global _telemetry_singleton
-    if _telemetry_singleton is None:
+    if _telemetry_singleton is None or (
+        _telemetry_singleton._default_root is not None and _telemetry_singleton._default_root != get_state_dir()
+    ):
         _telemetry_singleton = MicrobrainTelemetry()
     return _telemetry_singleton

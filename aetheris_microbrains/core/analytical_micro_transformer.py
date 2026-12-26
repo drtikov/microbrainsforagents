@@ -32,6 +32,8 @@ from pathlib import Path
 from typing import Any, Dict, List, Optional, Tuple
 import numpy as np
 
+from .conformal_safety import split_quantile
+
 log = logging.getLogger(__name__)
 
 _PKG_STORE_DIR = Path(__file__).resolve().parents[1] / "memory" / "store" / "neuro_brains"
@@ -508,16 +510,14 @@ class AnalyticalMicroTransformer:
             class_scores.setdefault(str(target), []).append(float(s_i))
 
         n = len(scores)
-        q_level = min(1.0, math.ceil((n + 1) * (1.0 - float(alpha))) / float(n))
-        q_hat = float(np.quantile(scores, q_level))
+        q_hat = split_quantile(scores, alpha)
 
         per_class_quantiles: Dict[str, float] = {}
         per_class_counts: Dict[str, int] = {}
         for cls_lbl, cls_vals in class_scores.items():
             n_cls = len(cls_vals)
             per_class_counts[cls_lbl] = n_cls
-            c_level = min(1.0, math.ceil((n_cls + 1) * (1.0 - float(alpha))) / float(n_cls))
-            c_q = float(np.quantile(cls_vals, c_level))
+            c_q = split_quantile(cls_vals, alpha)
             # Record per-class finite-sample quantile for Mondrian calibration
             per_class_quantiles[cls_lbl] = float(c_q if n_cls >= 3 else max(q_hat, c_q))
 
@@ -538,7 +538,7 @@ class AnalyticalMicroTransformer:
             upper_bound_rule3 = None
             bound_status = "unknown_no_eval_set"
 
-        resolved_origin = str(data_origin or ("in_sample_auto" if in_sample else "measured_holdout"))
+        resolved_origin = str(data_origin or ("in_sample_auto" if in_sample else "unspecified"))
         field_certified = bool(resolved_origin == "measured_holdout" and guarantee_valid)
 
         self.conformal_quantile = q_hat
@@ -644,6 +644,8 @@ class AnalyticalMicroTransformer:
         input_tokens: List[str],
         alpha: Optional[float] = None,
         mondrian: Optional[bool] = None,
+        *,
+        top_k: int = 0,
     ) -> Dict[str, Any]:
         """
         Conformal inference with optional Mondrian per-class thresholds & calibrated abstention:
@@ -652,15 +654,17 @@ class AnalyticalMicroTransformer:
         n_cls >= min_required (where the per-class finite-sample quantile is defined).
         """
         effective_alpha = float(alpha) if alpha is not None else float(self.conformal_alpha or 0.05)
+        if not 0 < effective_alpha < 1:
+            raise ValueError("alpha must be in (0, 1)")
+        if type(top_k) is not int or top_k < 0:
+            raise ValueError("top_k must be a nonnegative integer")
         alpha_changed = False
         q_hat = self.conformal_quantile
         uncalibrated = q_hat is None
         if q_hat is not None and alpha is not None and self.conformal_scores:
             stored_alpha = float(self.conformal_alpha or 0.05)
             if abs(effective_alpha - stored_alpha) > 1e-6:
-                n_scores = len(self.conformal_scores)
-                q_level = min(1.0, math.ceil((n_scores + 1) * (1.0 - effective_alpha)) / float(n_scores))
-                q_hat = float(np.quantile(self.conformal_scores, q_level))
+                q_hat = split_quantile(self.conformal_scores, effective_alpha)
                 alpha_changed = True
         if q_hat is None:
             if self.hopfield_keys:
@@ -759,6 +763,11 @@ class AnalyticalMicroTransformer:
         field_certified = bool(data_origin == "measured_holdout" and guarantee_valid)
 
         return {
+            **({"alternatives": [
+                {"intent": tok, "confidence": float(prob)}
+                for tok, prob in sorted_probs
+                if tok in cls_counts and tok != selected_token
+            ][:top_k]} if top_k > 0 else {}),
             "prediction_set": prediction_set,
             "set_size": set_size,
             "singleton": bool(set_size == 1),
