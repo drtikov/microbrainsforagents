@@ -170,6 +170,7 @@ jobs:
 
   test-minimal:
     runs-on: ubuntu-latest
+    timeout-minutes: 30
     steps:
       - uses: actions/checkout@v6
       - uses: actions/setup-python@v6
@@ -214,6 +215,7 @@ jobs:
 
   dependency-audit:
     runs-on: ubuntu-latest
+    timeout-minutes: 15
     steps:
       - uses: actions/checkout@v6
       - uses: actions/setup-python@v6
@@ -242,6 +244,7 @@ jobs:
 
   rust-wasm:
     runs-on: ubuntu-latest
+    timeout-minutes: 30
     steps:
       - uses: actions/checkout@v6
       - uses: actions/setup-python@v6
@@ -285,6 +288,7 @@ jobs:
 
   kani-proofs:
     runs-on: ubuntu-latest
+    timeout-minutes: 30
     steps:
       - uses: actions/checkout@v6
       - name: Verify discrete no_std TCB formal proofs with Kani
@@ -377,6 +381,7 @@ jobs:
 
   robotics-mujoco:
     runs-on: ubuntu-latest
+    timeout-minutes: 25
     env:
       MUJOCO_GL: osmesa
     steps:
@@ -395,6 +400,7 @@ jobs:
 
   test-full-extras:
     runs-on: ubuntu-latest
+    timeout-minutes: 30
     steps:
       - uses: actions/checkout@v6
       - uses: actions/setup-python@v6
@@ -410,6 +416,7 @@ jobs:
 
   controller-core:
     runs-on: ubuntu-latest
+    timeout-minutes: 20
     strategy:
       matrix:
         compiler: [g++, clang++]
@@ -431,6 +438,7 @@ jobs:
 
   controller-adapter-humble:
     runs-on: ubuntu-latest
+    timeout-minutes: 20
     container: ros:humble-ros-base
     steps:
       - uses: actions/checkout@v6
@@ -446,6 +454,7 @@ jobs:
 
   sandbox-escape-corpus:
     runs-on: ubuntu-latest
+    timeout-minutes: 20
     steps:
       - uses: actions/checkout@v6
       - uses: actions/setup-python@v6
@@ -475,6 +484,7 @@ jobs:
 
   couchdb-industrial-eval:
     runs-on: ubuntu-latest
+    timeout-minutes: 20
     services:
       couchdb:
         image: couchdb:3.5

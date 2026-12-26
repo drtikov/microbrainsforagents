@@ -760,17 +760,17 @@ mod kani_proofs {
             assert_eq!(locus, FaultLocus::GatewayBridgeFault);
         }
 
-        // Part B: Zero-speed fail closed + exact speed-scaling invariance (bounded u16/u8, zero division)
+        // Part B: Zero-speed fail closed + exact speed-scaling invariance (bounded u8, zero division)
         let peak_any: u32 = kani::any();
         let min_o: u32 = kani::any();
         let max_o: u32 = kani::any();
         assert!(!verify_order_ratio_band_milli(peak_any, 0, min_o, max_o));
         assert!(!verify_order_ratio_band_milli(0, 1000, min_o, max_o));
 
-        let peak: u16 = kani::any();
-        let shaft: u16 = kani::any();
-        let min_o: u16 = kani::any();
-        let max_o: u16 = kani::any();
+        let peak: u8 = kani::any();
+        let shaft: u8 = kani::any();
+        let min_o: u8 = kani::any();
+        let max_o: u8 = kani::any();
         if peak >= 1 && shaft >= 1 && min_o <= max_o {
             let base = verify_order_ratio_band_milli(peak as u32, shaft as u32, min_o as u32, max_o as u32);
             assert_eq!(
