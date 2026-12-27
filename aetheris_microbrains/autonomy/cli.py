@@ -20,6 +20,10 @@ def register(parser):
         "reconcile",
         "campaign",
         "supervisor-v3",
+        "supervisor-v4",
+        "opportunities",
+        "specialists",
+        "replay-decision",
         "replay-effect",
         "qualify",
         "supervise",
@@ -33,9 +37,9 @@ def register(parser):
         "replay",
     ):
         p = commands.add_parser(name)
-        if name in ("reconcile", "campaign", "supervisor-v3"):
+        if name in ("reconcile", "campaign", "supervisor-v3", "supervisor-v4"):
             p.add_argument("--once", action="store_true")
-        if name == "replay-effect":
+        if name in ("replay-effect", "replay-decision"):
             p.add_argument("--id", required=True)
             p.add_argument("--offline", action="store_true")
         if name == "read-effect":
@@ -140,6 +144,17 @@ def run(args):
 
     c = Controller()
     op = args.operation
+    if op in ("supervisor-v4", "opportunities", "specialists", "replay-decision"):
+        from .deliveries import Host
+        from . import supervisor_v4, observations, specialists
+
+        host = Host(readonly=op == "replay-decision")
+        if op == "supervisor-v4":
+            return supervisor_v4.run(host, args.once)
+        if op == "replay-decision":
+            return observations.replay(host, args.id)
+        observations.initialize(host)
+        return {op: specialists.status(host, op == "opportunities")}
     if op in (
         "recover-demo",
         "outcomes",
@@ -241,7 +256,10 @@ def main(args):
     try:
         result = run(args)
         print(json.dumps(result, indent=2))
-        if args.operation in ("replay", "replay-effect") and not result["consistent"]:
+        if (
+            args.operation in ("replay", "replay-effect", "replay-decision")
+            and not result["consistent"]
+        ):
             return 1
         if args.operation in ("check", "worker", "consume") and result.get(
             "state"

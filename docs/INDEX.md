@@ -1,5 +1,7 @@
 # Aetheris Microbrains Documentation Index
 
+**Autonomy v4** — [Predictive scheduling worker](AUTONOMY_V4_GUIDE.md) · [Predictive prevention and automatic specialist creation](AUTONOMY_V4.md)
+
 **Autonomy v3** — [Local worker and limits](AUTONOMY_V3_GUIDE.md) · [Architecture proposal](AUTONOMY_V3.md) · [Delivery, qualification and index recovery experiments](AUTONOMY_V3_EXPERIMENTS.md)
 
 **Contract-driven autonomy v2** — [Worker guide](AUTONOMY.md#contract-driven-worker-v2) · [Architecture](AUTONOMY_V2.md) · [Four baseline experiments](AUTONOMY_V2_EXPERIMENTS.md)
