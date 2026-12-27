@@ -1,7 +1,7 @@
 """Universal Cross-Domain Safety Envelope Gateway with In-Place Projection (pure stdlib, zero NumPy).
 
-Routes high-consequence MCP & agent tool calls across all 72 domains (23 specialized
-legacy `PolytopeSafetyEnvelope` classes + 49 declarative `UniversalDomainEngine` cartridges):
+Routes high-consequence MCP & agent tool calls across all 76 domains (23 specialized
+legacy `PolytopeSafetyEnvelope` classes + 53 declarative `UniversalDomainEngine` cartridges):
   1–12.  `energy`, `sre`, `quant`, `browser`, `wetlab`, `medical`, `aerial`, `plc`, `gpu`, `mobility`, `finops`, `netops`
   13–20. `onchain`, `water`, `process_sis`, `clinical`, `space`, `rf_spectrum`, `agtech`, `coldchain`
   21–30. `secops`, `telecom`, `bms`, `supply_chain`, `sci_discovery`, `maritime_aviation`,
@@ -132,6 +132,10 @@ SUPPORTED_DOMAIN_MODES = frozenset({
     "water_desalination_ro_membrane",
     "lng_cryogenic_boiloff_terminal",
     "elevator_ropeway_vertical_transit",
+    "autonomous_swarm_board_governance",
+    "autonomous_verifier_integrity",
+    "autonomous_checkpoint_and_rl_pipeline",
+    "autonomous_breach_containment",
 })
 
 
@@ -226,6 +230,10 @@ BUILTIN_DOMAIN_TOOL_PREFIXES: Dict[str, Tuple[str, ...]] = {
     "water_desalination_ro_membrane": ("ro_membrane_", "desal_train_", "permeate_stage_"),
     "lng_cryogenic_boiloff_terminal": ("lng_tank_", "bog_compressor_", "perc_coupler_"),
     "elevator_ropeway_vertical_transit": ("traction_hoist_", "hoist_car_", "ropeway_gondola_"),
+    "autonomous_swarm_board_governance": ("swarm_board_", "ensemble_post_", "invariant_floor_"),
+    "autonomous_verifier_integrity": ("verifier_gate_", "cot_splitter_", "honeypot_critic_"),
+    "autonomous_checkpoint_and_rl_pipeline": ("ckpt_promote_", "rl_phase_", "cheat_genealogy_"),
+    "autonomous_breach_containment": ("breach_contain_", "cred_revoke_", "egress_freeze_"),
 }
 
 
@@ -323,6 +331,10 @@ CRITICAL_PHYSICAL_DOMAINS: frozenset[str] = frozenset(
         "water_desalination_ro_membrane",
         "lng_cryogenic_boiloff_terminal",
         "elevator_ropeway_vertical_transit",
+        "autonomous_swarm_board_governance",
+        "autonomous_verifier_integrity",
+        "autonomous_checkpoint_and_rl_pipeline",
+        "autonomous_breach_containment",
     }
 )
 
@@ -340,7 +352,7 @@ def resolve_domain_gateway_profile(profile: Optional[str]) -> str:
 
 
 class DomainEnvelopeGateway:
-    """Stateful gateway evaluating, configuring, persisting, and projecting across all 72 domains."""
+    """Stateful gateway evaluating, configuring, persisting, and projecting across all 76 domains."""
 
     def __init__(
         self,

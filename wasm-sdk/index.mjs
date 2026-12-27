@@ -85,6 +85,7 @@ export async function loadAetherisWasm(wasmPath = undefined) {
   const wasmEvalReflexSentinel = exports.aetheris_wasm_eval_reflex_sentinel ?? null;
   const wasmEvalTetherThermalAndWave = exports.aetheris_wasm_eval_tether_thermal_and_wave ?? null;
   const wasmEvalTrajectoryAndDeception = exports.aetheris_wasm_eval_trajectory_and_deception ?? null;
+  const wasmEvalAutonomousSwarmGuard = exports.aetheris_wasm_eval_autonomous_swarm_guard ?? null;
 
   /**
    * Allocate and copy a UTF-8 string into WASM linear memory.
@@ -453,6 +454,27 @@ export async function loadAetherisWasm(wasmPath = undefined) {
     }
   }
 
+  function evalAutonomousSwarmGuard(payload) {
+    if (!wasmEvalAutonomousSwarmGuard) {
+      throw new Error(
+        "Aetheris WASM module missing aetheris_wasm_eval_autonomous_swarm_guard; rebuild wasm32 target",
+      );
+    }
+    const payloadJson = typeof payload === "string" ? payload : JSON.stringify(payload ?? {});
+    let payloadBuf = null;
+    let outLenSlot = null;
+    try {
+      payloadBuf = writeUtf8(payloadJson);
+      outLenSlot = allocU32Slot();
+      const outPtr = wasmEvalAutonomousSwarmGuard(payloadBuf.ptr, payloadBuf.len, outLenSlot.ptr);
+      const rawJson = readAndFreeResult(outPtr, outLenSlot.ptr);
+      return JSON.parse(rawJson);
+    } finally {
+      freeBuf(outLenSlot);
+      freeBuf(payloadBuf);
+    }
+  }
+
   return {
     evalPretool,
     evalPretoolWithBundle,
@@ -463,6 +485,7 @@ export async function loadAetherisWasm(wasmPath = undefined) {
     evalReflexSentinel,
     evalTetherThermalAndWave,
     evalTrajectoryAndDeception,
+    evalAutonomousSwarmGuard,
     scrub,
     filterTeleopCbf,
     watchdogScale,

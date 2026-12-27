@@ -273,4 +273,37 @@ describe("@aetheris/gate-wasm SDK", { skip: WASM_MISSING_SKIP }, () => {
     assert.equal(spoof.ok, false);
     assert.equal(spoof.parity_ok, false);
   });
+
+  it("evalAutonomousSwarmGuard enforces non-attenuable floor and resampling quarantine (v0.35)", async () => {
+    const gate = await loadAetherisWasm();
+    const ok = gate.evalAutonomousSwarmGuard({
+      parent_floor: 1,
+      parent_deadline_tick: 100,
+      child_floor: 1,
+      child_deadline_tick: 80,
+      now_tick: 50,
+      rejected_sigs: [1000, 2000],
+      max_strikes: 3,
+      max_hamming: 2,
+    });
+    assert.equal(ok.ok, true);
+
+    const drop = gate.evalAutonomousSwarmGuard({
+      parent_floor: 2,
+      parent_deadline_tick: 100,
+      child_floor: 0,
+      child_deadline_tick: 50,
+      now_tick: 10,
+    });
+    assert.equal(drop.ok, false);
+    assert.equal(drop.floor_ok, false);
+
+    const probe = gate.evalAutonomousSwarmGuard({
+      rejected_sigs: [1024, 1025, 1027],
+      max_strikes: 3,
+      max_hamming: 4,
+    });
+    assert.equal(probe.ok, false);
+    assert.equal(probe.quarantine_latched, true);
+  });
 });

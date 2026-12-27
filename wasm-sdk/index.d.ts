@@ -123,6 +123,11 @@ export interface AetherisWasmGate {
    * Evaluate `#![no_std]` path-complete trajectory field-frame guard & coupled power parity (`v0.34`).
    */
   evalTrajectoryAndDeception(payload: string | Record<string, unknown>): Record<string, unknown>;
+
+  /**
+   * Evaluate `#![no_std]` autonomous swarm invariant floor & resampling lockout (`v0.35`).
+   */
+  evalAutonomousSwarmGuard(payload: string | Record<string, unknown>): Record<string, unknown>;
 }
 
 /**

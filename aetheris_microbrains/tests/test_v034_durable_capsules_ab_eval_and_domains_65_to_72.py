@@ -126,8 +126,8 @@ def test_paired_context_architecture_evaluator_and_confound_guard() -> None:
 def test_v034_eight_new_domains_82_paired_hazards_and_four_interlocks() -> None:
     res = run_paired_hazard_conformance()
     assert res["ok"] is True, [p for p in res["pairs"] if not p["ok"]]
-    assert res["total"] == 82
-    assert res["passed"] == 82
+    assert res["total"] == 90
+    assert res["passed"] == 90
 
     now_s = time.time()
 

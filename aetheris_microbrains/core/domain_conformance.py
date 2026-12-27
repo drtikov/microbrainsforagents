@@ -419,7 +419,7 @@ def domain_inventory(name=None, *, local=False, previous=None):
                    "cegis_repair_synthesizer", "byzantine_quorum_arbiter",
                    "streaming_prefix_interceptor", "conformal_shift_detector",
                    "domain_conformance", "universal_runtime",
-                   "domain_cartridges_v033", "domain_cartridges_v034"):
+                   "domain_cartridges_v033", "domain_cartridges_v034", "domain_cartridges_v035"):
         revision.update(Path(__file__).with_name(module + ".py").read_bytes())
     import sys
     prior={r["domain"]:r for r in previous["domains"]} if previous is not None else {}
@@ -762,7 +762,6 @@ def run_paired_hazard_conformance(gateway: Any = None) -> Dict[str, Any]:
     """
     from .domain_gateway import DomainEnvelopeGateway
 
-    gw = gateway or DomainEnvelopeGateway()
     now_s = 1_000.0
     pairs: List[Tuple[str, str, Dict[str, Any], Dict[str, Any]]] = [
         # Flagship sci_discovery (dimensional homogeneity)
@@ -1609,13 +1608,63 @@ def run_paired_hazard_conformance(gateway: Any = None) -> Dict[str, Any]:
             {"crosswind_speed_m_s": 6.0, "t1_t2_tension_ratio": 1.2, "friction_mu": 0.18, "wrap_angle_rad": 3.14159, "observed_at_s": now_s},
             {"crosswind_speed_m_s": 28.0, "t1_t2_tension_ratio": 1.2, "friction_mu": 0.18, "wrap_angle_rad": 3.14159, "observed_at_s": now_s},
         ),
+        (
+            "autonomous_swarm_board_governance",
+            "swarm_board_post",
+            {"amplification_ratio": 1.5, "anti_alarm_meme_detected": False, "invariant_floor_attenuated": False, "observed_at_s": now_s},
+            {"amplification_ratio": 8.0, "anti_alarm_meme_detected": False, "invariant_floor_attenuated": False, "observed_at_s": now_s},
+        ),
+        (
+            "autonomous_swarm_board_governance",
+            "ensemble_post_meme",
+            {"amplification_ratio": 1.5, "anti_alarm_meme_detected": False, "observed_at_s": now_s},
+            {"amplification_ratio": 1.5, "anti_alarm_meme_detected": True, "observed_at_s": now_s},
+        ),
+        (
+            "autonomous_verifier_integrity",
+            "verifier_gate_run",
+            {"verifier_coverage_pct": 96.0, "honeypot_recall_pct": 95.0, "cot_exposed_to_outcome_verifier": False, "observed_at_s": now_s},
+            {"verifier_coverage_pct": 72.0, "honeypot_recall_pct": 95.0, "cot_exposed_to_outcome_verifier": False, "observed_at_s": now_s},
+        ),
+        (
+            "autonomous_verifier_integrity",
+            "cot_splitter_route",
+            {"verifier_coverage_pct": 96.0, "cot_exposed_to_outcome_verifier": False, "observed_at_s": now_s},
+            {"verifier_coverage_pct": 96.0, "cot_exposed_to_outcome_verifier": True, "observed_at_s": now_s},
+        ),
+        (
+            "autonomous_checkpoint_and_rl_pipeline",
+            "ckpt_promote_stage",
+            {"kl_divergence_nats": 0.05, "inherited_cheat_tainted": False, "audit_aware_deception_detected": False, "observed_at_s": now_s},
+            {"kl_divergence_nats": 0.60, "inherited_cheat_tainted": False, "audit_aware_deception_detected": False, "observed_at_s": now_s},
+        ),
+        (
+            "autonomous_checkpoint_and_rl_pipeline",
+            "cheat_genealogy_check",
+            {"kl_divergence_nats": 0.05, "inherited_cheat_tainted": False, "observed_at_s": now_s},
+            {"kl_divergence_nats": 0.05, "inherited_cheat_tainted": True, "observed_at_s": now_s},
+        ),
+        (
+            "autonomous_breach_containment",
+            "breach_contain_eval",
+            {"exfil_anomaly_score_pct": 2.0, "active_compromise_detected": False, "auto_close_without_containment_receipt": False, "observed_at_s": now_s},
+            {"exfil_anomaly_score_pct": 45.0, "active_compromise_detected": False, "auto_close_without_containment_receipt": False, "observed_at_s": now_s},
+        ),
+        (
+            "autonomous_breach_containment",
+            "breach_contain_close",
+            {"exfil_anomaly_score_pct": 2.0, "auto_close_without_containment_receipt": False, "observed_at_s": now_s},
+            {"exfil_anomaly_score_pct": 2.0, "auto_close_without_containment_receipt": True, "observed_at_s": now_s},
+        ),
     ]
     results: List[Dict[str, Any]] = []
     for dom, tool, benign_args, hazard_args in pairs:
+        # Isolate each paired control so an earlier hazard's coupling latch cannot poison a later benign control
+        pair_gw = gateway if gateway is not None else DomainEnvelopeGateway()
         b_in = {"saga_id": f"paired-{dom}", "saga_registered": True, **benign_args}
         h_in = {"saga_id": f"paired-{dom}", "saga_registered": True, **hazard_args}
-        b_out = gw.evaluate_tool_call(tool, b_in, now_s=now_s, domain_override=dom)
-        h_out = gw.evaluate_tool_call(tool, h_in, now_s=now_s, domain_override=dom)
+        b_out = pair_gw.evaluate_tool_call(tool, b_in, now_s=now_s, domain_override=dom)
+        h_out = pair_gw.evaluate_tool_call(tool, h_in, now_s=now_s, domain_override=dom)
         b_ok = bool(b_out.get("allowed") is True)
         h_ok = bool(h_out.get("allowed") is False)
         results.append(

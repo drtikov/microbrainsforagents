@@ -97,6 +97,11 @@ TIER0_STRICT_FIREWALL_MODULES: Set[str] = set(MINIMAL_TCB_MODULES) | {
     "core/observed_constraint_and_omission_gate",
     "core/durable_epistemic_memory_and_ab_eval",
     "core/domain_cartridges_v034",
+    "core/autonomous_memetic_and_invariant_guard",
+    "core/autonomous_monitor_and_cot_isolation",
+    "core/verifier_isolation_and_cheat_genealogy",
+    "core/autonomous_counterfactual_and_remediation",
+    "core/domain_cartridges_v035",
 }
 
 FORBIDDEN_TIER0_PREFIXES = (

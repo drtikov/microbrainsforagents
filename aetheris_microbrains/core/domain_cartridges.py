@@ -22,6 +22,7 @@ from .domain_cartridges_v026 import CARTRIDGE_DOMAINS_V026, build_v026_domain_sp
 from .domain_cartridges_v031 import CARTRIDGE_DOMAINS_V031, build_v031_domain_specs
 from .domain_cartridges_v033 import CARTRIDGE_DOMAINS_V033, build_v033_domain_specs
 from .domain_cartridges_v034 import CARTRIDGE_DOMAINS_V034, build_v034_domain_specs
+from .domain_cartridges_v035 import CARTRIDGE_DOMAINS_V035, build_v035_domain_specs
 from .domain_envelopes import EnvelopeVerdict
 from .scientific_discovery_engine import ScientificDiscoveryGovernanceEngine
 from .universal_runtime import (
@@ -52,6 +53,7 @@ CARTRIDGE_DOMAINS: Tuple[str, ...] = (
     *CARTRIDGE_DOMAINS_V031,
     *CARTRIDGE_DOMAINS_V033,
     *CARTRIDGE_DOMAINS_V034,
+    *CARTRIDGE_DOMAINS_V035,
 )
 
 PROTECTED_SECOPS_CRITICALITIES = frozenset(
@@ -981,6 +983,7 @@ def build_builtin_domain_specs(
         *build_v031_domain_specs(cfg, integrity_sink=integrity_sink),
         *build_v033_domain_specs(cfg, integrity_sink=integrity_sink),
         *build_v034_domain_specs(cfg, integrity_sink=integrity_sink),
+        *build_v035_domain_specs(cfg, integrity_sink=integrity_sink),
     )
 
 
@@ -989,7 +992,7 @@ def build_builtin_domain_engines(
     *,
     integrity_sink: Optional[Callable[[str, Mapping[str, Any]], None]] = None,
 ) -> Dict[str, UniversalDomainEngine]:
-    """Instantiate `UniversalDomainEngine` objects for all 49 cartridge domains."""
+    """Instantiate `UniversalDomainEngine` objects for all 53 cartridge domains."""
     return {
         spec.domain: UniversalDomainEngine(spec)
         for spec in build_builtin_domain_specs(domain_config, integrity_sink=integrity_sink)

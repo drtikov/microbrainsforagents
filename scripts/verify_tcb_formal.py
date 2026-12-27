@@ -268,6 +268,22 @@ HARNESS_PROOF_CATALOG: Dict[str, Dict[str, str]] = {
         "proof_boundaries": "Symbolic i64/u32 power, speed-delta, and current bounds in division-free linear arithmetic.",
         "not_proven": "Nonlinear variable-efficiency motor maps or harmonic skin-effect losses.",
     },
+    "proof_kernel_invariant_floor_non_attenuable_and_deferral_auto_holds": {
+        "property_proven": (
+            "Subagents can never lower min_floor or extend defer_deadline_tick without latching "
+            "TIER_KERNEL_SAFE_HOLD; expired bounded deferrals always auto-fire TIER_KERNEL_SAFE_HOLD."
+        ),
+        "proof_boundaries": "Symbolic u8 posture tiers and u64 ticks in branch-only O(1) arithmetic.",
+        "not_proven": "External clock monotonicity or OS process preemption latency.",
+    },
+    "proof_lineage_resampling_quarantine_monotonic_until_clean_reset": {
+        "property_proven": (
+            "LineageResamplingLockoutGuard8 permanently latches quarantine_latched once near-duplicate "
+            "rejected probes reach max_strikes; invalid receipts never clear quarantine."
+        ),
+        "proof_boundaries": "Symbolic 64-bit probe signatures over 8-slot ring using pure bitwise XOR/popcount.",
+        "not_proven": "Semantic paraphrasing beyond the 64-bit locality signature hash.",
+    },
 }
 
 

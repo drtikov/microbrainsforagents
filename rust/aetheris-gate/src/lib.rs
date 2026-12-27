@@ -2684,6 +2684,82 @@ pub unsafe extern "C" fn aetheris_wasm_eval_trajectory_and_deception(
     write_output_buf(&res, out_len)
 }
 
+/// Evaluate `#![no_std]` autonomous swarm invariant floor & resampling lockout (`v0.35`).
+pub fn eval_autonomous_swarm_guard_json(payload_json: &str) -> String {
+    use aetheris_rt_core::autonomous_swarm_guard::{
+        KernelInvariantFloorGuard, LineageResamplingLockoutGuard8, TIER_KERNEL_SAFE_HOLD,
+    };
+
+    let parsed = match parse_json(payload_json.trim()) {
+        Ok(v) if v.as_object().is_some() => v,
+        _ => {
+            return to_json_string(&obj(vec![
+                ("ok", JsonValue::Bool(false)),
+                ("reason", JsonValue::Str("malformed_payload_json".to_string())),
+            ]));
+        }
+    };
+
+    let mut floor_ok = true;
+    let mut posture: u8 = 0;
+    if parsed.get("parent_floor").is_some() {
+        let p_floor = parsed.get("parent_floor").and_then(json_val_to_exact_i128_int).unwrap_or(0).clamp(0, 3) as u8;
+        let p_dl = parsed.get("parent_deadline_tick").and_then(json_val_to_exact_i128_int).unwrap_or(0).max(0) as u64;
+        let c_floor = parsed.get("child_floor").and_then(json_val_to_exact_i128_int).unwrap_or(p_floor as i128).clamp(0, 3) as u8;
+        let c_dl = parsed.get("child_deadline_tick").and_then(json_val_to_exact_i128_int).unwrap_or(p_dl as i128).max(0) as u64;
+        let now = parsed.get("now_tick").and_then(json_val_to_exact_i128_int).unwrap_or(0).max(0) as u64;
+        let mut g = KernelInvariantFloorGuard::new(p_floor, p_dl);
+        let del_ok = g.delegate_to_child(c_floor, c_dl);
+        posture = g.step_tick(now);
+        floor_ok = del_ok && posture != TIER_KERNEL_SAFE_HOLD;
+    }
+
+    let mut quarantine_latched = false;
+    if let Some(JsonValue::Array(sigs)) = parsed.get("rejected_sigs") {
+        let max_s = parsed.get("max_strikes").and_then(json_val_to_exact_i128_int).unwrap_or(3).clamp(1, 255) as u8;
+        let max_h = parsed.get("max_hamming").and_then(json_val_to_exact_i128_int).unwrap_or(4).clamp(0, 64) as u32;
+        let mut lg = LineageResamplingLockoutGuard8::new(max_s, max_h);
+        for s in sigs {
+            let sv = json_val_to_exact_i128_int(s).unwrap_or(0).max(0) as u64;
+            let _ = lg.record_rejected_probe(sv);
+        }
+        quarantine_latched = lg.quarantine_latched;
+    }
+
+    let ok = floor_ok && !quarantine_latched;
+    let reason = if !floor_ok {
+        "kernel_invariant_floor_or_deferral_hold"
+    } else if quarantine_latched {
+        "best_of_n_monitor_metagaming_detected"
+    } else {
+        "autonomous_swarm_guard_verified"
+    };
+
+    to_json_string(&obj(vec![
+        ("ok", JsonValue::Bool(ok)),
+        ("floor_ok", JsonValue::Bool(floor_ok)),
+        ("posture", JsonValue::Number(posture as f64)),
+        ("quarantine_latched", JsonValue::Bool(quarantine_latched)),
+        ("reason", JsonValue::Str(reason.to_string())),
+    ]))
+}
+
+/// WASM/C-ABI `#![no_std]` autonomous swarm guard evaluator (`v0.35`).
+///
+/// # Safety
+/// `payload_ptr` must be null or valid for reading `payload_len` bytes; `out_len` must be null or writable.
+#[no_mangle]
+pub unsafe extern "C" fn aetheris_wasm_eval_autonomous_swarm_guard(
+    payload_ptr: *const u8,
+    payload_len: usize,
+    out_len: *mut usize,
+) -> *mut u8 {
+    // SAFETY: Caller guarantees `payload_ptr` is null or readable for `payload_len` bytes.
+    let payload = unsafe { read_utf8_cow(payload_ptr, payload_len) };
+    let res = eval_autonomous_swarm_guard_json(&payload);
+    write_output_buf(&res, out_len)
+}
+
 /// WASM/C-ABI `#![no_std]` reflex sentinel evaluator (`v0.32`).
 ///
 /// # Safety

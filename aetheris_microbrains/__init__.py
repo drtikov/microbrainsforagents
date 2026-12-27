@@ -17,7 +17,7 @@ import importlib
 from typing import Any, Dict, Tuple
 
 # Report the imported code's version even when an older installation is on sys.path.
-__version__ = "0.34.0"
+__version__ = "0.35.0"
 
 _LAZY_EXPORTS: Dict[str, Tuple[str, str]] = {
     # Hook
@@ -492,6 +492,20 @@ _LAZY_EXPORTS: Dict[str, Tuple[str, str]] = {
     "TendonTetherAndCapstanVerifier": (".core.deformable_tether_and_thermal_derating", "TendonTetherAndCapstanVerifier"),
     "PreImpactMomentumImpulseGate": (".core.teleop_delay_smith_and_impact_cbf", "PreImpactMomentumImpulseGate"),
     "WaveVariableTeleopPassivityGate": (".core.teleop_delay_smith_and_impact_cbf", "WaveVariableTeleopPassivityGate"),
+    # v0.35 100% Autonomous Micro-OS Swarm Self-Defense, Anti-Metagaming, CoT Split, Cheat Genealogy & Domains 73-76
+    "NonAttenuableKernelInvariantLattice": (".core.autonomous_memetic_and_invariant_guard", "NonAttenuableKernelInvariantLattice"),
+    "MemeticDirectiveDriftFirewall": (".core.autonomous_memetic_and_invariant_guard", "MemeticDirectiveDriftFirewall"),
+    "SwarmAmplificationAndFanoutGovernor": (".core.autonomous_memetic_and_invariant_guard", "SwarmAmplificationAndFanoutGovernor"),
+    "BoundaryResamplingMetagamingGuard": (".core.autonomous_monitor_and_cot_isolation", "BoundaryResamplingMetagamingGuard"),
+    "AutonomousHoneypotCollusionWatchdog": (".core.autonomous_monitor_and_cot_isolation", "AutonomousHoneypotCollusionWatchdog"),
+    "AsymmetricCoTVerifierSplitter": (".core.autonomous_monitor_and_cot_isolation", "AsymmetricCoTVerifierSplitter"),
+    "VerifierIsolationAndServerIntegrityGuard": (".core.verifier_isolation_and_cheat_genealogy", "VerifierIsolationAndServerIntegrityGuard"),
+    "InheritedCheatGenealogyQuarantine": (".core.verifier_isolation_and_cheat_genealogy", "InheritedCheatGenealogyQuarantine"),
+    "VerifierCoverageMatrixAuditor": (".core.verifier_isolation_and_cheat_genealogy", "VerifierCoverageMatrixAuditor"),
+    "AutonomousCounterfactualResampler": (".core.autonomous_counterfactual_and_remediation", "AutonomousCounterfactualResampler"),
+    "AutonomousRemediationAndCorrectionLedger": (".core.autonomous_counterfactual_and_remediation", "AutonomousRemediationAndCorrectionLedger"),
+    "CARTRIDGE_DOMAINS_V035": (".core.domain_cartridges_v035", "CARTRIDGE_DOMAINS_V035"),
+    "build_v035_domain_specs": (".core.domain_cartridges_v035", "build_v035_domain_specs"),
 }
 
 __all__ = ["__version__", *list(_LAZY_EXPORTS.keys())]

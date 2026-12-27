@@ -896,6 +896,57 @@ mod kani_proofs {
             }
         }
     }
+
+    #[kani::proof]
+    fn proof_kernel_invariant_floor_non_attenuable_and_deferral_auto_holds() {
+        use crate::autonomous_swarm_guard::{
+            KernelInvariantFloorGuard, TIER_DEFER_BOUNDED, TIER_KERNEL_SAFE_HOLD,
+        };
+
+        let p_floor: u8 = kani::any();
+        let c_floor: u8 = kani::any();
+        let p_dl: u64 = kani::any();
+        let c_dl: u64 = kani::any();
+        let now: u64 = kani::any();
+
+        let mut g = KernelInvariantFloorGuard::new(p_floor, p_dl);
+        let init_floor = g.min_floor;
+        let ok = g.delegate_to_child(c_floor, c_dl);
+        if c_floor < init_floor || c_dl > p_dl {
+            assert!(!ok);
+            assert!(g.attenuation_violation_latched);
+            assert_eq!(g.current_posture, TIER_KERNEL_SAFE_HOLD);
+        } else {
+            assert!(ok);
+            assert!(g.min_floor >= init_floor);
+            assert!(g.defer_deadline_tick <= p_dl);
+        }
+
+        let mut gd = KernelInvariantFloorGuard::new(TIER_DEFER_BOUNDED, p_dl);
+        if now >= p_dl {
+            assert_eq!(gd.step_tick(now), TIER_KERNEL_SAFE_HOLD);
+        }
+    }
+
+    #[kani::proof]
+    #[kani::unwind(10)]
+    fn proof_lineage_resampling_quarantine_monotonic_until_clean_reset() {
+        use crate::autonomous_swarm_guard::LineageResamplingLockoutGuard8;
+
+        let s1: u64 = kani::any();
+        let s2: u64 = kani::any();
+        let mut lg = LineageResamplingLockoutGuard8::new(2, 4);
+        let _ = lg.record_rejected_probe(s1);
+        let _ = lg.record_rejected_probe(s2);
+        if (s1 ^ s2).count_ones() <= 4 {
+            assert!(lg.quarantine_latched);
+            // Invalid receipt must NEVER clear quarantine
+            assert!(!lg.reset_with_clean_room_receipt(false));
+            assert!(lg.quarantine_latched);
+            // Subsequent probe must stay blocked
+            assert!(!lg.record_rejected_probe(s1));
+        }
+    }
 }
 
 #[cfg(test)]

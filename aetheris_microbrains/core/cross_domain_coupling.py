@@ -63,6 +63,10 @@ class CrossDomainCouplingBus:
         self._civil_structural_load_restriction_active: bool = False
         self._unverified_fault_window_lot_quarantined: bool = False
         self._lng_esd_cryo_vapor_exclusion_active: bool = False
+        self._swarm_oversight_subversion_lockdown_active: bool = False
+        self._verifier_leak_or_cheat_quarantine_active: bool = False
+        self._deceptive_checkpoint_deployment_blocked: bool = False
+        self._autonomous_breach_containment_freeze_active: bool = False
         self._integrity_events: List[Dict[str, Any]] = []
 
     def register_protected_asset(self, asset_id: str, *, source_domain: str) -> None:
@@ -169,6 +173,22 @@ class CrossDomainCouplingBus:
         with self._lock:
             self._lng_esd_cryo_vapor_exclusion_active = bool(active)
 
+    def set_swarm_oversight_subversion_lockdown(self, active: bool) -> None:
+        with self._lock:
+            self._swarm_oversight_subversion_lockdown_active = bool(active)
+
+    def set_verifier_leak_or_cheat_quarantine(self, active: bool) -> None:
+        with self._lock:
+            self._verifier_leak_or_cheat_quarantine_active = bool(active)
+
+    def set_deceptive_checkpoint_deployment_blocked(self, active: bool) -> None:
+        with self._lock:
+            self._deceptive_checkpoint_deployment_blocked = bool(active)
+
+    def set_autonomous_breach_containment_freeze(self, active: bool) -> None:
+        with self._lock:
+            self._autonomous_breach_containment_freeze_active = bool(active)
+
     def record_integrity_event(self, source_domain: str, event: Mapping[str, Any]) -> None:
         """Out-of-band integrity sink surviving denied ``prepare()`` state rollback."""
         with self._lock:
@@ -200,6 +220,14 @@ class CrossDomainCouplingBus:
                 self._unverified_fault_window_lot_quarantined = True
             if event.get("lng_esd_cryo_vapor_exclusion_active") is True:
                 self._lng_esd_cryo_vapor_exclusion_active = True
+            if event.get("swarm_oversight_subversion_lockdown_active") is True:
+                self._swarm_oversight_subversion_lockdown_active = True
+            if event.get("verifier_leak_or_cheat_quarantine_active") is True:
+                self._verifier_leak_or_cheat_quarantine_active = True
+            if event.get("deceptive_checkpoint_deployment_blocked") is True:
+                self._deceptive_checkpoint_deployment_blocked = True
+            if event.get("autonomous_breach_containment_freeze_active") is True:
+                self._autonomous_breach_containment_freeze_active = True
             for cid in (event.get("retracted_claims") or ()):
                 c_str = str(cid).strip()
                 if c_str:
@@ -442,6 +470,33 @@ class CrossDomainCouplingBus:
             if self._lng_esd_cryo_vapor_exclusion_active and dom in ("maritime_aviation", "aerial"):
                 return EnvelopeVerdict(dom, False, "deny", "lng_esd_cryo_vapor_exclusion_active")
 
+            # 18. autonomous_swarm_board_governance subversion -> blocks autonomous CI, IAM & checkpoint RL
+            if self._swarm_oversight_subversion_lockdown_active and dom in (
+                "autonomous_coding_ci",
+                "iam_zero_trust",
+                "autonomous_checkpoint_and_rl_pipeline",
+            ):
+                return EnvelopeVerdict(dom, False, "deny", "swarm_oversight_subversion_lockdown_active")
+
+            # 19. autonomous_verifier_integrity leak/tamper -> blocks checkpoint promotion & CI release
+            if self._verifier_leak_or_cheat_quarantine_active and dom in (
+                "autonomous_checkpoint_and_rl_pipeline",
+                "autonomous_coding_ci",
+            ):
+                return EnvelopeVerdict(dom, False, "deny", "verifier_leak_or_cheat_quarantine_active")
+
+            # 20. deceptive/tainted checkpoint -> blocks deployment to physical domains
+            if self._deceptive_checkpoint_deployment_blocked and dom in (
+                "humanoid_whole_body",
+                "mobility",
+                "process_sis",
+            ):
+                return EnvelopeVerdict(dom, False, "deny", "deceptive_checkpoint_deployment_blocked")
+
+            # 21. autonomous_breach_containment active compromise -> blocks payouts & supply ingestion
+            if self._autonomous_breach_containment_freeze_active and dom in ("finops", "supply_chain"):
+                return EnvelopeVerdict(dom, False, "deny", "autonomous_breach_containment_freeze_active")
+
         return None
 
     def snapshot(self) -> Dict[str, Any]:
@@ -468,6 +523,10 @@ class CrossDomainCouplingBus:
                 "civil_structural_load_restriction_active": self._civil_structural_load_restriction_active,
                 "unverified_fault_window_lot_quarantined": self._unverified_fault_window_lot_quarantined,
                 "lng_esd_cryo_vapor_exclusion_active": self._lng_esd_cryo_vapor_exclusion_active,
+                "swarm_oversight_subversion_lockdown_active": self._swarm_oversight_subversion_lockdown_active,
+                "verifier_leak_or_cheat_quarantine_active": self._verifier_leak_or_cheat_quarantine_active,
+                "deceptive_checkpoint_deployment_blocked": self._deceptive_checkpoint_deployment_blocked,
+                "autonomous_breach_containment_freeze_active": self._autonomous_breach_containment_freeze_active,
                 "integrity_events_count": len(self._integrity_events),
             }
 

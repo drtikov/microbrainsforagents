@@ -5,6 +5,7 @@
 #[cfg(test)]
 extern crate std;
 
+pub mod autonomous_swarm_guard;
 pub mod contact_and_passivity;
 pub mod episode_hysteresis;
 pub mod epistemic_science;
