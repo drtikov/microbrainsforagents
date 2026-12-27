@@ -1,5 +1,7 @@
 # Aetheris Microbrains Documentation Index
 
+**Autonomy v3** — [Local worker and limits](AUTONOMY_V3_GUIDE.md) · [Architecture proposal](AUTONOMY_V3.md) · [Delivery, qualification and index recovery experiments](AUTONOMY_V3_EXPERIMENTS.md)
+
 **Contract-driven autonomy v2** — [Worker guide](AUTONOMY.md#contract-driven-worker-v2) · [Architecture](AUTONOMY_V2.md) · [Four baseline experiments](AUTONOMY_V2_EXPERIMENTS.md)
 
 **Autonomous repair** — [Worker guide and demos](AUTONOMY.md) · [Architecture and rollout](AUTONOMOUS_REPAIR.md) · [Repository analysis and reproducible comparison](AUTONOMOUS_REPAIR_REPLAY.md)

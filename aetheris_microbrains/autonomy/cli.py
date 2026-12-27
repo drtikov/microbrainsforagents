@@ -14,6 +14,13 @@ def register(parser):
     commands = parser.add_subparsers(dest="operation", required=True)
     for name in (
         "demo",
+        "recover-demo",
+        "outcomes",
+        "read-effect",
+        "reconcile",
+        "campaign",
+        "supervisor-v3",
+        "replay-effect",
         "qualify",
         "supervise",
         "enroll",
@@ -26,6 +33,14 @@ def register(parser):
         "replay",
     ):
         p = commands.add_parser(name)
+        if name in ("reconcile", "campaign", "supervisor-v3"):
+            p.add_argument("--once", action="store_true")
+        if name == "replay-effect":
+            p.add_argument("--id", required=True)
+            p.add_argument("--offline", action="store_true")
+        if name == "read-effect":
+            p.add_argument("--id", required=True)
+            p.add_argument("--allow-stale", action="store_true")
         p.add_argument("--json", action="store_true", help="JSON is the default output")
         if name in ("enroll", "worker", "invoke", "check"):
             p.add_argument("--target", required=True)
@@ -125,6 +140,45 @@ def run(args):
 
     c = Controller()
     op = args.operation
+    if op in (
+        "recover-demo",
+        "outcomes",
+        "read-effect",
+        "reconcile",
+        "campaign",
+        "supervisor-v3",
+        "replay-effect",
+    ):
+        from .deliveries import Host
+        from .campaigns import cycle
+
+        if op == "recover-demo":
+            from ..blackbox.delivery import demo as demo_v3
+
+            return demo_v3()
+        from . import intake, operations
+
+        host = Host(readonly=op in ("replay-effect", "read-effect", "outcomes"))
+        if op == "outcomes":
+            return dict(outcomes=operations.metrics(host))
+        if op == "read-effect":
+            return operations.dispatch(host, args.id, allow_stale=args.allow_stale)
+        if op == "replay-effect":
+            return host.replay(args.id)
+        while True:
+            report = {}
+            if op != "campaign":
+                report["outcomes"] = host.sweep()
+            if op == "supervisor-v3":
+                report["intake"] = intake.discover(host)
+                if report["intake"].get("accepted"):
+                    report["outcomes"].extend(host.sweep())
+            if op != "reconcile":
+                report["campaigns"] = cycle(host)
+            report["published"] = operations.drain(host)
+            if args.once or op != "supervisor-v3":
+                return report
+            time.sleep(2)
     if op in ("supervise", "qualify"):
         from . import discovery
 
@@ -187,7 +241,7 @@ def main(args):
     try:
         result = run(args)
         print(json.dumps(result, indent=2))
-        if args.operation == "replay" and not result["consistent"]:
+        if args.operation in ("replay", "replay-effect") and not result["consistent"]:
             return 1
         if args.operation in ("check", "worker", "consume") and result.get(
             "state"
@@ -195,6 +249,7 @@ def main(args):
             return 1
         return 0
     except (
+        ImportError,
         OSError,
         ValueError,
         TypeError,

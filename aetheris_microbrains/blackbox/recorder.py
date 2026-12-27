@@ -89,8 +89,11 @@ class Recorder:
         payload: dict[str, Any] | None = None,
         actor: Actor = Actor.AGENT,
         refs: list[str] | None = None,
+        *,
+        reserved_id: str | None = None,
     ) -> Event:
-        event = Event(seq=0, run_id=self.run_id, kind=kind, actor=actor, payload=payload or {}, refs=refs or [])
+        identity = {} if reserved_id is None else {"event_id": reserved_id}
+        event = Event(seq=0, run_id=self.run_id, kind=kind, actor=actor, payload=payload or {}, refs=refs or [], **identity)
         sealed = self.log.append(event)
         self.index.add_event(sealed)
         return sealed
