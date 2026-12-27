@@ -6,6 +6,9 @@ from random import Random
 REPLICATES = 2000
 SEED = 3105
 WINDOW = 30 * 86400
+MIN_SESSIONS = 30
+MIN_SUPPORTED = 100
+MIN_NEGATIVES = 30
 
 
 def contribution(pred, truth):
@@ -53,7 +56,7 @@ def paired(rows):
             bounds = [values[49], values[1950]]
         result[key] = dict(estimate=estimates[j], ci95=bounds, defined=len(values))
     low, high = result["utility_gain_per_100"]["ci95"]
-    if n >= 30:
+    if n >= MIN_SESSIONS:
         if low > 0:
             result["verdict"] = "BETTER"
         elif high < 0:
@@ -70,9 +73,9 @@ def gate(rows, closed):
     counts = r30.evaluate([((a, 1.0, "ABSTAIN"), truth, "") for _, a, _, truth in linked], 0)
     checks = dict(
         window_closed=closed,
-        sessions=stats["clusters"] >= 30,
-        supported=counts["supported"] >= 100,
-        negatives=counts["samples"] - counts["supported"] >= 30,
+        sessions=stats["clusters"] >= MIN_SESSIONS,
+        supported=counts["supported"] >= MIN_SUPPORTED,
+        negatives=counts["samples"] - counts["supported"] >= MIN_NEGATIVES,
         accuracy=(counts["accuracy"] or 0) >= 0.70,
         risk=counts["risk"] is not None and counts["risk"] <= 0.10,
         false_answers=counts["false_answer_rate"] is not None
@@ -80,7 +83,7 @@ def gate(rows, closed):
         paired_gain=stats["verdict"] == "BETTER",
     )
     status = "VERIFIED" if all(checks.values()) else "UNVERIFIED"
-    if 5 <= stats["clusters"] < 30:
+    if 5 <= stats["clusters"] < MIN_SESSIONS:
         status = "PROVISIONAL"
     return dict(
         status=status,

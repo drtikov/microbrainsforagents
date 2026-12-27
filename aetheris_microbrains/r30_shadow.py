@@ -23,25 +23,32 @@ BASELINE = dict(
 )
 
 
-_CLASSIFIER_SIG_CACHE = (None, None)
+_CLASSIFIER_SIG_CACHE = (None, None, False)
 
 
-def baseline_reference():
-    """Bind trial window reference to baseline table, OutcomeClassifier implementation, and inference/protocol versions."""
+def baseline_identity():
+    """Return the frozen reference and whether classifier source was available."""
     from .core.lifecycle_engine import OutcomeClassifier
 
     global _CLASSIFIER_SIG_CACHE
     key = (OutcomeClassifier, inspect.getsource)
-    cached_key, classifier_sig = _CLASSIFIER_SIG_CACHE
+    cached_key, classifier_sig, source_available = _CLASSIFIER_SIG_CACHE
     if cached_key != key:
         try:
             classifier_sig = inspect.getsource(OutcomeClassifier)
+            source_available = True
         except (OSError, TypeError):
+            source_available = False
             classifier_sig = repr(sorted(getattr(OutcomeClassifier, "__dict__", {}).keys()))
-        _CLASSIFIER_SIG_CACHE = (key, classifier_sig)
-    return r30.digest(
+        _CLASSIFIER_SIG_CACHE = (key, classifier_sig, source_available)
+    reference = r30.digest(
         [BASELINE, classifier_sig, r30.VERSION, r31_stats.WINDOW, SHADOW_PROTOCOL_VERSION]
     )
+    return reference, source_available
+
+
+def baseline_reference():
+    return baseline_identity()[0]
 
 
 def trial_identity(revision, trial):
@@ -150,6 +157,10 @@ def observe(payload, *, failure=False, counts=None):
         counts[disposition] = counts.get(disposition, 0) + 1
 
 
+def event_id(session, call):
+    return r30.digest([session, str(call)])[:32] if call else uuid.uuid4().hex
+
+
 def _observe(payload, *, failure=False):
     """Called only for post-tool events. Errors here must never change hook outcomes."""
     failure_reason = "input_error"
@@ -202,7 +213,7 @@ def _observe(payload, *, failure=False):
         elapsed = (time.perf_counter_ns() - start_ns) / 1e6
         sid = str(payload.get("session_id") or payload.get("sessionId") or "")
         call = payload.get("tool_use_id") or payload.get("call_id") or payload.get("tool_call_id")
-        event = r30.digest([sid, str(call)])[:32] if call else uuid.uuid4().hex
+        event = event_id(sid, call)
         failure_reason = "storage_error"
         with experience.database(workspace, timeout=0.05) as db:
             if not path.is_file():
@@ -322,6 +333,15 @@ def report(workspace, since="30d", pending=False):
     return dict(observed=len(rows), pending=sum(r[6] is None for r in rows), revisions=summaries)
 
 
+FIELD_SCOPE = "revision=? AND trial_id=? AND ts>=? AND ts<?"
+
+
+def field_scope(active, now):
+    trial = active["trial"]
+    revision = active["revision"]
+    return revision, trial_identity(revision, trial), trial["start"], min(now, trial["end"])
+
+
 def field_review(workspace, active=None):
     active = active or status(workspace)
     trial = active.get("trial")
@@ -331,16 +351,26 @@ def field_review(workspace, active=None):
             insufficient_for_promotion=True,
             failed_checks=["no_matching_trial"],
         )
-    tid = trial_identity(active["revision"], trial)
     now = time.time()
-    end = min(now, trial["end"])
     with experience.database(workspace) as db:
-        records = db.execute(
-            """SELECT session,prediction,baseline,truth,reviewed_at
-            FROM shadow_observations LEFT JOIN shadow_reviews USING(event)
-            WHERE revision=? AND trial_id=? AND ts>=? AND ts<? ORDER BY event""",
-            (active["revision"], tid, trial["start"], end),
-        ).fetchall()
+        records = field_records(db, active, now)
+    return field_summary(records, active, now)
+
+
+def field_records(db, active, now):
+    scope = field_scope(active, now)
+    return db.execute(
+        f"""SELECT session,prediction,baseline,truth,reviewed_at
+        FROM shadow_observations LEFT JOIN shadow_reviews USING(event)
+        WHERE {FIELD_SCOPE} ORDER BY event""",
+        scope,
+    ).fetchall()
+
+
+def field_summary(records, active, now):
+    """Score only after releasing the ledger read lock."""
+    trial = active["trial"]
+    end = min(now, trial["end"])
 
     def labelled(row):
         return bool(row[3] and row[3] != "unreviewable" and row[4]

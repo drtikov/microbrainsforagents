@@ -201,6 +201,16 @@ jobs:
           assert run_worlds(backend="analytical")["status"] == "unsupported"
           assert audit_split(HOLDOUT_EVAL_SCENARIOS)["assets"] > 0
           exe = "/tmp/wheel_venv/bin/aetheris"
+          with tempfile.TemporaryDirectory() as root:
+              env = dict(os.environ, HOME=root, AETHERIS_STATE_DIR=os.path.join(root, "state"))
+              def recovery_cli(*args):
+                  return json.loads(subprocess.check_output([exe, *args], env=env, cwd=root))
+              assert recovery_cli("shadow", "readiness", "--json")["marker"] == "absent"
+              for host in ("claude", "codex"):
+                  probe = recovery_cli("recovery", "probe", "--host", host)
+                  assert probe["synthetic"] and probe["matched"] == probe["matching_passes"] == 2
+                  assert probe["decision"] == "hold" and probe["real_host_delivery"] == "unknown"
+              assert recovery_cli("shadow", "readiness")["marker"] == "absent"
           for entry in json.loads(subprocess.check_output([exe, "hosts", "matrix"])):
               with tempfile.TemporaryDirectory() as root:
                   env = dict(os.environ, HOME=root, AETHERIS_STATE_DIR=root)

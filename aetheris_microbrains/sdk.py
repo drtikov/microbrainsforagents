@@ -106,13 +106,19 @@ class Specialist(MicroBrain):
         return label, confidence
 
 
-def ledger(workspace=None, *, timeout=5.0):
+def ledger_path(workspace=None):
+    """Resolve the same path for observation and inspection without creating it."""
     base = get_state_dir()
     if workspace:
         key = sha256(str(Path(workspace).resolve()).encode()).hexdigest()
         base = base / "workspaces" / key
-    base.mkdir(parents=True, exist_ok=True)
-    db = sqlite3.connect(base / "performance.sqlite", timeout=timeout)
+    return base / "performance.sqlite"
+
+
+def ledger(workspace=None, *, timeout=5.0):
+    path = ledger_path(workspace)
+    path.parent.mkdir(parents=True, exist_ok=True)
+    db = sqlite3.connect(path, timeout=timeout)
     db.execute("""CREATE TABLE IF NOT EXISTS runs (
         model TEXT, revision TEXT, dataset TEXT, metrics TEXT,
         created TEXT DEFAULT CURRENT_TIMESTAMP)""")

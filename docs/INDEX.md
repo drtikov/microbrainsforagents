@@ -1,4 +1,6 @@
-# Aetheris Microbrains Documentation Index (`v0.31.0`)
+# Aetheris Microbrains Documentation Index
+
+**Coding-agent recovery** — [Operator and SDK guide](RECOVERY.md) · [Architecture and evidence plan](VERIFIED_AGENT_RECOVERY_PLAN.md)
 
 Canonical index separating **Normative Runtime TCB Specifications**, **Host & Industrial Integration Guides**, **Reproducible Lab & Physical AI Protocols (`R30–R41`)**, and **Historical Design Proposals**.
 

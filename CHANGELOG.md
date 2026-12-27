@@ -4,6 +4,7 @@ All notable changes to `aetheris-microbrains` are documented in this file.
 
 ## [Unreleased]
 
+- Added [coding-agent recovery diagnostics](docs/RECOVERY.md) with read-only shadow readiness, a blinded current-trial queue, independent SDK receipts, isolated adapter probes and opt-in study controls. Existing hooks do not enable hints or enroll sessions.
 - Fixed model loading, intent alternatives, missing-outcome telemetry, DSH offline checks, and calibration rank selection. Unavailable dashboard measurements now use null values or omitted gauges.
 - Connected the OpenHands analyzer self-test, hardware diagnostics, world benchmark, and router diagnostics. Fixed weight editing, archive handling and lens listing. See the [runtime wiring audit](docs/RUNTIME_WIRING_AUDIT.md) for compatibility notes and verification commands.
 

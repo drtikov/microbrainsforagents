@@ -7,7 +7,7 @@ from . import model_registry as registry
 from . import sdk
 
 
-ANALYSIS = ("economics", "outcomes", "workflow", "lab", "hosts", "fleet", "dataset", "shadow")
+ANALYSIS = ("economics", "outcomes", "workflow", "lab", "hosts", "fleet", "dataset", "shadow", "recovery")
 
 
 def register(sub):
@@ -222,6 +222,10 @@ def register_analysis(sub):
     for name in ANALYSIS:
         p = sub.add_parser(name)
         p.add_argument("--workspace", type=Path)
+        if name == "recovery":
+            from .recovery.cli import register as register_recovery
+
+            register_recovery(p)
         if name == "fleet":
             p.add_argument("action", choices=["scorecard"])
         if name == "dataset":
@@ -231,10 +235,19 @@ def register_analysis(sub):
             import argparse
 
             actions = p.add_subparsers(dest="action", required=True)
-            for verb in ("start", "stop", "status", "report", "pending", "confirm"):
+            for verb in ("start", "stop", "status", "report", "pending", "confirm", "readiness"):
                 action = actions.add_parser(verb)
                 action.add_argument("--workspace", type=Path, default=argparse.SUPPRESS)
-                if verb in ("report", "pending"):
+                if verb == "readiness":
+                    action.add_argument("--json", action="store_true", help="JSON is the default")
+                if verb == "pending":
+                    scope = action.add_mutually_exclusive_group()
+                    scope.add_argument("--current-trial", action="store_true",
+                                       help="Only linked, unreviewed events in the open trial")
+                    scope.add_argument("--since", default="30d")
+                    action.add_argument("--cursor", help="Resume a current-trial page")
+                    action.add_argument("--limit", type=int, help="Current-trial page size (1–100)")
+                if verb == "report":
                     action.add_argument("--since", default="30d")
                 if verb == "confirm":
                     action.add_argument("event")
@@ -341,6 +354,10 @@ def register_analysis(sub):
 
 
 def analysis(args):
+    if args.command == "recovery":
+        from .recovery.cli import run as run_recovery
+
+        return run_recovery(args)
     if args.command == "lab" and args.action == "industrial-demo":
         from .diagnostic_episode import pilot
 
@@ -391,6 +408,15 @@ def analysis(args):
             return shadow.scorecard(ws)
         if args.action == "confirm":
             return shadow.confirm(ws, args.event, args.label)
+        if args.action == "readiness" or getattr(args, "current_trial", False):
+            from .recovery.readiness import inspect_workspace
+
+            return inspect_workspace(
+                ws, pending=args.action == "pending", cursor=getattr(args, "cursor", None),
+                limit=getattr(args, "limit", None),
+            )
+        if getattr(args, "cursor", None) is not None or getattr(args, "limit", None) is not None:
+            raise ValueError("Pagination requires --current-trial")
         if args.action in ("pending", "report"):
             result = shadow.report(ws, args.since, pending=args.action == "pending")
             if args.action == "report":
