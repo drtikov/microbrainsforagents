@@ -1,5 +1,7 @@
 # Aetheris Microbrains Documentation Index
 
+**Contract-driven autonomy v2** — [Worker guide](AUTONOMY.md#contract-driven-worker-v2) · [Architecture](AUTONOMY_V2.md) · [Four baseline experiments](AUTONOMY_V2_EXPERIMENTS.md)
+
 **Autonomous repair** — [Worker guide and demos](AUTONOMY.md) · [Architecture and rollout](AUTONOMOUS_REPAIR.md) · [Repository analysis and reproducible comparison](AUTONOMOUS_REPAIR_REPLAY.md)
 
 **Formal assurance** — [Implementation and validation](ASSURANCE.md) · [Current harnesses](KANI_CURRENT.md) · [Architecture proposal](FORMAL_ASSURANCE_PROPOSAL.md) · [Kani harness scope and CI evidence at `cd4dc02`](KANI_SCOPE.md)

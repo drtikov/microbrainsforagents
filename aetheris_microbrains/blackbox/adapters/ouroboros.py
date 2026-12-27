@@ -80,6 +80,8 @@ class OuroborosAdapter:
     def import_run(self, source: Path, recorder: Recorder) -> ImportReport:
         source = Path(source)
         report = ReportBuilder(self.name, source)
+        from ...autonomy.discovery import Shadow
+        report.shadow = Shadow("ouroboros")
         handlers = {
             "events.jsonl": self._event_record,
             "tools.jsonl": self._tool_record,
@@ -132,10 +134,13 @@ class OuroborosAdapter:
         elif etype == "llm_round":
             report.record(recorder, EventKind.MODEL_RESPONSE, {"event": etype, **_pick(record, _EVENT_KEYS)})
         elif etype == "task_eval":
+            selected = _pick(record, _EVAL_KEYS)
+            if report.shadow is not None:
+                report.shadow.compare(record, selected)
             report.record(
                 recorder,
                 EventKind.EVAL_RESULT,
-                {"suite": record.get("task_type") or "task_eval", "event": etype, **_pick(record, _EVAL_KEYS)},
+                {"suite": record.get("task_type") or "task_eval", "event": etype, **selected},
             )
         elif etype == "task_done":
             report.record(recorder, EventKind.NOTE, {"event": etype, **_pick(record, _DONE_KEYS)})

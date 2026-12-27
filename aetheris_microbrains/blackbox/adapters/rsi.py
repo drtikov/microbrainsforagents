@@ -54,6 +54,8 @@ class RSIAdapter:
     def import_run(self, source: Path, recorder: Recorder) -> ImportReport:
         source = Path(source)
         report = ReportBuilder(self.name, source)
+        from ...autonomy.discovery import Shadow
+        report.shadow = Shadow("rsi")
         for path in self._evidence_paths(source):
             self._import_evidence(path, recorder, report)
         ledger = source / "eval_ledger.jsonl"
@@ -92,6 +94,8 @@ class RSIAdapter:
 
     def _map_evidence(self, record: dict[str, Any], recorder: Recorder, report: ReportBuilder) -> bool:
         common = _pick(record, _EVIDENCE_KEYS)
+        if report.shadow is not None:
+            report.shadow.compare(record, common)
         if "extra" in record:
             common["extra"] = record["extra"]  # sanitized on emit
 

@@ -424,6 +424,10 @@ LAB_RESEARCH_MODULES: Tuple[str, ...] = (
 EXPERIMENTAL_AND_TOOLS_MODULES: Tuple[str, ...] = (
     "autonomy/__init__",
     "autonomy/cli",
+    "autonomy/contracts",
+    "autonomy/discovery",
+    "autonomy/qualification",
+    "autonomy/supervisor",
     "autonomy/controller",
     "autonomy/machine",
     "autonomy/store",

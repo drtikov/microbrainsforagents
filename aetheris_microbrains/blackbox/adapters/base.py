@@ -202,6 +202,7 @@ class ReportBuilder:
         self.events = 0
         self.skipped = 0
         self.errors: list[str] = []
+        self.shadow = None
 
     def record(
         self,
@@ -223,6 +224,9 @@ class ReportBuilder:
             self.errors.append(message[:240])
 
     def build(self) -> ImportReport:
+        if self.shadow is not None:
+            self.shadow.finish()
+            self.shadow = None
         return ImportReport(
             adapter=self.adapter,
             source=self.source,

@@ -1,5 +1,36 @@
 # Autonomous repair worker
 
+## Contract-driven worker v2
+
+Run the end-to-end qualification suite without enrollment, a model or a connected user.
+
+```sh
+aetheris autonomy qualify
+aetheris autonomy qualify --fail-canary
+aetheris autonomy supervise --once
+```
+
+The first two commands use temporary registries. The first discovers five threshold defects and two synthetic field-alias transitions. It evaluates a candidate, records a synthetic counterexample index on failure and tests the replacement. The second withholds every acknowledgment. All seven targets should become isolated because the temporary store has no verified predecessors. The JSON `states` and `rollout` fields describe outcomes. Process exit zero means the command produced a report.
+
+`supervise --once` uses the real local registry. It discovers installed RSI and Ouroboros profiles when the optional Blackbox dependency is available. It also examines existing stable v1 targets. Only the exact bundled refresh plan and matching evaluator identity qualify for a separate shadow revision. Unrecognized plans appear as unsupported. Nothing changes the original v1 pointer. An empty inventory produces a retain decision. Omit `--once` to poll every two seconds and reconcile expired jobs. Run another independently supervised instance for recovery if the first process stops. Installation starts no background service.
+
+### Behavior and evidence
+
+- The refresh profile uses the fixed product of previous states `[null, 0, 4, 9]` and new values from −2 to 9. It checks all 48 typed results and refuses calls outside that domain. A verified result covers this finite contract only.
+- Projection profiles compare 64 combinations of typed field states, check permitted instructions and preserve the distinction between absent, null, false and zero. The test-only alias profiles represent hypothetical producer versions. No payload can select a contract.
+- Persistent `v2_*` tables share the v1 registry. Candidate search uses three slots at most. A previously verified candidate for an identical base and semantic profile can be tried first. It still faces the complete checks. Identical jobs reuse their record. Up to three distinct jobs per target can start in a rolling day. A changed target name must come from the trusted host catalog.
+- Before promotion the controller rechecks the artifact and receipt and binds the acknowledgment to its generation and batch. Missing acknowledgments restore a compatible verified route or isolate the target. An expired reservation is reconciled on the next supervisor sweep. The synchronous host callback must return within its deadline. A separate supervisor can fence it but cannot terminate arbitrary host callback code.
+
+For embedded use, call `Supervisor.process(contract, acknowledge)` and `Supervisor.pin(contract)` from the trusted host. The latter returns a callable for one batch. Only the host supplies contracts. Never construct one from an event payload. See [the executable examples](../aetheris_microbrains/tests/test_autonomy_v2.py).
+
+### Blackbox shadow operation
+
+When the host sets `AETHERIS_AUTONOMY_SHADOW=1`, each supported Blackbox import pins a diagnostic mapping and compares the existing selection of RSI `latency_ms` or Ouroboros `duration_sec`. Only bounded nonnegative integers and explicit nulls are eligible. Missing fields, fractional durations and other unsupported values count as exclusions. The shadow stores aggregate comparison counts. It cannot change event identity, recorded payloads, redaction or policy. A mismatch isolates the mapping. Unavailable shadow storage leaves the original importer running. The counters count import executions, including replays, and do not establish unique live delivery.
+
+The [release decision](../aetheris_microbrains/autonomy/qualification.py) evaluates independent benchmark, shadow, canary and longitudinal evidence. Synthetic qualification cannot authorize wider routing. The bundled supervisor has no independent field campaign feed and therefore stays in shadow even after all fixtures pass. Deployment to external consumers, learned model training, open-ended schema inference and formal controller verification remain outside this implementation. See [the complete architecture](AUTONOMY_V2.md).
+
+## Managed expression worker v1
+
 The first execution profile repairs **one managed Python function** with a pinned input/output contract. Once enrolled, the worker can detect a failure, try patches, validate them in separate processes, publish a corrected snapshot and restore the previous one without an approval prompt. No global hook or background service starts during installation.
 
 ## Run both outcomes

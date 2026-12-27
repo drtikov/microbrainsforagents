@@ -14,6 +14,8 @@ def register(parser):
     commands = parser.add_subparsers(dest="operation", required=True)
     for name in (
         "demo",
+        "qualify",
+        "supervise",
         "enroll",
         "check",
         "consume",
@@ -39,11 +41,11 @@ def register(parser):
             p.add_argument("--revision", default="HEAD")
         if name == "invoke":
             p.add_argument("--inputs", required=True)
-        if name in ("check", "worker", "watchdog", "consume"):
+        if name in ("check", "worker", "watchdog", "consume", "supervise"):
             p.add_argument("--once", action="store_true")
         if name == "check":
             p.add_argument("--enqueue-only", action="store_true")
-        if name == "demo":
+        if name in ("demo", "qualify"):
             p.add_argument("--fail-canary", action="store_true")
 
 
@@ -123,6 +125,14 @@ def run(args):
 
     c = Controller()
     op = args.operation
+    if op in ("supervise", "qualify"):
+        from . import discovery
+
+        return (
+            discovery.demo(args.fail_canary)
+            if op == "qualify"
+            else discovery.supervise(args.once)
+        )
     if op == "demo":
         return demo(args.fail_canary)
     if op == "enroll":
