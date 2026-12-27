@@ -197,6 +197,8 @@ def _is_normal_valid(
     age_s=0,
     max_age_s=60,
     distinct_lineage: bool = True,
+    lower=FLOW_MIN,
+    upper=FLOW_MAX,
 ):
     if flow is None or stale or unit_error or not bool(post_repair_confirmed):
         return False
@@ -206,7 +208,7 @@ def _is_normal_valid(
         return False
     d_flow = _dec(flow)
     return (
-        FLOW_MIN <= d_flow <= FLOW_MAX
+        lower <= d_flow <= upper
         and not _is_sensor_conflict(flow, reference_flow, distinct_lineage=distinct_lineage)
     )
 

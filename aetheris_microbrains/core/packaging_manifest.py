@@ -285,6 +285,7 @@ LAB_RESEARCH_MODULES: Tuple[str, ...] = (
     "measurement_lab",
     "inspection_review",
     "inspection_cases",
+    "inspection_runtime",
     "inspection_physics",
     "inspection_study",
     "task_view",

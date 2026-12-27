@@ -300,7 +300,7 @@ def register_analysis(sub):
                     "calibrate",
                     "explain", "grouped", "mapping", "panels", "attempt",
                     "metric", "traces", "resolve", "audit", "history", "passage", "view", "conditions",
-                    "revisit", "cycles", "inspection", "context-trial",
+                    "revisit", "cycles", "inspection", "context-trial", "inspection-runtime",
                 ),
             )
             physical.add_argument("input_json", type=Path)

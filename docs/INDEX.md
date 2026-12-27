@@ -1,5 +1,7 @@
 # Aetheris Microbrains Documentation Index
 
+**Inspection benchmark** — [Interactive calls, replay and paired model comparisons](INSPECTION_RUNTIME.md)
+
 **Autonomy v4** — [Predictive scheduling worker](AUTONOMY_V4_GUIDE.md) · [Predictive prevention and automatic specialist creation](AUTONOMY_V4.md)
 
 **Autonomy v3** — [Local worker and limits](AUTONOMY_V3_GUIDE.md) · [Architecture proposal](AUTONOMY_V3.md) · [Delivery, qualification and index recovery experiments](AUTONOMY_V3_EXPERIMENTS.md)

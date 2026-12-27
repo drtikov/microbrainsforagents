@@ -1,0 +1,5 @@
+{
+  "seeds": [0, 85701, 9999],
+  "profiles": ["pump", "compressor"],
+  "split": "dev"
+}

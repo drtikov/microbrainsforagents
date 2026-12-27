@@ -30,6 +30,7 @@ def study(kind, path, *, write_receipt=False):
         from .inspection_review import resolve, audit, passage, history
         from .inspection_physics import revisit, conditions, cycles, compare_traces
         from .inspection_study import readiness, demonstrate
+        from .inspection_runtime import controls
         from .core.measurement_contract import metric_support
         from .task_view import project
         from .episode_review import explain, attempt
@@ -49,7 +50,7 @@ def study(kind, path, *, write_receipt=False):
             conditions=conditions,
             cycles=cycles,
             inspection=readiness,
-            **{"context-trial": demonstrate},
+            **{"context-trial": demonstrate, "inspection-runtime": controls},
             archive=inventory,
             explain=explain,
             attempt=attempt,
