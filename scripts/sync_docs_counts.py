@@ -31,13 +31,19 @@ from aetheris_microbrains.core.packaging_manifest import (  # noqa: E402
     LAB_RESEARCH_MODULES,
 )
 
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+import kani_ci  # noqa: E402
+
 DOCS = ("README.md", "WHITEPAPER.md")
 
 
 def _patterns(core: int, lab: int) -> List[Tuple[Pattern[str], str]]:
     return [
         (re.compile(r"`\d+` core / `\d+` lab"), f"`{core}` core / `{lab}` lab"),
-        (re.compile(r"`\d+` modules, `\d+` isolated lab modules"), f"`{core}` modules, `{lab}` isolated lab modules"),
+        (
+            re.compile(r"`\d+` modules, `\d+` isolated lab modules"),
+            f"`{core}` modules, `{lab}` isolated lab modules",
+        ),
         (re.compile(r"\b\d+ core / \d+ lab\b"), f"{core} core / {lab} lab"),
         (re.compile(r"core_modules=\d+"), f"core_modules={core}"),
         (re.compile(r"lab_modules=\d+"), f"lab_modules={lab}"),
@@ -47,7 +53,10 @@ def _patterns(core: int, lab: int) -> List[Tuple[Pattern[str], str]]:
         (re.compile(r"\b\d+ security modules\b"), f"{core} security modules"),
         (re.compile(r"\b\d+ Stdlib Core Modules\b"), f"{core} Stdlib Core Modules"),
         (re.compile(r"\b\d+ core modules\b"), f"{core} core modules"),
-        (re.compile(r"\(Layers 0, 1, 3\s*[-\u2013\u2014]\s*\d+ modules\)"), f"(Layers 0, 1, 3 - {core} modules)"),
+        (
+            re.compile(r"\(Layers 0, 1, 3\s*[-\u2013\u2014]\s*\d+ modules\)"),
+            f"(Layers 0, 1, 3 - {core} modules)",
+        ),
         (re.compile(r"\b\d+ Lab/Research Modules\b"), f"{lab} Lab/Research Modules"),
         (re.compile(r"\b\d+ isolated lab modules\b"), f"{lab} isolated lab modules"),
         (re.compile(r"\b\d+ lab modules\b"), f"{lab} lab modules"),
@@ -57,13 +66,17 @@ def _patterns(core: int, lab: int) -> List[Tuple[Pattern[str], str]]:
     ]
 
 
-def sync_text(text: str, patterns: List[Tuple[Pattern[str], str]]) -> Tuple[str, List[str]]:
+def sync_text(
+    text: str, patterns: List[Tuple[Pattern[str], str]]
+) -> Tuple[str, List[str]]:
     changes: List[str] = []
     for pattern, replacement in patterns:
+
         def _sub(match: re.Match[str], replacement: str = replacement) -> str:
             if match.group(0) != replacement:
                 changes.append(f"{match.group(0)!r} -> {replacement!r}")
             return replacement
+
         text = pattern.sub(_sub, text)
     return text, changes
 
@@ -72,13 +85,17 @@ def build_evidence_registry(repo: Path) -> Dict[str, Any]:
     """Build machine-readable evidence registry tying doc counts and formal checks to HEAD."""
     core, lab = len(CORE_SECURITY_MODULES), len(LAB_RESEARCH_MODULES)
     try:
-        sha = subprocess.check_output(["git", "rev-parse", "--short", "HEAD"], cwd=repo, text=True).strip()
+        sha = subprocess.check_output(
+            ["git", "rev-parse", "--short", "HEAD"], cwd=repo, text=True
+        ).strip()
     except Exception:
         sha = "unknown"
-    tla_specs = sorted(p.name for p in (repo / "spec").glob("*.tla")) if (repo / "spec").is_dir() else []
-    kani_count = 0
-    for rs_path in (repo / "rust" / "aetheris-rt-core" / "src").glob("*.rs") if (repo / "rust" / "aetheris-rt-core" / "src").is_dir() else ():
-        kani_count += rs_path.read_text(encoding="utf-8", errors="replace").count("#[kani::proof]")
+    tla_specs = (
+        sorted(p.name for p in (repo / "spec").glob("*.tla"))
+        if (repo / "spec").is_dir()
+        else []
+    )
+    kani_count = len(kani_ci.inventory())
     return {
         "schema": "aetheris-evidence-registry/v1",
         "generated_at_unix": round(time.time(), 3),
@@ -93,9 +110,18 @@ def build_evidence_registry(repo: Path) -> Dict[str, Any]:
 
 
 def main(argv: Optional[List[str]] = None) -> int:
-    ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
-    ap.add_argument("--write", action="store_true", help="Rewrite the documents instead of checking")
-    ap.add_argument("--emit-evidence", default=None, metavar="FILE", help="Write evidence registry JSON to FILE")
+    ap = argparse.ArgumentParser(
+        description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter
+    )
+    ap.add_argument(
+        "--write", action="store_true", help="Rewrite the documents instead of checking"
+    )
+    ap.add_argument(
+        "--emit-evidence",
+        default=None,
+        metavar="FILE",
+        help="Write evidence registry JSON to FILE",
+    )
     args = ap.parse_args(argv)
     core, lab = len(CORE_SECURITY_MODULES), len(LAB_RESEARCH_MODULES)
     patterns = _patterns(core, lab)
@@ -106,13 +132,25 @@ def main(argv: Optional[List[str]] = None) -> int:
         out_path.parent.mkdir(parents=True, exist_ok=True)
         out_path.write_text(json.dumps(ev, indent=2) + "\n", encoding="utf-8")
         print(f"wrote evidence registry to {out_path}")
-    stale = False
+    banner, table = kani_ci.render()
+    current = repo / "docs/KANI_CURRENT.md"
+    stale = not current.exists() or current.read_text(encoding="utf8") != table
+    if stale:
+        print("Current Kani scope changed")
+        if args.write:
+            current.write_text(table, encoding="utf8")
     for name in DOCS:
         path = repo / name
         if not path.is_file():
             continue
         original = path.read_text(encoding="utf-8")
         updated, changes = sync_text(original, patterns)
+        if updated.count("**Kani inventory**") != 1:
+            raise ValueError(f"{name} requires exactly one Kani inventory")
+        rendered = re.sub(r"(?m)^\*\*Kani inventory\*\*.*$", banner, updated)
+        if rendered != updated:
+            changes.append("Kani inventory")
+            updated = rendered
         if changes:
             stale = True
             print(f"{name}: {len(changes)} stale count reference(s)")

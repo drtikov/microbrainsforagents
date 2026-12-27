@@ -16,6 +16,21 @@ const WASM_MISSING_SKIP =
     : "wasm32 artifact not built; run cargo build --target wasm32-unknown-unknown --release --lib --manifest-path rust/aetheris-gate/Cargo.toml (set AETHERIS_REQUIRE_WASM=1 to fail)";
 
 describe("@aetheris/gate-wasm SDK", { skip: WASM_MISSING_SKIP }, () => {
+  it("projects 64 coordinates against 128 signed bounds", async () => {
+    const gate = await loadAetherisWasm();
+    const A = Array.from({ length: 128 }, (_, i) =>
+      Array.from({ length: 64 }, (_, j) => i % 64 === j ? (i < 64 ? 1 : -1) : 0));
+    const u_nominal = Array.from({ length: 64 }, (_, i) => -2 + 4 * i / 63);
+    const request = { A, b: Array(128).fill(-1), u_nominal, q_dot: Array(64).fill(0), kd: 1 };
+    const result = gate.filterTeleopCbf(request);
+    assert.equal(result.verified_safe, true);
+    assert.equal(result.u_filtered.length, 64);
+    result.u_filtered.forEach((v, i) => {
+      assert.ok(Math.abs(v - Math.max(-1, Math.min(1, u_nominal[i]))) < 1e-6);
+    });
+    const extra = { ...request, A: [...A, A[0]], b: Array(129).fill(-1) };
+    assert.equal(gate.filterTeleopCbf(extra).verified_safe, false);
+  });
   it("loadAetherisWasm evaluates pretool vetoes and scrubs secrets", async () => {
     const gate = await loadAetherisWasm();
 

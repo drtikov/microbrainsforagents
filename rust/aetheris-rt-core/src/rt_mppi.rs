@@ -176,5 +176,11 @@ mod kani_proofs {
                 }
             }
         }
+
+        kani::cover!(c0.is_finite(), "goal_30_1");
+        kani::cover!(
+            !c0.is_finite() && !c1.is_finite() && !c2.is_finite(),
+            "goal_30_2"
+        );
     }
 }

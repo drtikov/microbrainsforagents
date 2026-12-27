@@ -1,9 +1,7 @@
 //! Lock-free Seqlock primitives and ASMB shared-memory framing in pure `#![no_std]` `core`.
 
-use core::cell::UnsafeCell;
 use core::hint::spin_loop;
 use core::mem::align_of;
-use core::ptr::copy_nonoverlapping;
 use core::sync::atomic::{fence, AtomicU64, Ordering};
 
 use crate::math::is_finite_f64;
@@ -27,116 +25,10 @@ pub struct AsmbPayload<'a> {
     pub u_filtered: &'a [f64],
 }
 
-/// Lock-free single-writer, multi-reader Seqlock slot over a fixed-size `[u8; N]` payload.
-#[repr(C)]
-pub struct AtomicSeqlockSlot<const N: usize> {
-    pub seq: AtomicU64,
-    data: UnsafeCell<[u8; N]>,
-}
-
-// SAFETY: `seq` is atomic and `data` is synchronized by the odd/even Seqlock protocol
-// under single-writer discipline (`fetch_add(1, Release)` -> copy -> `fence(Release)` ->
-// `fetch_add(1, Release)`), while readers verify `s1 == s2 && (s1 & 1) == 0`.
-unsafe impl<const N: usize> Sync for AtomicSeqlockSlot<N> {}
-
-impl<const N: usize> AtomicSeqlockSlot<N> {
-    /// Creates a zero-initialized Seqlock slot starting at sequence `0` (even).
-    pub const fn new() -> Self {
-        Self {
-            seq: AtomicU64::new(0),
-            data: UnsafeCell::new([0u8; N]),
-        }
-    }
-
-    /// Creates a Seqlock slot initialized with `initial` at sequence `0` (even).
-    pub const fn with_initial(initial: [u8; N]) -> Self {
-        Self {
-            seq: AtomicU64::new(0),
-            data: UnsafeCell::new(initial),
-        }
-    }
-
-    /// Returns the current sequence counter using `Acquire` ordering.
-    #[inline]
-    pub fn current_seq(&self) -> u64 {
-        self.seq.load(Ordering::Acquire)
-    }
-
-    /// Writes `payload` under single-writer discipline, returning the resulting even `seq`.
-    pub fn write(&self, payload: &[u8; N]) -> u64 {
-        self.seq.fetch_add(1, Ordering::Release);
-        fence(Ordering::Release);
-        // SAFETY: Single-writer discipline guarantees exclusive mutation while `seq` is odd.
-        unsafe {
-            let dst = (*self.data.get()).as_mut_ptr();
-            copy_nonoverlapping(payload.as_ptr(), dst, N);
-        }
-        fence(Ordering::Release);
-        let prev_odd = self.seq.fetch_add(1, Ordering::Release);
-        prev_odd.wrapping_add(1)
-    }
-
-    /// Writes a runtime slice of length `N`, returning `None` if `payload.len() != N`.
-    pub fn write_slice(&self, payload: &[u8]) -> Option<u64> {
-        if payload.len() != N {
-            return None;
-        }
-        self.seq.fetch_add(1, Ordering::Release);
-        fence(Ordering::Release);
-        // SAFETY: `payload.len() == N` is verified above and single-writer discipline holds.
-        unsafe {
-            let dst = (*self.data.get()).as_mut_ptr();
-            copy_nonoverlapping(payload.as_ptr(), dst, N);
-        }
-        fence(Ordering::Release);
-        let prev_odd = self.seq.fetch_add(1, Ordering::Release);
-        Some(prev_odd.wrapping_add(1))
-    }
-
-    /// Reads a consistent snapshot into `out` in a bounded retry loop.
-    ///
-    /// Returns `Some(seq)` when `s1 == s2 && (s1 & 1) == 0`, or `None` if `max_retries`
-    /// is exhausted.
-    pub fn read(&self, out: &mut [u8; N], max_retries: usize) -> Option<u64> {
-        let limit = if max_retries == 0 { 1 } else { max_retries };
-        let mut attempt = 0usize;
-        while attempt < limit {
-            let s1 = self.seq.load(Ordering::Acquire);
-            if (s1 & 1) != 0 {
-                spin_loop();
-                attempt += 1;
-                continue;
-            }
-            // SAFETY: Data races are detected post-copy via `s1 == s2 && (s1 & 1) == 0`
-            // across `Acquire` loads and an `Acquire` fence.
-            unsafe {
-                let src = (*self.data.get()).as_ptr();
-                copy_nonoverlapping(src, out.as_mut_ptr(), N);
-            }
-            fence(Ordering::Acquire);
-            let s2 = self.seq.load(Ordering::Acquire);
-            if s1 == s2 && (s1 & 1) == 0 {
-                return Some(s1);
-            }
-            spin_loop();
-            attempt += 1;
-        }
-        None
-    }
-
-    /// Reads and returns a consistent `(seq, [u8; N])` snapshot.
-    pub fn read_copy(&self, max_retries: usize) -> Option<(u64, [u8; N])> {
-        let mut buf = [0u8; N];
-        let seq = self.read(&mut buf, max_retries)?;
-        Some((seq, buf))
-    }
-}
-
-impl<const N: usize> Default for AtomicSeqlockSlot<N> {
-    fn default() -> Self {
-        Self::new()
-    }
-}
+use core::sync::atomic as slot_atomic;
+#[path = "slot.rs"]
+mod slot;
+pub use slot::AtomicSeqlockSlot;
 
 /// Decoded ASMB ring-buffer header (`32` bytes).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]

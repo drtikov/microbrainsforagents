@@ -6,33 +6,50 @@ on:
   workflow_dispatch:
 
 jobs:
+  kani-plan:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    outputs:
+      matrix: ${{ steps.plan.outputs.matrix }}
+    steps:
+      - uses: actions/checkout@v6
+      - id: plan
+        run: echo "matrix=$(python3 scripts/kani_ci.py matrix all)" >> "$GITHUB_OUTPUT"
+
   kani-full-nightly:
+    needs: kani-plan
     strategy:
       fail-fast: false
       matrix:
-        harness:
-          - proof_cbf_nan_fail_closed_and_zero_panic
-          - proof_quota_monotonic_preemption_fail_closed
-          - proof_iso15066_ssm_pfl_fail_closed_and_monotonic
-          - proof_best_sample_index_is_minimal
+        harness: ${{ fromJSON(needs.kani-plan.outputs.matrix) }}
     runs-on: ubuntu-latest
     timeout-minutes: 90
     steps:
       - uses: actions/checkout@v6
-      - name: Check one nightly harness
-        uses: model-checking/kani-github-action@v1.1
+      - uses: model-checking/kani-github-action@v1.1
         with:
-          working-directory: rust/aetheris-rt-core
-          command: |
-            cargo kani --version > kani-version.txt
-            cargo kani --harness ${{ matrix.harness }} > kani-result.txt 2>&1 || { cat kani-result.txt; exit 1; }
-            cat kani-result.txt
-            grep -F 'VERIFICATION:- SUCCESSFUL' kani-result.txt
+          kani-version: '0.69.0'
+          command: python3 scripts/kani_ci.py run all --one ${{ matrix.harness }}
       - uses: actions/upload-artifact@v4
         if: always()
         with:
           name: kani-${{ github.sha }}-${{ matrix.harness }}
-          path: rust/aetheris-rt-core/kani-*.txt
+          path: kani-evidence/
+          if-no-files-found: error
+
+  kani-reconcile:
+    needs: kani-full-nightly
+    if: always()
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v6
+      - uses: actions/download-artifact@v4
+        with:
+          pattern: kani-${{ github.sha }}-*
+          path: kani-evidence
+      - run: python3 scripts/kani_ci.py check all
+      - run: test "${{ needs.kani-full-nightly.result }}" = success
 
   coverage-and-evidence:
     runs-on: ubuntu-latest

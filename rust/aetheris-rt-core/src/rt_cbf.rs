@@ -877,6 +877,14 @@ pub fn pd_cbf_clamp(
     )
 }
 
+pub(crate) fn checked_matrix_len(dim: usize, rows: usize) -> Option<usize> {
+    if dim == 0 || dim > MAX_DIM || rows > MAX_BARRIERS {
+        None
+    } else {
+        dim.checked_mul(rows)
+    }
+}
+
 /// Zero-heap-allocation flat-matrix wrapper for [`dykstra_cbf_project`].
 pub fn dykstra_cbf_project_flat(
     a_flat: &[f64],
@@ -892,9 +900,9 @@ pub fn dykstra_cbf_project_flat(
         tol,
     } = cfg;
     let dim = u_nominal.len();
-    if dim == 0 || dim > MAX_DIM || m_barriers > MAX_BARRIERS {
+    let Some(needed) = checked_matrix_len(dim,m_barriers) else {
         return CbfFilterResult::error(CbfStatus::DimMismatch, dim, u_nominal);
-    }
+    };
     if !is_finite_f64(tol) || tol < 0.0 {
         return CbfFilterResult::error(CbfStatus::InvalidInput, dim, u_nominal);
     }
@@ -903,7 +911,6 @@ pub fn dykstra_cbf_project_flat(
         b: 0.0,
     }; MAX_BARRIERS];
     if m_barriers > 0 {
-        let needed = m_barriers * dim;
         if a_flat.len() < needed || b_vec.len() < m_barriers {
             return CbfFilterResult::error(CbfStatus::DimMismatch, dim, u_nominal);
         }

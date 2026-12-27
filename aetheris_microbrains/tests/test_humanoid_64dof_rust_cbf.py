@@ -20,6 +20,21 @@ def _require_rt_lib() -> NativeRTGateLib:
     return lib
 
 
+def test_full_capacity_native_box():
+    lib = _require_rt_lib()
+    matrix = np.vstack((np.eye(64), -np.eye(64)))
+    bounds = -np.ones(128)
+    nominal = np.linspace(-2, 2, 64)
+    result = lib.cbf_project(matrix, bounds, nominal)
+    assert result["verified_safe"]
+    actual = np.asarray(result["u_filtered"])
+    assert np.isfinite(actual).all()
+    assert np.all(matrix @ actual >= bounds - 1e-6)
+    np.testing.assert_allclose(actual, np.clip(nominal, -1, 1), atol=1e-8)
+    for n, m in [(65, 128), (64, 129)]:
+        assert not lib.cbf_project(np.ones((m,n)), -np.ones(m), np.zeros(n))["verified_safe"]
+
+
 def test_43dof_humanoid_native_rust_cbf_parity():
     dim = 43
     A = np.zeros((dim, dim), dtype=np.float64)

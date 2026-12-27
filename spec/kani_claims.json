@@ -1,0 +1,392 @@
+{
+  "schema_version": 2,
+  "kani_version": "0.69.0",
+  "owner": "rt-core",
+  "claims": [
+    {
+      "harness": "assurance::kani_proofs::proof_lease_actions",
+      "lane": "nightly",
+      "scope": "Four symbolic actions on one device with two owners, fixed priorities and TTL. Exclusive writes, initial admission and final expiry.",
+      "excluded": "Long traces and simultaneous devices",
+      "required_covers": ["first_owner", "second_owner", "neither_owner"]
+    },
+    {
+      "harness": "assurance::kani_proofs::proof_matrix_bounds",
+      "lane": "nightly",
+      "scope": "All usize dimensions and row/column indices. Checked flat length and index bound.",
+      "excluded": "Numerics",
+      "required_covers": [
+        "matrix_last"
+      ]
+    },
+    {
+      "harness": "assurance::kani_proofs::proof_structured_capacity",
+      "lane": "nightly",
+      "scope": "64x128 signed axes with one symbolic selector, four iterations. Exact projected vector.",
+      "excluded": "General convergence",
+      "required_covers": []
+    },
+    {
+      "harness": "assurance::kani_proofs::proof_ring_capacity",
+      "lane": "nightly",
+      "scope": "32 fixed tokens, one symbolic duplicate, FIFO replacement and expiry at equality.",
+      "excluded": "Arbitrary histories",
+      "required_covers": [
+        "ring_last"
+      ]
+    },
+    {
+      "harness": "assurance::kani_proofs::proof_two_constraints",
+      "lane": "nightly",
+      "scope": "Two i8 inputs widened to f64, two fixed halfspaces, four iterations. Feasible inputs accepted and accepted residuals checked.",
+      "excluded": "Arbitrary coefficients",
+      "required_covers": [
+        "feasible_pair"
+      ]
+    },
+    {
+      "harness": "assurance::kani_proofs::proof_short_tapes",
+      "lane": "nightly",
+      "scope": "0-4 symbolic instructions, insufficient gas and Boolean final operators.",
+      "excluded": "Long programs or full instruction semantics",
+      "required_covers": [
+        "tape_fault",
+        "integer_result",
+        "boolean_result"
+      ]
+    },
+    {
+      "harness": "formal_proofs::kani_proofs::proof_cbf_nan_fail_closed_and_zero_panic",
+      "lane": "nightly",
+      "scope": "One coordinate, one barrier, four iterations. Nonfinite rejection and feasible zero anchor.",
+      "excluded": "64x128, closed-loop safety",
+      "required_covers": [
+        "goal_1_1",
+        "goal_1_2"
+      ]
+    },
+    {
+      "harness": "formal_proofs::kani_proofs::proof_brake_clamp",
+      "lane": "nightly",
+      "scope": "Scalar fallback is finite and clamped to +/-1, one barrier, four iterations.",
+      "excluded": "Physical braking",
+      "required_covers": [
+        "goal_1_3"
+      ]
+    },
+    {
+      "harness": "formal_proofs::kani_proofs::proof_weighted_invalid",
+      "lane": "nightly",
+      "scope": "Invalid scalar QP inputs reject safety, one barrier, four iterations.",
+      "excluded": "Optimality",
+      "required_covers": [
+        "goal_1_4"
+      ]
+    },
+    {
+      "harness": "formal_proofs::kani_proofs::proof_watchdog_range",
+      "lane": "nightly",
+      "scope": "Symbolic age, TTL and ramp. Unit interval and invalid time rejection.",
+      "excluded": "Timing guarantees",
+      "required_covers": [
+        "goal_1_5",
+        "goal_1_6"
+      ]
+    },
+    {
+      "harness": "formal_proofs::kani_proofs::proof_seqlock_monotonicity",
+      "lane": "fast",
+      "scope": "Two sequential writes of symbolic 8-byte payloads, reads with retry budget 4. Checks 0 -> 2 -> 4 and byte equality.",
+      "excluded": "Overlapping access, odd-state observation or progress",
+      "required_covers": []
+    },
+    {
+      "harness": "formal_proofs::kani_proofs::proof_capability_bitmask_attenuation",
+      "lane": "fast",
+      "scope": "Two arbitrary u64 attenuations preserve subset and order. Reapplying the last mask is idempotent.",
+      "excluded": "Retention of permitted bits or enforcement by a caller",
+      "required_covers": [
+        "goal_3_1"
+      ]
+    },
+    {
+      "harness": "formal_proofs::kani_proofs::proof_ifc_lethal_trifecta_and_propagation",
+      "lane": "fast",
+      "scope": "Two u32 masks with forced web and secret observations merge into denied egress.",
+      "excluded": "Clean egress admission",
+      "required_covers": []
+    },
+    {
+      "harness": "formal_proofs::kani_proofs::proof_quota_monotonic_preemption_fail_closed",
+      "lane": "nightly",
+      "scope": "One symbolic CPU/token charge against fixed limits. Listed invalid or excessive charges latch rejection through one zero charge.",
+      "excluded": "Exact accumulation or long traces",
+      "required_covers": [
+        "goal_5_1",
+        "goal_5_2",
+        "goal_5_3"
+      ]
+    },
+    {
+      "harness": "formal_proofs::kani_proofs::proof_dev_lease_exclusivity_and_estop_dominance",
+      "lane": "fast",
+      "scope": "Four slots, one device, fixed owners and times. Grant, preemption, emergency stop, then one symbolic lower-priority request.",
+      "excluded": "Arbitrary owners, expiry races or all schedules",
+      "required_covers": [
+        "goal_6_1"
+      ]
+    },
+    {
+      "harness": "formal_proofs::kani_proofs::proof_revocation_ring_deterministic_and_complete",
+      "lane": "fast",
+      "scope": "Two slots, three fixed tokens. Expired entry is evicted and the other two remain.",
+      "excluded": "Full live FIFO, arbitrary duplicate histories or larger capacities",
+      "required_covers": []
+    },
+    {
+      "harness": "formal_proofs::kani_proofs::proof_scheduler_rt0_non_starvation",
+      "lane": "fast",
+      "scope": "Symbolic pressure and active count. RT0 admission and batch yielding under the stated condition.",
+      "excluded": "Eventual scheduling or deadline satisfaction",
+      "required_covers": [
+        "goal_8_1",
+        "goal_8_2"
+      ]
+    },
+    {
+      "harness": "formal_proofs::kani_proofs::proof_iso15066_ssm_pfl_fail_closed_and_monotonic",
+      "lane": "nightly",
+      "scope": "Selected invalid inputs, finite nonnegative limits, guarded separation monotonicity and a bounded velocity clamp with fixed geometry.",
+      "excluded": "All configurations or hardware compliance",
+      "required_covers": [
+        "goal_9_1",
+        "goal_9_2",
+        "goal_9_3",
+        "goal_9_4"
+      ]
+    },
+    {
+      "harness": "formal_proofs::kani_proofs::proof_mode_crossfade_preconditions_and_damping_anchor",
+      "lane": "fast",
+      "scope": "Symbolic speed and disconnect mask, fixed single-joint tuck and two blend endpoints.",
+      "excluded": "All transition criteria or full blend trajectory",
+      "required_covers": [
+        "goal_10_1",
+        "goal_10_2",
+        "goal_10_3"
+      ]
+    },
+    {
+      "harness": "formal_proofs::kani_proofs::proof_ifc_subagent_caveat_monotonic_non_laundering",
+      "lane": "fast",
+      "scope": "Symbolic masks, forced web taint, parent retention, secret denial and repo propagation.",
+      "excluded": "Every delegation path or clean admission",
+      "required_covers": []
+    },
+    {
+      "harness": "formal_proofs::kani_proofs::proof_hysteretic_episode_clearance_never_implies_repair",
+      "lane": "fast",
+      "scope": "Fixed 2/3 thresholds. Alarm plus one of five events keeps the obligation. One interrupted critical sequence avoids a trip.",
+      "excluded": "All histories, clearance or repair authentication",
+      "required_covers": [
+        "goal_12_1"
+      ]
+    },
+    {
+      "harness": "formal_proofs::kani_proofs::proof_epistemic_science_fwer_conservation_and_dim7_transcendental_firewall",
+      "lane": "fast",
+      "scope": "Seven i16 exponents, conditional self-division, three spends within budget and one fixed wealth case.",
+      "excluded": "Statistical assumptions or unbounded sequences",
+      "required_covers": [
+        "goal_13_1",
+        "goal_13_2",
+        "goal_13_3",
+        "goal_13_4"
+      ]
+    },
+    {
+      "harness": "formal_proofs::kani_proofs::proof_affine_unit_multiplicative_firewall_and_derivative_order_algebra",
+      "lane": "fast",
+      "scope": "Two symbolic dimensions. Affine products rejected, self-difference linear, invalid orders rejected, successful derivative type checked.",
+      "excluded": "Successful derivative for all legal orders or numeric values",
+      "required_covers": [
+        "goal_14_1",
+        "goal_14_2"
+      ]
+    },
+    {
+      "harness": "formal_proofs::kani_proofs::proof_winding_thermal_monotone_cooling_and_zero_torque_at_tmax",
+      "lane": "nightly",
+      "scope": "Fixed thresholds, one symbolic initial state and heat/cooling update. Checks scale ceiling, cutoff and hot-state cooling.",
+      "excluded": "Long-horizon response or a positive scale",
+      "required_covers": [
+        "goal_15_1",
+        "goal_15_2"
+      ]
+    },
+    {
+      "harness": "formal_proofs::kani_proofs::proof_wave_passivity_nonnegative_and_impact_velocity_fail_closed",
+      "lane": "nightly",
+      "scope": "One symbolic step, exact admission and post-energy against widened oracle, fixed tether with velocity checks.",
+      "excluded": "Long-horizon stability",
+      "required_covers": [
+        "goal_16_1",
+        "goal_16_2",
+        "goal_16_3",
+        "goal_16_4"
+      ]
+    },
+    {
+      "harness": "formal_proofs::kani_proofs::proof_reflex_tape_bounded_termination_no_panic",
+      "lane": "nightly",
+      "scope": "Six fixed opcodes, two symbolic observations, one immediate and gas 8. Exact saturated comparison.",
+      "excluded": "Arbitrary bytecode, all fault paths or expected comparison value",
+      "required_covers": [
+        "goal_17_1",
+        "goal_17_2",
+        "goal_17_3"
+      ]
+    },
+    {
+      "harness": "formal_proofs::kani_proofs::proof_reflex_priority_dominance_and_dwell_hysteresis",
+      "lane": "nightly",
+      "scope": "Two nodes, symbolic triggers and timing. Winner by activation, then one conditional dwell step.",
+      "excluded": "Every priority tie, cooldown trace or 32-node arbitration",
+      "required_covers": [
+        "goal_18_1",
+        "goal_18_2",
+        "goal_18_3",
+        "goal_18_4"
+      ]
+    },
+    {
+      "harness": "formal_proofs::kani_proofs::proof_temporal_obligation_deadline_expiry_and_monotonic_latch",
+      "lane": "fast",
+      "scope": "Eight slots, one conditional opening. Mismatched ID preserves count. A late tick latches refusal through unauthenticated clear and reopen.",
+      "excluded": "Successful opening, full capacity or every deadline sequence",
+      "required_covers": [
+        "goal_19_1",
+        "goal_19_2"
+      ]
+    },
+    {
+      "harness": "formal_proofs::kani_proofs::proof_exchangeability_betting_calibrator_nonnegative_and_midpoint_martingale",
+      "lane": "fast",
+      "scope": "Symbolic probability and parameter. In-domain bounds and complementary sum, invalid inputs rejected.",
+      "excluded": "Distributional assumptions or sequential performance",
+      "required_covers": [
+        "goal_20_1",
+        "goal_20_2"
+      ]
+    },
+    {
+      "harness": "formal_proofs::kani_proofs::proof_ed25519_rejects_noncanonical_scalar_and_coordinates",
+      "lane": "fast",
+      "scope": "Three symbolic 32-byte arrays. Canonical encoding precheck agrees with the scalar and masked coordinate bounds in both directions.",
+      "excluded": "Signature verification, group arithmetic or independent audit",
+      "required_covers": [
+        "goal_21_1",
+        "goal_21_2"
+      ]
+    },
+    {
+      "harness": "formal_proofs::kani_proofs::proof_epistemic_cbf_margin_fail_closed_and_monotonic",
+      "lane": "nightly",
+      "scope": "Two symbolic f64 inputs and two flags with fixed limits. Both admission branches and output bounds checked.",
+      "excluded": "Monotonicity between two envelopes",
+      "required_covers": [
+        "goal_22_1",
+        "goal_22_2"
+      ]
+    },
+    {
+      "harness": "formal_proofs::kani_proofs::proof_topological_fault_isolation_diode_and_kinematic_scale_invariance",
+      "lane": "fast",
+      "scope": "Seven fault flags plus diode. Selected diagnoses and denials. Zero cases and u8 scaling by 2 and 3.",
+      "excluded": "Full truth table specification or arbitrary u32 scaling",
+      "required_covers": [
+        "goal_23_1",
+        "goal_23_2",
+        "goal_23_3",
+        "goal_23_4",
+        "goal_23_5"
+      ]
+    },
+    {
+      "harness": "formal_proofs::kani_proofs::proof_passivity_tank_energy_floor_and_stiffness_freeze",
+      "lane": "fast",
+      "scope": "One symbolic Q16 step. Energy within floor and cap, rejection at floor, invalid construction condition.",
+      "excluded": "Physical passivity",
+      "required_covers": [
+        "goal_24_1",
+        "goal_24_2",
+        "goal_24_3"
+      ]
+    },
+    {
+      "harness": "formal_proofs::kani_proofs::proof_contact_wrench_pyramid_and_cop_zmp_fail_closed",
+      "lane": "fast",
+      "scope": "Reduced-width wrench, fixed foot geometry. Normal-force and zero-friction rejection. Identical splice passes.",
+      "excluded": "General moment equivalence",
+      "required_covers": [
+        "goal_25_1",
+        "goal_25_2",
+        "goal_25_3"
+      ]
+    },
+    {
+      "harness": "formal_proofs::kani_proofs::proof_trajectory_aba_excursion_and_seq_gap_permanently_latched",
+      "lane": "nightly",
+      "scope": "One persisted write then a revert or wrong sequence. Breach or gap latches on those paths.",
+      "excluded": "Unbounded persistence",
+      "required_covers": [
+        "goal_26_1",
+        "goal_26_2",
+        "goal_26_3"
+      ]
+    },
+    {
+      "harness": "formal_proofs::kani_proofs::proof_coupled_power_spoofing_residual_and_constant_speed_overload_fail_closed",
+      "lane": "nightly",
+      "scope": "Exact symbolic predicate for residual and steady-speed overcurrent with a positive anchor.",
+      "excluded": "Sensor truth",
+      "required_covers": [
+        "goal_27_1",
+        "goal_27_2",
+        "goal_27_3",
+        "goal_27_4"
+      ]
+    },
+    {
+      "harness": "formal_proofs::kani_proofs::proof_kernel_invariant_floor_non_attenuable_and_deferral_auto_holds",
+      "lane": "nightly",
+      "scope": "One symbolic delegation, both outcomes. Separate deferred guard holds at or past deadline.",
+      "excluded": "Transitive delegation or pre-deadline behavior",
+      "required_covers": [
+        "goal_28_1",
+        "goal_28_2",
+        "goal_28_3"
+      ]
+    },
+    {
+      "harness": "formal_proofs::kani_proofs::proof_lineage_resampling_quarantine_monotonic_until_clean_reset",
+      "lane": "nightly",
+      "scope": "Two u64 probes, fixed threshold 2 and distance 4. Nearby probes latch, reject unauthenticated reset and another probe.",
+      "excluded": "Distant probes, successful reset or arbitrary histories",
+      "required_covers": [
+        "goal_29_1",
+        "goal_29_2"
+      ]
+    },
+    {
+      "harness": "rt_mppi::kani_proofs::proof_best_sample_index_is_minimal",
+      "lane": "nightly",
+      "scope": "Three symbolic f32 costs. Returns a finite minimum or None only when all are nonfinite.",
+      "excluded": "Tie index, arbitrary lengths or full MPPI control",
+      "required_covers": [
+        "goal_30_1",
+        "goal_30_2"
+      ]
+    }
+  ]
+}

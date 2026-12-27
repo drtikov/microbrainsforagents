@@ -27,3 +27,6 @@ pub mod seqlock;
 pub mod temporal_obligation;
 pub mod tether_thermal_and_wave;
 pub mod trajectory_and_deception;
+
+#[cfg(any(test, kani))]
+mod assurance;

@@ -552,7 +552,7 @@ impl<const SLOTS: usize> SyscallRing<SLOTS> {
             return None;
         }
         let raw = frame.encode();
-        Some(self.slots[slot_idx].write(&raw))
+        self.slots[slot_idx].write_slice(&raw)
     }
 
     pub fn read_slot(&self, slot_idx: usize, max_retries: usize) -> Option<(u64, SyscallFrame)> {

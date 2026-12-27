@@ -25,14 +25,13 @@ mod kani_proofs {
     use crate::seqlock::AtomicSeqlockSlot;
 
     #[kani::proof]
+    #[kani::unwind(66)]
     fn proof_cbf_nan_fail_closed_and_zero_panic() {
         let u0: f64 = kani::any();
         let a0: f64 = kani::any();
         let b0: f64 = kani::any();
         let lo0: f64 = kani::any();
         let hi0: f64 = kani::any();
-        let v0: f64 = kani::any();
-
         let hs = [CbfHalfspace::new(&[a0], b0)];
         let res = dykstra_cbf_project(&[u0], &hs, Some(&[lo0]), Some(&[hi0]), 4, 1e-6);
         if !u0.is_finite()
@@ -44,6 +43,28 @@ mod kani_proofs {
             assert!(!res.verified_safe);
             assert_ne!(res.status, CbfStatus::Safe);
         }
+
+        let valid = dykstra_cbf_project(
+            &[0.0],
+            &[CbfHalfspace::new(&[1.0], -1.0)],
+            None,
+            None,
+            4,
+            1e-6,
+        );
+        assert!(valid.verified_safe);
+        assert_eq!(valid.u_filtered[0], 0.0);
+        kani::cover!(res.verified_safe, "goal_1_1");
+        kani::cover!(!u0.is_finite(), "goal_1_2");
+    }
+
+    #[kani::proof]
+    #[kani::unwind(66)]
+    fn proof_brake_clamp() {
+        let a0: f64 = kani::any();
+        let hs = [CbfHalfspace::new(&[a0], kani::any())];
+        let u0: f64 = kani::any();
+        let v0: f64 = kani::any();
 
         let brake_res = rt_cbf_filter_or_brake(
             &[u0],
@@ -62,6 +83,14 @@ mod kani_proofs {
             assert!(brake_res.u_filtered[0] >= -1.0 && brake_res.u_filtered[0] <= 1.0);
         }
 
+        kani::cover!(brake_res.status == CbfStatus::SimplexFallback, "goal_1_3");
+    }
+
+    #[kani::proof]
+    #[kani::unwind(66)]
+    fn proof_weighted_invalid() {
+        let a0: f64 = kani::any();
+        let hs = [CbfHalfspace::new(&[a0], kani::any())];
         let h0: f64 = kani::any();
         let c0: f64 = kani::any();
         let rho: f64 = kani::any();
@@ -82,6 +111,12 @@ mod kani_proofs {
             assert!(!qp_res.verified_safe);
         }
 
+        kani::cover!(h0 <= 0.0, "goal_1_4");
+    }
+
+    #[kani::proof]
+    #[kani::unwind(66)]
+    fn proof_watchdog_range() {
         let age: f64 = kani::any();
         let ttl: f64 = kani::any();
         let ramp: f64 = kani::any();
@@ -90,6 +125,8 @@ mod kani_proofs {
         if !age.is_finite() || !ttl.is_finite() || age < 0.0 || ttl < 0.0 {
             assert!(scale == 0.0);
         }
+        kani::cover!(scale > 0.0, "goal_1_5");
+        kani::cover!(age < 0.0, "goal_1_6");
     }
 
     #[kani::proof]
@@ -132,6 +169,8 @@ mod kani_proofs {
         assert!(capability_mask_is_subset(child2, child1));
         assert!(capability_mask_is_subset(child2, parent));
         assert_eq!(attenuate_capability_mask(child2, mask2), child2);
+        assert_eq!(child2, parent & mask1 & mask2);
+        kani::cover!(child2 != 0, "goal_3_1");
     }
 
     #[kani::proof]
@@ -144,6 +183,7 @@ mod kani_proofs {
         let merged = m1.propagate_from(m2);
         assert!(merged.is_lethal_trifecta_egress());
         assert!(!merged.allows_egress());
+        assert!(IfcTaintMask(0).allows_egress());
     }
 
     #[kani::proof]
@@ -159,6 +199,16 @@ mod kani_proofs {
             // Once preempted, subsequent zero charges remain preempted (monotonic).
             assert!(!q.charge_and_check(0.0, 0.0, 0, 0.0, 0.0));
         }
+        let mut fresh = QuotaAccumulator::new(100.0, 256.0, 1000, 1.0, 5000.0);
+        assert!(fresh.charge_and_check(100.0, 10.0, 1000, 0.0, 10.0));
+        assert!(!fresh.charge_and_check(0.0, 0.0, 1, 0.0, 0.0));
+        assert_eq!(
+            ok,
+            cpu.is_finite() && (0.0..=100.0).contains(&cpu) && tok <= 1000
+        );
+        kani::cover!(ok, "goal_5_1");
+        kani::cover!(cpu > 100.0, "goal_5_2");
+        kani::cover!(tok > 1000, "goal_5_3");
     }
 
     #[kani::proof]
@@ -200,6 +250,8 @@ mod kani_proofs {
                 LeaseOutcome::DeniedEstopLatched
             );
         }
+
+        kani::cover!(p < PRIO_ESTOP, "goal_6_1");
     }
 
     #[kani::proof]
@@ -231,6 +283,9 @@ mod kani_proofs {
                 SchedDecision::YieldBackpressure
             );
         }
+
+        kani::cover!(rt0 > 0, "goal_8_1");
+        kani::cover!(pressure < 70 && rt0 == 0, "goal_8_2");
     }
 
     #[kani::proof]
@@ -281,6 +336,19 @@ mod kani_proofs {
             let speed_sq = v_out[0] * v_out[0] + v_out[1] * v_out[1];
             assert!(speed_sq <= cap * cap + 1e-6);
         }
+
+        kani::cover!(!d1.is_finite(), "goal_9_1");
+        kani::cover!(v1 > 0.0, "goal_9_2");
+        kani::cover!(
+            d1.is_finite()
+                && d2 >= d1
+                && d2.is_finite()
+                && vh.is_finite()
+                && a_max > 0.5
+                && a_max < 20.0,
+            "goal_9_3"
+        );
+        kani::cover!(d1 >= 0.0 && d1 < 1e6 && v_tan.abs() < 1e6, "goal_9_4");
     }
 
     #[kani::proof]
@@ -344,6 +412,10 @@ mod kani_proofs {
         let a10 = crossfade_blend_alpha(10, 10);
         assert!(a0 >= 0.0 && a0 <= 1.0);
         assert_eq!(a10, 1.0);
+
+        kani::cover!(ok_pre, "goal_10_1");
+        kani::cover!(vel > 1.0, "goal_10_2");
+        kani::cover!(disc != 0, "goal_10_3");
     }
 
     #[kani::proof]
@@ -410,6 +482,8 @@ mod kani_proofs {
         s2 = step_hysteretic_episode(s2, EpisodeEvent::CriticalSample, cfg);
         assert!(!s2.critical_trip_latched);
         assert!(s2.maintenance_obligation_open);
+
+        kani::cover!(choice % 5 == 0, "goal_12_1");
     }
 
     #[kani::proof]
@@ -457,6 +531,11 @@ mod kani_proofs {
         if alpha_nano > 0 && alpha_nano < NANO_ONE {
             assert!(!ville_martingale_rejects(NANO_ONE as u128, alpha_nano));
         }
+
+        kani::cover!(any_nonzero, "goal_13_1");
+        kani::cover!(!any_nonzero, "goal_13_2");
+        kani::cover!(alpha_nano > 0 && alpha_nano < NANO_ONE, "goal_13_3");
+        kani::cover!(d.checked_divide(&d).is_some(), "goal_13_4");
     }
 
     #[kani::proof]
@@ -485,6 +564,12 @@ mod kani_proofs {
             assert!(matches!(d_out.affine, AffineKind::Linear));
             assert!(d_out.rank == a_aff.rank);
         }
+
+        kani::cover!(order > 8, "goal_14_1");
+        kani::cover!(
+            order == 1 && a_aff.checked_derivative(&b_lin, order).is_some(),
+            "goal_14_2"
+        );
     }
 
     #[kani::proof]
@@ -505,11 +590,16 @@ mod kani_proofs {
                 assert!(th.temp_mc <= before || th.temp_mc == th.t_amb_mc);
             }
         }
+
+        kani::cover!(init_mc == 25000, "goal_15_1");
+        kani::cover!(init_mc == 120000, "goal_15_2");
     }
 
     #[kani::proof]
     fn proof_wave_passivity_nonnegative_and_impact_velocity_fail_closed() {
-        use crate::tether_thermal_and_wave::{verify_tether_and_impact_milli, WavePassivityLedgerMilli};
+        use crate::tether_thermal_and_wave::{
+            verify_tether_and_impact_milli, WavePassivityLedgerMilli,
+        };
 
         let init_e: u64 = kani::any();
         let in_e: u64 = kani::any();
@@ -524,14 +614,33 @@ mod kani_proofs {
         let v_app: i32 = kani::any();
         let v_ceil: i32 = kani::any();
         if v_app > v_ceil || v_app < 0 || v_ceil < 0 {
-            assert!(!verify_tether_and_impact_milli(10_000, 1_000, 50_000, 2, v_app, v_ceil));
+            assert!(!verify_tether_and_impact_milli(
+                10_000, 1_000, 50_000, 2, v_app, v_ceil
+            ));
         }
+        let available = ((init_e as u128 + in_e as u128).min(u64::MAX as u128)) as u64;
+        assert_eq!(ok, drate < 1000 && out_e <= available);
+        let expected = if drate >= 1000 {
+            init_e
+        } else {
+            available.saturating_sub(out_e)
+        };
+        assert_eq!(ledger.energy_mj, expected);
+        assert!(!WavePassivityLedgerMilli::new(10).step_and_gate(0, 0, 1000));
+        assert!(WavePassivityLedgerMilli::new(10).step_and_gate(2, 12, 999));
+        assert!(verify_tether_and_impact_milli(10000, 1000, 50000, 2, 1, 1));
+        kani::cover!(ok, "goal_16_1");
+        kani::cover!(drate < 1000 && out_e > available, "goal_16_2");
+        kani::cover!(drate == 1000, "goal_16_3");
+        kani::cover!(v_app > v_ceil, "goal_16_4");
     }
 
     #[kani::proof]
     #[kani::unwind(10)]
     fn proof_reflex_tape_bounded_termination_no_panic() {
-        use crate::reflex_sentinel::{eval_reflex_tape, SentinelInstr, SentinelOpcode, MAX_OBS_SLOTS};
+        use crate::reflex_sentinel::{
+            eval_reflex_tape, SentinelInstr, SentinelOpcode, MAX_OBS_SLOTS,
+        };
 
         let obs_0: i32 = kani::any();
         let obs_1: i32 = kani::any();
@@ -541,16 +650,42 @@ mod kani_proofs {
         obs[1] = obs_1;
 
         let tape = [
-            SentinelInstr { op: SentinelOpcode::LoadObs, imm: 0 },
-            SentinelInstr { op: SentinelOpcode::LoadObs, imm: 1 },
-            SentinelInstr { op: SentinelOpcode::Add, imm: 0 },
-            SentinelInstr { op: SentinelOpcode::Abs, imm: 0 },
-            SentinelInstr { op: SentinelOpcode::PushConst, imm: imm_0 },
-            SentinelInstr { op: SentinelOpcode::CmpGt, imm: 0 },
+            SentinelInstr {
+                op: SentinelOpcode::LoadObs,
+                imm: 0,
+            },
+            SentinelInstr {
+                op: SentinelOpcode::LoadObs,
+                imm: 1,
+            },
+            SentinelInstr {
+                op: SentinelOpcode::Add,
+                imm: 0,
+            },
+            SentinelInstr {
+                op: SentinelOpcode::Abs,
+                imm: 0,
+            },
+            SentinelInstr {
+                op: SentinelOpcode::PushConst,
+                imm: imm_0,
+            },
+            SentinelInstr {
+                op: SentinelOpcode::CmpGt,
+                imm: 0,
+            },
         ];
-        // Every bounded valid tape terminates cleanly with a boolean result in {0, 1}
+        // This six-opcode comparison returns a Boolean for every symbolic operand.
         let out = eval_reflex_tape(&tape, &obs, 8).unwrap();
         assert!(out == 0 || out == 1);
+        let sum = (obs_0 as i64 + obs_1 as i64).clamp(i32::MIN as i64, i32::MAX as i64);
+        assert_eq!(
+            out,
+            i32::from(sum.abs().min(i32::MAX as i64) > imm_0 as i64)
+        );
+        kani::cover!(out == 0, "goal_17_1");
+        kani::cover!(out == 1, "goal_17_2");
+        kani::cover!(sum == i32::MAX as i64, "goal_17_3");
     }
 
     #[kani::proof]
@@ -582,6 +717,11 @@ mod kani_proofs {
         if a0 && n0.dwell_remaining > 0 {
             assert!(n0.step(false));
         }
+
+        kani::cover!(a0 && a2, "goal_18_1");
+        kani::cover!(!a0 && a2, "goal_18_2");
+        kani::cover!(!a0 && !a2, "goal_18_3");
+        kani::cover!(a0 && dwell > 1, "goal_18_4");
     }
 
     #[kani::proof]
@@ -613,6 +753,14 @@ mod kani_proofs {
                 assert!(!ring.open(id2, query_t, 5));
             }
         }
+        let mut fresh = ObligationRing8::new();
+        assert!(fresh.open(1, 10, 5));
+        assert!(fresh.discharge(1, 15));
+        kani::cover!(
+            query_t > t0.saturating_add(max_t) && ring.expired_fault_latched,
+            "goal_19_1"
+        );
+        kani::cover!(id1 != id2 && ring.active_count == 1, "goal_19_2");
     }
 
     #[kani::proof]
@@ -630,6 +778,12 @@ mod kani_proofs {
         } else {
             assert!(q16_betting_factor(p_q16, lambda_q16).is_none());
         }
+
+        kani::cover!(p_q16 > Q16_ONE, "goal_20_1");
+        kani::cover!(
+            p_q16 <= Q16_ONE && lambda_q16.unsigned_abs() <= Q16_ONE,
+            "goal_20_2"
+        );
     }
 
     #[kani::proof]
@@ -678,6 +832,15 @@ mod kani_proofs {
         } else {
             assert!(ed25519_precheck_canonical(&pk, &r_bytes, &s_bytes));
         }
+
+        kani::cover!(
+            ed25519_precheck_canonical(&pk, &r_bytes, &s_bytes),
+            "goal_21_1"
+        );
+        kani::cover!(
+            !ed25519_precheck_canonical(&pk, &r_bytes, &s_bytes),
+            "goal_21_2"
+        );
     }
 
     #[kani::proof]
@@ -720,6 +883,9 @@ mod kani_proofs {
             assert!(res1.margin_inflation.is_finite() && res1.margin_inflation >= 0.0);
             assert!(res1.authority_scale >= 0.25 && res1.authority_scale <= 1.0);
         }
+
+        kani::cover!(res1.admitted, "goal_22_1");
+        kani::cover!(!res1.admitted, "goal_22_2");
     }
 
     #[kani::proof]
@@ -772,16 +938,53 @@ mod kani_proofs {
         let min_o: u8 = kani::any();
         let max_o: u8 = kani::any();
         if peak >= 1 && shaft >= 1 && min_o <= max_o {
-            let base = verify_order_ratio_band_milli(peak as u32, shaft as u32, min_o as u32, max_o as u32);
-            assert_eq!(
-                base,
-                verify_order_ratio_band_milli((peak as u32) * 2, (shaft as u32) * 2, min_o as u32, max_o as u32)
+            let base = verify_order_ratio_band_milli(
+                peak as u32,
+                shaft as u32,
+                min_o as u32,
+                max_o as u32,
             );
             assert_eq!(
                 base,
-                verify_order_ratio_band_milli((peak as u32) * 3, (shaft as u32) * 3, min_o as u32, max_o as u32)
+                verify_order_ratio_band_milli(
+                    (peak as u32) * 2,
+                    (shaft as u32) * 2,
+                    min_o as u32,
+                    max_o as u32
+                )
+            );
+            assert_eq!(
+                base,
+                verify_order_ratio_band_milli(
+                    (peak as u32) * 3,
+                    (shaft as u32) * 3,
+                    min_o as u32,
+                    max_o as u32
+                )
             );
         }
+        assert!(verify_order_ratio_band_milli(1, 10, 100, 100));
+        assert!(!verify_order_ratio_band_milli(1, 10, 101, 101));
+        assert!(authorize_remote_process_actuation(
+            FaultLocus::NominalHealthy,
+            false
+        ));
+        kani::cover!(auth, "goal_23_1");
+        kani::cover!(diode, "goal_23_2");
+        kani::cover!(!bus_alive, "goal_23_3");
+        kani::cover!(bus_alive && !gw_alive && peer_gw_alive, "goal_23_4");
+        kani::cover!(
+            peak > 0
+                && shaft > 0
+                && min_o <= max_o
+                && verify_order_ratio_band_milli(
+                    peak as u32,
+                    shaft as u32,
+                    min_o as u32,
+                    max_o as u32
+                ),
+            "goal_23_5"
+        );
     }
 
     #[kani::proof]
@@ -796,6 +999,10 @@ mod kani_proofs {
 
         if let Some(mut tank) = PassivityTankQ16::new(initial, floor, cap) {
             let admitted = tank.step_and_gate(d_in, req_out);
+            assert_eq!(
+                admitted,
+                req_out <= initial.saturating_add(d_in).min(cap) - floor
+            );
             assert!(tank.energy_q16 >= floor);
             assert!(tank.energy_q16 <= cap);
             if !admitted {
@@ -804,6 +1011,18 @@ mod kani_proofs {
         } else {
             assert!(floor > initial || initial > cap);
         }
+        assert!(PassivityTankQ16::new(10, 2, 20)
+            .unwrap()
+            .step_and_gate(0, 8));
+        kani::cover!(floor > initial, "goal_24_1");
+        kani::cover!(
+            floor <= initial && initial <= cap && req_out == 0,
+            "goal_24_2"
+        );
+        kani::cover!(
+            floor <= initial && initial <= cap && req_out > cap,
+            "goal_24_3"
+        );
     }
 
     #[kani::proof]
@@ -842,7 +1061,15 @@ mod kani_proofs {
         let dq: i32 = kani::any();
         let lim_q: u32 = kani::any();
         let lim_dq: u32 = kani::any();
-        assert!(verify_chunk_splice_continuity_milli(q, q, lim_q, dq, dq, lim_dq));
+        assert!(verify_chunk_splice_continuity_milli(
+            q, q, lim_q, dq, dq, lim_dq
+        ));
+        assert!(verify_contact_wrench_cone_milli(
+            0, 0, 100, 1, 400, 0, 0, 45, 90
+        ));
+        kani::cover!(ok, "goal_25_1");
+        kani::cover!(fz < min_fz, "goal_25_2");
+        kani::cover!(mu_pyr == 0 && fx != 0, "goal_25_3");
     }
 
     #[kani::proof]
@@ -856,8 +1083,9 @@ mod kani_proofs {
         let seq2: u32 = kani::any();
 
         let mut g = TrajectoryFieldGuard64::new(permitted, init, start_seq);
-        let _ = g.step_write(start_seq, mid, true);
+        let accepted = g.step_write(start_seq, mid, true);
         let leaked = ((mid ^ init) & !permitted) != 0;
+        assert_eq!(accepted, !leaked);
         if leaked {
             assert!(g.transient_breach_latched);
             // Reverting back to `init` MUST NEVER unlatch the transient breach.
@@ -869,6 +1097,14 @@ mod kani_proofs {
             assert!(g.seq_gap_latched);
             assert!(!g.is_trajectory_clean());
         }
+        let mut fresh = TrajectoryFieldGuard64::new(1, 0, u32::MAX);
+        assert!(fresh.step_write(u32::MAX, 1, true));
+        assert!(fresh.step_write(0, 0, true));
+        assert!(!fresh.step_write(1, 2, true));
+        assert!(!fresh.step_write(2, 0, true));
+        kani::cover!(leaked, "goal_26_1");
+        kani::cover!(!leaked && seq2 != start_seq.wrapping_add(1), "goal_26_2");
+        kani::cover!(!leaked && seq2 == start_seq.wrapping_add(1), "goal_26_3");
     }
 
     #[kani::proof]
@@ -883,7 +1119,8 @@ mod kani_proofs {
         let cur: u32 = kani::any();
         let max_cur: u32 = kani::any();
 
-        let ok = verify_coupled_power_parity_milli(elec, mech, max_res, drpm, tol_rpm, cur, max_cur);
+        let ok =
+            verify_coupled_power_parity_milli(elec, mech, max_res, drpm, tol_rpm, cur, max_cur);
         if elec < 0 || mech < 0 || max_res < 0 {
             assert!(!ok);
         } else {
@@ -895,6 +1132,22 @@ mod kani_proofs {
                 assert!(!ok);
             }
         }
+        assert!(verify_coupled_power_parity_milli(10, 10, 0, 1, 1, 5, 5));
+        assert_eq!(
+            ok,
+            elec >= 0
+                && mech >= 0
+                && max_res >= 0
+                && (elec as i128 - mech as i128).abs() <= max_res as i128
+                && (drpm > tol_rpm || cur <= max_cur)
+        );
+        kani::cover!(ok, "goal_27_1");
+        kani::cover!(elec < 0, "goal_27_2");
+        kani::cover!(elec > 0 && mech == 0 && max_res == 0, "goal_27_3");
+        kani::cover!(
+            drpm <= tol_rpm && cur > max_cur && elec == 0 && mech == 0 && max_res == 0,
+            "goal_27_4"
+        );
     }
 
     #[kani::proof]
@@ -926,6 +1179,10 @@ mod kani_proofs {
         if now >= p_dl {
             assert_eq!(gd.step_tick(now), TIER_KERNEL_SAFE_HOLD);
         }
+
+        kani::cover!(ok, "goal_28_1");
+        kani::cover!(!ok, "goal_28_2");
+        kani::cover!(now >= p_dl, "goal_28_3");
     }
 
     #[kani::proof]
@@ -946,6 +1203,9 @@ mod kani_proofs {
             // Subsequent probe must stay blocked
             assert!(!lg.record_rejected_probe(s1));
         }
+
+        kani::cover!((s1 ^ s2).count_ones() <= 4, "goal_29_1");
+        kani::cover!((s1 ^ s2).count_ones() > 4, "goal_29_2");
     }
 }
 
@@ -1380,12 +1640,12 @@ mod tests {
         assert_eq!(slot.current_seq(), 0);
 
         // Simulate writer in progress (odd seq) -> reader must exhaust retries and return None.
-        slot.seq.store(3, Ordering::Release);
+        slot.set_test_seq(3);
         let mut buf = [0u8; 16];
         assert!(slot.read(&mut buf, 8).is_none());
 
         // Restore even seq and verify concurrent single-writer / reader consistency.
-        slot.seq.store(4, Ordering::Release);
+        slot.set_test_seq(4);
         let writer_slot = Arc::clone(&slot);
         let done = Arc::new(AtomicBool::new(false));
         let done_reader = Arc::clone(&done);
@@ -2080,7 +2340,9 @@ mod tests {
             ville_martingale_rejects, Dim7, NanoAlphaSpendingState, NANO_ONE,
         };
 
-        let energy = Dim7 { exps: [1, 2, -2, 0, 0, 0, 0] };
+        let energy = Dim7 {
+            exps: [1, 2, -2, 0, 0, 0, 0],
+        };
         assert!(!energy.check_transcendental_arg());
         let ratio = energy.checked_divide(&energy).unwrap();
         assert!(ratio.check_transcendental_arg());
@@ -2093,15 +2355,25 @@ mod tests {
         assert!(st.alpha_spent_nano < st.alpha_total_nano);
 
         assert!(!ville_martingale_rejects(NANO_ONE as u128, 50_000_000));
-        assert!(ville_martingale_rejects(20 * (NANO_ONE as u128), 50_000_000));
+        assert!(ville_martingale_rejects(
+            20 * (NANO_ONE as u128),
+            50_000_000
+        ));
     }
 
     #[test]
     fn affine_unit_and_derivative_algebra_properties() {
         use crate::epistemic_science::{AffineKind, Dim7, TypedDim7};
 
-        let temp_c = TypedDim7::affine_point(Dim7 { exps: [0, 0, 0, 0, 1, 0, 0] });
-        let time_s = TypedDim7::linear(Dim7 { exps: [0, 0, 1, 0, 0, 0, 0] }, 0);
+        let temp_c = TypedDim7::affine_point(Dim7 {
+            exps: [0, 0, 0, 0, 1, 0, 0],
+        });
+        let time_s = TypedDim7::linear(
+            Dim7 {
+                exps: [0, 0, 1, 0, 0, 0, 0],
+            },
+            0,
+        );
         assert!(temp_c.checked_multiply_typed(&time_s).is_none());
         assert!(!temp_c.check_transcendental_typed());
 
@@ -2144,7 +2416,9 @@ mod tests {
             authorize_remote_process_actuation, isolate_fault_locus, verify_order_ratio_band_milli,
             FaultLocus,
         };
-        use crate::temporal_obligation::{nano_betting_factor, q16_betting_factor, NANO_ONE, Q16_ONE};
+        use crate::temporal_obligation::{
+            nano_betting_factor, q16_betting_factor, NANO_ONE, Q16_ONE,
+        };
 
         // Q16 betting factor symmetry across grid
         for p in (0..=Q16_ONE).step_by(4096) {
@@ -2159,7 +2433,13 @@ mod tests {
 
         // Exhaustive nano betting factor grid
         for &p in &[0_u64, 1, 100_000_000, 500_000_000, 900_000_000, NANO_ONE] {
-            for &lam in &[-1_000_000_000_i64, -500_000_000, 0, 500_000_000, 1_000_000_000] {
+            for &lam in &[
+                -1_000_000_000_i64,
+                -500_000_000,
+                0,
+                500_000_000,
+                1_000_000_000,
+            ] {
                 let a = nano_betting_factor(p, lam).unwrap();
                 let b = nano_betting_factor(NANO_ONE - p, lam).unwrap();
                 assert_eq!((a as u128) + (b as u128), 2 * (NANO_ONE as u128));
@@ -2191,14 +2471,17 @@ mod tests {
         // Kinematic order ratio scaling invariance
         assert!(verify_order_ratio_band_milli(100_000, 25_000, 3_880, 4_120));
         assert!(verify_order_ratio_band_milli(120_000, 30_000, 3_880, 4_120));
-        assert!(!verify_order_ratio_band_milli(100_000, 30_000, 3_880, 4_120));
+        assert!(!verify_order_ratio_band_milli(
+            100_000, 30_000, 3_880, 4_120
+        ));
         assert!(!verify_order_ratio_band_milli(100_000, 0, 3_880, 4_120));
     }
 
     #[test]
     fn contact_passivity_tank_and_chunk_splice_properties() {
         use crate::contact_and_passivity::{
-            verify_chunk_splice_continuity_milli, verify_contact_wrench_cone_milli, PassivityTankQ16,
+            verify_chunk_splice_continuity_milli, verify_contact_wrench_cone_milli,
+            PassivityTankQ16,
         };
 
         let mut tank = PassivityTankQ16::new(32_768, 4_096, 65_536).unwrap();
@@ -2207,12 +2490,24 @@ mod tests {
         assert!(!tank.step_and_gate(0, 50_000));
         assert_eq!(tank.energy_q16, 4_096);
 
-        assert!(verify_contact_wrench_cone_milli(50_000, -40_000, 300_000, 10_000, 424, 5_000, 10_000, 45, 90));
-        assert!(!verify_contact_wrench_cone_milli(200_000, 0, 300_000, 10_000, 424, 0, 0, 45, 90));
-        assert!(!verify_contact_wrench_cone_milli(0, 0, 5_000, 10_000, 424, 0, 0, 45, 90));
-        assert!(!verify_contact_wrench_cone_milli(0, 0, 100_000, 10_000, 424, 5_000_000, 0, 45, 90));
+        assert!(verify_contact_wrench_cone_milli(
+            50_000, -40_000, 300_000, 10_000, 424, 5_000, 10_000, 45, 90
+        ));
+        assert!(!verify_contact_wrench_cone_milli(
+            200_000, 0, 300_000, 10_000, 424, 0, 0, 45, 90
+        ));
+        assert!(!verify_contact_wrench_cone_milli(
+            0, 0, 5_000, 10_000, 424, 0, 0, 45, 90
+        ));
+        assert!(!verify_contact_wrench_cone_milli(
+            0, 0, 100_000, 10_000, 424, 5_000_000, 0, 45, 90
+        ));
 
-        assert!(verify_chunk_splice_continuity_milli(100, 140, 80, 200, 400, 1500));
-        assert!(!verify_chunk_splice_continuity_milli(100, 300, 80, 200, 400, 1500));
+        assert!(verify_chunk_splice_continuity_milli(
+            100, 140, 80, 200, 400, 1500
+        ));
+        assert!(!verify_chunk_splice_continuity_milli(
+            100, 300, 80, 200, 400, 1500
+        ));
     }
 }
