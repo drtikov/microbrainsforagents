@@ -1,5 +1,7 @@
 # Aetheris Microbrains
 
+**Autonomous repair preview** — Run `aetheris autonomy demo` to see a managed function repair itself, or `aetheris autonomy demo --fail-canary` to test automatic rollback. [Execution limits and unattended worker setup](docs/AUTONOMY.md).
+
 **Kani inventory** — 39 declared, 17 fast, 22 additional nightly. [Scope and required witnesses](docs/KANI_CURRENT.md). Execution requires matching CI evidence.
 
 [![Python 3.10+](https://img.shields.io/badge/python-3.10+-blue.svg)](https://www.python.org/downloads/)

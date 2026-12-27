@@ -1,0 +1,196 @@
+"""Noninteractive host commands for the managed expression worker."""
+
+import json
+from pathlib import Path
+import re
+import sqlite3
+import subprocess
+import tempfile
+import time
+import uuid
+
+
+def register(parser):
+    commands = parser.add_subparsers(dest="operation", required=True)
+    for name in (
+        "demo",
+        "enroll",
+        "check",
+        "consume",
+        "worker",
+        "watchdog",
+        "invoke",
+        "status",
+        "replay",
+    ):
+        p = commands.add_parser(name)
+        p.add_argument("--json", action="store_true", help="JSON is the default output")
+        if name in ("enroll", "worker", "invoke", "check"):
+            p.add_argument("--target", required=True)
+        if name == "consume":
+            group = p.add_mutually_exclusive_group(required=True)
+            group.add_argument("--incident")
+            group.add_argument("--event-file", type=Path)
+        if name in ("status", "replay"):
+            p.add_argument("--incident", required=True)
+        if name == "enroll":
+            p.add_argument("--plan", type=Path, required=True)
+            p.add_argument("--repo", type=Path, default=Path.cwd())
+            p.add_argument("--revision", default="HEAD")
+        if name == "invoke":
+            p.add_argument("--inputs", required=True)
+        if name in ("check", "worker", "watchdog", "consume"):
+            p.add_argument("--once", action="store_true")
+        if name == "check":
+            p.add_argument("--enqueue-only", action="store_true")
+        if name == "demo":
+            p.add_argument("--fail-canary", action="store_true")
+
+
+def enroll_git(registry, name, repo, revision, plan):
+    path = plan["path"]
+    if not re.fullmatch(r"[A-Za-z][A-Za-z0-9_]{0,62}\.py", path):
+        raise ValueError("unsupported path")
+
+    def git(*args):
+        return subprocess.check_output(
+            ["git", "--no-replace-objects", *args], cwd=repo, timeout=10
+        )
+
+    commit = (
+        git("rev-parse", "--verify", "--end-of-options", revision + "^{commit}")
+        .decode()
+        .strip()
+    )
+    entry = git("ls-tree", commit, "--", path).decode().split()
+    if (
+        len(entry) != 4
+        or entry[0] not in ("100644", "100755")
+        or entry[1] != "blob"
+        or entry[3] != path
+    ):
+        raise ValueError("expected regular root module")
+    if int(git("cat-file", "-s", entry[2])) > 2048:
+        raise ValueError("oversized module")
+    return registry.enroll(
+        name, git("cat-file", "blob", entry[2]).decode("ascii"), plan, origin=commit
+    )
+
+
+def example():
+    return (
+        "def refresh(old, value):\n    return value if value > 0 else old\n",
+        dict(
+            path="refresh.py",
+            epoch=1,
+            limit=3,
+            failure=4,
+            target=[["invalid_refresh", [4, 0], None]],
+            guards=[["valid", [4, 8], 8], ["fresh", [None, 0], None]],
+            integration=[["negative", [2, -1], None]],
+            canary=[
+                ["startup", [None, 2], 2],
+                ["preserve", [4, 5], 5],
+                ["invalid", [9, 0], None],
+            ],
+        ),
+    )
+
+
+def demo(fail=False):
+    from .controller import Controller
+    from .store import Registry
+
+    with tempfile.TemporaryDirectory() as d:
+        c = Controller(Registry(Path(d) / "state.sqlite"), negative_control=True)
+        source, plan = example()
+        if fail:
+            plan["canary"][0][2] = 3
+        c.registry.enroll("demo", source, plan)
+        before = c.invoke("demo", [4, 0])
+        key = c.detect("demo", "first")
+        result = c.consume(key)
+        return dict(
+            **result,
+            before=before,
+            after=c.invoke("demo", [4, 0]),
+            replay=c.replay(key),
+        )
+
+
+def run(args):
+    from .controller import Controller
+
+    c = Controller()
+    op = args.operation
+    if op == "demo":
+        return demo(args.fail_canary)
+    if op == "enroll":
+        return dict(
+            base=enroll_git(
+                c.registry,
+                args.target,
+                args.repo,
+                args.revision,
+                json.loads(args.plan.read_text(encoding="utf8")),
+            )
+        )
+    if op == "invoke":
+        return c.invoke(args.target, json.loads(args.inputs))
+    if op == "status":
+        return c.registry.status(args.incident)
+    if op == "replay":
+        return c.replay(args.incident)
+    if op == "consume":
+        if args.event_file:
+            if args.event_file.stat().st_size > 512:
+                raise ValueError("oversized event")
+            event = json.loads(args.event_file.read_text(encoding="utf8"))
+            if (
+                not isinstance(event, dict)
+                or set(event) != {"incident"}
+                or not re.fullmatch("[a-f0-9]{64}", event["incident"])
+            ):
+                raise ValueError("expected incident reference")
+            return c.consume(event["incident"])
+        return c.consume(args.incident)
+    if op == "check":
+        key = c.detect(args.target, uuid.uuid4().hex)
+        if key is None:
+            return dict(state="healthy")
+        return c.registry.status(key) if args.enqueue_only else c.consume(key)
+    while True:
+        restored = c.registry.watchdog() if op == "watchdog" else 0
+        if op == "watchdog":
+            result = dict(reconciled=restored)
+        else:
+            result = c.consume(name=args.target)
+            if result is None:
+                key = c.detect(args.target, uuid.uuid4().hex)
+                result = c.consume(key) if key else dict(state="healthy")
+        if args.once:
+            return result
+        time.sleep(2)
+
+
+def main(args):
+    try:
+        result = run(args)
+        print(json.dumps(result, indent=2))
+        if args.operation == "replay" and not result["consistent"]:
+            return 1
+        if args.operation in ("check", "worker", "consume") and result.get(
+            "state"
+        ) not in ("healthy", "finalized", "queued"):
+            return 1
+        return 0
+    except (
+        OSError,
+        ValueError,
+        TypeError,
+        KeyError,
+        sqlite3.Error,
+        subprocess.SubprocessError,
+    ) as exc:
+        print(json.dumps(dict(state="unavailable", error=type(exc).__name__)))
+        return 2

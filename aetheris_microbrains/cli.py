@@ -987,6 +987,8 @@ def main(argv: Optional[List[str]] = None) -> int:
 
     from . import fleet_cli
     fleet_cli.register(sub)
+    from .autonomy import cli as autonomy_cli
+    autonomy_cli.register(sub.add_parser("autonomy", help="Run managed autonomous repair and rollback"))
 
     p_inst = sub.add_parser("install", help="Install or verify hooks/bundles for an AI host")
     p_inst.add_argument("host", choices=[*SUPPORTED_HOSTS, "grok-build", "grokbuild"], help="Target AI host or 'auto'")
@@ -1562,6 +1564,10 @@ def main(argv: Optional[List[str]] = None) -> int:
         sub.add_parser(passthrough, add_help=False, help=f"Forward arguments to {passthrough}")
 
     known, unknown = parser.parse_known_args(argv)
+    if known.command == "autonomy":
+        if unknown:
+            parser.error(f"unexpected arguments: {unknown}")
+        return autonomy_cli.main(known)
     if known.command in {"models", "studio", "council", "capabilities", *fleet_cli.ANALYSIS}:
         if unknown:
             parser.error(f"unexpected arguments: {unknown}")

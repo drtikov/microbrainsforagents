@@ -422,6 +422,12 @@ LAB_RESEARCH_MODULES: Tuple[str, ...] = (
 # Optional server/MCP/experimental/tools modules tracked explicitly so every
 # non-test module in the package is accounted for (zero unclassified drift).
 EXPERIMENTAL_AND_TOOLS_MODULES: Tuple[str, ...] = (
+    "autonomy/__init__",
+    "autonomy/cli",
+    "autonomy/controller",
+    "autonomy/machine",
+    "autonomy/store",
+    "autonomy/verification",
     "mcp_server",
     "core/microbrain_server",
     "core/microbrain_telemetry",
