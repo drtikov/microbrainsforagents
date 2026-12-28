@@ -179,6 +179,15 @@ def run(args):
     while True:
         try:
             report = once(host, seed, args.model, args.robot_backend, args.kinds)
+            if getattr(args, "sorting", False):
+                from .robot_study import study
+
+                try:
+                    report["sorting"] = study(host, seed)
+                except (ImportError, ValueError, RuntimeError) as error:
+                    report["sorting"] = dict(status="unavailable", reason=str(error))
+                if not args.once:
+                    print(encode(report["sorting"]), flush=True)
         except (OSError, sqlite3.OperationalError) as error:
             if args.once:
                 raise

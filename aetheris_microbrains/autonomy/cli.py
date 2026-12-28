@@ -22,6 +22,7 @@ def register(parser):
         "supervisor-v3",
         "supervisor-v4",
         "supervisor-v5",
+        "robot-study",
         "replay-episode",
         "curriculum",
         "opportunities",
@@ -40,9 +41,15 @@ def register(parser):
         "replay",
     ):
         p = commands.add_parser(name)
+        if name == "robot-study":
+            p.add_argument("--seed", type=int, default=0)
+            source = p.add_mutually_exclusive_group()
+            source.add_argument("--id")
+            source.add_argument("--recordings", type=Path)
         if name in ("reconcile", "campaign", "supervisor-v3", "supervisor-v4"):
             p.add_argument("--once", action="store_true")
         if name == "supervisor-v5":
+            p.add_argument("--sorting", action="store_true")
             p.add_argument("--once", action="store_true")
             p.add_argument("--seed", type=int, default=0)
             p.add_argument("--model")
@@ -153,6 +160,9 @@ def run(args):
 
     c = Controller()
     op = args.operation
+    if op == "robot-study":
+        from . import robot_study
+        return robot_study.run(args)
     if op in ("supervisor-v5", "replay-episode", "curriculum"):
         from . import supervisor_v5
 
@@ -269,6 +279,8 @@ def main(args):
     try:
         result = run(args)
         print(json.dumps(result, indent=2))
+        if args.operation == "robot-study" and result.get("consistent") is False:
+            return 1
         if (
             args.operation
             in ("replay", "replay-effect", "replay-decision", "replay-episode")

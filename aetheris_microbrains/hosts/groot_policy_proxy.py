@@ -90,7 +90,14 @@ class GR00TPolicySafetyProxy:
     ) -> Dict[str, Any]:
         """Screen GR00T observations/prompt, filter returned action chunk, and publish to APFX."""
         eff_now = time.time() if now_s is None else float(now_s)
-        eff_ns = time.monotonic_ns() if t_issued_ns is None else int(t_issued_ns)
+        started = time.monotonic_ns()
+        acquired_now = eff_now
+
+        def refuse(reason):
+            self.chunk_shield.reset()
+            return dict(allowed=False, reason=reason, safe_action=None, k_safe=0,
+                        apfx_seq=None, audit_frame=dict(source="groot_policy_proxy",
+                                                      decision="block", reason=reason))
 
         # 1) Screen multimodal language prompt / optional OCR metadata for prompt injection
         prompt_parts: List[str] = []
@@ -157,6 +164,32 @@ class GR00TPolicySafetyProxy:
                 }
 
         raw_action = self.policy_client.get_action(dict(observations))
+        elapsed = (time.monotonic_ns() - started) / 1e9
+        eff_now += elapsed
+        if obs_ts is not None and eff_now - obs_f >= self.max_aoi_s:
+            return refuse("groot_stale_observation")
+        if self.apfx_slot is not None:
+            if obs_ts is None or self.apfx_slot.control_dim != self.profile.n_dof:
+                return refuse("invalid_publication_profile")
+            if obs_f > acquired_now or not math.isfinite(acquired_now):
+                return refuse("invalid_publication_time")
+            if observations.get("control_mode", "joint_pos") != "joint_pos":
+                return refuse("unsupported_control_mode")
+            if tuple(observations.get("joint_order", self.profile.joint_names)) != tuple(self.profile.joint_names):
+                return refuse("invalid_joint_order")
+            if self.step_dt_ns != round(self.dt * 1e9):
+                return refuse("inconsistent_step_duration")
+            try:
+                if isinstance(raw_action, Mapping):
+                    if not raw_action or set(raw_action) - set(DEFAULT_GROOT_MODALITY_ORDER):
+                        return refuse("unknown_action_modality")
+                    if len({len(v) for v in raw_action.values()}) != 1:
+                        return refuse("inconsistent_modality_horizon")
+                rows, _, _ = self.chunk_shield._unpack_chunk(raw_action)
+            except (TypeError, ValueError, IndexError, OverflowError):
+                return refuse("invalid_action_shape")
+            if any(len(row) != self.profile.n_dof for row in rows):
+                return refuse("invalid_action_width")
         filtered = self.chunk_shield.filter_chunk(raw_action, state_observed_at_s=obs_ts, now_s=eff_now)
         k_safe = int(filtered.get("safe_horizon") or 0)
         safe_chunk = filtered.get("safe_chunk")
@@ -167,15 +200,20 @@ class GR00TPolicySafetyProxy:
 
             cur_q = observations.get("current_q")
             cur_dq = observations.get("current_dq")
+            if cur_q is None or cur_dq is None or float(observations.get("step_dt_s", self.dt)) != self.dt:
+                return refuse("missing_splice_state_or_invalid_period")
             if cur_q is not None and cur_dq is not None:
                 flat_chunk = self._flatten_for_apfx(safe_chunk, k_safe, len(cur_q))
+                if not flat_chunk:
+                    return refuse("invalid_action_width")
                 if flat_chunk:
                     splice_report = ActionChunkBoundarySplicer.splice_chunk(
                         current_q=cur_q,
                         current_dq=cur_dq,
                         incoming_chunk_q=flat_chunk,
                         step_dt_s=float(observations.get("step_dt_s", self.dt)),
-                        inference_latency_s=float(observations.get("inference_latency_s", 0.0)),
+                        inference_latency_s=max(elapsed if elapsed >= self.dt else 0.0,
+                                                float(observations.get("inference_latency_s", 0.0))),
                         max_pos_jump_rad=float(observations.get("max_pos_jump_rad", 0.08)),
                         max_vel_jump_rad_s=float(observations.get("max_vel_jump_rad_s", 1.5)),
                         allow_quintic_bridge=bool(observations.get("allow_quintic_bridge", True)),
@@ -198,12 +236,37 @@ class GR00TPolicySafetyProxy:
                                 "now_s": eff_now,
                             },
                         }
-                    if splice_report["spliced"]:
-                        k_safe = len(splice_report["spliced_chunk"])
+                    final = splice_report["spliced_chunk"]
+                    verifier = GR00TActionChunkShield(robot=self.profile, dt=self.dt, blend_steps=0)
+                    checked = verifier.filter_chunk(final, q=cur_q, dq=cur_dq,
+                                                    state_observed_at_s=obs_ts, now_s=eff_now)
+                    if not checked["allowed"] or checked["safe_chunk"] != final:
+                        return refuse("splice_revalidation_failed")
+                    filtered["min_slack"] = checked["min_slack"]
+                    _, layout, _ = self.chunk_shield._unpack_chunk(safe_chunk)
+                    safe_chunk = self.chunk_shield._repack_dict(final, layout) if layout else final
+                    k_safe = len(final)
+                    verifier.blend_steps = self.chunk_shield.blend_steps
+                    self.chunk_shield = verifier
 
         apfx_seq: Optional[int] = None
         if self.apfx_slot is not None and k_safe > 0 and safe_chunk is not None:
+            current_ns = time.monotonic_ns()
+            eff_ns = current_ns if t_issued_ns is None else int(t_issued_ns)
+            remaining = self.max_aoi_s - (acquired_now - obs_f) - (current_ns - started) / 1e9
+            for name in ("plan_expires_ns", "reservation_expires_ns"):
+                if name in observations:
+                    remaining = min(remaining, (int(observations[name]) - eff_ns) / 1e9)
+            k_safe = min(k_safe, self.apfx_slot.max_steps, int(remaining / self.dt))
+            if k_safe <= 0:
+                return refuse("expired_action_prefix")
+            if isinstance(safe_chunk, Mapping):
+                safe_chunk = {key: values[:k_safe] for key, values in safe_chunk.items()}
+            else:
+                safe_chunk = safe_chunk[:k_safe]
             waypoints = self._flatten_for_apfx(safe_chunk, k_safe, self.apfx_slot.control_dim)
+            if len(waypoints) != k_safe:
+                return refuse("invalid_action_width")
             if waypoints:
                 apfx_seq = self.apfx_slot.write_prefix(
                     waypoints,
@@ -248,17 +311,15 @@ class GR00TPolicySafetyProxy:
                     k_rows = safe_chunk[k]
                     if k_rows and h < len(k_rows):
                         vec.extend(float(x) for x in k_rows[h])
-                if len(vec) >= control_dim:
-                    rows.append(vec[:control_dim])
-                elif vec:
-                    rows.append(vec + [0.0] * (control_dim - len(vec)))
+                if len(vec) != control_dim:
+                    return []
+                rows.append(vec)
         elif isinstance(safe_chunk, list):
             for h in range(min(k_safe, len(safe_chunk))):
                 vec = [float(x) for x in safe_chunk[h]]
-                if len(vec) >= control_dim:
-                    rows.append(vec[:control_dim])
-                elif vec:
-                    rows.append(vec + [0.0] * (control_dim - len(vec)))
+                if len(vec) != control_dim:
+                    return []
+                rows.append(vec)
         return rows
 
 

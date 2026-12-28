@@ -509,6 +509,7 @@ class CertifiedPrefixSlot:
         *,
         max_steps: int = 16,
         control_dim: int = 12,
+        generation: Optional[int] = None,
         create: bool = True,
         unlink_on_exit: bool = False,
     ) -> None:
@@ -519,7 +520,11 @@ class CertifiedPrefixSlot:
         self.max_steps = max(1, int(max_steps))
         self.control_dim = max(1, int(control_dim))
         self._vec_count = self.max_steps * self.control_dim
-        self._payload_struct = struct.Struct(f"<4sIQQQddII{self._vec_count}d")
+        self.generation = generation
+        if generation is not None and not 0 < generation < 2**64:
+            raise ValueError("invalid prefix generation")
+        extension = "Q" if generation is not None else ""
+        self._payload_struct = struct.Struct(f"<4sIQQQddII{extension}{self._vec_count}d")
         self.total_bytes = _SLOT_SEQ_STRUCT.size + self._payload_struct.size
         if create:
             self._shm = SharedMemory(name=name, create=True, size=self.total_bytes)
@@ -527,6 +532,9 @@ class CertifiedPrefixSlot:
             buf[: self.total_bytes] = b"\x00" * self.total_bytes
         else:
             self._shm = SharedMemory(name=name, create=False)
+            if self._shm.size < self.total_bytes:
+                self._shm.close()
+                raise ValueError("prefix slot layout mismatch")
         self.name = self._shm.name
 
     def write_prefix(
@@ -567,7 +575,7 @@ class CertifiedPrefixSlot:
             buf,
             _SLOT_SEQ_STRUCT.size,
             _APFX_MAGIC,
-            _APFX_VERSION,
+            _APFX_VERSION if self.generation is None else _APFX_VERSION + 1,
             t_ns,
             dt_ns,
             k_safe,
@@ -575,6 +583,7 @@ class CertifiedPrefixSlot:
             kd,
             self.max_steps,
             self.control_dim,
+            *((self.generation,) if self.generation is not None else ()),
             *flat,
         )
         _SLOT_SEQ_STRUCT.pack_into(buf, 0, even_seq)
@@ -593,11 +602,13 @@ class CertifiedPrefixSlot:
             if s1 != s2:
                 continue
             magic, version, t_ns, dt_ns, k_safe, slack, kd, max_s, c_dim = raw[:9]
-            if magic != _APFX_MAGIC or version != _APFX_VERSION:
+            if magic != _APFX_MAGIC or version != _APFX_VERSION + int(self.generation is not None):
                 return None
-            if c_dim != self.control_dim or max_s != self.max_steps:
+            if c_dim != self.control_dim or max_s != self.max_steps or k_safe > max_s:
                 return None
-            flat = raw[9:]
+            if self.generation is not None and raw[9] != self.generation:
+                return None
+            flat = raw[9 + int(self.generation is not None):]
             wps = [
                 list(flat[i * c_dim : (i + 1) * c_dim])
                 for i in range(int(k_safe))
@@ -610,6 +621,7 @@ class CertifiedPrefixSlot:
                 "min_barrier_slack": float(slack),
                 "fallback_kd": float(kd),
                 "waypoints": wps,
+                **({"generation": self.generation} if self.generation is not None else {}),
             }
         return None
 
