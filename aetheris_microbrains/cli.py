@@ -1165,6 +1165,7 @@ def main(argv: Optional[List[str]] = None) -> int:
     p_rr.add_argument("--simulation",choices=["panda","go2"],help="Run offline matched simulation checks")
     p_rr.add_argument("--backend",choices=["analytical","mujoco"],default="analytical")
     p_rr.add_argument("--log", help="Path to JSONL flight recorder dump")
+    p_rr.add_argument("--explain-effect",help="Inspect a v5 simulated transport receipt")
     p_rr.add_argument("--explain-tick", type=int)
     p_rr.add_argument("--explain-divergence",action="store_true",help="Run simulation-only controlled probes")
     p_rr.add_argument("--compare", nargs=2, metavar=("BASELINE", "CANDIDATE"))
@@ -2197,6 +2198,16 @@ def main(argv: Optional[List[str]] = None) -> int:
         return 0
 
     if known.command == "robo-replay":
+        if known.explain_effect:
+            import sqlite3 as effect_sqlite
+            from .autonomy.deliveries import Host
+            from .autonomy.robot_effects import explain
+            try:
+                print(json.dumps(explain(Host(readonly=True),known.explain_effect)))
+                return 0
+            except (OSError,ValueError,effect_sqlite.Error) as error:
+                print(str(error),file=sys.stderr)
+                return 2
         if sum(bool(x) for x in (known.log, known.compare, known.trajectory, known.simulation)) != 1:
             parser.error("Choose one of --log, --compare, --trajectory or --simulation")
         if known.explain_divergence and not known.simulation:

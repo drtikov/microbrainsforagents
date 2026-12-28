@@ -21,6 +21,9 @@ def register(parser):
         "campaign",
         "supervisor-v3",
         "supervisor-v4",
+        "supervisor-v5",
+        "replay-episode",
+        "curriculum",
         "opportunities",
         "specialists",
         "replay-decision",
@@ -39,7 +42,13 @@ def register(parser):
         p = commands.add_parser(name)
         if name in ("reconcile", "campaign", "supervisor-v3", "supervisor-v4"):
             p.add_argument("--once", action="store_true")
-        if name in ("replay-effect", "replay-decision"):
+        if name == "supervisor-v5":
+            p.add_argument("--once", action="store_true")
+            p.add_argument("--seed", type=int, default=0)
+            p.add_argument("--model")
+            p.add_argument("--kinds", nargs="+")
+            p.add_argument("--robot-backend", choices=("analytical", "mujoco"))
+        if name in ("replay-effect", "replay-decision", "replay-episode"):
             p.add_argument("--id", required=True)
             p.add_argument("--offline", action="store_true")
         if name == "read-effect":
@@ -144,6 +153,10 @@ def run(args):
 
     c = Controller()
     op = args.operation
+    if op in ("supervisor-v5", "replay-episode", "curriculum"):
+        from . import supervisor_v5
+
+        return supervisor_v5.run(args)
     if op in ("supervisor-v4", "opportunities", "specialists", "replay-decision"):
         from .deliveries import Host
         from . import supervisor_v4, observations, specialists
@@ -257,7 +270,8 @@ def main(args):
         result = run(args)
         print(json.dumps(result, indent=2))
         if (
-            args.operation in ("replay", "replay-effect", "replay-decision")
+            args.operation
+            in ("replay", "replay-effect", "replay-decision", "replay-episode")
             and not result["consistent"]
         ):
             return 1

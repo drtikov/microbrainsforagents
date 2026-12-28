@@ -1,5 +1,7 @@
 # Aetheris Microbrains Documentation Index
 
+**Autonomy v5** — [Simulation guide and results](AUTONOMY_V5_GUIDE.md) · [Architecture and roadmap](AUTONOMY_V5.md)
+
 **Inspection benchmark** — [Interactive calls, replay and paired model comparisons](INSPECTION_RUNTIME.md)
 
 **Autonomy v4** — [Predictive scheduling worker](AUTONOMY_V4_GUIDE.md) · [Predictive prevention and automatic specialist creation](AUTONOMY_V4.md)
