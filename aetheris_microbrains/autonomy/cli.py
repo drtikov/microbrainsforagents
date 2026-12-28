@@ -22,6 +22,12 @@ def register(parser):
         "supervisor-v3",
         "supervisor-v4",
         "supervisor-v5",
+        "supervisor-v6",
+        "mission-status",
+        "replay-mission",
+        "rerun-mission",
+        "skill-lineage",
+        "experiment-report",
         "robot-study",
         "robot-challenge",
         "robot-witness",
@@ -44,6 +50,22 @@ def register(parser):
         "replay",
     ):
         p = commands.add_parser(name)
+        if name == "supervisor-v6":
+            p.add_argument(
+                "--profile", choices=("workcell-sim", "inspection-sim"), required=True
+            )
+            p.add_argument("--once", action="store_true")
+            p.add_argument("--seed", type=int, default=0)
+        if name in (
+            "mission-status",
+            "replay-mission",
+            "rerun-mission",
+            "skill-lineage",
+            "experiment-report",
+        ):
+            p.add_argument("--id", required=True)
+        if name == "replay-mission":
+            p.add_argument("--offline", action="store_true", required=True)
         if name == "robot-challenge":
             p.add_argument("--seed", type=int, default=0)
             p.add_argument("--budget", type=int, default=5)
@@ -175,6 +197,17 @@ def run(args):
 
     c = Controller()
     op = args.operation
+    if op in (
+        "supervisor-v6",
+        "mission-status",
+        "replay-mission",
+        "rerun-mission",
+        "skill-lineage",
+        "experiment-report",
+    ):
+        from .supervisor_v6 import command
+
+        return command(args)
     if op in ("robot-challenge", "robot-witness"):
         from .deliveries import Host
         from . import robot_campaign
@@ -327,7 +360,14 @@ def main(args):
             return 1
         if (
             args.operation
-            in ("replay", "replay-effect", "replay-decision", "replay-episode")
+            in (
+                "replay",
+                "replay-effect",
+                "replay-decision",
+                "replay-episode",
+                "replay-mission",
+                "rerun-mission",
+            )
             and not result["consistent"]
         ):
             return 1

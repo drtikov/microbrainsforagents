@@ -88,7 +88,16 @@ def verify_seating(measurements):
     )
 
 
-def run(case, recover=True, *, half_width_um=8000, key_offset_um=12000):
+def run(
+    case,
+    recover=True,
+    *,
+    half_width_um=8000,
+    key_offset_um=12000,
+    decide=None,
+    start_pose=None,
+    record=False,
+):
     import mujoco
     import numpy as np
 
@@ -107,6 +116,8 @@ def run(case, recover=True, *, half_width_um=8000, key_offset_um=12000):
     d = mujoco.MjData(m)
     d.ctrl[:] = d.qpos[:7] = target(0.4, 0.08)
     d.qpos[7:10] = [0.4, 0, 0.018]
+    if start_pose is not None:
+        d.qpos[7:14] = start_pose
     mujoco.mj_forward(m, d)
     phases = []
     samples = []
@@ -168,7 +179,18 @@ def run(case, recover=True, *, half_width_um=8000, key_offset_um=12000):
         )
         if not ok:
             move("withdraw", x, 0.08)
-            if recover:
+            if recover and (
+                decide is None
+                or decide(
+                    dict(
+                        offset_um=round((float(d.body("tool").xpos[0]) - 0.48) * 1e6),
+                        part_um=round((float(d.body("part").xpos[0]) - 0.48) * 1e6),
+                        attached=bool(d.eq_active[0]),
+                        peak_n=peak,
+                        tick=len(samples),
+                    )
+                )
+            ):
                 move("realign", 0.48, 0.08)
                 ok = move("retry", 0.48, 0.0185, n=600, monitor=True)
                 if not ok:
@@ -187,5 +209,6 @@ def run(case, recover=True, *, half_width_um=8000, key_offset_um=12000):
         peak_n=peak,
         impulse_ns=impulse,
         trace=digest(samples),
+        **({"samples": samples, "engine": mujoco.__version__} if record else {}),
         ticks=len(samples),
     )

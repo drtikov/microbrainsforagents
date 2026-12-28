@@ -1,0 +1,68 @@
+"""Append-only mission streams. The last event hash fences stale workers."""
+
+import json
+from .verification import digest, encode
+
+
+class Journal:
+    def __init__(self, host):
+        self.host = host
+        if host.readonly:
+            return
+        with host.registry.transaction(True) as db:
+            db.execute("""CREATE TABLE IF NOT EXISTS mission_events(
+                stream TEXT, seq INTEGER, body TEXT NOT NULL, head TEXT NOT NULL,
+                PRIMARY KEY(stream,seq))""")
+
+    def read(self, key):
+        with self.host.registry.transaction(False) as db:
+            rows = db.execute(
+                "SELECT * FROM mission_events WHERE stream=? ORDER BY seq", (key,)
+            ).fetchall()
+        events = []
+        head = None
+        for seq, row in enumerate(rows):
+            event = json.loads(row["body"])
+            head = digest([key, seq, head, event])
+            if row["seq"] != seq or row["head"] != head:
+                raise ValueError("invalid mission chain")
+            events.append(event)
+        return events, head
+
+    def append(self, key, head, kind, **data):
+        event = dict(kind=kind, actor="supervisor-v6", data=data)
+        with self.host.registry.transaction(True) as db:
+            row = db.execute(
+                "SELECT seq,head FROM mission_events WHERE stream=? ORDER BY seq DESC LIMIT 1",
+                (key,),
+            ).fetchone()
+            if (row["head"] if row else None) != head:
+                raise ValueError("stale mission generation")
+            seq = row["seq"] + 1 if row else 0
+            new = digest([key, seq, head, event])
+            db.execute(
+                "INSERT INTO mission_events VALUES(?,?,?,?)",
+                (key, seq, encode(event), new),
+            )
+            return new
+
+    def publish(self, kind, **data):
+        key = digest([kind, data])
+        if not self.read(key)[0]:
+            self.append(key, None, kind, **data)
+        return key
+
+    def inventory(self, operation, asset, fault=None):
+        # The disposable receiver enforces uniqueness even after a crash
+        # between recording intent and sending the request.
+        from .robot_transfer import receipt
+
+        state = receipt(self.host, operation, asset, fault)
+        if state == "unknown" and not fault:
+            with self.host.registry.transaction(True) as db:
+                db.execute(
+                    "INSERT OR IGNORE INTO robot_received VALUES(?,?)",
+                    (operation, asset),
+                )
+            state = receipt(self.host, operation, asset, None)
+        return state
