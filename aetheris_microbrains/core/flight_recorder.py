@@ -217,7 +217,8 @@ class FlightDataRecorder:
                     os.fsync(fh.fileno())
                 except OSError:
                     pass
-            atomic_replace(tmp_name, str(target))
+            with self._lock:
+                atomic_replace(tmp_name, str(target))
         except Exception:
             try:
                 os.unlink(tmp_name)
@@ -339,7 +340,8 @@ class FlightDataRecorder:
                     os.fsync(fh.fileno())
                 except OSError:
                     pass
-            atomic_replace(tmp_name, str(target))
+            with self._lock:
+                atomic_replace(tmp_name, str(target))
         except Exception:
             try:
                 os.unlink(tmp_name)
