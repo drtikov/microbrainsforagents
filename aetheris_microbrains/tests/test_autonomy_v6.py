@@ -1,4 +1,7 @@
 import pytest
+
+pytest.importorskip("pydantic")
+
 from aetheris_microbrains.autonomy import missions as m
 from aetheris_microbrains.autonomy.deliveries import Host
 from aetheris_microbrains.autonomy.mission_store import Journal
