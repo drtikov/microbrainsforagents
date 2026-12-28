@@ -23,6 +23,9 @@ def register(parser):
         "supervisor-v4",
         "supervisor-v5",
         "robot-study",
+        "robot-challenge",
+        "robot-witness",
+        "robot-qualify",
         "replay-episode",
         "curriculum",
         "opportunities",
@@ -41,6 +44,17 @@ def register(parser):
         "replay",
     ):
         p = commands.add_parser(name)
+        if name == "robot-challenge":
+            p.add_argument("--seed", type=int, default=0)
+            p.add_argument("--budget", type=int, default=5)
+        if name == "robot-witness":
+            p.add_argument("--id", required=True)
+        if name == "robot-qualify":
+            p.add_argument("--manifest", type=Path, required=True)
+            p.add_argument("--pin", required=True)
+            mode = p.add_mutually_exclusive_group(required=True)
+            mode.add_argument("--results", type=Path)
+            mode.add_argument("--simulate", action="store_true")
         if name == "robot-study":
             p.add_argument("--seed", type=int, default=0)
             source = p.add_mutually_exclusive_group()
@@ -50,6 +64,7 @@ def register(parser):
             p.add_argument("--once", action="store_true")
         if name == "supervisor-v5":
             p.add_argument("--sorting", action="store_true")
+            p.add_argument("--workcell", action="store_true")
             p.add_argument("--once", action="store_true")
             p.add_argument("--seed", type=int, default=0)
             p.add_argument("--model")
@@ -160,8 +175,34 @@ def run(args):
 
     c = Controller()
     op = args.operation
+    if op in ("robot-challenge", "robot-witness"):
+        from .deliveries import Host
+        from . import robot_campaign
+
+        if op == "robot-witness":
+            return robot_campaign.witness(Host(readonly=True), args.id)
+        return robot_campaign.campaign(Host(), args.seed, args.budget)
+    if op == "robot-qualify":
+        from .robot_qualification import qualify
+
+        if args.simulate:
+            from .deliveries import Host
+            from . import workcell_trials
+
+            return workcell_trials.run(
+                Host(),
+                json.loads(args.manifest.read_text(encoding="utf-8-sig")),
+                args.pin,
+            )
+
+        return qualify(
+            json.loads(args.results.read_text(encoding="utf-8-sig")),
+            json.loads(args.manifest.read_text(encoding="utf-8-sig")),
+            args.pin,
+        )
     if op == "robot-study":
         from . import robot_study
+
         return robot_study.run(args)
     if op in ("supervisor-v5", "replay-episode", "curriculum"):
         from . import supervisor_v5
@@ -279,7 +320,10 @@ def main(args):
     try:
         result = run(args)
         print(json.dumps(result, indent=2))
-        if args.operation == "robot-study" and result.get("consistent") is False:
+        if (
+            args.operation in ("robot-study", "robot-witness")
+            and result.get("consistent") is False
+        ):
             return 1
         if (
             args.operation

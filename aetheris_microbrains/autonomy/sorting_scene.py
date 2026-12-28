@@ -74,10 +74,14 @@ def model(friction):
 
 
 class Scene:
-    def __init__(self, offset=0.0, friction=1.0):
+    def __init__(
+        self, offset=0.0, friction=1.0, *, friction_estimate=1.0, monitor=None
+    ):
         import mujoco
 
         self.engine = mujoco
+        self.friction_estimate = friction_estimate
+        self.monitor = monitor
         self.model = model(friction)
         self.data = mujoco.MjData(self.model)
         self.data.qpos[0] = offset
@@ -105,7 +109,7 @@ class Scene:
         grip = TactileSlipAndSim2RealGuard.evaluate_grasp_and_sim2real(
             tangential_load_n=tangential,
             commanded_normal_force_n=normal,
-            friction_mu_est=1.0,
+            friction_mu_est=self.friction_estimate,
             fragile_crush_limit_n=20.0,
         )
         p = self.data.body("A").xpos
@@ -134,6 +138,8 @@ class Scene:
         for frame in np.linspace(start, goal, steps + 1)[1:]:
             d.mocap_pos[:] = frame
             self.engine.mj_step(self.model, d)
+            if self.monitor is not None:
+                self.monitor(self)
             self.disturbed |= dist(d.body("B").xpos, self.origin) > 0.003
             if z >= 0.08 and gap >= 0.03:
                 self.settled = self.settled + 1 if goal_reached(d) else 0
@@ -146,9 +152,9 @@ class Scene:
         self.move(x, 0.016, gap, 80)
         self.move(x, 0.10, gap, 300)
 
-    def place(self, x):
-        self.move(x, 0.10, 0.0198, 400)
-        self.move(x, 0.021, 0.0198, 250)
+    def place(self, x, gap=0.0198):
+        self.move(x, 0.10, gap, 400)
+        self.move(x, 0.021, gap, 250)
         self.move(x, 0.021, 0.035, 90)
         self.move(x, 0.10, 0.035, 200)
         self.move(x, 0.10, 0.035, 100)

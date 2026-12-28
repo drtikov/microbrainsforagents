@@ -179,6 +179,15 @@ def run(args):
     while True:
         try:
             report = once(host, seed, args.model, args.robot_backend, args.kinds)
+            if getattr(args, "workcell", False):
+                from .robot_campaign import campaign
+
+                try:
+                    report["workcell"] = campaign(host, seed, 5)
+                except (ImportError, RuntimeError, ValueError) as error:
+                    report["workcell"] = dict(status="unavailable", reason=str(error))
+                if not args.once:
+                    print(encode(report["workcell"]), flush=True)
             if getattr(args, "sorting", False):
                 from .robot_study import study
 

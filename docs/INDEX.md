@@ -4,6 +4,10 @@
 
 **Robotics after v5** — [Autonomous manipulation, mobile inspection and recovery with NVIDIA research](ROBOTICS_AFTER_V5.md)
 
+**Next robotics architecture** — [Contact-rich workcells and evidence for simulation transfer](ROBOTICS_CONTACT_WORKCELL.md)
+
+**Robotics testing and learning** — [Autonomous failure discovery, verified repairs and repeatable workcell trials](ROBOTICS_ACTIVE_TESTING.md)
+
 **Inspection benchmark** — [Interactive calls, replay and paired model comparisons](INSPECTION_RUNTIME.md)
 
 **Autonomy v4** — [Predictive scheduling worker](AUTONOMY_V4_GUIDE.md) · [Predictive prevention and automatic specialist creation](AUTONOMY_V4.md)

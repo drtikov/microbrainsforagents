@@ -148,13 +148,12 @@ def replay(row):
 
 
 def qualify(rows):
-    from .curriculum import MIN_FAMILIES
-
-    families = {r["family"] for r in rows}
+    """Compatibility path for the one-layout sorting regression cohort."""
+    expected = {(f, a) for f in FAULTS for a in ARMS}
     pairs = {(r["family"], r["arm"]) for r in rows}
     if (
-        len(pairs) != len(rows)
-        or pairs != {(f, a) for f in FAULTS for a in ARMS}
+        pairs != expected
+        or len(pairs) != len(rows)
         or any(
             r["result"]["disturbed"]
             or (r["family"] == "healthy" and not r["result"]["completed"])
@@ -162,25 +161,14 @@ def qualify(rows):
         )
     ):
         return dict(stage="retained", reason="invalid_or_regressed")
-    if len(families) < MIN_FAMILIES:
-        return dict(
-            stage="retained",
-            reason="insufficient_independent_families",
-            upper_bound=len(families),
-        )
-    scores = {(r["family"], r["arm"]): int(r["result"]["completed"]) for r in rows}
-    rng = random.Random(0)
-    comparisons = {}
-    for arm in ARMS[:-1]:
-        differences = [scores[f, "F"] - scores[f, arm] for f in sorted(families)]
-        n = len(differences)
-        lower = sorted(sum(rng.choices(differences, k=n)) / n for _ in range(2000))[99]
-        comparisons[arm] = dict(gain=sum(differences) / n, lower=lower)
-    passed = all(c["gain"] >= 0.05 and c["lower"] > 0 for c in comparisons.values())
-    return dict(stage="canary" if passed else "retained", comparisons=comparisons)
+    return dict(
+        stage="retained", reason="insufficient_independent_families", families=1
+    )
 
 
 def audit_recordings(path):
+    from .robot_qualification import matched_prediction
+
     """Compare aligned provider traces. The input labels are supplied by the recorder."""
     import math
     from ..hosts.cosmos_osmo_bridge import CosmosSyntheticTrajectoryAuditor
@@ -191,6 +179,7 @@ def audit_recordings(path):
         raise ValueError("invalid recordings")
     seen = set()
     errors = []
+    predictions = 0
     outcomes = {}
     audits = []
     for episode in document["episodes"]:
@@ -252,8 +241,9 @@ def audit_recordings(path):
                 (episode["scene"], episode["controller"], episode["episode_id"]), {}
             )[source] = episode["completed"]
         for event in episode.get("predictions", []):
+            predictions += 1
             if (
-                event["planned_digest"] != digest(actions)
+                not matched_prediction(episode, event)
                 or event["acquired_ns"] not in times
             ):
                 continue
@@ -273,6 +263,7 @@ def audit_recordings(path):
         paired=len(paired),
         disagreements=sum(len(set(v.values())) > 1 for v in paired),
         matched_predictions=len(errors),
+        invalidated_predictions=predictions - len(errors),
         mean_error_m=sum(errors) / len(errors) if errors else None,
         audits=audits,
         offline_only=True,
