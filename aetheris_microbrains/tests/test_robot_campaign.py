@@ -27,6 +27,7 @@ def test_workcell():
 
 
 def test_sealed_manifest_cli(tmp_path):
+    pytest.importorskip("pydantic")
     import argparse
 
     cases = [
