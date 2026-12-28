@@ -227,6 +227,11 @@ class CapabilityCaveat:
     geofence_polytope: Optional[Tuple[Tuple[Tuple[float, ...], float], ...]] = None
     sealed_taints: Optional[Tuple[str, ...]] = None
     allowed_labels: Optional[Tuple[str, ...]] = None
+    single_use: Optional[bool] = None
+    max_amount_usd: Optional[float] = None
+    bound_payee: Optional[str] = None
+    bound_idempotency_key: Optional[str] = None
+    policy_version: Optional[str] = None
 
     def __post_init__(self) -> None:
         object.__setattr__(self, "allowed_tools", _coerce_str_tuple(self.allowed_tools, "allowed_tools"))
@@ -257,6 +262,30 @@ class CapabilityCaveat:
         else:
             object.__setattr__(self, "sealed_taints", None)
         object.__setattr__(self, "allowed_labels", _coerce_str_tuple(self.allowed_labels, "allowed_labels"))
+        if self.single_use is not None:
+            object.__setattr__(self, "single_use", bool(self.single_use))
+        if self.max_amount_usd is not None:
+            if isinstance(self.max_amount_usd, bool) or not isinstance(self.max_amount_usd, (int, float)):
+                raise ValueError("max_amount_usd must be a finite non-negative number")
+            max_amt = float(self.max_amount_usd)
+            if not math.isfinite(max_amt) or max_amt < 0.0:
+                raise ValueError("max_amount_usd must be a finite non-negative number")
+            object.__setattr__(self, "max_amount_usd", max_amt)
+        if self.bound_payee is not None:
+            norm_payee = str(self.bound_payee).strip().lower()
+            if not norm_payee:
+                raise ValueError("bound_payee must not be empty")
+            object.__setattr__(self, "bound_payee", norm_payee)
+        if self.bound_idempotency_key is not None:
+            norm_idem = str(self.bound_idempotency_key).strip()
+            if not norm_idem:
+                raise ValueError("bound_idempotency_key must not be empty")
+            object.__setattr__(self, "bound_idempotency_key", norm_idem)
+        if self.policy_version is not None:
+            norm_pv = str(self.policy_version).strip()
+            if not norm_pv:
+                raise ValueError("policy_version must not be empty")
+            object.__setattr__(self, "policy_version", norm_pv)
 
     def to_dict(self) -> Dict[str, Any]:
         """Serialize caveat into a deterministic JSON-compatible mapping."""
@@ -287,6 +316,16 @@ class CapabilityCaveat:
         if self.allowed_labels is not None:
             # Omitted when unset so existing caveat hashes stay byte-identical.
             data["allowed_labels"] = list(self.allowed_labels)
+        if self.single_use is not None:
+            data["single_use"] = self.single_use
+        if self.max_amount_usd is not None:
+            data["max_amount_usd"] = self.max_amount_usd
+        if self.bound_payee is not None:
+            data["bound_payee"] = self.bound_payee
+        if self.bound_idempotency_key is not None:
+            data["bound_idempotency_key"] = self.bound_idempotency_key
+        if self.policy_version is not None:
+            data["policy_version"] = self.policy_version
         return data
 
     @classmethod
@@ -309,6 +348,11 @@ class CapabilityCaveat:
             geofence_polytope=data.get("geofence_polytope"),
             sealed_taints=tuple(data["sealed_taints"]) if data.get("sealed_taints") is not None else None,
             allowed_labels=tuple(data["allowed_labels"]) if data.get("allowed_labels") is not None else None,
+            single_use=data.get("single_use"),
+            max_amount_usd=data.get("max_amount_usd"),
+            bound_payee=data.get("bound_payee"),
+            bound_idempotency_key=data.get("bound_idempotency_key"),
+            policy_version=data.get("policy_version"),
         )
 
 
@@ -411,6 +455,64 @@ def revoke_capability_token(token_id: str, *, reason: str = "revoked") -> Dict[s
             raise
     _REVOCATION_READ_CACHE.clear()
     return {"ok": True, "token_id": tid, "revoked_count": len(revoked)}
+
+
+def _consume_single_use_token(token_id: str, *, reason: str = "single_use_consumed") -> Optional[str]:
+    """Atomically burn a single-use token ID on first authorization.
+
+    Returns ``None`` when newly consumed, or a denial reason string if the token
+    was already consumed/revoked or the store is corrupted.
+    """
+    import os
+    import tempfile
+    from .atomic import atomic_read, atomic_replace
+    from .runtime_paths import file_lock
+
+    tid = str(token_id or "").strip()
+    if not tid:
+        return "invalid_token_id"
+    path = _revocation_store_path()
+    with file_lock(path):
+        data = atomic_read(path, default={})
+        if not isinstance(data, dict):
+            return "revocation_store_corrupted"
+        raw_revoked = data.get("revoked_ids")
+        revoked = dict(raw_revoked if isinstance(raw_revoked, dict) else {})
+        if tid in revoked:
+            return "token_already_consumed"
+        revoked[tid] = {"reason": str(reason or "single_use_consumed"), "revoked_at": round(time.time(), 6)}
+        min_issued_at = float(data.get("min_issued_at") or 0.0)
+        if len(revoked) > 16384:
+            oldest = sorted(revoked.items(), key=lambda kv: float((kv[1] or {}).get("revoked_at", 0.0)))
+            evicted = oldest[:-16384]
+            if evicted:
+                max_evicted_ts = max(float((v or {}).get("revoked_at", 0.0)) for _, v in evicted)
+                min_issued_at = max(min_issued_at, max_evicted_ts)
+            revoked = dict(oldest[-16384:])
+        payload = {
+            "version": 1,
+            "min_issued_at": min_issued_at,
+            "revoked_ids": revoked,
+        }
+        path.parent.mkdir(parents=True, exist_ok=True)
+        fd, tmp_name = tempfile.mkstemp(prefix=".cap_rev.", dir=str(path.parent))
+        try:
+            try:
+                os.chmod(tmp_name, 0o600)
+            except OSError:
+                pass
+            with os.fdopen(fd, "w", encoding="utf-8") as fh:
+                json.dump(payload, fh, indent=2, ensure_ascii=False)
+                fh.flush()
+            atomic_replace(tmp_name, path)
+        except Exception:
+            try:
+                os.unlink(tmp_name)
+            except OSError:
+                pass
+            raise
+    _REVOCATION_READ_CACHE.clear()
+    return None
 
 
 def bump_capability_revocation_epoch(min_issued_at: Optional[float] = None) -> Dict[str, Any]:
@@ -738,6 +840,10 @@ def verify_capability_and_authorize(
     require_expiry: bool = False,
     revocation_policy: Optional[RevocationPolicy] = None,
     data_labels: Optional[Sequence[str]] = None,
+    amount_usd: Optional[float] = None,
+    payee: Optional[str] = None,
+    idempotency_key: Optional[str] = None,
+    consume_single_use: bool = True,
 ) -> Dict[str, Any]:
     """Verify HMAC chain integrity and authorize a requested action against all caveats.
 
@@ -770,6 +876,10 @@ def verify_capability_and_authorize(
     effective_depth: Optional[int] = None
     pinned_subagent: Optional[str] = None
     effective_expires_at: Optional[float] = None
+    is_single_use: bool = False
+    pinned_payee: Optional[str] = None
+    pinned_idempotency_key: Optional[str] = None
+    pinned_policy_version: Optional[str] = None
 
     for idx, cav in enumerate(token.caveats):
         meta_err, effective_depth, pinned_subagent, effective_expires_at = _advance_chain_metadata(
@@ -820,10 +930,67 @@ def verify_capability_and_authorize(
             if not any(_match_domain(clean_domain, pat) for pat in cav.allowed_domains):
                 return _auth_result(False, f"domain_not_allowed:{clean_domain}", subject, chain_depth)
 
+        if cav.single_use is True:
+            is_single_use = True
+
+        if cav.max_amount_usd is not None:
+            if amount_usd is None:
+                return _auth_result(False, "amount_required", subject, chain_depth)
+            validated_amount = _validate_non_negative_finite(amount_usd, "amount_usd")
+            if validated_amount is None:
+                return _auth_result(False, "invalid_amount", subject, chain_depth)
+            if validated_amount > cav.max_amount_usd:
+                return _auth_result(
+                    False,
+                    f"amount_exceeds_cap:{validated_amount}>{cav.max_amount_usd}",
+                    subject,
+                    chain_depth,
+                )
+
+        if cav.bound_payee is not None:
+            if pinned_payee is not None and pinned_payee != cav.bound_payee:
+                return _auth_result(False, "payee_conflict", subject, chain_depth)
+            pinned_payee = cav.bound_payee
+            clean_payee = str(payee).strip().lower() if payee is not None else ""
+            if not clean_payee:
+                return _auth_result(False, "payee_required", subject, chain_depth)
+            if clean_payee != cav.bound_payee:
+                return _auth_result(False, f"payee_mismatch:{clean_payee}", subject, chain_depth)
+
+        if cav.bound_idempotency_key is not None:
+            if pinned_idempotency_key is not None and pinned_idempotency_key != cav.bound_idempotency_key:
+                return _auth_result(False, "idempotency_key_conflict", subject, chain_depth)
+            pinned_idempotency_key = cav.bound_idempotency_key
+            clean_idem = str(idempotency_key).strip() if idempotency_key is not None else ""
+            if not clean_idem:
+                return _auth_result(False, "idempotency_key_required", subject, chain_depth)
+            if clean_idem != cav.bound_idempotency_key:
+                return _auth_result(False, "idempotency_key_mismatch", subject, chain_depth)
+
+        if cav.policy_version is not None:
+            if pinned_policy_version is not None and pinned_policy_version != cav.policy_version:
+                return _auth_result(False, "policy_version_conflict", subject, chain_depth)
+            pinned_policy_version = cav.policy_version
+
     if require_expiry and effective_expires_at is None:
         return _auth_result(False, "token_expiry_required", subject, chain_depth)
 
-    return _auth_result(True, "authorized", subject, chain_depth)
+    if is_single_use and consume_single_use:
+        consume_err = _consume_single_use_token(token.token_id)
+        if consume_err is not None:
+            return _auth_result(False, consume_err, subject, chain_depth)
+
+    extra: Dict[str, Any] = {}
+    if is_single_use:
+        extra["single_use_consumed"] = bool(consume_single_use)
+    if pinned_policy_version is not None:
+        extra["policy_version"] = pinned_policy_version
+    if pinned_payee is not None:
+        extra["payee"] = pinned_payee
+    if pinned_idempotency_key is not None:
+        extra["idempotency_key"] = pinned_idempotency_key
+
+    return _auth_result(True, "authorized", subject, chain_depth, extra=extra or None)
 
 
 def _validate_non_negative_finite(value: Any, name: str) -> Optional[float]:
@@ -895,6 +1062,10 @@ def authorize_physical_action(
     effective_depth: Optional[int] = None
     pinned_subagent: Optional[str] = None
     effective_expires_at: Optional[float] = None
+    is_single_use: bool = False
+    pinned_payee: Optional[str] = None
+    pinned_idempotency_key: Optional[str] = None
+    pinned_policy_version: Optional[str] = None
 
     effective_max_vel: Optional[float] = None
     effective_max_ke: Optional[float] = None
