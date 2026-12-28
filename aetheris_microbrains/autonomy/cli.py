@@ -23,6 +23,7 @@ def register(parser):
         "supervisor-v4",
         "supervisor-v5",
         "supervisor-v6",
+        "supervisor-v7",
         "mission-status",
         "replay-mission",
         "rerun-mission",
@@ -50,7 +51,7 @@ def register(parser):
         "replay",
     ):
         p = commands.add_parser(name)
-        if name == "supervisor-v6":
+        if name in ("supervisor-v6", "supervisor-v7"):
             p.add_argument(
                 "--profile", choices=("workcell-sim", "inspection-sim"), required=True
             )
@@ -197,6 +198,10 @@ def run(args):
 
     c = Controller()
     op = args.operation
+    if op == "supervisor-v7":
+        from .supervisor_v7 import command
+
+        return command(args)
     if op in (
         "supervisor-v6",
         "mission-status",

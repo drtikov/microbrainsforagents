@@ -1,5 +1,7 @@
 # Aetheris Microbrains Documentation Index
 
+**Autonomy v7 proposal** — [Learning when to measure again and evaluating skills on independent missions](AUTONOMY_V7.md)
+
 **Autonomy v6 proposal** — [Mission planning, causal prediction, autonomous experiments and skill evolution](AUTONOMY_V6.md)
 
 **Autonomy v5** — [Simulation guide and results](AUTONOMY_V5_GUIDE.md) · [Architecture and roadmap](AUTONOMY_V5.md)

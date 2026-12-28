@@ -31,7 +31,7 @@ def target(x, z):
     return [0, q, 0, q - forearm, 0, forearm, 0]
 
 
-def build(blocked, reversed_key, half_width, key_offset):
+def build(blocked, reversed_key, half_width, key_offset, shift=0.0):
     import mujoco
     from ..hosts.isaac_adapter import get_isaac_robot_profile
 
@@ -62,10 +62,12 @@ def build(blocked, reversed_key, half_width, key_offset):
     <mujoco><compiler angle="radian"/><option timestep=".002" integrator="implicitfast"/>
     <default><joint armature=".04"/><geom solref=".006 1"/></default>
     <worldbody><geom type="plane" size="1 1 .01"/>
+    <body name="fixture" pos="{shift} 0 0">
     <geom type="box" pos=".452 0 .01" size=".015 .04 .01"/>
     <geom type="box" pos=".512 0 .01" size=".015 .04 .01"/>
     <geom type="box" pos=".48 .023 .01" size=".02 .012 .01"/>
     <geom type="box" pos=".48 -.023 .01" size=".02 .012 .01"/>{plug}
+    </body>
     {"".join(links)}<body name="tool" pos="0 0 -.21"><site name="tcp"/></body>{"</body>" * 7}
     <body name="part" pos=".4 0 .08"><freejoint/>
     <geom type="box" size=".01 {half_width} .018" mass=".04"/>
@@ -74,10 +76,10 @@ def build(blocked, reversed_key, half_width, key_offset):
     <equality><weld body1="tool" body2="part" relpose="0 0 0 1 0 0 0" solref=".005 1" active="false"/></equality></mujoco>""")
 
 
-def verify_seating(measurements):
+def verify_seating(measurements, center=0.48):
     """Use fixture coordinates, release and tool clearance throughout the dwell."""
     return len(measurements) == 50 and all(
-        abs(x - 0.48) < 0.002
+        abs(x - center) < 0.002
         and abs(y) < 0.002
         and abs(z - 0.018) < 0.001
         and orientation > 2.998
@@ -97,6 +99,8 @@ def run(
     decide=None,
     start_pose=None,
     record=False,
+    shift_um=0,
+    select_target=None,
 ):
     import mujoco
     import numpy as np
@@ -110,8 +114,14 @@ def run(
         or not 11000 <= key_offset_um <= 12500
     ):
         raise ValueError("invalid simulated part dimensions")
+    if type(shift_um) is not int or abs(shift_um) > 10000:
+        raise ValueError("invalid fixture shift")
     m = build(
-        case == "blocked", case == "reversed", half_width_um / 1e6, key_offset_um / 1e6
+        case == "blocked",
+        case == "reversed",
+        half_width_um / 1e6,
+        key_offset_um / 1e6,
+        shift_um / 1e6,
     )
     d = mujoco.MjData(m)
     d.ctrl[:] = d.qpos[:7] = target(0.4, 0.08)
@@ -177,6 +187,7 @@ def run(
         ok = move(
             "insert", x, 0.032 if case == "partial" else 0.0185, n=600, monitor=True
         )
+        destination = 0.48
         if not ok:
             move("withdraw", x, 0.08)
             if recover and (
@@ -191,15 +202,19 @@ def run(
                     )
                 )
             ):
-                move("realign", 0.48, 0.08)
-                ok = move("retry", 0.48, 0.0185, n=600, monitor=True)
+                correction = select_target() if select_target else 0
+                if type(correction) is not int or abs(correction) > 10000:
+                    raise ValueError("invalid correction")
+                destination += correction / 1e6
+                move("realign", destination, 0.08)
+                ok = move("retry", destination, 0.0185, n=600, monitor=True)
                 if not ok:
-                    move("isolate", 0.48, 0.08)
+                    move("isolate", destination, 0.08)
         if ok and case not in ("held", "partial"):
             d.eq_active[0] = 0
-            move("release", 0.48, 0.08)
+            move("release", destination, 0.08)
     pose = d.body("part").xpos.tolist()
-    seated = verify_seating(dwell)
+    seated = verify_seating(dwell, 0.48 + shift_um / 1e6)
     return dict(
         case=case,
         completed=bool(seated),

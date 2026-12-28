@@ -5,7 +5,9 @@ from .verification import digest, encode
 
 
 class Journal:
-    def __init__(self, host):
+    def __init__(self, host, *, actor="supervisor-v6", guard=None):
+        self.actor = actor
+        self.guard = guard
         self.host = host
         if host.readonly:
             return
@@ -30,8 +32,10 @@ class Journal:
         return events, head
 
     def append(self, key, head, kind, **data):
-        event = dict(kind=kind, actor="supervisor-v6", data=data)
+        event = dict(kind=kind, actor=self.actor, data=data)
         with self.host.registry.transaction(True) as db:
+            if self.guard:
+                self.guard(db)
             row = db.execute(
                 "SELECT seq,head FROM mission_events WHERE stream=? ORDER BY seq DESC LIMIT 1",
                 (key,),
