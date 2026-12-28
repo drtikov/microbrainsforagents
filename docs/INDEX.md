@@ -1,5 +1,7 @@
 # Aetheris Microbrains Documentation Index
 
+**Autonomy v8 proposal** — [Agent security, autonomous recovery and domain priorities](AUTONOMY_V8_AGENT_SECURITY.md)
+
 **Autonomy v7 proposal** — [Learning when to measure again and evaluating skills on independent missions](AUTONOMY_V7.md)
 
 **Autonomy v6 proposal** — [Mission planning, causal prediction, autonomous experiments and skill evolution](AUTONOMY_V6.md)

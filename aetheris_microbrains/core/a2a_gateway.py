@@ -439,6 +439,9 @@ def _read_bounded_http_json(req: urllib.request.Request, *, url: str, allow_loop
 class A2AHTTPClient:
     """Pure-stdlib HTTP JSON-RPC 2.0 client for verified A2A Agent Cards and `tasks/send`."""
 
+    def __init__(self, *, mission_dispatch=None):
+        self.mission_dispatch = mission_dispatch
+
     def fetch_and_verify_agent_card(
         self,
         card_url: str,
@@ -520,9 +523,18 @@ class A2AHTTPClient:
             method="POST",
         )
         try:
-            resp_obj = _read_bounded_http_json(
-                req, url=endpoint_url, allow_loopback=allow_loopback, timeout_s=timeout_s
-            )
+            def deliver(_payload):
+                return _read_bounded_http_json(
+                    req, url=endpoint_url, allow_loopback=allow_loopback, timeout_s=timeout_s
+                )
+            if self.mission_dispatch is None:
+                resp_obj = deliver(rpc_req)
+            else:
+                resp_obj = self.mission_dispatch("a2a", endpoint_url, rpc_req, deliver)
+        except PermissionError:
+            if self.mission_dispatch is None:
+                raise
+            return {"allowed": False, "decision": "deny", "reason": "mission_denied", "response": None}
         except urllib.error.HTTPError as exc:
             raw_err = exc.read(_MAX_A2A_HTTP_BYTES) if exc.fp else b""
             parsed_err: Any = None

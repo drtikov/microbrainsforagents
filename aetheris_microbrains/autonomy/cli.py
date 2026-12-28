@@ -24,6 +24,10 @@ def register(parser):
         "supervisor-v5",
         "supervisor-v6",
         "supervisor-v7",
+        "supervisor-v8",
+        "security-inventory",
+        "security-study",
+        "security-trace",
         "mission-status",
         "replay-mission",
         "rerun-mission",
@@ -51,6 +55,16 @@ def register(parser):
         "replay",
     ):
         p = commands.add_parser(name)
+        if name in ("supervisor-v8", "security-inventory", "security-study"):
+            from .security_inventory import PROFILES
+
+            p.add_argument("--profile", choices=tuple(PROFILES), required=True)
+            p.add_argument("--seed", type=int, default=0)
+        if name == "supervisor-v8":
+            p.add_argument("--once", action="store_true")
+        if name == "security-trace":
+            p.add_argument("--mission", required=True)
+            p.add_argument("--offline", action="store_true", required=True)
         if name in ("supervisor-v6", "supervisor-v7"):
             p.add_argument(
                 "--profile", choices=("workcell-sim", "inspection-sim"), required=True
@@ -198,6 +212,15 @@ def run(args):
 
     c = Controller()
     op = args.operation
+    if op in (
+        "supervisor-v8",
+        "security-inventory",
+        "security-study",
+        "security-trace",
+    ):
+        from .supervisor_v8 import command
+
+        return command(args)
     if op == "supervisor-v7":
         from .supervisor_v7 import command
 

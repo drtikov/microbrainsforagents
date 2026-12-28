@@ -820,6 +820,7 @@ class MCPProxyGateway:
         strict_catalog_mode: bool = False,
         enable_schema_preflight: bool = True,
         max_identical_retries: int = 2,
+        mission_dispatch: Optional[Any] = None,
     ) -> None:
         base = Path(state_dir) if state_dir is not None else get_state_dir()
         resolved_pin = Path(pin_path) if pin_path is not None else (base / "mcp_manifest_pins.json")
@@ -828,6 +829,7 @@ class MCPProxyGateway:
         self.fold_threshold_bytes = max(128, int(fold_threshold_bytes))
         self.policy = policy
         self.secret_broker = secret_broker
+        self.mission_dispatch = mission_dispatch
         self._downstream_transports: Dict[str, Callable[[Dict[str, Any]], Dict[str, Any]]] = dict(downstream_transports or {})
         self.block_response_injections = bool(block_response_injections)
         self.embodied_mode = bool(embodied_mode)
@@ -1613,7 +1615,11 @@ class MCPProxyGateway:
                         }],
                     }
 
-        eval_args, injected_keys = self._hydrate_wo_status_before_eval(srv, tool_name, arguments)
+        if self.mission_dispatch is None:
+            eval_args, injected_keys = self._hydrate_wo_status_before_eval(srv, tool_name, arguments)
+        else:
+            # A prefetch requires its own enrolled observation slot.
+            eval_args, injected_keys = dict(arguments or {}), set()
         verdict = self.evaluate_tool_call(srv, tool_name, eval_args, headers=headers)
         if verdict.get("decision") != "allow":
             denied_out: Dict[str, Any] = {
@@ -1681,7 +1687,14 @@ class MCPProxyGateway:
             rpc_req["headers"] = outbound_headers
 
         try:
-            raw_resp = transport(rpc_req)
+            if self.mission_dispatch is None:
+                raw_resp = transport(rpc_req)
+            else:
+                raw_resp = self.mission_dispatch("mcp", srv, rpc_req, transport)
+        except PermissionError:
+            if self.mission_dispatch is None:
+                raise
+            return {"allowed": False, "isError": True, "reason_code": "mission_denied"}
         except (TimeoutError, ConnectionError, OSError) as exc:
             if is_mutating and finality_key:
                 fin_entry = self.finality_tracker.record_in_doubt_transport_drop(
