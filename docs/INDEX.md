@@ -1,5 +1,7 @@
 # Aetheris Microbrains Documentation Index
 
+**Autonomy v9** — [CPU inspection pilot and optional Isaac Sim, Jetson and model integrations](AUTONOMY_V9_ROBOTICS.md#running-the-pilot)
+
 **Autonomy v8 proposal** — [Agent security, autonomous recovery and domain priorities](AUTONOMY_V8_AGENT_SECURITY.md)
 
 **Autonomy v7 proposal** — [Learning when to measure again and evaluating skills on independent missions](AUTONOMY_V7.md)

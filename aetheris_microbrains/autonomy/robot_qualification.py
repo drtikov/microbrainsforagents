@@ -17,8 +17,6 @@ VETOES = (
 
 
 def qualify(rows, manifest, pin):
-    from ..world.stats import paired_bootstrap_ci
-
     def reject(reason):
         return dict(stage="retained", reason=reason)
 
@@ -90,6 +88,8 @@ def qualify(rows, manifest, pin):
             reason="insufficient_independent_families",
             families=len(roots),
         )
+    from ..world.stats import paired_bootstrap_ci
+
     comparisons = {}
     for arm in arms:
         if arm == candidate:

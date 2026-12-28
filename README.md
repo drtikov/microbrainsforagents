@@ -184,6 +184,10 @@ aetheris unitree-doctor --robot g1_29dof                             # Check Uni
 aetheris isaac-doctor --robot franka_emika_panda                     # Check NVIDIA Isaac Lab/Sim/ROS/nvblox & Microbrains RT readiness
 ```
 
+### Autonomous inspection pilot
+
+Run `aetheris autonomy supervisor-v9 --once --json` on a CPU to exercise 14 simulated inspections. The default profile uses the Python standard library. Run `aetheris autonomy robot-study-v9 --json` to compare seven strategies. [The v9 operating guide](docs/AUTONOMY_V9_ROBOTICS.md#running-the-pilot) describes offline verification, optional Isaac Sim and Jetson profiles, and the limits of the pilot.
+
 *Optional extras and native Rust shim:*
 ```bash
 pip install -e ".[router]"         # Optional NumPy ToolRoutingMoE + conformal router

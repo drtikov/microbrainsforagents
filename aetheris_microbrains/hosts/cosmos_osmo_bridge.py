@@ -188,7 +188,31 @@ def generate_osmo_safety_workflow(
 """
 
 
+def inspection_workflow(image: str, profile: str = "inspection-replay", seed: int = 0) -> Dict[str, Any]:
+    """Build the simulation jobs for a pinned, preprovisioned worker image."""
+    import re
+
+    if not re.fullmatch(r"[a-zA-Z0-9._:/-]+@sha256:[0-9a-f]{64}", image):
+        raise ValueError("pinned worker image required")
+    if profile not in ("inspection-replay", "isaac-inspection") or type(seed) is not int:
+        raise ValueError("invalid batch simulation")
+    common = ["--profile", profile, "--seed", str(seed), "--json"]
+    tasks = []
+    for name in ("supervisor-v9", "robot-study-v9"):
+        command = ["aetheris", "autonomy", name, *common]
+        if not tasks:
+            command.append("--once")
+        task = dict(name=name, image=image, command=command)
+        if tasks:
+            task["depends_on"] = [tasks[-1]["name"]]
+        if profile == "isaac-inspection":
+            task["resources"] = {"gpu": 1}
+        tasks.append(task)
+    return {"workflow": {"name": "aetheris-inspection-v9", "tasks": tasks}}
+
+
 __all__ = [
+    "inspection_workflow",
     "CosmosSyntheticTrajectoryAuditor",
     "EVIDENCE_TIER_COSMOS_AUDITED",
     "generate_osmo_safety_workflow",
