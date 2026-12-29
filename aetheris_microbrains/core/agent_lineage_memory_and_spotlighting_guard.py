@@ -14,9 +14,13 @@ import json
 import os
 import re
 import secrets
+import threading
 import time
+from collections import OrderedDict
+from pathlib import Path
 from typing import Any, Dict, List, Mapping, Optional, Sequence, Tuple
 
+from .atomic import atomic_write
 from .capability_tokens import resolve_capability_root_secret
 from .ifc_journal import (
     TAINT_EXTERNAL_REPO,
@@ -28,6 +32,7 @@ from .ifc_journal import (
 )
 from .mcp_security import detect_prompt_injection
 from .native_rt_bridge import get_native_rt_bridge
+from .runtime_paths import file_lock, get_state_dir
 from .secrets import scrub_tool_output
 
 TAINT_BIT_MAP: Dict[str, int] = {
@@ -183,6 +188,173 @@ def _verify_delegation_step_with_tcb(
     return 0, False
 
 
+class SubagentLineageRegistry:
+    """Authoritative HMAC-authenticated server-side registry of subagent depth, caps, and taints."""
+
+    def __init__(
+        self,
+        persist_path: Optional[Path | str] = None,
+        *,
+        max_entries: int = 4096,
+        secret_key: Optional[bytes] = None,
+    ) -> None:
+        self.persist_path: Optional[Path] = Path(persist_path) if persist_path is not None else None
+        self.max_entries = max(16, int(max_entries))
+        self._secret_key = bytes(secret_key) if secret_key is not None else None
+        self._lock = threading.Lock()
+        self._records: "OrderedDict[str, Dict[str, Any]]" = OrderedDict()
+        self._tampered = False
+
+    def _hmac_key(self) -> bytes:
+        if self._secret_key is not None:
+            return self._secret_key
+        env_sec = os.getenv("AETHERIS_CAPABILITY_SECRET", "").strip()
+        if env_sec:
+            return env_sec.encode("utf-8")
+        return resolve_capability_root_secret().encode("utf-8")
+
+    def _compute_tag(self, entries: Mapping[str, Any]) -> str:
+        payload = json.dumps(entries, sort_keys=True, separators=(",", ":")).encode("utf-8")
+        return hmac.new(self._hmac_key(), b"aetheris-lineage-reg/v1\x00" + payload, hashlib.sha256).hexdigest()
+
+    def _load_unlocked(self) -> None:
+        if self.persist_path is None or not self.persist_path.is_file():
+            return
+        try:
+            raw = json.loads(self.persist_path.read_text(encoding="utf-8"))
+        except (OSError, json.JSONDecodeError, ValueError):
+            self._tampered = True
+            return
+        if not isinstance(raw, dict):
+            self._tampered = True
+            return
+        entries = raw.get("entries")
+        sig = str(raw.get("hmac") or "").strip().lower()
+        if not isinstance(entries, dict) or not sig:
+            self._tampered = True
+            return
+        if not hmac.compare_digest(sig, self._compute_tag(entries)):
+            self._tampered = True
+            return
+        self._tampered = False
+        self._records.clear()
+        items = list(entries.items())[-self.max_entries :]
+        for sid, rec in items:
+            if isinstance(rec, dict):
+                self._records[str(sid)] = {
+                    "depth": max(0, int(rec.get("depth") or 0)),
+                    "cap_mask": int(rec.get("cap_mask") or 0),
+                    "taint_mask": int(rec.get("taint_mask") or 0),
+                    "parent_session_id": str(rec.get("parent_session_id") or ""),
+                    "ts": float(rec.get("ts") or 0.0),
+                }
+
+    def _save_unlocked(self) -> None:
+        if self.persist_path is None:
+            return
+        entries = dict(self._records)
+        doc = {"schema": "aetheris-lineage-reg/v1", "entries": entries, "hmac": self._compute_tag(entries)}
+        atomic_write(self.persist_path, doc)
+
+    def get_record(self, session_id: str) -> Optional[Dict[str, Any]]:
+        """Return authoritative lineage record for ``session_id`` (fail-closed sentinel if store tampered)."""
+        sid = str(session_id or "").strip()
+        if not sid:
+            return None
+        with self._lock:
+            if self.persist_path is not None:
+                with file_lock(self.persist_path):
+                    self._load_unlocked()
+            if self._tampered:
+                return {
+                    "depth": 255,
+                    "cap_mask": 0,
+                    "taint_mask": UNTRUSTED_TAINT_MASK | SENSITIVE_TAINT_MASK,
+                    "parent_session_id": "",
+                    "tampered": True,
+                }
+            rec = self._records.get(sid)
+            return dict(rec) if rec is not None else None
+
+    def record_session(
+        self,
+        session_id: str,
+        *,
+        depth: int,
+        cap_mask: int,
+        taint_mask: int,
+        parent_session_id: str = "",
+    ) -> Dict[str, Any]:
+        """Persist monotonic lineage state for ``session_id`` atomically."""
+        sid = str(session_id or "").strip()
+        if not sid:
+            raise ValueError("session_id must be non-empty")
+        with self._lock:
+            if self.persist_path is not None:
+                with file_lock(self.persist_path):
+                    self._load_unlocked()
+                    prev = self._records.get(sid)
+                    if prev is not None and not self._tampered:
+                        eff_depth = max(int(depth), int(prev["depth"]))
+                        eff_cap = int(cap_mask) & int(prev["cap_mask"])
+                        eff_taint = int(taint_mask) | int(prev["taint_mask"])
+                    else:
+                        eff_depth = max(0, int(depth))
+                        eff_cap = int(cap_mask) & 0xFFFFFFFFFFFFFFFF
+                        eff_taint = int(taint_mask) & 0xFFFFFFFF
+                    entry = {
+                        "depth": eff_depth,
+                        "cap_mask": eff_cap,
+                        "taint_mask": eff_taint,
+                        "parent_session_id": str(parent_session_id or ""),
+                        "ts": round(time.time(), 3),
+                    }
+                    self._records[sid] = entry
+                    self._records.move_to_end(sid)
+                    while len(self._records) > self.max_entries:
+                        self._records.popitem(last=False)
+                    if not self._tampered:
+                        self._save_unlocked()
+                    return dict(entry)
+            prev = self._records.get(sid)
+            if prev is not None:
+                eff_depth = max(int(depth), int(prev["depth"]))
+                eff_cap = int(cap_mask) & int(prev["cap_mask"])
+                eff_taint = int(taint_mask) | int(prev["taint_mask"])
+            else:
+                eff_depth = max(0, int(depth))
+                eff_cap = int(cap_mask) & 0xFFFFFFFFFFFFFFFF
+                eff_taint = int(taint_mask) & 0xFFFFFFFF
+            entry = {
+                "depth": eff_depth,
+                "cap_mask": eff_cap,
+                "taint_mask": eff_taint,
+                "parent_session_id": str(parent_session_id or ""),
+                "ts": round(time.time(), 3),
+            }
+            self._records[sid] = entry
+            self._records.move_to_end(sid)
+            while len(self._records) > self.max_entries:
+                self._records.popitem(last=False)
+            return dict(entry)
+
+
+_LINEAGE_REG_LOCK = threading.Lock()
+_LINEAGE_REGISTRIES: Dict[str, SubagentLineageRegistry] = {}
+
+
+def get_default_lineage_registry() -> SubagentLineageRegistry:
+    """Return process-wide authoritative ``SubagentLineageRegistry`` scoped to ``get_state_dir()``."""
+    state_dir = get_state_dir()
+    key = str(state_dir)
+    with _LINEAGE_REG_LOCK:
+        reg = _LINEAGE_REGISTRIES.get(key)
+        if reg is None:
+            reg = SubagentLineageRegistry(state_dir / "subagent_lineage_registry.json")
+            _LINEAGE_REGISTRIES[key] = reg
+        return reg
+
+
 class SubagentLineageGuard:
     """Enforces signed, monotonic taint-preserving and capability-attenuating subagent delegation."""
 
@@ -293,6 +465,7 @@ class SubagentLineageGuard:
         parent_session_id: str = "",
         parent_taints: Sequence[str] = (),
         lattice: Any = None,
+        registry: Optional[SubagentLineageRegistry] = None,
     ) -> Dict[str, Any]:
         """Screen a subagent delegation call and automatically propagate parent taints to child session."""
         if not is_subagent_delegation_tool(tool_name):
@@ -307,15 +480,22 @@ class SubagentLineageGuard:
         prompt_text = "\n".join(prompt_parts)
 
         p_mask = taints_to_bitmask(parent_taints)
-        child_mask = (
-            int(args["inherited_taint_mask"])
-            if args.get("inherited_taint_mask") is not None and isinstance(args.get("inherited_taint_mask"), int)
-            else p_mask
-        )
+        explicit_child_mask = isinstance(args.get("inherited_taint_mask"), int)
         p_cap = int(args["parent_cap_mask"]) if isinstance(args.get("parent_cap_mask"), int) else 0xFFFFFFFFFFFFFFFF
         c_cap = int(args["child_cap_mask"]) if isinstance(args.get("child_cap_mask"), int) else p_cap
         cur_depth = int(args["depth"]) if isinstance(args.get("depth"), int) else 0
         eff_max_d = int(args["max_depth"]) if isinstance(args.get("max_depth"), int) else self.max_depth
+
+        if parent_session_id and registry is not None:
+            parent_rec = registry.get_record(parent_session_id)
+            if parent_rec is not None:
+                cur_depth = max(cur_depth, int(parent_rec["depth"]))
+                p_cap = p_cap & int(parent_rec["cap_mask"])
+                p_mask = p_mask | int(parent_rec["taint_mask"])
+                if not isinstance(args.get("child_cap_mask"), int):
+                    c_cap = c_cap & p_cap
+
+        child_mask = int(args["inherited_taint_mask"]) if explicit_child_mask else p_mask
 
         dlp = scrub_tool_output(prompt_text) if prompt_text else {"secrets_found": False, "secret_types": []}
         has_secret_in_prompt = bool(dlp.get("secrets_found"))
@@ -385,6 +565,14 @@ class SubagentLineageGuard:
                 reason=f"inherited_from_parent:{parent_session_id}",
             )
             propagated = True
+        if child_sid and registry is not None:
+            registry.record_session(
+                child_sid,
+                depth=cur_depth + 1,
+                cap_mask=c_cap,
+                taint_mask=child_mask,
+                parent_session_id=str(parent_session_id or ""),
+            )
 
         return {
             "matched": True,

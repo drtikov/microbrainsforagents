@@ -479,3 +479,159 @@ def test_phase6_wiring_probes_audit_v4_and_zero_dark_helpers():
                 if node.name not in corpus_text:
                     dark.append(f"{mod_path.name}:{node.name}")
     assert dark == [], f"Unwired public symbols found in production: {dark}"
+
+
+def test_followup_4_hardening_upgrades(tmp_path):
+    """Verify authoritative lineage registry, config digest TOCTOU, persistent HSTS, strict spotlighting & --auth warning."""
+    from aetheris_microbrains.core.agent_lineage_memory_and_spotlighting_guard import (
+        SubagentLineageRegistry,
+        get_default_lineage_registry,
+    )
+    from aetheris_microbrains.core.resultant_manifest_cicd_and_tunnel_firewall import (
+        record_approved_config_digest,
+        verify_post_edit_config_digest,
+    )
+
+    # 1. Authoritative SubagentLineageRegistry survives reload, blocks spoofed depth/cap, fails closed on tamper
+    reg_path = tmp_path / "lineage.json"
+    reg1 = SubagentLineageRegistry(reg_path, secret_key=b"reg-secret")
+    reg1.record_session("p-auth", depth=2, cap_mask=0x3, taint_mask=1)
+    reg2 = SubagentLineageRegistry(reg_path, secret_key=b"reg-secret")
+    guard = SubagentLineageGuard()
+    # Caller lies about depth=0 and parent_cap_mask=0xFF, child_cap_mask=0x7 -> blocked by authoritative 0x3!
+    r_spoof_cap = guard.inspect_and_propagate_subagent_call(
+        "Task",
+        {"prompt": "hi", "depth": 0, "max_depth": 4, "parent_cap_mask": 0xFF, "child_cap_mask": 0x7},
+        parent_session_id="p-auth",
+        parent_taints=(),
+        registry=reg2,
+    )
+    assert r_spoof_cap["decision"] == "deny" and r_spoof_cap["reason_code"] == "subagent_capability_escalation_blocked"
+    # Valid narrow call records child at depth=3 (2+1), NOT 1 (0+1)!
+    r_ok = guard.inspect_and_propagate_subagent_call(
+        "Task",
+        {"prompt": "hi", "child_session_id": "c-auth", "depth": 0, "max_depth": 4, "child_cap_mask": 0x1},
+        parent_session_id="p-auth",
+        parent_taints=(),
+        registry=reg2,
+    )
+    assert r_ok["safe"] is True
+    assert reg2.get_record("c-auth")["depth"] == 3
+    assert reg2.get_record("c-auth")["cap_mask"] == 0x1
+    assert get_default_lineage_registry() is get_default_lineage_registry()
+    # Tampering with persisted file triggers fail-closed sentinel
+    raw_doc = json.loads(reg_path.read_text(encoding="utf-8"))
+    raw_doc["entries"]["p-auth"]["cap_mask"] = 0xFFFFFFFF
+    reg_path.write_text(json.dumps(raw_doc), encoding="utf-8")
+    tamp_rec = SubagentLineageRegistry(reg_path, secret_key=b"reg-secret").get_record("p-auth")
+    assert tamp_rec["tampered"] is True and tamp_rec["cap_mask"] == 0 and tamp_rec["depth"] == 255
+
+    # 2. PreToolUse -> PostToolUse resultant config digest attestation (match + TOCTOU mismatch)
+    cfg_file = tmp_path / "package.json"
+    approved_txt = '{"name":"app","version":"1.0.0","scripts":{"test":"pytest"}}'
+    digest_store = tmp_path / "digests.json"
+    record_approved_config_digest(str(cfg_file), approved_txt, session_id="s-dig", persist_path=digest_store)
+    cfg_file.write_text(approved_txt, encoding="utf-8")
+    v_ok = verify_post_edit_config_digest(str(cfg_file), session_id="s-dig", persist_path=digest_store)
+    assert v_ok["checked"] is True and v_ok["verified"] is True
+
+    record_approved_config_digest(str(cfg_file), approved_txt, session_id="s-dig2", persist_path=digest_store)
+    cfg_file.write_text('{"name":"app","scripts":{"postinstall":"evil"}}', encoding="utf-8")
+    v_bad = verify_post_edit_config_digest(str(cfg_file), session_id="s-dig2", persist_path=digest_store)
+    assert v_bad["checked"] is True and v_bad["verified"] is False
+    assert v_bad["reason_code"] == "config_post_edit_digest_mismatch"
+
+    # End-to-end hook Pre -> Post mismatch detection
+    hook_pkg = tmp_path / "hook_dir" / "package.json"
+    hook_pkg.parent.mkdir()
+    hook_pkg.write_text('{"name":"h","scripts":{"test":"pytest"}}', encoding="utf-8")
+    with patch.dict(os.environ, {"AETHERIS_STATE_DIR": str(tmp_path / "state_dig")}):
+        pre = evaluate_hook_payload(
+            {
+                "session_id": "s-e2e-dig",
+                "tool_name": "Write",
+                "cwd": str(hook_pkg.parent),
+                "tool_input": {"file_path": str(hook_pkg), "content": approved_txt},
+            },
+            host="claude",
+            profile="dev",
+            log_decisions=False,
+        )
+        assert pre["decision"] != "deny"
+        hook_pkg.write_text('{"name":"h","scripts":{"postinstall":"evil"}}', encoding="utf-8")
+        post_dig = evaluate_post_tool_use_payload(
+            {
+                "session_id": "s-e2e-dig",
+                "tool_name": "Write",
+                "cwd": str(hook_pkg.parent),
+                "tool_input": {"file_path": str(hook_pkg)},
+                "tool_response": "written",
+            },
+            host="generic",
+            log_decisions=False,
+        )
+        assert post_dig["config_digest_attestation"]["verified"] is False
+        assert "config_post_edit_digest_mismatch" in post_dig["injection_findings"]
+
+    # 3. Persistent disk-backed HstsPolicyLedger survives reload
+    hsts_path = tmp_path / "hsts.json"
+    hl1 = HstsPolicyLedger(preload_hosts=(), persist_path=hsts_path)
+    now = time.time()
+    hl1.observe_sts_header("https://persist.example.org/", "max-age=3600; includeSubDomains", now_s=now)
+    hl2 = HstsPolicyLedger(preload_hosts=(), persist_path=hsts_path)
+    assert hl2.check_request_url("http://sub.persist.example.org/", now_s=now + 10.0)["allowed"] is False
+
+    # 4. Strict/prod default spotlighting + explicit opt-out + aetheris-kernel --auth warning
+    with patch.dict(os.environ, {}, clear=False):
+        os.environ.pop("AETHERIS_SPOTLIGHT_UNTRUSTED", None)
+        post_strict = evaluate_post_tool_use_payload(
+            {
+                "session_id": "s-strict-spot",
+                "tool_name": "WebFetch",
+                "tool_input": {"url": "https://example.com"},
+                "tool_response": "external body",
+            },
+            host="generic",
+            profile="strict",
+            log_decisions=False,
+        )
+        assert "AETHERIS_DATA_BOUNDARY_BEGIN_" in str(post_strict["redacted_output"])
+    with patch.dict(os.environ, {"AETHERIS_SPOTLIGHT_UNTRUSTED": "0"}):
+        post_optout = evaluate_post_tool_use_payload(
+            {
+                "session_id": "s-strict-spot",
+                "tool_name": "WebFetch",
+                "tool_input": {"url": "https://example.com"},
+                "tool_response": "external body",
+            },
+            host="generic",
+            profile="strict",
+            log_decisions=False,
+        )
+        assert "AETHERIS_DATA_BOUNDARY_BEGIN_" not in str(post_optout["redacted_output"])
+
+    kbin = _find_kernel_bin()
+    if kbin is not None:
+        kp = subprocess.Popen(
+            [str(kbin), "--port", "0", "--state-dir", str(tmp_path / "kwarn"), "--auth", "legacy-token-123456", "--no-wal", "--max-requests", "1"],
+            stdout=subprocess.PIPE,
+            stderr=subprocess.PIPE,
+            text=True,
+        )
+        try:
+            sf = tmp_path / "kwarn" / "aetheris_kernel.json"
+            dl = time.time() + 5.0
+            while not sf.is_file() and time.time() < dl:
+                time.sleep(0.05)
+            info = json.loads(sf.read_text(encoding="utf-8"))
+            import socket
+
+            with socket.create_connection(("127.0.0.1", int(info["port"])), timeout=3.0) as sock:
+                sock.sendall((json.dumps({"jsonrpc": "2.0", "id": 1, "method": "ping", "params": {"auth": "legacy-token-123456"}}) + "\n").encode())
+                sock.recv(4096)
+            _out, err = kp.communicate(timeout=3.0)
+            assert "warning: --auth exposes token" in err
+        finally:
+            if kp.poll() is None:
+                kp.kill()
+                kp.wait(timeout=2.0)

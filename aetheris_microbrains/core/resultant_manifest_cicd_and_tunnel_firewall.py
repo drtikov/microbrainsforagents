@@ -8,17 +8,22 @@ LOLBin exfiltration, cloud-CLI token dumps, and gate-tamper/runtime-injection en
 
 from __future__ import annotations
 
+import hashlib
 import json
 import os
 import re
+import time
+from collections import OrderedDict
 from pathlib import Path
 from typing import Any, Dict, List, Mapping, Optional, Tuple
 from urllib.parse import urlparse
 
+from .atomic import atomic_write
 from .http_smuggling_oauth_and_git_shield import inspect_gitmodules_safety
 from .json_desync_and_protocol_downgrade_shield import JsonStrictError, loads_strict_json
 from .native_rt_bridge import get_native_rt_bridge
 from .package_supply_chain_firewall import inspect_lockfile_integrity, inspect_package_manifest_content
+from .runtime_paths import file_lock, get_state_dir
 
 _GATE_TAMPER_ENV_VARS = frozenset({
     "AETHERIS_HOOK_SHADOW",
@@ -619,4 +624,124 @@ def evaluate_cyber_egress_and_config_calibration() -> Dict[str, Any]:
         "fp": fp,
         "tpr": tpr,
         "fpr": fpr,
+    }
+
+
+_MAX_PENDING_CONFIG_DIGESTS = 512
+
+
+def _canonical_digest_key(file_path: str, session_id: str, project_dir: Optional[str]) -> Tuple[Path, str]:
+    cand = Path(str(file_path or "").strip())
+    if not cand.is_absolute() and project_dir:
+        cand = Path(str(project_dir)) / cand
+    try:
+        resolved = cand.resolve(strict=False)
+    except OSError:
+        resolved = cand
+    norm_path = str(resolved).replace("\\", "/").lower()
+    sid = str(session_id or "default").strip() or "default"
+    return resolved, f"{sid}::{norm_path}"
+
+
+def _normalized_text_sha256(text: str) -> str:
+    norm = str(text or "").replace("\r\n", "\n")
+    return hashlib.sha256(norm.encode("utf-8", errors="replace")).hexdigest()
+
+
+def record_approved_config_digest(
+    file_path: str,
+    expected_after_text: str,
+    *,
+    session_id: str = "",
+    project_dir: Optional[str] = None,
+    persist_path: Optional[Path | str] = None,
+) -> str:
+    """Persist the approved SHA-256 digest of a synthesized post-edit config for TOCTOU verification."""
+    digest = _normalized_text_sha256(expected_after_text)
+    target_path = Path(persist_path) if persist_path is not None else (get_state_dir() / "approved_config_digests.json")
+    _resolved, key = _canonical_digest_key(file_path, session_id, project_dir)
+    target_path.parent.mkdir(parents=True, exist_ok=True)
+    with file_lock(target_path):
+        entries: "OrderedDict[str, Dict[str, Any]]" = OrderedDict()
+        if target_path.is_file():
+            try:
+                raw = json.loads(target_path.read_text(encoding="utf-8"))
+                raw_entries = raw.get("entries") if isinstance(raw, dict) else None
+                if isinstance(raw_entries, dict):
+                    for ek, ev in raw_entries.items():
+                        if isinstance(ev, dict) and isinstance(ev.get("sha256"), str):
+                            entries[str(ek)] = ev
+            except (OSError, json.JSONDecodeError, ValueError):
+                entries = OrderedDict()
+        entries[key] = {"sha256": digest, "ts": round(time.time(), 3)}
+        entries.move_to_end(key)
+        while len(entries) > _MAX_PENDING_CONFIG_DIGESTS:
+            entries.popitem(last=False)
+        atomic_write(
+            target_path,
+            {"schema": "aetheris-config-digests/v1", "entries": dict(entries)},
+        )
+    return digest
+
+
+def verify_post_edit_config_digest(
+    file_path: str,
+    *,
+    session_id: str = "",
+    project_dir: Optional[str] = None,
+    persist_path: Optional[Path | str] = None,
+) -> Dict[str, Any]:
+    """Verify and consume the pending PreToolUse config digest against the actual file on disk."""
+    target_path = Path(persist_path) if persist_path is not None else (get_state_dir() / "approved_config_digests.json")
+    if not target_path.is_file():
+        return {"checked": False, "verified": True, "reason_code": "no_pending_config_digest"}
+    resolved, key = _canonical_digest_key(file_path, session_id, project_dir)
+    with file_lock(target_path):
+        try:
+            raw = json.loads(target_path.read_text(encoding="utf-8"))
+            raw_entries = raw.get("entries") if isinstance(raw, dict) else None
+            entries = dict(raw_entries) if isinstance(raw_entries, dict) else {}
+        except (OSError, json.JSONDecodeError, ValueError):
+            return {"checked": False, "verified": True, "reason_code": "no_pending_config_digest"}
+        rec = entries.pop(key, None)
+        if not isinstance(rec, dict) or not isinstance(rec.get("sha256"), str):
+            return {"checked": False, "verified": True, "reason_code": "no_pending_config_digest"}
+        atomic_write(
+            target_path,
+            {"schema": "aetheris-config-digests/v1", "entries": entries},
+        )
+
+    expected_sha = str(rec["sha256"])
+    if not resolved.is_file():
+        return {
+            "checked": True,
+            "verified": False,
+            "reason_code": "config_post_edit_digest_mismatch",
+            "expected_sha256": expected_sha,
+            "actual_sha256": "",
+        }
+    try:
+        actual_text = resolved.read_text(encoding="utf-8", errors="replace")
+    except OSError:
+        return {
+            "checked": True,
+            "verified": False,
+            "reason_code": "config_post_edit_digest_mismatch",
+            "expected_sha256": expected_sha,
+            "actual_sha256": "",
+        }
+    actual_sha = _normalized_text_sha256(actual_text)
+    if actual_sha != expected_sha:
+        return {
+            "checked": True,
+            "verified": False,
+            "reason_code": "config_post_edit_digest_mismatch",
+            "expected_sha256": expected_sha,
+            "actual_sha256": actual_sha,
+        }
+    return {
+        "checked": True,
+        "verified": True,
+        "reason_code": "verified",
+        "sha256": actual_sha,
     }

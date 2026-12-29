@@ -295,6 +295,7 @@ fn main() {
             }
         }
     } else if let Some(tok) = auth_opt {
+        eprintln!("aetheris-kernel: warning: --auth exposes token in /proc/cmdline; prefer --auth-file <path> or AETHERIS_KERNEL_AUTH");
         tok
     } else if let Ok(env_tok) = std::env::var("AETHERIS_KERNEL_AUTH") {
         std::env::remove_var("AETHERIS_KERNEL_AUTH");

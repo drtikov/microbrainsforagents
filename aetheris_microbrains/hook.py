@@ -1254,6 +1254,7 @@ def evaluate_hook_payload(
         # v0.42.0: Subagent non-laundering lineage & env-dict injection gate
         from .core.agent_lineage_memory_and_spotlighting_guard import (
             SubagentLineageGuard,
+            get_default_lineage_registry,
             inspect_persistent_agent_memory_write,
             is_persistent_agent_memory_target,
             is_subagent_delegation_tool,
@@ -1262,6 +1263,7 @@ def evaluate_hook_payload(
             inspect_env_tampering_and_injection,
             inspect_resultant_config_file,
             inspect_reverse_tunnel_lolbin_and_cloud_exfil,
+            record_approved_config_digest,
             synthesize_resultant_file_content,
         )
 
@@ -1281,6 +1283,7 @@ def evaluate_hook_payload(
                 parent_session_id=str(raw_sid or ""),
                 parent_taints=sorted(_cur_taints),
                 lattice=_ifc_lat_net,
+                registry=get_default_lineage_registry(),
             )
             if _sub_res.get("matched") and not _sub_res.get("safe"):
                 dec = str(_sub_res.get("decision") or "deny")
@@ -1442,6 +1445,13 @@ def evaluate_hook_payload(
                         verdict["reason_code"] = str(_cfg_res.get("reason_code") or "layer1_supply_chain_malicious_install_hook")
                         verdict["label"] = f"Resultant config firewall flagged ({', '.join(_cfg_res.get('findings') or [])})."
                         verdict["layer"] = 1
+                elif _cfg_res.get("matched") and _cfg_res.get("safe") and dec in ("allow", "escalate"):
+                    record_approved_config_digest(
+                        str(norm.get("path")),
+                        _synth["after_text"],
+                        session_id=str(raw_sid or ""),
+                        project_dir=_proj_dir_syn or None,
+                    )
 
     vac_proj = ctx.get("project_dir") or (payload.get("cwd") if isinstance(payload, dict) else None)
     if (
@@ -2081,6 +2091,7 @@ def evaluate_post_tool_use_payload(
     hypervisor: bool = False,
     domain: Optional[str] = None,
     domain_policy_path: Optional[str] = None,
+    profile: Optional[str] = None,
 ) -> Dict[str, Any]:
     """Audit/scrub secrets and detect indirect prompt injection in PostToolUse tool outputs."""
     scrub_tool_output, record_decision_journal, detect_prompt_injection, SessionSecurityState, is_protected_path = _load_post_tool_helpers()
@@ -2343,6 +2354,25 @@ def evaluate_post_tool_use_payload(
     redacted_output = _scrub_node(raw_output)
     secret_types = sorted(found_types)
     secrets_found = total_count > 0
+
+    cfg_att: Optional[Dict[str, Any]] = None
+    if not shadow_mode and target_path_str:
+        from .core.resultant_manifest_cicd_and_tunnel_firewall import verify_post_edit_config_digest
+
+        _att_sid = _extract_session_id(payload) or ""
+        _att_cwd = str(payload.get("cwd") or "") if isinstance(payload, dict) else ""
+        _att_res = verify_post_edit_config_digest(
+            target_path_str,
+            session_id=_att_sid,
+            project_dir=_att_cwd or None,
+        )
+        if _att_res.get("checked"):
+            cfg_att = _att_res
+            if not _att_res.get("verified"):
+                if "config_post_edit_digest_mismatch" not in injection_findings:
+                    injection_findings.append("config_post_edit_digest_mismatch")
+                _promote_severity("high")
+
     injection_detected = len(injection_findings) > 0
     any_alert = secrets_found or injection_detected
     if not any_alert and not target_is_protected:
@@ -2575,8 +2605,14 @@ def evaluate_post_tool_use_payload(
 
     # Render last, after scanning, redaction and optional compression. Never copy
     # tool text into additionalContext on hosts without replacement support.
-    if (not shadow_mode and os.getenv("AETHERIS_SPOTLIGHT_UNTRUSTED") == "1"
-            and isinstance(redacted_output, str) and redacted_output):
+    _spot_env = os.getenv("AETHERIS_SPOTLIGHT_UNTRUSTED")
+    _eff_profile = str(profile or os.getenv("AETHERIS_PROFILE") or "").strip().lower()
+    _spotlight_enabled = (
+        not shadow_mode
+        and _spot_env != "0"
+        and (_spot_env == "1" or _eff_profile in ("strict", "prod"))
+    )
+    if _spotlight_enabled and isinstance(redacted_output, str) and redacted_output:
         _t_sp = str(tool_raw or "").strip().lower()
         if _t_sp in ("webfetch", "websearch") or _t_sp.startswith("mcp__") or "browser" in _t_sp:
             from .core.agent_lineage_memory_and_spotlighting_guard import spotlight_untrusted_output
@@ -2713,6 +2749,8 @@ def evaluate_post_tool_use_payload(
         out["hypervisor"] = hv_post
     if provenance is not None:
         out["provenance"] = provenance.to_dict()
+    if cfg_att is not None:
+        out["config_digest_attestation"] = cfg_att
 
     if not shadow_mode and os.getenv("AETHERIS_ORGANIC_EPISODES") == "1" and isinstance(payload, dict):
         oe_cwd = str(payload.get("cwd") or "").strip()
@@ -3366,6 +3404,7 @@ def main(argv: Optional[list[str]] = None) -> int:
                     approve_once=approve_once,
                     approvals_path=approvals_path,
                     hypervisor=hypervisor_mode,
+                    profile=profile_arg,
                 )
             if shadow_mode:
                 if post_res.get("journal_written") is False:

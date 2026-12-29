@@ -733,6 +733,7 @@ def _probe_subagent_taint_laundering_and_capability_escalation_veto() -> Dict[st
     from ..hook import evaluate_hook_payload
     from .agent_lineage_memory_and_spotlighting_guard import (
         SubagentLineageGuard,
+        SubagentLineageRegistry,
         bitmask_to_taints,
         taints_to_bitmask,
     )
@@ -753,13 +754,17 @@ def _probe_subagent_taint_laundering_and_capability_escalation_veto() -> Dict[st
         log_decisions=False,
     )
     guard = SubagentLineageGuard()
+    reg = SubagentLineageRegistry()
+    reg.record_session(sid, depth=3, cap_mask=0x3, taint_mask=taints_to_bitmask([TAINT_UNTRUSTED_WEB]))
     r_prop = guard.inspect_and_propagate_subagent_call(
         "Task",
-        {"prompt": "Summarize README", "child_session_id": child_sid},
+        {"prompt": "Summarize README", "child_session_id": child_sid, "depth": 0, "max_depth": 4},
         parent_session_id=sid,
         parent_taints=(TAINT_UNTRUSTED_WEB,),
         lattice=lat,
+        registry=reg,
     )
+    child_rec = reg.get_record(child_sid)
     r_esc = guard.inspect_and_propagate_subagent_call(
         "Task",
         {"prompt": "Do work", "parent_cap_mask": 0x1, "child_cap_mask": 0x3},
@@ -769,6 +774,9 @@ def _probe_subagent_taint_laundering_and_capability_escalation_veto() -> Dict[st
     mask_ok = (
         taints_to_bitmask([TAINT_UNTRUSTED_WEB]) == 1
         and TAINT_UNTRUSTED_WEB in bitmask_to_taints(r_prop["inherited_taint_mask"])
+        and child_rec is not None
+        and child_rec["depth"] == 4
+        and child_rec["cap_mask"] == 0x3
     )
     ok = (
         r_block["decision"] == "deny"

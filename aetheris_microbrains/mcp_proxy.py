@@ -1404,6 +1404,7 @@ class MCPProxyGateway:
         # v0.42.0: Env-tamper / reverse-tunnel / LOLBin / subagent lineage / persistent memory firewall
         from .core.agent_lineage_memory_and_spotlighting_guard import (
             SubagentLineageGuard,
+            get_default_lineage_registry,
             inspect_persistent_agent_memory_write,
         )
         from .core.resultant_manifest_cicd_and_tunnel_firewall import (
@@ -1452,6 +1453,7 @@ class MCPProxyGateway:
             args_dict,
             parent_session_id=self.scenario_id,
             parent_taints=_cur_taints_mcp,
+            registry=get_default_lineage_registry(),
         )
         if _sub_mcp.get("matched") and not _sub_mcp.get("safe"):
             return {

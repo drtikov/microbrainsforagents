@@ -14,9 +14,12 @@ import re
 import threading
 import time
 import urllib.parse
+from pathlib import Path
 from typing import Any, Dict, List, Optional, Tuple, Union
 
+from .atomic import atomic_write
 from .native_rt_bridge import get_native_rt_bridge
+from .runtime_paths import file_lock, get_state_dir
 
 DEFAULT_MAX_JSON_DEPTH = 32
 
@@ -447,15 +450,57 @@ def validate_alt_svc_header(header_value: str, *, origin_url: str) -> Dict[str, 
 
 
 class HstsPolicyLedger:
-    """Thread-safe HSTS policy ledger blocking plaintext ``http://`` downgrades."""
+    """Thread-safe, optionally disk-persisted HSTS policy ledger blocking plaintext ``http://`` downgrades."""
 
-    def __init__(self, preload_hosts: Tuple[str, ...] = _BUILTIN_HSTS_PRELOAD_HOSTS) -> None:
+    def __init__(
+        self,
+        preload_hosts: Tuple[str, ...] = _BUILTIN_HSTS_PRELOAD_HOSTS,
+        *,
+        persist_path: Optional[Path | str] = None,
+        max_entries: int = 2048,
+    ) -> None:
         self._lock = threading.Lock()
+        self.persist_path: Optional[Path] = Path(persist_path) if persist_path is not None else None
+        self.max_entries = max(16, int(max_entries))
         self._preload: Dict[str, bool] = {
             h.strip().lower().rstrip("."): True for h in preload_hosts if h and h.strip()
         }
         # host -> (expires_at_s, include_subdomains)
         self._dynamic: Dict[str, Tuple[float, bool]] = {}
+        if self.persist_path is not None:
+            self._load_persisted_unlocked(now_s=time.time())
+
+    def _load_persisted_unlocked(self, *, now_s: float) -> None:
+        if self.persist_path is None or not self.persist_path.is_file():
+            return
+        try:
+            raw = json.loads(self.persist_path.read_text(encoding="utf-8"))
+        except (OSError, json.JSONDecodeError, ValueError):
+            return
+        entries = raw.get("entries") if isinstance(raw, dict) else None
+        if not isinstance(entries, dict):
+            return
+        for host, rec in entries.items():
+            if isinstance(rec, list) and len(rec) == 2:
+                try:
+                    exp_s = float(rec[0])
+                    inc_sub = bool(rec[1])
+                except (TypeError, ValueError):
+                    continue
+                if exp_s > now_s:
+                    self._dynamic[str(host).strip().lower().rstrip(".")] = (exp_s, inc_sub)
+
+    def _save_persisted_unlocked(self, *, now_s: float) -> None:
+        if self.persist_path is None:
+            return
+        alive = {h: [exp_s, inc_sub] for h, (exp_s, inc_sub) in self._dynamic.items() if exp_s > now_s}
+        if len(alive) > self.max_entries:
+            ordered = sorted(alive.items(), key=lambda kv: kv[1][0], reverse=True)[: self.max_entries]
+            alive = dict(ordered)
+        atomic_write(
+            self.persist_path,
+            {"schema": "aetheris-hsts-ledger/v1", "entries": alive},
+        )
 
     def observe_sts_header(
         self,
@@ -483,6 +528,9 @@ class HstsPolicyLedger:
                 self._dynamic.pop(host, None)
             else:
                 self._dynamic[host] = (now + min(max_age, 63_072_000), include_sub)
+            if self.persist_path is not None:
+                with file_lock(self.persist_path):
+                    self._save_persisted_unlocked(now_s=now)
 
     def check_request_url(
         self,
@@ -522,9 +570,17 @@ class HstsPolicyLedger:
         return {"allowed": True, "reason_code": "allow", "host": host}
 
 
-_DEFAULT_HSTS_LEDGER = HstsPolicyLedger()
+_DEFAULT_HSTS_LOCK = threading.Lock()
+_DEFAULT_HSTS_LEDGERS: Dict[str, HstsPolicyLedger] = {}
 
 
 def get_default_hsts_ledger() -> HstsPolicyLedger:
-    """Return the process-wide default HSTS policy ledger."""
-    return _DEFAULT_HSTS_LEDGER
+    """Return the disk-backed default HSTS policy ledger scoped to ``get_state_dir()``."""
+    state_dir = get_state_dir()
+    key = str(state_dir)
+    with _DEFAULT_HSTS_LOCK:
+        ledger = _DEFAULT_HSTS_LEDGERS.get(key)
+        if ledger is None:
+            ledger = HstsPolicyLedger(persist_path=state_dir / "hsts_policy_ledger.json")
+            _DEFAULT_HSTS_LEDGERS[key] = ledger
+        return ledger
