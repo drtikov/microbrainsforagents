@@ -16,6 +16,7 @@ pub mod formal_proofs;
 pub mod http_ws_and_merkle_tcb;
 pub mod internet_egress_tcb;
 pub mod iso15066;
+pub mod json_desync_and_agent_lineage_tcb;
 pub mod kinematic_and_topology;
 pub mod math;
 pub mod micro_os;

@@ -2366,6 +2366,214 @@ mod kani_proofs {
         kani::cover!(v == OAuth21Verdict::Allowed, "goal_70_1");
         kani::cover!(v != OAuth21Verdict::Allowed, "goal_70_2");
     }
+
+    #[kani::proof]
+    #[kani::unwind(24)]
+    fn proof_json_strict_arbitrary_bytes_no_panic_and_nul_escape_rejected() {
+        use crate::json_desync_and_agent_lineage_tcb::{
+            verify_json_strict_no_dup_or_nul, JsonStrictVerdict,
+        };
+
+        let raw: [u8; 12] = kani::any();
+        let max_d_r: u8 = kani::any();
+        let max_d = 1u8 + (max_d_r % 32u8);
+        let v_raw = verify_json_strict_no_dup_or_nul(&raw, max_d);
+        if v_raw == JsonStrictVerdict::Ok {
+            let mut has_non_ws = false;
+            let mut i = 0usize;
+            while i < raw.len() {
+                if !matches!(raw[i], b' ' | b'\t' | b'\r' | b'\n') {
+                    has_non_ws = true;
+                }
+                i += 1;
+            }
+            assert!(has_non_ws);
+        }
+        assert!(
+            verify_json_strict_no_dup_or_nul(br#"{"a":"\u0000"}"#, max_d)
+                == JsonStrictVerdict::NulByteInString
+        );
+        assert!(
+            verify_json_strict_no_dup_or_nul(br#"{"a":"\ud800"}"#, max_d)
+                == JsonStrictVerdict::LoneSurrogateEscape
+        );
+        assert!(verify_json_strict_no_dup_or_nul(br#"{"a":1}"#, max_d) == JsonStrictVerdict::Ok);
+
+        kani::cover!(max_d == 1, "goal_71_1");
+        kani::cover!(max_d > 1, "goal_71_2");
+    }
+
+    #[kani::proof]
+    #[kani::unwind(32)]
+    fn proof_json_duplicate_key_and_unicode_escape_equivalence_always_rejected() {
+        use crate::json_desync_and_agent_lineage_tcb::{
+            verify_json_strict_no_dup_or_nul, JsonStrictVerdict,
+        };
+
+        let hex_digit = |n: u8| -> u8 {
+            if n < 10 {
+                b'0' + n
+            } else {
+                b'a' + (n - 10)
+            }
+        };
+        let c1_r: u8 = kani::any();
+        let c2_r: u8 = kani::any();
+        let c1 = b'a' + (c1_r % 26u8);
+        let c2 = b'a' + (c2_r % 26u8);
+        let lit = [
+            b'{', b'"', c1, b'"', b':', b'1', b',', b'"', c2, b'"', b':', b'2', b'}',
+        ];
+        let esc = [
+            b'{',
+            b'"',
+            c1,
+            b'"',
+            b':',
+            b'1',
+            b',',
+            b'"',
+            b'\\',
+            b'u',
+            b'0',
+            b'0',
+            hex_digit(c2 >> 4),
+            hex_digit(c2 & 0x0F),
+            b'"',
+            b':',
+            b'2',
+            b'}',
+        ];
+        let expected = if c1 == c2 {
+            JsonStrictVerdict::DuplicateObjectKey
+        } else {
+            JsonStrictVerdict::Ok
+        };
+        assert!(verify_json_strict_no_dup_or_nul(&lit, 8) == expected);
+        assert!(verify_json_strict_no_dup_or_nul(&esc, 8) == expected);
+
+        kani::cover!(c1 == c2, "goal_72_1");
+        kani::cover!(c1 != c2, "goal_72_2");
+    }
+
+    #[kani::proof]
+    fn proof_subagent_delegation_non_laundering_and_capability_subset() {
+        use crate::json_desync_and_agent_lineage_tcb::{
+            verify_subagent_delegation_step, SubagentDelegationVerdict,
+        };
+
+        let p_taint: u32 = kani::any();
+        let c_taint: u32 = kani::any();
+        let p_cap: u64 = kani::any();
+        let c_cap: u64 = kani::any();
+        let cur_d: u8 = kani::any();
+        let max_d: u8 = kani::any();
+        let has_sec: bool = kani::any();
+        const UNTRUSTED: u32 = 0x7;
+
+        let v = verify_subagent_delegation_step(
+            p_taint, c_taint, p_cap, c_cap, cur_d, max_d, UNTRUSTED, has_sec,
+        );
+        let expected_ok = max_d > 0
+            && cur_d < max_d
+            && !((p_taint & UNTRUSTED) != 0 && has_sec)
+            && (p_taint & !c_taint) == 0
+            && (c_cap & !p_cap) == 0;
+        assert!((v == SubagentDelegationVerdict::Allowed) == expected_ok);
+
+        kani::cover!(expected_ok, "goal_73_1");
+        kani::cover!(!expected_ok, "goal_73_2");
+    }
+
+    #[kani::proof]
+    fn proof_subagent_two_hop_transitive_taint_and_capability_invariance() {
+        use crate::json_desync_and_agent_lineage_tcb::{
+            verify_subagent_delegation_step, SubagentDelegationVerdict,
+        };
+
+        let t0: u32 = kani::any();
+        let t1: u32 = kani::any();
+        let t2: u32 = kani::any();
+        let c0: u64 = kani::any();
+        let c1: u64 = kani::any();
+        let c2: u64 = kani::any();
+        let d0_r: u8 = kani::any();
+        let d0 = d0_r % 6u8;
+        let max_d = 4u8;
+
+        let h1 = verify_subagent_delegation_step(t0, t1, c0, c1, d0, max_d, 0x7, false);
+        let h2 = verify_subagent_delegation_step(
+            t1,
+            t2,
+            c1,
+            c2,
+            d0.saturating_add(1),
+            max_d,
+            0x7,
+            false,
+        );
+        let both_ok = h1 == SubagentDelegationVerdict::Allowed
+            && h2 == SubagentDelegationVerdict::Allowed;
+        if both_ok {
+            assert!((t0 & !t2) == 0);
+            assert!((c2 & !c0) == 0);
+            assert!(d0 + 2 <= max_d);
+        }
+
+        kani::cover!(both_ok, "goal_74_1");
+        kani::cover!(!both_ok, "goal_74_2");
+    }
+
+    #[kani::proof]
+    #[kani::unwind(32)]
+    fn proof_env_var_classifier_all_case_permutations_of_ld_preload_and_gate_tamper() {
+        use crate::json_desync_and_agent_lineage_tcb::{
+            inspect_env_var_name_bytes, EnvVarVerdict,
+        };
+
+        let mask: u16 = kani::any();
+        let mut ld = *b"LD_PRELOAD";
+        let mut i = 0usize;
+        while i < ld.len() {
+            if ld[i].is_ascii_uppercase() && ((mask >> i) & 1u16) != 0 {
+                ld[i] = ld[i].to_ascii_lowercase();
+            }
+            i += 1;
+        }
+        let mut ae = *b"AETHERIS_IFC_TAINT";
+        let mut j = 0usize;
+        while j < 16usize {
+            if ae[j].is_ascii_uppercase() && ((mask >> j) & 1u16) != 0 {
+                ae[j] = ae[j].to_ascii_lowercase();
+            }
+            j += 1;
+        }
+        assert!(inspect_env_var_name_bytes(&ld) == EnvVarVerdict::RuntimeCodeInjectionBlocked);
+        assert!(inspect_env_var_name_bytes(&ae) == EnvVarVerdict::GateTamperBlocked);
+        assert!(inspect_env_var_name_bytes(b"PATH") == EnvVarVerdict::Clean);
+
+        kani::cover!(mask == 0, "goal_75_1");
+        kani::cover!(mask != 0, "goal_75_2");
+    }
+
+    #[kani::proof]
+    fn proof_persistent_memory_write_blocks_all_untrusted_taint_and_sleeper_triggers() {
+        use crate::json_desync_and_agent_lineage_tcb::{
+            verify_persistent_memory_write_gate, MemoryWriteVerdict,
+        };
+
+        let taint: u32 = kani::any();
+        let is_mem: bool = kani::any();
+        let sleeper: bool = kani::any();
+        const UNTRUSTED: u32 = 0x7;
+
+        let v = verify_persistent_memory_write_gate(taint, UNTRUSTED, is_mem, sleeper);
+        let expected_ok = !is_mem || ((taint & UNTRUSTED) == 0 && !sleeper);
+        assert!((v == MemoryWriteVerdict::Allowed) == expected_ok);
+
+        kani::cover!(is_mem && !expected_ok, "goal_76_1");
+        kani::cover!(expected_ok, "goal_76_2");
+    }
 }
 
 #[cfg(test)]

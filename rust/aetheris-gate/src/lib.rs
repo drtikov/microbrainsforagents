@@ -1251,10 +1251,10 @@ pub extern "C" fn aetheris_rt_cbf_watchdog_scale(age_ms: f64, ttl_ms: f64, ramp_
     rt_cbf::watchdog_authority_scale(age_ms, ttl_ms, ramp_ms)
 }
 
-/// Returns the packed v0.41.0 real-time C-ABI version (`0x00290001`).
+/// Returns the packed v0.42.0 real-time C-ABI version (`0x002A0001`).
 #[no_mangle]
 pub extern "C" fn aetheris_rt_abi_version() -> u32 {
-    0x0029_0001
+    0x002A_0001
 }
 
 /// Evaluates the C2 quintic minimum-jerk blend kernel `(alpha, dalpha, ddalpha)` on `s in [0, 1]`.
@@ -1738,6 +1738,84 @@ pub unsafe extern "C" fn aetheris_rt_verify_oauth21_callback_invariants(
         issued_at_s,
         now_s,
         max_ttl_s,
+    ) as i32
+}
+
+/// Strictly validates RFC 8259 JSON bytes against duplicate keys (including `\uXXXX`), NULs, lone surrogates, and excessive depth (`0` ok, `1..=6` reject, `-1` null/oversize).
+///
+/// # Safety
+/// When `buf_len > 0`, `buf_ptr` must point to `buf_len` readable `u8` bytes.
+#[no_mangle]
+pub unsafe extern "C" fn aetheris_rt_verify_json_strict_no_dup_or_nul(
+    buf_ptr: *const u8,
+    buf_len: usize,
+    max_depth: u8,
+) -> i32 {
+    if buf_ptr.is_null() || buf_len > 1_048_576 {
+        return -1;
+    }
+    // SAFETY: Null and bounded-length checks passed above; caller guarantees readable slice.
+    let buf = unsafe { core::slice::from_raw_parts(buf_ptr, buf_len) };
+    aetheris_rt_core::json_desync_and_agent_lineage_tcb::verify_json_strict_no_dup_or_nul(
+        buf, max_depth,
+    ) as i32
+}
+
+/// Verifies monotonic taint, capability attenuation, depth cap, and secret-leak veto for a subagent hop (`0` allowed, `1..=4` reject).
+#[no_mangle]
+#[allow(clippy::too_many_arguments)]
+pub extern "C" fn aetheris_rt_verify_subagent_delegation_step(
+    parent_taint_mask: u32,
+    child_taint_mask: u32,
+    parent_cap_mask: u64,
+    child_cap_mask: u64,
+    current_depth: u8,
+    max_depth: u8,
+    untrusted_taint_mask: u32,
+    prompt_contains_secret: i32,
+) -> i32 {
+    aetheris_rt_core::json_desync_and_agent_lineage_tcb::verify_subagent_delegation_step(
+        parent_taint_mask,
+        child_taint_mask,
+        parent_cap_mask,
+        child_cap_mask,
+        current_depth,
+        max_depth,
+        untrusted_taint_mask,
+        prompt_contains_secret != 0,
+    ) as i32
+}
+
+/// Case-insensitively classifies an environment variable name (`0` clean, `1` gate tamper, `2` runtime injection, `-1` null/oversize).
+///
+/// # Safety
+/// When `name_len > 0`, `name_ptr` must point to `name_len` readable `u8` bytes.
+#[no_mangle]
+pub unsafe extern "C" fn aetheris_rt_inspect_env_var_name(
+    name_ptr: *const u8,
+    name_len: usize,
+) -> i32 {
+    if name_ptr.is_null() || name_len > 4096 {
+        return -1;
+    }
+    // SAFETY: Null and bounded-length checks passed above; caller guarantees readable slice.
+    let name = unsafe { core::slice::from_raw_parts(name_ptr, name_len) };
+    aetheris_rt_core::json_desync_and_agent_lineage_tcb::inspect_env_var_name_bytes(name) as i32
+}
+
+/// Gates writes to persistent agent memory / instruction surfaces (`0` allowed, `1` untrusted taint poisoning, `2` sleeper trigger).
+#[no_mangle]
+pub extern "C" fn aetheris_rt_verify_persistent_memory_write_gate(
+    session_taint_mask: u32,
+    untrusted_taint_mask: u32,
+    is_memory_target: i32,
+    has_sleeper_pattern: i32,
+) -> i32 {
+    aetheris_rt_core::json_desync_and_agent_lineage_tcb::verify_persistent_memory_write_gate(
+        session_taint_mask,
+        untrusted_taint_mask,
+        is_memory_target != 0,
+        has_sleeper_pattern != 0,
     ) as i32
 }
 

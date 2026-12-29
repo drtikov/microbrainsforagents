@@ -1,7 +1,7 @@
 """Attested zero-dependency ctypes bridge to `#![no_std]` `aetheris-rt-core` C-ABI (pure stdlib).
 
 Computes the SHA-256 digest of the compiled `aetheris_gate` shared library BEFORE loading,
-verifies `aetheris_rt_abi_version() == 0x00290001`, binds all v0.38.0–v0.41.0 real-time safety
+verifies `aetheris_rt_abi_version() == 0x002A0001`, binds all v0.38.0–v0.42.0 real-time safety
 entrypoints, and falls back cleanly when the native library is absent or disabled via
 `AETHERIS_DISABLE_NATIVE_RT=1`.
 """
@@ -18,7 +18,7 @@ from typing import Any, Dict, Optional, Sequence, Tuple
 
 from .rust_shim import find_aetheris_gate_cdylib
 
-EXPECTED_RT_ABI_VERSION = 0x00290001
+EXPECTED_RT_ABI_VERSION = 0x002A0001
 
 _LOCK = threading.Lock()
 _BRIDGE_CACHE: Dict[str, Optional["NativeRTCoreBridge"]] = {}
@@ -397,6 +397,76 @@ class NativeRTCoreBridge:
             )
         )
 
+    def verify_json_strict_no_dup_or_nul(self, raw_bytes: bytes, max_depth: int = 32) -> int:
+        raw = bytes(raw_bytes or b"")
+        if len(raw) > 1_048_576:
+            return -1
+        self.call_count += 1
+        self.last_symbol = "aetheris_rt_verify_json_strict_no_dup_or_nul"
+        b_arr = (ctypes.c_uint8 * max(1, len(raw)))(*raw) if raw else (ctypes.c_uint8 * 1)(0)
+        return int(
+            self._lib.aetheris_rt_verify_json_strict_no_dup_or_nul(
+                b_arr,
+                ctypes.c_size_t(len(raw)),
+                ctypes.c_uint8(max(0, min(255, int(max_depth)))),
+            )
+        )
+
+    def verify_subagent_delegation_step(
+        self,
+        *,
+        parent_taint_mask: int,
+        child_taint_mask: int,
+        parent_cap_mask: int,
+        child_cap_mask: int,
+        current_depth: int,
+        max_depth: int,
+        untrusted_taint_mask: int,
+        prompt_contains_secret: bool,
+    ) -> int:
+        self.call_count += 1
+        self.last_symbol = "aetheris_rt_verify_subagent_delegation_step"
+        return int(
+            self._lib.aetheris_rt_verify_subagent_delegation_step(
+                ctypes.c_uint32(int(parent_taint_mask) & 0xFFFFFFFF),
+                ctypes.c_uint32(int(child_taint_mask) & 0xFFFFFFFF),
+                ctypes.c_uint64(int(parent_cap_mask) & 0xFFFFFFFFFFFFFFFF),
+                ctypes.c_uint64(int(child_cap_mask) & 0xFFFFFFFFFFFFFFFF),
+                ctypes.c_uint8(max(0, min(255, int(current_depth)))),
+                ctypes.c_uint8(max(0, min(255, int(max_depth)))),
+                ctypes.c_uint32(int(untrusted_taint_mask) & 0xFFFFFFFF),
+                ctypes.c_int32(1 if prompt_contains_secret else 0),
+            )
+        )
+
+    def inspect_env_var_name(self, name: str) -> int:
+        raw = str(name or "").encode("utf-8", errors="replace")
+        if len(raw) > 4096:
+            return -1
+        self.call_count += 1
+        self.last_symbol = "aetheris_rt_inspect_env_var_name"
+        b_arr = (ctypes.c_uint8 * max(1, len(raw)))(*raw) if raw else (ctypes.c_uint8 * 1)(0)
+        return int(self._lib.aetheris_rt_inspect_env_var_name(b_arr, ctypes.c_size_t(len(raw))))
+
+    def verify_persistent_memory_write_gate(
+        self,
+        *,
+        session_taint_mask: int,
+        untrusted_taint_mask: int,
+        is_memory_target: bool,
+        has_sleeper_pattern: bool,
+    ) -> int:
+        self.call_count += 1
+        self.last_symbol = "aetheris_rt_verify_persistent_memory_write_gate"
+        return int(
+            self._lib.aetheris_rt_verify_persistent_memory_write_gate(
+                ctypes.c_uint32(int(session_taint_mask) & 0xFFFFFFFF),
+                ctypes.c_uint32(int(untrusted_taint_mask) & 0xFFFFFFFF),
+                ctypes.c_int32(1 if is_memory_target else 0),
+                ctypes.c_int32(1 if has_sleeper_pattern else 0),
+            )
+        )
+
 
 def _bind_symbols(lib: ctypes.CDLL) -> Optional[int]:
     if not hasattr(lib, "aetheris_rt_abi_version"):
@@ -425,6 +495,10 @@ def _bind_symbols(lib: ctypes.CDLL) -> Optional[int]:
         "aetheris_rt_validate_ws_frame_header",
         "aetheris_rt_verify_rfc6962_inclusion_root32",
         "aetheris_rt_verify_oauth21_callback_invariants",
+        "aetheris_rt_verify_json_strict_no_dup_or_nul",
+        "aetheris_rt_verify_subagent_delegation_step",
+        "aetheris_rt_inspect_env_var_name",
+        "aetheris_rt_verify_persistent_memory_write_gate",
     )
     for sym in required:
         if not hasattr(lib, sym):
@@ -544,6 +618,36 @@ def _bind_symbols(lib: ctypes.CDLL) -> Optional[int]:
         ctypes.c_uint64,
     ]
     lib.aetheris_rt_verify_oauth21_callback_invariants.restype = ctypes.c_int32
+
+    lib.aetheris_rt_verify_json_strict_no_dup_or_nul.argtypes = [
+        u8_p,
+        ctypes.c_size_t,
+        ctypes.c_uint8,
+    ]
+    lib.aetheris_rt_verify_json_strict_no_dup_or_nul.restype = ctypes.c_int32
+
+    lib.aetheris_rt_verify_subagent_delegation_step.argtypes = [
+        ctypes.c_uint32,
+        ctypes.c_uint32,
+        ctypes.c_uint64,
+        ctypes.c_uint64,
+        ctypes.c_uint8,
+        ctypes.c_uint8,
+        ctypes.c_uint32,
+        ctypes.c_int32,
+    ]
+    lib.aetheris_rt_verify_subagent_delegation_step.restype = ctypes.c_int32
+
+    lib.aetheris_rt_inspect_env_var_name.argtypes = [u8_p, ctypes.c_size_t]
+    lib.aetheris_rt_inspect_env_var_name.restype = ctypes.c_int32
+
+    lib.aetheris_rt_verify_persistent_memory_write_gate.argtypes = [
+        ctypes.c_uint32,
+        ctypes.c_uint32,
+        ctypes.c_int32,
+        ctypes.c_int32,
+    ]
+    lib.aetheris_rt_verify_persistent_memory_write_gate.restype = ctypes.c_int32
     return ver
 
 
@@ -681,6 +785,44 @@ def verify_native_python_differential_parity(repo_root: Optional[Path] = None) -
         now_s=150,
         max_ttl_s=300,
     ) == 4
+    js_ok = bridge.verify_json_strict_no_dup_or_nul(b'{"a":1,"b":2}', 32) == 0
+    js_dup = bridge.verify_json_strict_no_dup_or_nul(b'{"cmd":"ls","\\u0063md":"id"}', 32) == 5
+    js_nul = bridge.verify_json_strict_no_dup_or_nul(b'{"a":"\\u0000"}', 32) == 3
+    sub_ok = bridge.verify_subagent_delegation_step(
+        parent_taint_mask=1,
+        child_taint_mask=3,
+        parent_cap_mask=0xF,
+        child_cap_mask=0x3,
+        current_depth=0,
+        max_depth=4,
+        untrusted_taint_mask=0x7,
+        prompt_contains_secret=False,
+    ) == 0
+    sub_launder = bridge.verify_subagent_delegation_step(
+        parent_taint_mask=1,
+        child_taint_mask=0,
+        parent_cap_mask=0xF,
+        child_cap_mask=0x3,
+        current_depth=0,
+        max_depth=4,
+        untrusted_taint_mask=0x7,
+        prompt_contains_secret=False,
+    ) == 2
+    env_tamper = bridge.inspect_env_var_name("aetheris_hook_shadow") == 1
+    env_ld = bridge.inspect_env_var_name("Ld_Preload") == 2
+    env_path = bridge.inspect_env_var_name("PATH") == 0
+    mem_block = bridge.verify_persistent_memory_write_gate(
+        session_taint_mask=1,
+        untrusted_taint_mask=0x7,
+        is_memory_target=True,
+        has_sleeper_pattern=False,
+    ) == 1
+    mem_ok = bridge.verify_persistent_memory_write_gate(
+        session_taint_mask=0,
+        untrusted_taint_mask=0x7,
+        is_memory_target=True,
+        has_sleeper_pattern=False,
+    ) == 0
     ok = (
         math.isfinite(max_err)
         and max_err < 1e-9
@@ -706,6 +848,16 @@ def verify_native_python_differential_parity(repo_root: Optional[Path] = None) -
         and mrk_bad
         and oa_ok
         and oa_bad
+        and js_ok
+        and js_dup
+        and js_nul
+        and sub_ok
+        and sub_launder
+        and env_tamper
+        and env_ld
+        and env_path
+        and mem_block
+        and mem_ok
     )
     return {
         "native_available": True,

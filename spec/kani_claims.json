@@ -699,6 +699,66 @@
         "goal_70_1",
         "goal_70_2"
       ]
+    },
+    {
+      "harness": "formal_proofs::kani_proofs::proof_json_strict_arbitrary_bytes_no_panic_and_nul_escape_rejected",
+      "lane": "nightly",
+      "scope": "Symbolic 12-byte buffer and depth cap prove panic-freedom, non-empty accepted JSON, exact rejection of \\u0000 and lone surrogate \\ud800, and valid object acceptance.",
+      "excluded": "Arbitrary buffers longer than 12 bytes in CBMC symbolic mode",
+      "required_covers": [
+        "goal_71_1",
+        "goal_71_2"
+      ]
+    },
+    {
+      "harness": "formal_proofs::kani_proofs::proof_json_duplicate_key_and_unicode_escape_equivalence_always_rejected",
+      "lane": "nightly",
+      "scope": "Two symbolic lowercase ASCII key bytes prove both literal and \\u00XX-escaped two-key JSON objects return DuplicateObjectKey iff c1 == c2.",
+      "excluded": "Multi-character keys and non-BMP surrogate-pair keys in CBMC symbolic mode",
+      "required_covers": [
+        "goal_72_1",
+        "goal_72_2"
+      ]
+    },
+    {
+      "harness": "formal_proofs::kani_proofs::proof_subagent_delegation_non_laundering_and_capability_subset",
+      "lane": "nightly",
+      "scope": "Fully symbolic taint masks, capability masks, depth bounds, and secret flag prove Allowed iff monotonic taint, capability subset, depth < max_depth, and no untrusted-secret leak.",
+      "excluded": "HMAC envelope signature cryptography (covered in Python/unit tests)",
+      "required_covers": [
+        "goal_73_1",
+        "goal_73_2"
+      ]
+    },
+    {
+      "harness": "formal_proofs::kani_proofs::proof_subagent_two_hop_transitive_taint_and_capability_invariance",
+      "lane": "nightly",
+      "scope": "Fully symbolic two-hop subagent delegation chain proves transitive taint monotonicity, capability attenuation, and depth <= max_depth.",
+      "excluded": "Cycles across concurrent external orchestrators",
+      "required_covers": [
+        "goal_74_1",
+        "goal_74_2"
+      ]
+    },
+    {
+      "harness": "formal_proofs::kani_proofs::proof_env_var_classifier_all_case_permutations_of_ld_preload_and_gate_tamper",
+      "lane": "nightly",
+      "scope": "Symbolic 16-bit case-flip mask proves all ASCII case permutations of LD_PRELOAD and AETHERIS_IFC_TAINT prefix are blocked while PATH is clean.",
+      "excluded": "OS-specific environment value semantics",
+      "required_covers": [
+        "goal_75_1",
+        "goal_75_2"
+      ]
+    },
+    {
+      "harness": "formal_proofs::kani_proofs::proof_persistent_memory_write_blocks_all_untrusted_taint_and_sleeper_triggers",
+      "lane": "nightly",
+      "scope": "Fully symbolic taint mask, memory target flag, and sleeper flag prove persistent memory writes never pass when untrusted taint or sleeper trigger is active.",
+      "excluded": "NLP/regex sleeper-phrase classification accuracy (covered by calibration corpus)",
+      "required_covers": [
+        "goal_76_1",
+        "goal_76_2"
+      ]
     }
   ]
 }

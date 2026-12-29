@@ -41,7 +41,8 @@ fn print_help() {
          \t--state-dir <path>     State directory for aetheris_kernel.json\n\
          \t--wal <path>           Hash-chained WAL path (default: <state_dir>/aetheris_kernel_wal.jsonl)\n\
          \t--no-wal               Disable WAL persistence (in-memory only)\n\
-         \t--auth <token>         Shared auth token required on each JSON-RPC request\n\
+         \t--auth <token>         Shared auth token required on each JSON-RPC request (prefer --auth-file or AETHERIS_KERNEL_AUTH)\n\
+         \t--auth-file <path>     Read shared auth token from file (avoids /proc/cmdline exposure)\n\
          \t--max-requests <usize> Exit cleanly after serving N requests (0 = unlimited)\n\
          \t-h, --help             Print this help message"
     );
@@ -205,6 +206,7 @@ fn main() {
     let mut wal_opt: Option<PathBuf> = None;
     let mut no_wal = false;
     let mut auth_opt: Option<String> = None;
+    let mut auth_file_opt: Option<PathBuf> = None;
     let mut max_requests: usize = 0;
 
     let mut i = 0usize;
@@ -244,6 +246,10 @@ fn main() {
                 auth_opt = Some(raw_args[i + 1].clone());
                 i += 2;
             }
+            "--auth-file" if i + 1 < raw_args.len() => {
+                auth_file_opt = Some(PathBuf::from(&raw_args[i + 1]));
+                i += 2;
+            }
             "--max-requests" if i + 1 < raw_args.len() => {
                 max_requests = match raw_args[i + 1].parse::<usize>() {
                     Ok(n) => n,
@@ -270,7 +276,40 @@ fn main() {
     }
 
     let resolved_state_dir = state_dir.unwrap_or_else(resolve_state_dir);
-    let auth = auth_opt.unwrap_or_else(generate_auth_token);
+    let auth = if let Some(ref af_path) = auth_file_opt {
+        match fs::read_to_string(af_path) {
+            Ok(raw_tok) => {
+                let trimmed = raw_tok.trim().to_string();
+                if trimmed.len() < 16 {
+                    eprintln!("aetheris-kernel: fatal: --auth-file token must be at least 16 bytes");
+                    std::process::exit(2);
+                }
+                trimmed
+            }
+            Err(e) => {
+                eprintln!(
+                    "aetheris-kernel: fatal: failed to read --auth-file {}: {e}",
+                    af_path.display()
+                );
+                std::process::exit(2);
+            }
+        }
+    } else if let Some(tok) = auth_opt {
+        tok
+    } else if let Ok(env_tok) = std::env::var("AETHERIS_KERNEL_AUTH") {
+        std::env::remove_var("AETHERIS_KERNEL_AUTH");
+        let trimmed = env_tok.trim().to_string();
+        if trimmed.is_empty() {
+            generate_auth_token()
+        } else if trimmed.len() < 16 {
+            eprintln!("aetheris-kernel: fatal: AETHERIS_KERNEL_AUTH must be at least 16 bytes");
+            std::process::exit(2);
+        } else {
+            trimmed
+        }
+    } else {
+        generate_auth_token()
+    };
     let root_secret = std::env::var("AETHERIS_CAPABILITY_SECRET").unwrap_or_default();
 
     let tcp_listener = match TcpListener::bind(("127.0.0.1", port)) {
@@ -290,10 +329,60 @@ fn main() {
 
     #[cfg(unix)]
     let uds_listener_opt = if let Some(ref upath) = uds_path {
+        use std::os::unix::fs::{FileTypeExt, MetadataExt};
         if let Some(parent) = upath.parent() {
-            let _ = fs::create_dir_all(parent);
+            if !parent.as_os_str().is_empty() {
+                if let Err(e) = fs::create_dir_all(parent) {
+                    eprintln!(
+                        "aetheris-kernel: failed to create UDS parent dir {}: {e}",
+                        parent.display()
+                    );
+                    std::process::exit(1);
+                }
+                match fs::symlink_metadata(parent) {
+                    Ok(pmeta) => {
+                        if !pmeta.file_type().is_dir() || pmeta.file_type().is_symlink() {
+                            eprintln!(
+                                "aetheris-kernel: refusing UDS bind in non-directory or symlink parent {}",
+                                parent.display()
+                            );
+                            std::process::exit(1);
+                        }
+                        let mode = pmeta.mode();
+                        if (mode & 0o002) != 0 && (mode & 0o1000) == 0 {
+                            eprintln!(
+                                "aetheris-kernel: refusing UDS bind in world-writable non-sticky dir {}",
+                                parent.display()
+                            );
+                            std::process::exit(1);
+                        }
+                    }
+                    Err(e) => {
+                        eprintln!(
+                            "aetheris-kernel: failed to stat UDS parent dir {}: {e}",
+                            parent.display()
+                        );
+                        std::process::exit(1);
+                    }
+                }
+            }
         }
-        let _ = fs::remove_file(upath);
+        if let Ok(existing_meta) = fs::symlink_metadata(upath) {
+            if existing_meta.file_type().is_symlink() || !existing_meta.file_type().is_socket() {
+                eprintln!(
+                    "aetheris-kernel: refusing to unlink non-socket or symlink at {}",
+                    upath.display()
+                );
+                std::process::exit(1);
+            }
+            if let Err(e) = fs::remove_file(upath) {
+                eprintln!(
+                    "aetheris-kernel: failed to remove stale UDS {}: {e}",
+                    upath.display()
+                );
+                std::process::exit(1);
+            }
+        }
         match std::os::unix::net::UnixListener::bind(upath) {
             Ok(ul) => {
                 set_owner_only_perms(upath);

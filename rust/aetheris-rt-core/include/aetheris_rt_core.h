@@ -57,7 +57,7 @@ int32_t aetheris_rt_motor_pd_step(
     int32_t *out_brownout_intervened
 );
 
-/** Returns the packed v0.41.0 C-ABI version (`0x00290001u`). */
+/** Returns the packed v0.42.0 C-ABI version (`0x002A0001u`). */
 uint32_t aetheris_rt_abi_version(void);
 
 /** Evaluate quintic minimum-jerk blend kernel alpha(s), alpha'(s), alpha''(s) on s in [0, 1]. */
@@ -201,6 +201,39 @@ int32_t aetheris_rt_verify_oauth21_callback_invariants(
     uint64_t issued_at_s,
     uint64_t now_s,
     uint64_t max_ttl_s
+);
+
+/** Strictly validate RFC 8259 JSON against duplicate keys (incl. \\uXXXX), NULs, lone surrogates, and depth (0 ok, 1..=6 reject, -1 null/oversize). */
+int32_t aetheris_rt_verify_json_strict_no_dup_or_nul(
+    const uint8_t *buf_ptr,
+    uintptr_t buf_len,
+    uint8_t max_depth
+);
+
+/** Verify monotonic taint, capability subset, depth cap, and secret-leak veto for a subagent hop (0 allowed, 1..=4 reject). */
+int32_t aetheris_rt_verify_subagent_delegation_step(
+    uint32_t parent_taint_mask,
+    uint32_t child_taint_mask,
+    uint64_t parent_cap_mask,
+    uint64_t child_cap_mask,
+    uint8_t current_depth,
+    uint8_t max_depth,
+    uint32_t untrusted_taint_mask,
+    int32_t prompt_contains_secret
+);
+
+/** Case-insensitively classify an environment variable name (0 clean, 1 gate tamper, 2 runtime injection, -1 null/oversize). */
+int32_t aetheris_rt_inspect_env_var_name(
+    const uint8_t *name_ptr,
+    uintptr_t name_len
+);
+
+/** Gate writes to persistent agent memory / instruction surfaces (0 allowed, 1 untrusted taint poisoning, 2 sleeper trigger). */
+int32_t aetheris_rt_verify_persistent_memory_write_gate(
+    uint32_t session_taint_mask,
+    uint32_t untrusted_taint_mask,
+    int32_t is_memory_target,
+    int32_t has_sleeper_pattern
 );
 
 #ifdef __cplusplus
