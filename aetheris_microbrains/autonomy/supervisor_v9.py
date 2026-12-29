@@ -4,6 +4,7 @@ import json
 import sqlite3
 import time
 from ..hosts.isaac_inspection import CASES, availability, backend
+from . import inspection_transfer as _inspection_transfer  # noqa: F401
 from .deliveries import Host
 from .mission_store import Journal
 from .robot_evidence import trace
