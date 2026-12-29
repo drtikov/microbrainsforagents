@@ -142,13 +142,45 @@ def main(argv: Optional[List[str]] = None) -> int:
     spec_tiers = repo / "spec/capability_tiers.json"
     pkg_tiers = repo / "aetheris_microbrains/core/capability_tiers.json"
     if spec_tiers.is_file():
-        spec_text = spec_tiers.read_text(encoding="utf-8")
         if not pkg_tiers.is_file() or pkg_tiers.read_bytes() != spec_tiers.read_bytes():
             stale = True
             print("capability_tiers.json parity drift between spec/ and aetheris_microbrains/core/")
             if args.write:
                 pkg_tiers.write_bytes(spec_tiers.read_bytes())
                 print("  synced aetheris_microbrains/core/capability_tiers.json from spec/capability_tiers.json")
+        # Domain & tier-stratification consistency check against DomainEnvelopeGateway.
+        from aetheris_microbrains.core.domain_gateway import DomainEnvelopeGateway
+
+        tiers_obj = json.loads(spec_tiers.read_text(encoding="utf-8"))
+        tier_domains: List[str] = []
+        for _tk, tv in (tiers_obj.get("tiers") or {}).items():
+            if isinstance(tv, dict):
+                tier_domains.extend(str(d) for d in (tv.get("domains") or ()))
+        gw_domains = DomainEnvelopeGateway().list_domains()
+        if len(tier_domains) != len(set(tier_domains)) or set(tier_domains) != set(gw_domains):
+            stale = True
+            print(
+                f"capability_tiers.json domain mismatch: tiers={len(tier_domains)} "
+                f"(unique={len(set(tier_domains))}) vs gateway={len(gw_domains)}"
+            )
+    banned_domain_fossils = (
+        "cartridges (10/10)",
+        "`25/25` static spec checks",
+        "across **56 high-consequence domains**",
+        "(48 domains: 23 specialized",
+        "37 configured safety domains",
+        "37 high-consequence tool domains",
+        "76 stateful cross-domain policy envelopes (`76/76` conformance verified",
+    )
+    for name in DOCS:
+        path = repo / name
+        if not path.is_file():
+            continue
+        doc_raw = path.read_text(encoding="utf-8")
+        for fossil in banned_domain_fossils:
+            if fossil in doc_raw:
+                stale = True
+                print(f"{name}: stale domain-count fossil found: {fossil!r}")
     for name in DOCS:
         path = repo / name
         if not path.is_file():
