@@ -892,7 +892,7 @@ def validate_outbound_http_url(
         eff_fail_closed = (
             bool(fail_closed_dns)
             if fail_closed_dns is not None
-            else (os.getenv("AETHERIS_FAIL_CLOSED_DNS", "").strip() == "1")
+            else (os.getenv("AETHERIS_FAIL_CLOSED_DNS", "1").strip() != "0")
         )
         resolve_call = resolver_fn or socket.getaddrinfo
         try:

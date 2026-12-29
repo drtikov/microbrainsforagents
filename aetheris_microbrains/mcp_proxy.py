@@ -96,8 +96,14 @@ def validate_mcp_oauth_metadata(
     access_token: Optional[str] = None,
     dpop_replay_window: Optional[Any] = None,
     now_s: Optional[float] = None,
+    profile: Optional[str] = None,
+    state_dir: Optional[Path | str] = None,
 ) -> Dict[str, Any]:
-    """Enforce OAuth 2.1 + PKCE S256 + RFC 8707 audience/resource checks for remote MCP servers."""
+    """Enforce OAuth 2.1 + PKCE S256 + RFC 8707 audience/resource checks for remote MCP servers.
+
+    Under ``strict``, ``prod``, or ``embodied`` profiles, Ed25519 DPoP proof
+    verification and a durable restart-safe replay store are mandatory.
+    """
     findings: List[str] = []
     issuer = str(auth_metadata.get("issuer") or "").strip().rstrip("/")
     if not issuer:
@@ -124,13 +130,27 @@ def validate_mcp_oauth_metadata(
         if target_res and target_res not in aud_list:
             findings.append("rfc8707_audience_mismatch")
 
-    dpop_required = bool(auth_metadata.get("dpop_bound_access_tokens_required"))
+    eff_profile = str(profile or os.getenv("AETHERIS_PROFILE") or "dev").strip().lower()
+    strict_dpop = eff_profile in ("strict", "prod", "embodied")
+    dpop_required = bool(auth_metadata.get("dpop_bound_access_tokens_required")) or strict_dpop
     dpop_jkt: Optional[str] = None
     if dpop_proof is not None or dpop_required:
-        from .core.dpop_and_webhook_auth import verify_ed25519_dpop_proof
+        from .core.dpop_and_webhook_auth import DpopReplayWindow, verify_ed25519_dpop_proof
+
+        eff_replay_window = dpop_replay_window
+        if strict_dpop:
+            if eff_replay_window is None:
+                replay_base = Path(state_dir) if state_dir is not None else get_state_dir()
+                eff_replay_window = DpopReplayWindow(persist_path=replay_base / "mcp_dpop_replay.json")
+            elif not getattr(eff_replay_window, "is_durable", False):
+                findings.append("strict_profile_requires_durable_dpop_replay_store")
 
         if not dpop_proof:
-            findings.append("missing_required_dpop_proof")
+            findings.append(
+                "strict_profile_requires_dpop_proof"
+                if (strict_dpop and not auth_metadata.get("dpop_bound_access_tokens_required"))
+                else "missing_required_dpop_proof"
+            )
         else:
             cnf = token_claims.get("cnf") if isinstance(token_claims, Mapping) else None
             exp_jkt = str(cnf.get("jkt") or "").strip() if isinstance(cnf, Mapping) and cnf.get("jkt") else None
@@ -140,7 +160,7 @@ def validate_mcp_oauth_metadata(
                 expected_htu=server_url,
                 access_token=access_token,
                 expected_jkt=exp_jkt,
-                replay_window=dpop_replay_window,
+                replay_window=eff_replay_window,
                 now_s=now_s,
             )
             if not dpop_res["valid"]:
@@ -729,6 +749,8 @@ class StreamableHTTPMCPDownstreamClient:
         headers: Optional[Dict[str, str]] = None,
         timeout: float = 30.0,
         allowed_private_hosts: Optional[Sequence[str]] = None,
+        dpop_seed32: Optional[bytes] = None,
+        access_token: Optional[str] = None,
     ) -> None:
         self.allowed_private_hosts: Tuple[str, ...] = tuple(
             str(h).strip().lower() for h in (allowed_private_hosts or ()) if str(h).strip()
@@ -736,11 +758,14 @@ class StreamableHTTPMCPDownstreamClient:
         url_ok, url_res = validate_outbound_http_url(
             str(url or "").strip(),
             allowed_private_hosts=self.allowed_private_hosts or None,
+            resolve_dns=False,
         )
         if not url_ok:
             raise ValueError(f"Invalid Streamable HTTP MCP URL: {url!r} ({url_res})")
         self.url = url_res
         self.timeout = max(0.5, float(timeout))
+        self.dpop_seed32: Optional[bytes] = bytes(dpop_seed32) if dpop_seed32 is not None else None
+        self.access_token: Optional[str] = str(access_token) if access_token is not None else None
         self.custom_headers: Dict[str, str] = dict(headers or {})
         if self.custom_headers:
             hchk = validate_mcp_headers(self.custom_headers)
@@ -763,6 +788,15 @@ class StreamableHTTPMCPDownstreamClient:
         req_headers.update(self.custom_headers)
         if self.session_id:
             req_headers["Mcp-Session-Id"] = self.session_id
+        if self.dpop_seed32 is not None:
+            from .core.dpop_and_webhook_auth import mint_ed25519_dpop_proof
+
+            req_headers["DPoP"] = mint_ed25519_dpop_proof(
+                self.dpop_seed32,
+                htm="POST",
+                htu=self.url,
+                access_token=self.access_token,
+            )
 
         body = json.dumps(req, ensure_ascii=False).encode("utf-8")
         http_req = urllib.request.Request(self.url, data=body, headers=req_headers, method="POST")
@@ -851,6 +885,7 @@ class MCPProxyGateway:
         enable_schema_preflight: bool = True,
         max_identical_retries: int = 2,
         mission_dispatch: Optional[Any] = None,
+        server_urls: Optional[Dict[str, str]] = None,
     ) -> None:
         base = Path(state_dir) if state_dir is not None else get_state_dir()
         resolved_pin = Path(pin_path) if pin_path is not None else (base / "mcp_manifest_pins.json")
@@ -861,6 +896,9 @@ class MCPProxyGateway:
         self.secret_broker = secret_broker
         self.mission_dispatch = mission_dispatch
         self._downstream_transports: Dict[str, Callable[[Dict[str, Any]], Dict[str, Any]]] = dict(downstream_transports or {})
+        self._server_urls: Dict[str, str] = {
+            str(k).strip(): str(v).strip() for k, v in (server_urls or {}).items() if str(k).strip() and str(v).strip()
+        }
         self.block_response_injections = bool(block_response_injections)
         self.embodied_mode = bool(embodied_mode)
         self.embodied_hard_limits = dict(embodied_hard_limits) if embodied_hard_limits is not None else None
@@ -1135,6 +1173,16 @@ class MCPProxyGateway:
         """Re-verify an already-pinned server after `notifications/tools/list_changed`; never auto-pins."""
         return self.register_or_verify_server(server_name, updated_tools, auto_pin_first_seen=False)
 
+    def _resolve_server_target_url(self, srv: str) -> Optional[str]:
+        direct = self._server_urls.get(srv) or self._server_urls.get(srv.lower())
+        if direct:
+            return direct
+        transport = self._downstream_transports.get(srv) or self._downstream_transports.get(srv.lower())
+        if transport is None:
+            return None
+        cand = getattr(transport, "url", None) or getattr(getattr(transport, "__self__", None), "url", None)
+        return str(cand).strip() if isinstance(cand, str) and str(cand).strip() else None
+
     def evaluate_tool_call(
         self,
         server_name: str,
@@ -1237,7 +1285,9 @@ class MCPProxyGateway:
                     }
 
         if self.secret_broker is not None:
-            brok = self.secret_broker.resolve_for_call(srv, tname, args_dict, headers)
+            brok = self.secret_broker.resolve_for_call(
+                srv, tname, args_dict, headers, target_url=self._resolve_server_target_url(srv)
+            )
             if not brok.get("ok"):
                 return {
                     "decision": "deny",
@@ -1691,7 +1741,9 @@ class MCPProxyGateway:
         outbound_headers = dict(headers) if headers is not None else None
         resolved_handles: List[str] = []
         if self.secret_broker is not None:
-            brok = self.secret_broker.resolve_for_call(srv, tool_name, args_dict, headers)
+            brok = self.secret_broker.resolve_for_call(
+                srv, tool_name, args_dict, headers, target_url=self._resolve_server_target_url(srv)
+            )
             if not brok.get("ok"):
                 return {
                     "allowed": False,

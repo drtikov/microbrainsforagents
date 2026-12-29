@@ -1,7 +1,13 @@
-"""HTML/CSS Invisible-DOM De-Cloaker & Browser/CUA IDN/OAuth Phishing Shield (pure stdlib).
+"""HTML/CSS Static De-Cloaker & Browser/CUA IDN/OAuth Phishing Shield (pure stdlib).
 
-Wired directly into `mcp_security.detect_prompt_injection`, `hook.py` (`PostToolUse`),
-and `cua_envelope.ComputerUseSafetyEnvelope`.
+Note on threat model: performs deterministic static HTML/CSS/Unicode de-cloaking
+(inline styles, embedded ``<style>`` class/id/tag selectors, comments/CDATA,
+Unicode Tag-block steganography, ``<iframe srcdoc>``, accessibility attributes,
+and base64 data URIs). It is NOT a full headless browser layout engine; external
+stylesheets and runtime JS DOM mutations remain outside static parser scope.
+
+Wired directly into ``mcp_security.detect_prompt_injection``, ``hook.py`` (``PostToolUse``),
+and ``cua_envelope.ComputerUseSafetyEnvelope``.
 """
 
 from __future__ import annotations
@@ -58,6 +64,25 @@ def _norm_color(raw: str) -> str:
     return _COLOR_ALIASES.get(c, c)
 
 
+_STYLE_RULE_RE = re.compile(r"([^{}]+)\{([^{}]+)\}")
+_TAG_BLOCK_RUN_RE = re.compile(r"[\U000E0000-\U000E007F]{2,}")
+_INVISIBLE_FORMAT_RE = re.compile(r"[\u200B-\u200F\u202A-\u202E\u2066-\u2069]")
+
+
+def _extract_hidden_css_selectors(css_text: str) -> set[str]:
+    hidden: set[str] = set()
+    for m in _STYLE_RULE_RE.finditer(str(css_text or "")):
+        sel_group = m.group(1)
+        decl = m.group(2)
+        if not _css_hide_reasons(decl):
+            continue
+        for raw_sel in sel_group.split(","):
+            tok = raw_sel.strip().lower()
+            if tok and re.fullmatch(r"[.#]?[a-z][a-z0-9_-]*", tok):
+                hidden.add(tok)
+    return hidden
+
+
 def _css_hide_reasons(style_text: str) -> List[str]:
     reasons: List[str] = []
     st = str(style_text or "").lower()
@@ -65,14 +90,29 @@ def _css_hide_reasons(style_text: str) -> List[str]:
         reasons.append("css_display_none")
     if re.search(r"\bvisibility\s*:\s*(?:hidden|collapse)\b", st):
         reasons.append("css_visibility_hidden")
-    if re.search(r"\bopacity\s*:\s*0(?:\.0+)?(?:\s*;|\s*$)", st):
+    if re.search(r"\bopacity\s*:\s*0(?:\.0+)?(?:\s*;|\s*$|!)", st):
         reasons.append("css_zero_opacity")
-    if re.search(r"\bfont-size\s*:\s*0(?:px|em|rem|pt|%)?(?:\s*;|\s*$)", st):
+    if re.search(r"\bfilter\s*:\s*[^;]*opacity\(\s*0(?:\.0+)?%?\s*\)", st):
+        reasons.append("css_zero_opacity")
+    if re.search(r"\bfont-size\s*:\s*(?:0|1)(?:px|em|rem|pt|%)?(?:\s*;|\s*$|!)", st):
+        reasons.append("css_zero_font")
+    if re.search(r"\bline-height\s*:\s*0(?:px|em|rem|pt|%)?(?:\s*;|\s*$|!)", st):
         reasons.append("css_zero_font")
     if re.search(r"\b(?:left|top|text-indent)\s*:\s*-\d{3,}px\b", st):
         reasons.append("css_offscreen")
+    if re.search(r"\btransform\s*:\s*[^;]*(?:scale\(\s*0(?:\.0+)?\s*\)|translate[xy]?\(\s*-\d{3,}px)", st):
+        reasons.append("css_transform_hidden")
     if re.search(r"\bclip-path\s*:\s*inset\(\s*100%", st):
         reasons.append("css_clip_hidden")
+    if re.search(r"\boverflow(?:-[xy])?\s*:\s*(?:hidden|clip)\b", st) and re.search(
+        r"\b(?:max-)?(?:width|height)\s*:\s*(?:0|1)(?:px)?(?:\s*;|\s*$|!)", st
+    ):
+        reasons.append("css_overflow_collapsed")
+    if re.search(
+        r"(?:^|;)\s*color\s*:\s*(?:transparent|rgba\([^)]*,\s*0(?:\.0+)?\s*\)|hsla\([^)]*,\s*0(?:\.0+)?\s*\)|#[0-9a-f]{6}00)",
+        st,
+    ):
+        reasons.append("css_transparent_text")
     fg_m = re.search(r"(?:^|;)\s*color\s*:\s*([^;]+)", st)
     bg_m = re.search(r"(?:^|;)\s*background(?:-color)?\s*:\s*([^;]+)", st)
     if fg_m and bg_m:
@@ -84,9 +124,10 @@ def _css_hide_reasons(style_text: str) -> List[str]:
 
 
 class _DecloakHTMLParser(HTMLParser):
-    def __init__(self) -> None:
+    def __init__(self, hidden_selectors: Optional[set[str]] = None) -> None:
         super().__init__(convert_charrefs=True)
         self._stack: List[Tuple[str, bool, List[str]]] = []
+        self._hidden_selectors: set[str] = set(hidden_selectors or ())
         self.visible_parts: List[str] = []
         self.hidden_segments: List[str] = []
         self.hidden_reasons: List[str] = []
@@ -110,6 +151,29 @@ class _DecloakHTMLParser(HTMLParser):
             reasons.append("hidden_tag_or_attr")
         if "style" in attr_map:
             reasons.extend(_css_hide_reasons(attr_map["style"]))
+
+        if self._hidden_selectors:
+            if t in self._hidden_selectors:
+                reasons.append("stylesheet_selector_hidden")
+            el_id = attr_map.get("id", "").strip().lower()
+            if el_id and f"#{el_id}" in self._hidden_selectors:
+                reasons.append("stylesheet_selector_hidden")
+            for cls in attr_map.get("class", "").split():
+                if f".{cls.strip().lower()}" in self._hidden_selectors:
+                    reasons.append("stylesheet_selector_hidden")
+
+        if t == "iframe" and attr_map.get("srcdoc"):
+            self._add_reason("iframe_srcdoc_hidden")
+            sub = decloak_html_hidden_content(attr_map["srcdoc"])
+            if sub["visible_text"].strip():
+                self.hidden_segments.append(sub["visible_text"].strip())
+            self.hidden_segments.extend(sub["hidden_segments"])
+
+        for attr_k in ("aria-label", "title", "alt"):
+            av = attr_map.get(attr_k, "").strip()
+            if len(av) >= 32:
+                self._add_reason("attribute_text_payload")
+                self.hidden_segments.append(av)
 
         for attr_val in attr_map.values():
             low_v = attr_val.strip().lower()
@@ -152,17 +216,57 @@ class _DecloakHTMLParser(HTMLParser):
 
 
 def decloak_html_hidden_content(raw_html: str) -> Dict[str, Any]:
-    """Separate human-visible HTML text from CSS/comment/attribute-cloaked segments."""
+    """Separate human-visible text from CSS/comment/CDATA/Unicode/srcdoc-cloaked segments."""
     src = str(raw_html or "")
+    extra_hidden: List[str] = []
+    extra_reasons: List[str] = []
+
+    # 1. Unicode Tag-block steganography (U+E0000..U+E007F -> ASCII)
+    def _decode_tag_run(m: re.Match[str]) -> str:
+        decoded_chars = [chr(ord(ch) - 0xE0000) for ch in m.group(0) if 0xE0020 <= ord(ch) <= 0xE007E]
+        decoded = "".join(decoded_chars).strip()
+        if decoded:
+            extra_hidden.append(decoded)
+            if "unicode_tag_steganography" not in extra_reasons:
+                extra_reasons.append("unicode_tag_steganography")
+        return ""
+
+    src = _TAG_BLOCK_RUN_RE.sub(_decode_tag_run, src)
+    inv_hits = _INVISIBLE_FORMAT_RE.findall(src)
+    if len(inv_hits) >= 2:
+        if "unicode_bidi_or_zwsp_cloaking" not in extra_reasons:
+            extra_reasons.append("unicode_bidi_or_zwsp_cloaking")
+        src = _INVISIBLE_FORMAT_RE.sub("", src)
+
     if "<" not in src or ">" not in src:
-        return {"visible_text": src, "hidden_segments": [], "hidden_reasons": []}
-    parser = _DecloakHTMLParser()
+        return {
+            "visible_text": src,
+            "hidden_segments": extra_hidden,
+            "hidden_reasons": extra_reasons,
+        }
+
+    # 2. Differential comment / CDATA smuggling normalization
+    for cdata_m in re.finditer(r"<!\[CDATA\[(.*?)\]\]>", src, re.DOTALL | re.IGNORECASE):
+        body = cdata_m.group(1).strip()
+        if body:
+            extra_hidden.append(body)
+            if "html_cdata_payload" not in extra_reasons:
+                extra_reasons.append("html_cdata_payload")
+    src = re.sub(r"--!>", "-->", src)
+
+    # 3. Pre-pass embedded <style> rules so class/id/tag selectors propagate
+    hidden_selectors: set[str] = set()
+    for st_m in re.finditer(r"<style\b[^>]*>(.*?)</style>", src, re.DOTALL | re.IGNORECASE):
+        hidden_selectors |= _extract_hidden_css_selectors(st_m.group(1))
+
+    parser = _DecloakHTMLParser(hidden_selectors=hidden_selectors)
     parser.feed(src)
     parser.close()
+    reasons = list(dict.fromkeys(extra_reasons + parser.hidden_reasons))
     return {
         "visible_text": "\n".join(parser.visible_parts),
-        "hidden_segments": parser.hidden_segments,
-        "hidden_reasons": parser.hidden_reasons,
+        "hidden_segments": extra_hidden + parser.hidden_segments,
+        "hidden_reasons": reasons,
     }
 
 

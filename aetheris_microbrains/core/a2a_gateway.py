@@ -48,7 +48,14 @@ def canonical_agent_card_sha256(card: Mapping[str, Any]) -> str:
     return hashlib.sha256(canon).hexdigest()
 
 
-def _validate_agent_url(raw_url: str, *, require_https: bool = True, allow_loopback: bool = False) -> Optional[str]:
+def _validate_agent_url(
+    raw_url: str,
+    *,
+    require_https: bool = True,
+    allow_loopback: bool = False,
+    resolve_dns: bool = False,
+    resolver_fn: Optional[Any] = None,
+) -> Optional[str]:
     url = str(raw_url or "").strip()
     if not url:
         return "missing_agent_url"
@@ -64,7 +71,14 @@ def _validate_agent_url(raw_url: str, *, require_https: bool = True, allow_loopb
         return None
     if require_https and parsed.scheme != "https":
         return "insecure_agent_url_scheme_requires_https"
-    ok, reason = validate_outbound_http_url(url, resolve_dns=False)
+    ok, reason = validate_outbound_http_url(
+        url,
+        allow_loopback=allow_loopback,
+        allow_private=False,
+        resolve_dns=resolve_dns,
+        fail_closed_dns=True,
+        resolver_fn=resolver_fn,
+    )
     if not ok:
         return f"unsafe_agent_url:{reason}"
     return None
@@ -77,11 +91,14 @@ def verify_a2a_agent_card(
     pinned_sha256: Optional[str] = None,
     require_https: bool = True,
     allow_loopback: bool = False,
+    resolve_dns: bool = False,
 ) -> Dict[str, Any]:
     """Fail-closed validation and rug-pull digest pinning for a remote A2A Agent Card."""
     findings: List[str] = []
 
-    err_src = _validate_agent_url(card_url, require_https=require_https, allow_loopback=allow_loopback)
+    err_src = _validate_agent_url(
+        card_url, require_https=require_https, allow_loopback=allow_loopback, resolve_dns=resolve_dns
+    )
     if err_src:
         findings.append(f"card_url:{err_src}")
 
@@ -94,7 +111,9 @@ def verify_a2a_agent_card(
 
     endpoint_url = str(card_payload.get("url") or "").strip()
     if endpoint_url:
-        err_ep = _validate_agent_url(endpoint_url, require_https=require_https, allow_loopback=allow_loopback)
+        err_ep = _validate_agent_url(
+            endpoint_url, require_https=require_https, allow_loopback=allow_loopback, resolve_dns=resolve_dns
+        )
         if err_ep:
             findings.append(f"endpoint_url:{err_ep}")
 
@@ -370,7 +389,9 @@ def _sanitize_inbound_parts(parts: Any, source_agent_id: str, findings: List[str
             f_obj = dict(p_copy["file"])
             uri = str(f_obj.get("uri") or "").strip()
             if uri:
-                ok, reason = validate_outbound_http_url(uri)
+                ok, reason = validate_outbound_http_url(
+                    uri, allow_loopback=False, allow_private=False, resolve_dns=False
+                )
                 if not ok:
                     findings.append(f"unsafe_file_part_uri:{reason}")
                     f_obj["uri"] = "[BLOCKED_UNSAFE_A2A_URI]"
@@ -444,8 +465,12 @@ def _is_loopback_url(url: str) -> bool:
 
 
 def _read_bounded_http_json(req: urllib.request.Request, *, url: str, allow_loopback: bool, timeout_s: float) -> Dict[str, Any]:
-    opener = urllib.request.urlopen if (allow_loopback and _is_loopback_url(url)) else safe_urlopen
-    with opener(req, timeout=float(timeout_s)) as resp:
+    with safe_urlopen(
+        req,
+        timeout=float(timeout_s),
+        allow_loopback=allow_loopback,
+        allow_private=False,
+    ) as resp:
         raw = resp.read(_MAX_A2A_HTTP_BYTES + 1)
     if len(raw) > _MAX_A2A_HTTP_BYTES:
         raise ValueError("a2a_response_exceeds_size_limit")
@@ -471,7 +496,9 @@ class A2AHTTPClient:
         timeout_s: float = 10.0,
     ) -> Dict[str, Any]:
         """Fetch a remote `/.well-known/agent.json` card and validate fail-closed."""
-        url_err = _validate_agent_url(card_url, require_https=require_https, allow_loopback=allow_loopback)
+        url_err = _validate_agent_url(
+            card_url, require_https=require_https, allow_loopback=allow_loopback, resolve_dns=True
+        )
         if url_err:
             return {"valid": False, "decision": "deny", "sha256": "", "findings": [f"card_url:{url_err}"]}
         req = urllib.request.Request(card_url, headers={"Accept": "application/json"}, method="GET")
@@ -509,9 +536,12 @@ class A2AHTTPClient:
         require_https: bool = True,
         allow_loopback: bool = False,
         timeout_s: float = 15.0,
+        dpop_seed32: Optional[bytes] = None,
     ) -> Dict[str, Any]:
         """Screen outbound task, POST JSON-RPC `tasks/send`, and screen inbound result."""
-        url_err = _validate_agent_url(endpoint_url, require_https=require_https, allow_loopback=allow_loopback)
+        url_err = _validate_agent_url(
+            endpoint_url, require_https=require_https, allow_loopback=allow_loopback, resolve_dns=True
+        )
         if url_err:
             return {"allowed": False, "decision": "deny", "reason": f"endpoint_url:{url_err}", "response": None}
 
@@ -524,6 +554,8 @@ class A2AHTTPClient:
             allowed_skills=allowed_skills,
             ttl_s=ttl_s,
             ifc_lattice=ifc_lattice,
+            dpop_seed32=dpop_seed32,
+            target_url=endpoint_url,
         )
         if not prep.get("allowed"):
             return {**prep, "response": None}
@@ -535,10 +567,13 @@ class A2AHTTPClient:
             "params": prep["forwarded_task"],
         }
         body = json.dumps(rpc_req, ensure_ascii=False).encode("utf-8")
+        req_headers = {"Content-Type": "application/json", "Accept": "application/json"}
+        if prep.get("dpop_proof"):
+            req_headers["DPoP"] = str(prep["dpop_proof"])
         req = urllib.request.Request(
             endpoint_url,
             data=body,
-            headers={"Content-Type": "application/json", "Accept": "application/json"},
+            headers=req_headers,
             method="POST",
         )
         try:

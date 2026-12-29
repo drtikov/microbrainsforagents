@@ -640,7 +640,13 @@ class ZeroTrustEgressBroker:
             self._record_audit(url, host, False, "domain_not_allowlisted")
             return 403, {"allowed": False, "reason": "domain_not_allowlisted"}
         if not self.allow_loopback_upstream:
-            ok_ssrf, ssrf_res = validate_outbound_http_url(url)
+            ok_ssrf, ssrf_res = validate_outbound_http_url(
+                url,
+                allow_loopback=False,
+                allow_private=False,
+                resolve_dns=(self._transport is None),
+                fail_closed_dns=True,
+            )
             if not ok_ssrf:
                 self._record_audit(url, host, False, f"ssrf_blocked:{ssrf_res}")
                 return 403, {"allowed": False, "reason": f"ssrf_blocked:{ssrf_res}"}
@@ -656,6 +662,7 @@ class ZeroTrustEgressBroker:
                 tool_name,
                 {"body": body_text} if body_text is not None else {},
                 headers=headers,
+                target_url=url,
             )
             if not res_sec.get("ok"):
                 reason = str(res_sec.get("reason_code") or "secret_scope_denied")

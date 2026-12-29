@@ -10,19 +10,24 @@ import base64
 import hashlib
 import hmac
 import json
+import os
 import secrets
+import tempfile
 import threading
 import time
 from collections import OrderedDict
+from pathlib import Path
 from typing import Any, Dict, Optional
 from urllib.parse import urlparse
 
+from .atomic import atomic_replace
 from .ed25519_and_uri_guard import (
     ed25519_public_key_from_seed,
     ed25519_sign,
     ed25519_validate_public_key,
     ed25519_verify,
 )
+from .runtime_paths import file_lock
 
 
 def _b64url_encode(data: bytes) -> str:
@@ -68,28 +73,107 @@ def compute_ed25519_jwk_thumbprint(pubkey32: bytes) -> str:
 
 
 class DpopReplayWindow:
-    """Thread-safe bounded LRU anti-replay cache for DPoP `jti` and webhook delivery IDs."""
+    """Thread-safe bounded LRU anti-replay cache for DPoP `jti` and webhook delivery IDs.
 
-    def __init__(self, max_entries: int = 4096) -> None:
+    When ``persist_path`` is supplied, consumed identifiers are persisted atomically
+    under ``file_lock`` so replay protection survives process restarts.
+    """
+
+    def __init__(self, max_entries: int = 4096, *, persist_path: Optional[Path | str] = None) -> None:
         self.max_entries = max(16, int(max_entries))
+        self.persist_path: Optional[Path] = Path(persist_path) if persist_path is not None else None
         self._lock = threading.Lock()
-        self._seen: "OrderedDict[str, float]" = OrderedDict()
+        self._seen: "OrderedDict[str, tuple[float, float]]" = OrderedDict()
+        if self.persist_path is not None:
+            self._load_persisted_unlocked(now_s=time.time())
+
+    @property
+    def is_durable(self) -> bool:
+        return self.persist_path is not None
+
+    def _load_persisted_unlocked(self, *, now_s: float) -> None:
+        if self.persist_path is None or not self.persist_path.is_file():
+            return
+        try:
+            raw = json.loads(self.persist_path.read_text(encoding="utf-8"))
+        except (OSError, json.JSONDecodeError, ValueError):
+            return
+        entries = raw.get("entries") if isinstance(raw, dict) else None
+        if not isinstance(entries, dict):
+            return
+        items = []
+        for k, pair in entries.items():
+            if not isinstance(k, str) or not isinstance(pair, (list, tuple)) or len(pair) != 2:
+                continue
+            try:
+                ts_v, exp_v = float(pair[0]), float(pair[1])
+            except (TypeError, ValueError):
+                continue
+            if exp_v >= float(now_s):
+                items.append((k, ts_v, exp_v))
+        items.sort(key=lambda t: t[1])
+        self._seen = OrderedDict((k, (ts_v, exp_v)) for k, ts_v, exp_v in items[-self.max_entries:])
+
+    def _save_persisted_unlocked(self) -> None:
+        if self.persist_path is None:
+            return
+        self.persist_path.parent.mkdir(parents=True, exist_ok=True)
+        payload = {
+            "version": 1,
+            "entries": {k: [v[0], v[1]] for k, v in self._seen.items()},
+        }
+        fd, tmp_name = tempfile.mkstemp(
+            prefix=f".{self.persist_path.name}.",
+            suffix=".tmp",
+            dir=str(self.persist_path.parent),
+        )
+        try:
+            with os.fdopen(fd, "w", encoding="utf-8") as fh:
+                fh.write(json.dumps(payload, sort_keys=True, separators=(",", ":")) + "\n")
+                fh.flush()
+            if os.name != "nt":
+                try:
+                    os.chmod(tmp_name, 0o600)
+                except OSError:
+                    pass
+            atomic_replace(tmp_name, self.persist_path)
+        except Exception:
+            try:
+                os.unlink(tmp_name)
+            except OSError:
+                pass
+            raise
+
+    def _prune_unlocked(self, *, now_s: float) -> None:
+        expired = [k for k, (_ts, exp_ts) in self._seen.items() if exp_ts < float(now_s)]
+        for k in expired:
+            self._seen.pop(k, None)
+        while len(self._seen) >= self.max_entries:
+            self._seen.popitem(last=False)
 
     def consume_once(self, identifier: str, *, now_s: float, ttl_s: float = 300.0) -> bool:
         key = str(identifier or "").strip()
         if not key:
             return False
-        cutoff = float(now_s) - max(1.0, float(ttl_s))
+        now_f = float(now_s)
+        exp_f = now_f + max(1.0, float(ttl_s))
         with self._lock:
-            while self._seen:
-                oldest_k, oldest_ts = next(iter(self._seen.items()))
-                if oldest_ts < cutoff or len(self._seen) >= self.max_entries:
-                    self._seen.popitem(last=False)
-                else:
-                    break
+            if self.persist_path is not None:
+                with file_lock(self.persist_path):
+                    self._load_persisted_unlocked(now_s=now_f)
+                    if key in self._seen:
+                        return False
+                    self._prune_unlocked(now_s=now_f)
+                    self._seen[key] = (now_f, exp_f)
+                    self._save_persisted_unlocked()
+                    return True
             if key in self._seen:
-                return False
-            self._seen[key] = float(now_s)
+                _prev_ts, prev_exp = self._seen[key]
+                if prev_exp >= now_f:
+                    return False
+                self._seen.pop(key, None)
+            self._prune_unlocked(now_s=now_f)
+            self._seen[key] = (now_f, exp_f)
             return True
 
 

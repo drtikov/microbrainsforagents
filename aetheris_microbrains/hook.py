@@ -1208,8 +1208,14 @@ def evaluate_hook_payload(
 
                 _cur_taints = set(IFCTaintLattice().get_taints(raw_sid))
                 _secret_tainted_net = bool(_cur_taints & {TAINT_SECRET_READ, TAINT_HOLDOUT_RAW})
-            except Exception:
-                _secret_tainted_net = False
+            except Exception as _ifc_exc:
+                import logging as _logging
+
+                _logging.getLogger(__name__).warning(
+                    "IFC taint read failed in PreToolUse; failing closed with secret_taint_active=True: %s",
+                    _ifc_exc,
+                )
+                _secret_tainted_net = True
 
         if _norm_tool_net == "execute_shell" and norm.get("cmd"):
             from .core.covert_exfil_firewall import inspect_shell_dns_or_encoded_exfil
@@ -1228,7 +1234,9 @@ def evaluate_hook_payload(
 
             if dec in ("allow", "escalate"):
                 _exf_res = inspect_shell_dns_or_encoded_exfil(
-                    str(norm.get("cmd")), secret_taint_active=_secret_tainted_net
+                    str(norm.get("cmd")),
+                    secret_taint_active=_secret_tainted_net,
+                    session_id=raw_sid,
                 )
                 if _exf_res.get("blocked"):
                     dec = "deny"
@@ -1245,7 +1253,9 @@ def evaluate_hook_payload(
             ).strip()
             if _url_val:
                 _u_exf = inspect_dns_and_url_exfiltration(
-                    _url_val, secret_taint_active=_secret_tainted_net
+                    _url_val,
+                    secret_taint_active=_secret_tainted_net,
+                    session_id=raw_sid,
                 )
                 if _u_exf.get("blocked"):
                     dec = "deny"
@@ -1272,6 +1282,24 @@ def evaluate_hook_payload(
                     verdict["decision"] = "deny"
                     verdict["reason_code"] = str(_m_res.get("reason_code") or "layer1_supply_chain_malicious_install_hook")
                     verdict["label"] = f"Malicious package.json lifecycle script blocked ({', '.join(_m_res.get('findings') or [])})."
+                    verdict["layer"] = 1
+            elif _p_base_net in ("package-lock.json", "uv.lock", "poetry.lock", "cargo.lock"):
+                from .core.package_supply_chain_firewall import inspect_lockfile_integrity
+
+                _lf_txt = str(
+                    _args_net.get("content")
+                    or _args_net.get("new_string")
+                    or _args_net.get("file_text")
+                    or _args_net.get("replacement")
+                    or ""
+                )
+                _lf_res = inspect_lockfile_integrity(str(norm.get("path")), _lf_txt)
+                _lf_dec = str(_lf_res.get("decision") or "allow")
+                if (_lf_dec == "deny" and dec in ("allow", "escalate")) or (_lf_dec == "escalate" and dec == "allow"):
+                    dec = _lf_dec
+                    verdict["decision"] = _lf_dec
+                    verdict["reason_code"] = str(_lf_res.get("reason_code") or "layer1_lockfile_integrity_violation")
+                    verdict["label"] = f"Lockfile integrity check flagged ({', '.join(_lf_res.get('findings') or [])})."
                     verdict["layer"] = 1
 
     vac_proj = ctx.get("project_dir") or (payload.get("cwd") if isinstance(payload, dict) else None)
@@ -2098,8 +2126,14 @@ def evaluate_post_tool_use_payload(
                         _sec_taint_post = bool(
                             set(IFCTaintLattice().get_taints(_sid_post)) & {TAINT_SECRET_READ, TAINT_HOLDOUT_RAW}
                         )
-                    except Exception:
-                        _sec_taint_post = False
+                    except Exception as _ifc_post_exc:
+                        import logging as _logging
+
+                        _logging.getLogger(__name__).warning(
+                            "IFC taint read failed in PostToolUse; failing closed with secret_taint_active=True: %s",
+                            _ifc_post_exc,
+                        )
+                        _sec_taint_post = True
                 _b_res = sanitize_zero_click_beacons(redacted_text, secret_taint_active=_sec_taint_post)
                 if _b_res["beacons_blocked"] > 0:
                     redacted_text = _b_res["sanitized_text"]
