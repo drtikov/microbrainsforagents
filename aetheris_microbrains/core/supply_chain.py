@@ -273,8 +273,11 @@ def sign_manifest(manifest: ProvenanceManifest, seed32: bytes) -> Dict[str, Any]
 def verify_signed_manifest(
     envelope: Dict[str, Any],
     public_key32: bytes,
+    *,
+    transparency_receipt: Optional[Dict[str, Any]] = None,
+    trusted_log_pubkey32: Optional[bytes] = None,
 ) -> Tuple[bool, Optional[ProvenanceManifest], List[str]]:
-    """Verify a DSSE envelope; returns (ok, manifest, problems)."""
+    """Verify a DSSE envelope (with optional RFC 6962 transparency receipt); returns (ok, manifest, problems)."""
     problems: List[str] = []
     if envelope.get("payloadType") != DSSE_PAYLOAD_TYPE:
         problems.append(f"unexpected payloadType: {envelope.get('payloadType')!r}")
@@ -298,6 +301,17 @@ def verify_signed_manifest(
     if not verified:
         problems.append("no valid Ed25519 signature")
         return False, None, problems
+    if transparency_receipt is not None:
+        from .transparency_merkle_and_slsa import verify_transparency_receipt
+
+        tr = verify_transparency_receipt(
+            transparency_receipt,
+            expected_leaf_data=payload,
+            trusted_log_pubkey32=trusted_log_pubkey32,
+        )
+        if not tr.get("valid"):
+            problems.append(f"transparency proof failed: {tr.get('reason_code')}")
+            return False, None, problems
     try:
         data = json.loads(payload.decode("utf-8"))
     except (UnicodeDecodeError, json.JSONDecodeError):
@@ -314,3 +328,27 @@ def verify_signed_manifest(
         builder=str(data.get("builder", "")),
     )
     return True, manifest, problems
+
+
+def verify_slsa_v1_bundle(
+    envelope: Dict[str, Any],
+    *,
+    trusted_pubkey32: bytes,
+    expected_sha256_hex: str,
+    allowed_builders: Sequence[str],
+    expected_source_repo: Optional[str] = None,
+    transparency_receipt: Optional[Dict[str, Any]] = None,
+    trusted_log_pubkey32: Optional[bytes] = None,
+) -> Dict[str, Any]:
+    """Delegate DSSE in-toto Statement v1 / SLSA v1.0 provenance verification."""
+    from .transparency_merkle_and_slsa import verify_slsa_v1_provenance_dsse
+
+    return verify_slsa_v1_provenance_dsse(
+        envelope,
+        trusted_pubkey32=trusted_pubkey32,
+        expected_sha256_hex=expected_sha256_hex,
+        allowed_builders=allowed_builders,
+        expected_source_repo=expected_source_repo,
+        transparency_receipt=transparency_receipt,
+        trusted_log_pubkey32=trusted_log_pubkey32,
+    )

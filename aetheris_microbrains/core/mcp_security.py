@@ -405,6 +405,10 @@ class MCPManifestPinner:
         server_name: str,
         tools: Sequence[Dict[str, Any]],
         builtin_tool_names: Optional[Sequence[str]] = None,
+        *,
+        transparency_receipt: Optional[Dict[str, Any]] = None,
+        trusted_log_pubkey32: Optional[bytes] = None,
+        require_transparency_proof: bool = False,
     ) -> Dict[str, Any]:
         scan = scan_mcp_tools(tools, builtin_tool_names=builtin_tool_names)
         data = self._load()
@@ -439,8 +443,24 @@ class MCPManifestPinner:
         added = sorted(k for k in cur_hashes if k not in pinned_hashes)
         removed = sorted(k for k in pinned_hashes if k not in cur_hashes)
         rug_pull = bool(modified or added or removed)
-        return {
-            "verified": bool(not rug_pull and scan["safe"]),
+        transparency_ok = True
+        transparency_reason = ""
+        if require_transparency_proof and transparency_receipt is None:
+            transparency_ok = False
+            transparency_reason = "transparency_proof_required_missing"
+        elif transparency_receipt is not None:
+            from .transparency_merkle_and_slsa import verify_transparency_receipt
+
+            leaf_payload = json.dumps(cur_hashes, sort_keys=True, separators=(",", ":")).encode("utf-8")
+            t_res = verify_transparency_receipt(
+                transparency_receipt,
+                expected_leaf_data=leaf_payload,
+                trusted_log_pubkey32=trusted_log_pubkey32,
+            )
+            transparency_ok = bool(t_res.get("valid"))
+            transparency_reason = "" if transparency_ok else str(t_res.get("reason_code") or "merkle_inclusion_proof_invalid")
+        out = {
+            "verified": bool(not rug_pull and scan["safe"] and transparency_ok),
             "unpinned_server": False,
             "rug_pull_detected": rug_pull,
             "modified_tools": modified,
@@ -449,6 +469,11 @@ class MCPManifestPinner:
             "scan_report": scan,
             "authorizes_execution": False,
         }
+        if require_transparency_proof or transparency_receipt is not None:
+            out["transparency_verified"] = transparency_ok
+            if transparency_reason:
+                out["transparency_reason"] = transparency_reason
+        return out
 
 
 class SessionSecurityState:
@@ -929,6 +954,7 @@ def safe_urlopen(
     minimum_tls_version: str = "1.2",
     client_certfile: Optional[str] = None,
     client_keyfile: Optional[str] = None,
+    strict_cookies: bool = False,
 ) -> Any:
     """Open an HTTP(S) URL with per-hop redirect SSRF validation and DNS-pinned socket connections."""
     import http.client
@@ -936,12 +962,17 @@ def safe_urlopen(
     import urllib.error
     import urllib.parse
     import urllib.request
+    from .http_smuggling_oauth_and_git_shield import (
+        SessionPinnedDnsCache,
+        validate_set_cookie_security,
+    )
 
     eff_allow_private = (
         bool(allow_private)
         if allow_private is not None
         else (os.getenv("AETHERIS_ALLOW_PRIVATE_EGRESS", "").strip() == "1")
     )
+    pinned_dns_cache = SessionPinnedDnsCache(ttl_s=60.0)
     target_str = url_or_req.full_url if isinstance(url_or_req, urllib.request.Request) else str(url_or_req)
     ok, res = validate_outbound_http_url(
         target_str,
@@ -963,22 +994,16 @@ def safe_urlopen(
         host_allow_private = eff_allow_private or _host_matches_private_allowlist(
             clean_host, port, allowed_private_hosts
         )
-        infos = socket.getaddrinfo(clean_host, port, 0, socket.SOCK_STREAM)
-        validated_entries = []
-        for af, socktype, proto, _canon, sockaddr in infos:
-            addr_ip = str(sockaddr[0]).split("%", 1)[0]
-            try:
-                ip_obj = ipaddress.ip_address(addr_ip)
-            except ValueError as exc:
-                raise urllib.error.URLError(f"Invalid resolved IP {addr_ip!r}") from exc
-            err = _check_ip_egress_allowed(
-                ip_obj,
+        try:
+            infos = pinned_dns_cache.resolve_and_pin(
+                clean_host,
+                port,
                 allow_loopback=allow_loopback,
                 allow_private=host_allow_private,
             )
-            if err is not None:
-                raise urllib.error.URLError(f"Blocked unsafe resolved IP ({err})")
-            validated_entries.append((af, socktype, proto, sockaddr))
+        except PermissionError as exc:
+            raise urllib.error.URLError(f"Blocked unsafe resolved IP ({exc})") from exc
+        validated_entries = [(af, socktype, proto, sockaddr) for af, socktype, proto, _canon, sockaddr in infos]
         if not validated_entries:
             raise urllib.error.URLError(f"No validated IP addresses resolved for {clean_host!r}")
         last_exc: Optional[OSError] = None
@@ -1098,7 +1123,15 @@ def safe_urlopen(
         if isinstance(url_or_req, urllib.request.Request)
         else urllib.request.Request(res)
     )
-    return opener.open(req_obj, timeout=timeout)
+    resp = opener.open(req_obj, timeout=timeout)
+    if strict_cookies and hasattr(resp, "headers") and hasattr(resp.headers, "get_all"):
+        eff_url = resp.geturl() if hasattr(resp, "geturl") else req_obj.full_url
+        for sc in resp.headers.get_all("Set-Cookie") or ():
+            c_res = validate_set_cookie_security(sc, request_url=eff_url)
+            if not c_res["valid"]:
+                resp.close()
+                raise urllib.error.URLError(f"Blocked unsafe Set-Cookie ({c_res['reason_code']})")
+    return resp
 
 
 # ---------------------------------------------------------------------------

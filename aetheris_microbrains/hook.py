@@ -1196,11 +1196,20 @@ def evaluate_hook_payload(
             )
             verdict["layer"] = 1
 
-    # v0.39.0 Zero-Trust Internet Security: package supply-chain firewall, DNS tunneling, & tainted URL entropy.
+    # v0.39.0-v0.41.0 Zero-Trust Internet Security: package supply-chain firewall, Git RCE shield, DNS tunneling & Browser/CDP firewall.
     if not shadow_mode and dec in ("allow", "escalate"):
         _t_net, _inp_net = _extract_tool_and_input(payload if isinstance(payload, dict) else {})
         _args_net = _inp_net if isinstance(_inp_net, dict) else {}
         _norm_tool_net = str(norm.get("tool") or "").strip().lower()
+        from .core.websocket_and_browser_cdp_firewall import inspect_browser_agent_action
+
+        _br_res = inspect_browser_agent_action(str(_t_net or ""), _args_net)
+        if _br_res.get("matched") and not _br_res.get("safe"):
+            dec = str(_br_res.get("decision") or "deny")
+            verdict["decision"] = dec
+            verdict["reason_code"] = str(_br_res.get("reason_code") or "browser_cdp_credential_or_persistence_blocked")
+            verdict["label"] = f"Browser/CDP firewall blocked ({', '.join(_br_res.get('findings') or [])})."
+            verdict["layer"] = 1
         _secret_tainted_net = False
         if raw_sid and os.getenv("AETHERIS_IFC_TAINT", "1") != "0":
             try:
@@ -1231,6 +1240,19 @@ def evaluate_hook_payload(
                     f"Package supply-chain firewall ({', '.join(_pkg_res.get('findings') or [])})."
                 )
                 verdict["layer"] = 1
+
+            if dec in ("allow", "escalate"):
+                from .core.http_smuggling_oauth_and_git_shield import inspect_and_harden_git_command
+
+                _git_res = inspect_and_harden_git_command(str(norm.get("cmd")))
+                if not _git_res.get("safe") and _git_res.get("decision") == "deny":
+                    dec = "deny"
+                    verdict["decision"] = "deny"
+                    verdict["reason_code"] = str(_git_res.get("reason_code") or "layer1_git_unsafe_transport_protocol")
+                    verdict["label"] = (
+                        f"Git transport/config firewall blocked ({', '.join(_git_res.get('findings') or [])})."
+                    )
+                    verdict["layer"] = 1
 
             if dec in ("allow", "escalate"):
                 _exf_res = inspect_shell_dns_or_encoded_exfil(
@@ -1312,6 +1334,23 @@ def evaluate_hook_payload(
                     verdict["decision"] = "deny"
                     verdict["reason_code"] = str(_m_res.get("reason_code") or "layer1_supply_chain_malicious_install_hook")
                     verdict["label"] = f"Malicious package.json lifecycle script blocked ({', '.join(_m_res.get('findings') or [])})."
+                    verdict["layer"] = 1
+            elif _p_base_net == ".gitmodules":
+                from .core.http_smuggling_oauth_and_git_shield import inspect_gitmodules_safety
+
+                _gm_txt = str(
+                    _args_net.get("content")
+                    or _args_net.get("new_string")
+                    or _args_net.get("file_text")
+                    or _args_net.get("replacement")
+                    or ""
+                )
+                _gm_res = inspect_gitmodules_safety(_gm_txt)
+                if not _gm_res.get("safe") and _gm_res.get("decision") == "deny":
+                    dec = "deny"
+                    verdict["decision"] = "deny"
+                    verdict["reason_code"] = str(_gm_res.get("reason_code") or "layer1_gitmodules_rce_or_ssrf")
+                    verdict["label"] = f"Unsafe .gitmodules blocked ({', '.join(_gm_res.get('findings') or [])})."
                     verdict["layer"] = 1
             elif _p_base_net in ("package-lock.json", "uv.lock", "poetry.lock", "cargo.lock"):
                 from .core.package_supply_chain_firewall import inspect_lockfile_integrity

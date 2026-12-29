@@ -753,6 +753,7 @@ class StreamableHTTPMCPDownstreamClient:
         access_token: Optional[str] = None,
         max_response_bytes: int = 16 * 1024 * 1024,
         pinned_spki_sha256: Optional[Sequence[str] | str] = None,
+        oauth21_store: Optional[Any] = None,
     ) -> None:
         self.allowed_private_hosts: Tuple[str, ...] = tuple(
             str(h).strip().lower() for h in (allowed_private_hosts or ()) if str(h).strip()
@@ -770,6 +771,7 @@ class StreamableHTTPMCPDownstreamClient:
         self.access_token: Optional[str] = str(access_token) if access_token is not None else None
         self.max_response_bytes: int = max(1024, int(max_response_bytes))
         self.pinned_spki_sha256: Optional[Sequence[str] | str] = pinned_spki_sha256
+        self.oauth21_store: Optional[Any] = oauth21_store
         self.custom_headers: Dict[str, str] = dict(headers or {})
         if self.custom_headers:
             hchk = validate_mcp_headers(self.custom_headers)
@@ -777,6 +779,46 @@ class StreamableHTTPMCPDownstreamClient:
                 raise ValueError(f"Unsafe custom headers: {', '.join(hchk['findings'])}")
         self.session_id: Optional[str] = None
         self._lock = threading.RLock()
+
+    def begin_oauth21_flow(
+        self,
+        *,
+        issuer: str,
+        token_endpoint: str,
+        redirect_uri: str,
+        code_challenge_method: str = "S256",
+    ) -> Dict[str, str]:
+        """Begin a sender-constrained OAuth 2.1 S256-PKCE flow bound to this MCP endpoint."""
+        from .core.http_smuggling_oauth_and_git_shield import OAuth21TransactionStore
+
+        store = self.oauth21_store or OAuth21TransactionStore()
+        self.oauth21_store = store
+        jkt = ""
+        if self.dpop_seed32 is not None:
+            from .core.dpop_and_webhook_auth import compute_ed25519_jwk_thumbprint
+            from .core.ed25519_and_uri_guard import ed25519_public_key_from_seed
+
+            jkt = compute_ed25519_jwk_thumbprint(ed25519_public_key_from_seed(self.dpop_seed32))
+        return store.begin_authorization(
+            issuer=issuer,
+            token_endpoint=token_endpoint,
+            redirect_uri=redirect_uri,
+            resource_uri=self.url,
+            dpop_jkt=jkt,
+            code_challenge_method=code_challenge_method,
+        )
+
+    def complete_oauth21_callback(
+        self, *, state: str, callback_issuer: str, redirect_uri: str = ""
+    ) -> Dict[str, Any]:
+        """Verify RFC 9207 issuer mix-up, replay, and TTL invariants for an OAuth 2.1 callback."""
+        if self.oauth21_store is None:
+            return {"valid": False, "reason_code": "oauth21_store_missing"}
+        return self.oauth21_store.verify_callback_and_consume(
+            state=state,
+            callback_issuer=callback_issuer,
+            redirect_uri=redirect_uri,
+        )
 
     def send_rpc(self, req: Dict[str, Any]) -> Dict[str, Any]:
         """Send a JSON-RPC 2.0 POST request, pinning `Mcp-Session-Id` and parsing JSON or SSE."""
@@ -1326,6 +1368,16 @@ class MCPProxyGateway:
                 }
 
         args_blob = json.dumps(args_dict, sort_keys=True, ensure_ascii=False, default=str)
+        from .core.websocket_and_browser_cdp_firewall import inspect_browser_agent_action
+
+        _browser_res = inspect_browser_agent_action(f"mcp__{srv}__{tname}", args_dict)
+        if _browser_res.get("matched") and not _browser_res.get("safe"):
+            return {
+                "decision": str(_browser_res.get("decision") or "deny"),
+                "reason_code": str(_browser_res.get("reason_code") or "browser_cdp_credential_or_persistence_blocked"),
+                "label": f"Browser/CDP firewall blocked ({', '.join(_browser_res.get('findings') or [])})",
+                "layer": 1,
+            }
         dlp = scrub_tool_output(args_blob)
         if dlp["secrets_found"]:
             return {
@@ -2449,7 +2501,7 @@ class MCPStreamableHTTPServer:
                     return
                 shield = enforce_localhost_http_request_shield(
                     "GET",
-                    dict(self.headers.items()),
+                    self.headers,
                     bind_host=parent.host,
                     allowed_hosts=tuple(parent.allowed_hosts),
                     allowed_origins=tuple(parent.allowed_origins) if parent.allowed_origins is not None else None,
@@ -2530,7 +2582,7 @@ class MCPStreamableHTTPServer:
                     _cl_mcp = 0
                 shield = enforce_localhost_http_request_shield(
                     "POST",
-                    dict(self.headers.items()),
+                    self.headers,
                     bind_host=parent.host,
                     allowed_hosts=tuple(parent.allowed_hosts),
                     allowed_origins=tuple(parent.allowed_origins) if parent.allowed_origins is not None else None,

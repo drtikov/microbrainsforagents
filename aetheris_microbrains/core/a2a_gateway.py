@@ -92,8 +92,10 @@ def verify_a2a_agent_card(
     require_https: bool = True,
     allow_loopback: bool = False,
     resolve_dns: bool = False,
+    transparency_receipt: Optional[Mapping[str, Any]] = None,
+    trusted_log_pubkey32: Optional[bytes] = None,
 ) -> Dict[str, Any]:
-    """Fail-closed validation and rug-pull digest pinning for a remote A2A Agent Card."""
+    """Fail-closed validation, rug-pull digest pinning, and optional RFC 6962 transparency verification."""
     findings: List[str] = []
 
     err_src = _validate_agent_url(
@@ -143,6 +145,18 @@ def verify_a2a_agent_card(
     digest = canonical_agent_card_sha256(card_payload)
     if pinned_sha256 and not hmac.compare_digest(digest, str(pinned_sha256).strip().lower()):
         findings.append("agent_card_pin_mismatch_rug_pull")
+
+    if transparency_receipt is not None:
+        from .transparency_merkle_and_slsa import verify_transparency_receipt
+
+        canon_bytes = json.dumps(dict(card_payload), sort_keys=True, separators=(",", ":"), ensure_ascii=False).encode("utf-8")
+        tr = verify_transparency_receipt(
+            transparency_receipt,
+            expected_leaf_data=canon_bytes,
+            trusted_log_pubkey32=trusted_log_pubkey32,
+        )
+        if not tr.get("valid"):
+            findings.append(f"agent_card_transparency_proof_invalid:{tr.get('reason_code')}")
 
     dedup = list(dict.fromkeys(findings))
     valid = len(dedup) == 0
@@ -726,7 +740,7 @@ class A2ASecurityProxyServer:
 
                 shield = enforce_localhost_http_request_shield(
                     "GET",
-                    dict(self.headers.items()),
+                    self.headers,
                     bind_host=parent.host,
                     require_json_post=False,
                 )
@@ -754,7 +768,7 @@ class A2ASecurityProxyServer:
                     _cl_a2a = 0
                 shield = enforce_localhost_http_request_shield(
                     "POST",
-                    dict(self.headers.items()),
+                    self.headers,
                     bind_host=parent.host,
                     require_json_post=True,
                     content_length=max(0, _cl_a2a),
