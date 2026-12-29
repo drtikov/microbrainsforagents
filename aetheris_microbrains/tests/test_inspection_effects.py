@@ -121,6 +121,18 @@ def test_bundle_replays_authority_and_requires_complete_pairs(tmp_path):
     assert not verify_bundle(malformed, digest(malformed))
 
 
+def test_verify_bundle_commits_to_expected_issuer_and_subject(tmp_path):
+    host = Host(tmp_path)
+    result = mission(host, "inspection-replay", Replay, 4, "clear")
+    bundle = export_bundle(host, result["mission"])
+    pin = digest(bundle)
+    assert verify_bundle(bundle, pin, expected_issuer="fixture", expected_subject="observer")
+    assert not verify_bundle(bundle, pin, expected_issuer="other-issuer")
+    assert not verify_bundle(bundle, pin, expected_subject="other-subject")
+    assert not verify_bundle(bundle, pin, expected_issuer="", expected_subject="observer")
+    assert not verify_bundle(bundle, pin, expected_issuer="fixture", expected_subject="")
+
+
 def test_initialization_transaction_rolls_back_binding(tmp_path):
     from aetheris_microbrains.autonomy.mission_store import Journal
 

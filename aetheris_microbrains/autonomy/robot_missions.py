@@ -173,8 +173,8 @@ def settle(host, c, rows, case, generation=0, reconcile_only=False):
     key = c["mission"]
     asset = c["asset"]
     grant = Grant(
-        "fixture",
-        "observer",
+        str(c.get("issuer") or "fixture"),
+        str(c.get("subject") or "observer"),
         c["profile"],
         ("close",),
         (asset,),

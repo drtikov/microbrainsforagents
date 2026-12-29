@@ -313,15 +313,27 @@ def export_bundle(host, key):
     )
 
 
-def verify_bundle(bundle, pin):
+def verify_bundle(bundle, pin, *, expected_issuer="fixture", expected_subject="observer"):
     """Reconstruct a verified receipt from a frozen, independently pinned export."""
     try:
-        return _verify_bundle(bundle, pin)
+        return _verify_bundle(
+            bundle,
+            pin,
+            expected_issuer=expected_issuer,
+            expected_subject=expected_subject,
+        )
     except (AttributeError, IndexError, KeyError, TypeError, ValueError, OverflowError):
         return False
 
 
-def _verify_bundle(bundle, pin):
+def _verify_bundle(bundle, pin, *, expected_issuer="fixture", expected_subject="observer"):
+    if (
+        not isinstance(expected_issuer, str)
+        or not expected_issuer.strip()
+        or not isinstance(expected_subject, str)
+        or not expected_subject.strip()
+    ):
+        return False
     if digest(bundle) != pin or bundle["schema"] != "inspection-receipt/1":
         return False
     key = bundle["mission"]
@@ -365,13 +377,13 @@ def _verify_bundle(bundle, pin):
             return False
         previous = event["kind"]
     request = effects[0]["request"]
-    # Inspection receipts use one host-owned grant, with no delegations.
-    # Reconstruct that contract without treating the bundle as source attestation.
+    # Verification commits to the caller-pinned expected_issuer / expected_subject
+    # without treating the bundle as source attestation.
     from ..core.mission_authority import Grant, decide
 
     grant = Grant(
-        "fixture",
-        "observer",
+        expected_issuer,
+        expected_subject,
         c["profile"],
         ("close",),
         (c["asset"],),
