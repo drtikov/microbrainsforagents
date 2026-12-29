@@ -27,7 +27,7 @@ import urllib.request
 import uuid
 from http import HTTPStatus
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
-from typing import Any, Callable, Dict, List, Mapping, Optional, Sequence
+from typing import Any, Callable, Dict, List, Mapping, Optional, Sequence, Tuple
 
 from .ifc_journal import (
     IFCTaintLattice,
@@ -570,6 +570,18 @@ class A2AHTTPClient:
         req_headers = {"Content-Type": "application/json", "Accept": "application/json"}
         if prep.get("dpop_proof"):
             req_headers["DPoP"] = str(prep["dpop_proof"])
+            if dpop_seed32 is not None:
+                from .tls_spki_and_http_sig import sign_rfc9421_ed25519_request
+
+                req_headers.update(
+                    sign_rfc9421_ed25519_request(
+                        dpop_seed32,
+                        method="POST",
+                        target_uri=endpoint_url,
+                        body=body,
+                        dpop_jwt=req_headers["DPoP"],
+                    )
+                )
         req = urllib.request.Request(
             endpoint_url,
             data=body,
@@ -658,6 +670,8 @@ class A2ASecurityProxyServer:
         ifc_lattice: Optional[IFCTaintLattice] = None,
         require_verified_completion: bool = False,
         state_dir: Optional[Any] = None,
+        require_http_signatures: bool = False,
+        allowed_client_jkts: Optional[Sequence[str]] = None,
     ) -> None:
         self.host = str(host or "127.0.0.1")
         self.port = int(port)
@@ -671,6 +685,20 @@ class A2ASecurityProxyServer:
         self.ifc_lattice = ifc_lattice
         self.require_verified_completion = bool(require_verified_completion)
         self.state_dir = state_dir
+        self.require_http_signatures: bool = bool(require_http_signatures)
+        self.allowed_client_jkts: Optional[Tuple[str, ...]] = (
+            tuple(str(j).strip() for j in allowed_client_jkts if str(j).strip())
+            if allowed_client_jkts is not None
+            else None
+        )
+        self._dpop_replay_window: Optional[Any] = None
+        if self.require_http_signatures or self.allowed_client_jkts is not None:
+            from pathlib import Path
+            from .dpop_and_webhook_auth import DpopReplayWindow
+            from .runtime_paths import get_state_dir
+
+            rbase = Path(state_dir) if state_dir is not None else get_state_dir()
+            self._dpop_replay_window = DpopReplayWindow(persist_path=rbase / "a2a_server_dpop_replay.json")
         self._client = A2AHTTPClient()
         self._httpd: Optional[ThreadingHTTPServer] = None
         self._thread: Optional[threading.Thread] = None
@@ -683,14 +711,28 @@ class A2ASecurityProxyServer:
                 return
 
             def _send_json(self, code: int, payload: Mapping[str, Any]) -> None:
+                from .localhost_daemon_shield import apply_zero_trust_response_headers
+
                 raw = json.dumps(dict(payload), ensure_ascii=False).encode("utf-8")
                 self.send_response(int(code))
                 self.send_header("Content-Type", "application/json; charset=utf-8")
                 self.send_header("Content-Length", str(len(raw)))
+                apply_zero_trust_response_headers(self)
                 self.end_headers()
                 self.wfile.write(raw)
 
             def do_GET(self) -> None:  # noqa: N802
+                from .localhost_daemon_shield import enforce_localhost_http_request_shield
+
+                shield = enforce_localhost_http_request_shield(
+                    "GET",
+                    dict(self.headers.items()),
+                    bind_host=parent.host,
+                    require_json_post=False,
+                )
+                if not shield["allowed"]:
+                    self._send_json(shield["status"], {"error": shield["reason"]})
+                    return
                 path = urllib.parse.urlparse(self.path).path
                 if path == "/health":
                     self._send_json(HTTPStatus.OK, {"status": "ok", "server": "aetheris-a2a-proxy"})
@@ -704,6 +746,22 @@ class A2ASecurityProxyServer:
                 self._send_json(HTTPStatus.NOT_FOUND, {"error": "not_found"})
 
             def do_POST(self) -> None:  # noqa: N802
+                from .localhost_daemon_shield import enforce_localhost_http_request_shield
+
+                try:
+                    _cl_a2a = int(self.headers.get("Content-Length") or "0")
+                except ValueError:
+                    _cl_a2a = 0
+                shield = enforce_localhost_http_request_shield(
+                    "POST",
+                    dict(self.headers.items()),
+                    bind_host=parent.host,
+                    require_json_post=True,
+                    content_length=max(0, _cl_a2a),
+                )
+                if not shield["allowed"]:
+                    self._send_json(shield["status"], {"error": shield["reason"]})
+                    return
                 path = urllib.parse.urlparse(self.path).path
                 if path != "/a2a":
                     self._send_json(HTTPStatus.NOT_FOUND, {"error": "not_found"})
@@ -717,6 +775,42 @@ class A2ASecurityProxyServer:
                     self._send_json(HTTPStatus.REQUEST_ENTITY_TOO_LARGE, {"jsonrpc": "2.0", "id": None, "error": {"code": -32600, "message": "Payload too large"}})
                     return
                 raw_body = self.rfile.read(content_len) if content_len > 0 else b""
+                if parent.require_http_signatures or (
+                    parent.allowed_client_jkts is not None
+                    and (self.headers.get("Signature") or self.headers.get("DPoP"))
+                ):
+                    from .dpop_and_webhook_auth import verify_ed25519_dpop_proof
+                    from .tls_spki_and_http_sig import verify_rfc9421_ed25519_request
+
+                    host_hdr = str(
+                        self.headers.get("Host")
+                        or f"{parent.host}:{parent._httpd.server_address[1] if parent._httpd else parent.port}"
+                    ).strip()
+                    req_uri = f"http://{host_hdr}{self.path}"
+                    dpop_hdr = str(self.headers.get("DPoP") or "").strip()
+                    if not dpop_hdr:
+                        self._send_json(HTTPStatus.UNAUTHORIZED, {"jsonrpc": "2.0", "id": None, "error": {"code": -32004, "message": "missing_required_dpop_header"}})
+                        return
+                    d_res = verify_ed25519_dpop_proof(
+                        dpop_hdr,
+                        expected_htm="POST",
+                        expected_htu=req_uri,
+                        replay_window=parent._dpop_replay_window,
+                    )
+                    if not d_res["valid"]:
+                        self._send_json(HTTPStatus.UNAUTHORIZED, {"jsonrpc": "2.0", "id": None, "error": {"code": -32004, "message": f"invalid_dpop:{d_res['reason']}"}})
+                        return
+                    s_res = verify_rfc9421_ed25519_request(
+                        method="POST",
+                        target_uri=req_uri,
+                        body=raw_body,
+                        headers=dict(self.headers.items()),
+                        allowed_jkts=parent.allowed_client_jkts,
+                        replay_window=parent._dpop_replay_window,
+                    )
+                    if not s_res["valid"]:
+                        self._send_json(HTTPStatus.UNAUTHORIZED, {"jsonrpc": "2.0", "id": None, "error": {"code": -32004, "message": f"http_signature_invalid:{s_res['reason']}"}})
+                        return
                 try:
                     msg = json.loads(raw_body.decode("utf-8")) if raw_body else {}
                 except (UnicodeDecodeError, json.JSONDecodeError):

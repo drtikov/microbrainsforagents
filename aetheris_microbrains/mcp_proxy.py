@@ -751,6 +751,8 @@ class StreamableHTTPMCPDownstreamClient:
         allowed_private_hosts: Optional[Sequence[str]] = None,
         dpop_seed32: Optional[bytes] = None,
         access_token: Optional[str] = None,
+        max_response_bytes: int = 16 * 1024 * 1024,
+        pinned_spki_sha256: Optional[Sequence[str] | str] = None,
     ) -> None:
         self.allowed_private_hosts: Tuple[str, ...] = tuple(
             str(h).strip().lower() for h in (allowed_private_hosts or ()) if str(h).strip()
@@ -766,6 +768,8 @@ class StreamableHTTPMCPDownstreamClient:
         self.timeout = max(0.5, float(timeout))
         self.dpop_seed32: Optional[bytes] = bytes(dpop_seed32) if dpop_seed32 is not None else None
         self.access_token: Optional[str] = str(access_token) if access_token is not None else None
+        self.max_response_bytes: int = max(1024, int(max_response_bytes))
+        self.pinned_spki_sha256: Optional[Sequence[str] | str] = pinned_spki_sha256
         self.custom_headers: Dict[str, str] = dict(headers or {})
         if self.custom_headers:
             hchk = validate_mcp_headers(self.custom_headers)
@@ -788,8 +792,10 @@ class StreamableHTTPMCPDownstreamClient:
         req_headers.update(self.custom_headers)
         if self.session_id:
             req_headers["Mcp-Session-Id"] = self.session_id
+        body = json.dumps(req, ensure_ascii=False).encode("utf-8")
         if self.dpop_seed32 is not None:
             from .core.dpop_and_webhook_auth import mint_ed25519_dpop_proof
+            from .core.tls_spki_and_http_sig import sign_rfc9421_ed25519_request
 
             req_headers["DPoP"] = mint_ed25519_dpop_proof(
                 self.dpop_seed32,
@@ -797,15 +803,25 @@ class StreamableHTTPMCPDownstreamClient:
                 htu=self.url,
                 access_token=self.access_token,
             )
-
-        body = json.dumps(req, ensure_ascii=False).encode("utf-8")
+            req_headers.update(
+                sign_rfc9421_ed25519_request(
+                    self.dpop_seed32,
+                    method="POST",
+                    target_uri=self.url,
+                    body=body,
+                    dpop_jwt=req_headers["DPoP"],
+                )
+            )
         http_req = urllib.request.Request(self.url, data=body, headers=req_headers, method="POST")
         try:
             with safe_urlopen(
                 http_req,
                 timeout=self.timeout,
                 allowed_private_hosts=self.allowed_private_hosts or None,
+                pinned_spki_sha256=self.pinned_spki_sha256,
             ) as resp:
+                from .core.tls_spki_and_http_sig import read_bounded_http_body
+
                 resp_headers = {str(k): str(v) for k, v in resp.headers.items()}
                 hchk = validate_mcp_headers(resp_headers)
                 if not hchk["safe"]:
@@ -823,13 +839,26 @@ class StreamableHTTPMCPDownstreamClient:
                         raise RuntimeError("Downstream server attempted to rotate pinned Mcp-Session-Id")
 
                 ctype = str(resp.headers.get("Content-Type") or "").lower()
-                raw_text = resp.read().decode("utf-8", errors="replace")
+                raw_bytes = read_bounded_http_body(
+                    resp,
+                    max_wire_bytes=self.max_response_bytes,
+                    max_decoded_bytes=self.max_response_bytes,
+                    content_encoding=str(resp.headers.get("Content-Encoding") or ""),
+                )
+                raw_text = raw_bytes.decode("utf-8", errors="replace")
         except urllib.error.HTTPError as exc:
-            err_body = exc.read().decode("utf-8", errors="replace") if exc.fp else str(exc)
+            err_body = exc.read(65536).decode("utf-8", errors="replace") if exc.fp else str(exc)
             raise RuntimeError(f"Downstream HTTP {exc.code}: {err_body}") from exc
 
         if "text/event-stream" in ctype:
-            return _parse_sse_jsonrpc(raw_text, req_id=req.get("id"))
+            from .core.polyglot_and_active_content_shield import reassemble_and_scan_sse_stream
+
+            parsed_ev = _parse_sse_jsonrpc(raw_text, req_id=req.get("id"))
+            sse_scan = reassemble_and_scan_sse_stream(raw_text)
+            if sse_scan.get("injection_detected") or sse_scan.get("secrets_found"):
+                parsed_ev = dict(parsed_ev)
+                parsed_ev["_aetheris_sse_injection_findings"] = list(sse_scan.get("findings") or ())
+            return parsed_ev
         parsed = json.loads(raw_text)
         if not isinstance(parsed, dict):
             raise RuntimeError("Downstream HTTP MCP server returned non-object JSON-RPC")
@@ -2214,10 +2243,25 @@ class MCPStreamableHTTPServer:
         auth_token: Optional[str] = None,
         allow_unauthenticated_local: bool = False,
         allow_isolated_container_bind: bool = False,
+        require_http_signatures: bool = False,
+        allowed_client_jkts: Optional[Sequence[str]] = None,
+        dpop_replay_path: Optional[Path | str] = None,
     ) -> None:
         self.gateway = gateway
         self.host = str(host or "127.0.0.1").strip() or "127.0.0.1"
         self.requested_port = int(port)
+        self.require_http_signatures: bool = bool(require_http_signatures)
+        self.allowed_client_jkts: Optional[Tuple[str, ...]] = (
+            tuple(str(j).strip() for j in allowed_client_jkts if str(j).strip())
+            if allowed_client_jkts is not None
+            else None
+        )
+        self._dpop_replay_window: Optional[Any] = None
+        if self.require_http_signatures or self.allowed_client_jkts is not None:
+            from .core.dpop_and_webhook_auth import DpopReplayWindow
+
+            rpath = Path(dpop_replay_path) if dpop_replay_path is not None else (self.gateway.state_dir / "mcp_server_dpop_replay.json")
+            self._dpop_replay_window = DpopReplayWindow(persist_path=rpath)
         self.allowed_origins = (
             {str(o).strip().rstrip("/").lower() for o in allowed_origins if str(o).strip()}
             if allowed_origins is not None
@@ -2344,11 +2388,14 @@ class MCPStreamableHTTPServer:
                 *,
                 extra_headers: Optional[Dict[str, str]] = None,
             ) -> None:
+                from .core.localhost_daemon_shield import apply_zero_trust_response_headers
+
                 raw = json.dumps(payload, ensure_ascii=False).encode("utf-8")
                 self.send_response(status)
                 self.send_header("Content-Type", "application/json; charset=utf-8")
                 self.send_header("Content-Length", str(len(raw)))
                 self.send_header("MCP-Protocol-Version", MCP_PROTOCOL_VERSION)
+                apply_zero_trust_response_headers(self)
                 if status >= 400:
                     self.send_header("Connection", "close")
                     self.close_connection = True
@@ -2391,12 +2438,26 @@ class MCPStreamableHTTPServer:
                 self.wfile.write(body)
 
             def do_GET(self) -> None:  # noqa: N802
+                from .core.localhost_daemon_shield import enforce_localhost_http_request_shield
+
                 path = urllib.parse.urlparse(self.path).path
                 if not parent.is_host_allowed(self.headers.get("Host")):
                     self._send_json(403, {"error": "host_not_allowed"})
                     return
                 if not parent.is_origin_allowed(self.headers.get("Origin")):
                     self._send_json(403, {"error": "origin_not_allowed"})
+                    return
+                shield = enforce_localhost_http_request_shield(
+                    "GET",
+                    dict(self.headers.items()),
+                    bind_host=parent.host,
+                    allowed_hosts=tuple(parent.allowed_hosts),
+                    allowed_origins=tuple(parent.allowed_origins) if parent.allowed_origins is not None else None,
+                    require_json_post=False,
+                    has_valid_auth=bool(parent.auth_token) and self._is_bearer_authorized(),
+                )
+                if not shield["allowed"]:
+                    self._send_json(shield["status"], {"error": shield["reason"]})
                     return
                 if path == "/health":
                     self._send_json(
@@ -2448,6 +2509,8 @@ class MCPStreamableHTTPServer:
                         _LOG.debug("Failed draining MCP HTTP request body: %s", exc)
 
             def do_POST(self) -> None:  # noqa: N802
+                from .core.localhost_daemon_shield import enforce_localhost_http_request_shield
+
                 path = urllib.parse.urlparse(self.path).path
                 if path != "/mcp":
                     self._drain_small_body()
@@ -2460,6 +2523,24 @@ class MCPStreamableHTTPServer:
                 if not parent.is_origin_allowed(self.headers.get("Origin")):
                     self._drain_small_body()
                     self._send_json(403, {"error": "origin_not_allowed"})
+                    return
+                try:
+                    _cl_mcp = int(self.headers.get("Content-Length") or "0")
+                except ValueError:
+                    _cl_mcp = 0
+                shield = enforce_localhost_http_request_shield(
+                    "POST",
+                    dict(self.headers.items()),
+                    bind_host=parent.host,
+                    allowed_hosts=tuple(parent.allowed_hosts),
+                    allowed_origins=tuple(parent.allowed_origins) if parent.allowed_origins is not None else None,
+                    require_json_post=True,
+                    content_length=max(0, _cl_mcp),
+                    has_valid_auth=bool(parent.auth_token) and self._is_bearer_authorized(),
+                )
+                if not shield["allowed"]:
+                    self._drain_small_body()
+                    self._send_json(shield["status"], {"error": shield["reason"]})
                     return
                 if not self._is_bearer_authorized():
                     self._drain_small_body()
@@ -2482,6 +2563,40 @@ class MCPStreamableHTTPServer:
                     self._send_json(413, {"jsonrpc": "2.0", "id": None, "error": {"code": -32600, "message": "Payload too large"}})
                     return
                 raw_body = self.rfile.read(length)
+                if parent.require_http_signatures or (
+                    parent.allowed_client_jkts is not None
+                    and (self.headers.get("Signature") or self.headers.get("DPoP"))
+                ):
+                    from .core.dpop_and_webhook_auth import verify_ed25519_dpop_proof
+                    from .core.tls_spki_and_http_sig import verify_rfc9421_ed25519_request
+
+                    host_hdr = str(self.headers.get("Host") or f"{parent.host}:{parent._httpd.server_address[1] if parent._httpd else parent.requested_port}").strip()
+                    scheme_hdr = "https" if str(self.headers.get("X-Forwarded-Proto") or "").lower() == "https" else "http"
+                    req_uri = f"{scheme_hdr}://{host_hdr}{self.path}"
+                    dpop_hdr = str(self.headers.get("DPoP") or "").strip()
+                    if not dpop_hdr:
+                        self._send_json(401, {"jsonrpc": "2.0", "id": None, "error": {"code": -32004, "message": "missing_required_dpop_header"}})
+                        return
+                    d_res = verify_ed25519_dpop_proof(
+                        dpop_hdr,
+                        expected_htm="POST",
+                        expected_htu=req_uri,
+                        replay_window=parent._dpop_replay_window,
+                    )
+                    if not d_res["valid"]:
+                        self._send_json(401, {"jsonrpc": "2.0", "id": None, "error": {"code": -32004, "message": f"invalid_dpop:{d_res['reason']}"}})
+                        return
+                    s_res = verify_rfc9421_ed25519_request(
+                        method="POST",
+                        target_uri=req_uri,
+                        body=raw_body,
+                        headers=dict(self.headers.items()),
+                        allowed_jkts=parent.allowed_client_jkts,
+                        replay_window=parent._dpop_replay_window,
+                    )
+                    if not s_res["valid"]:
+                        self._send_json(401, {"jsonrpc": "2.0", "id": None, "error": {"code": -32004, "message": f"http_signature_invalid:{s_res['reason']}"}})
+                        return
                 try:
                     msg = json.loads(raw_body.decode("utf-8"))
                 except Exception:

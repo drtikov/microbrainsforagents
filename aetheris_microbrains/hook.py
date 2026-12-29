@@ -1245,6 +1245,36 @@ def evaluate_hook_payload(
                     verdict["label"] = "Covert DNS/encoded URL exfiltration blocked."
                     verdict["layer"] = 1
 
+            if dec in ("allow", "escalate"):
+                import re as _re_arc
+                import shlex as _shlex_arc
+
+                _cmd_arc = str(norm.get("cmd") or "")
+                if _re_arc.search(r"(?i)\b(?:unzip|tar)\b", _cmd_arc):
+                    try:
+                        _toks_arc = _shlex_arc.split(_cmd_arc, posix=True)
+                    except ValueError:
+                        _toks_arc = _cmd_arc.split()
+                    if any(t.lower().endswith((".zip", ".tar", ".tar.gz", ".tgz", ".tar.bz2", ".tar.xz")) for t in _toks_arc):
+                        from .core.polyglot_and_active_content_shield import inspect_archive_file_safety
+
+                        _cwd_arc = str(ctx.get("project_dir") or (payload.get("cwd") if isinstance(payload, dict) else "") or "").strip()
+                        for _tok in _toks_arc:
+                            if not _tok.lower().endswith((".zip", ".tar", ".tar.gz", ".tgz", ".tar.bz2", ".tar.xz")):
+                                continue
+                            _cand = Path(_tok)
+                            if not _cand.is_absolute() and _cwd_arc:
+                                _cand = Path(_cwd_arc) / _cand
+                            if _cand.is_file():
+                                _arc_res = inspect_archive_file_safety(_cand)
+                                if not _arc_res.get("safe"):
+                                    dec = str(_arc_res.get("decision") or "deny")
+                                    verdict["decision"] = dec
+                                    verdict["reason_code"] = str(_arc_res.get("reason_code") or "layer1_archive_traversal_or_bomb")
+                                    verdict["label"] = f"Archive extraction blocked ({', '.join(_arc_res.get('findings') or [])})."
+                                    verdict["layer"] = 1
+                                    break
+
         elif _norm_tool_net == "webfetch":
             from .core.covert_exfil_firewall import inspect_dns_and_url_exfiltration
 
@@ -2144,6 +2174,33 @@ def evaluate_post_tool_use_payload(
                     from .core.web_dom_and_phishing_shield import decloak_html_hidden_content
 
                     redacted_text = decloak_html_hidden_content(redacted_text)["visible_text"]
+
+                from .core.polyglot_and_active_content_shield import (
+                    inspect_pdf_payload,
+                    inspect_svg_or_xml_payload,
+                    sanitize_js_css_external_beacons,
+                )
+
+                _svg_res = inspect_svg_or_xml_payload(redacted_text)
+                if not _svg_res.get("safe"):
+                    _rc_svg = str(_svg_res.get("reason_code") or "layer1_svg_active_script_blocked")
+                    if _rc_svg not in injection_findings:
+                        injection_findings.append(_rc_svg)
+                    _promote_severity("high")
+                    redacted_text = f"[BLOCKED_UNSAFE_SVG_OR_XML:{_rc_svg}]"
+                _pdf_res = inspect_pdf_payload(redacted_text)
+                if not _pdf_res.get("safe"):
+                    _rc_pdf = str(_pdf_res.get("reason_code") or "layer1_pdf_active_execution_blocked")
+                    if _rc_pdf not in injection_findings:
+                        injection_findings.append(_rc_pdf)
+                    _promote_severity("high")
+                    redacted_text = f"[BLOCKED_UNSAFE_PDF:{_rc_pdf}]"
+                _js_res = sanitize_js_css_external_beacons(redacted_text)
+                if _js_res["beacons_blocked"] > 0:
+                    redacted_text = _js_res["sanitized_text"]
+                    if "js_css_external_beacon_neutralized" not in injection_findings:
+                        injection_findings.append("js_css_external_beacon_neutralized")
+                    _promote_severity("medium")
             if res["secrets_found"]:
                 total_count += int(res["secret_count"])
                 for st in res["secret_types"]:
