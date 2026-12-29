@@ -764,7 +764,7 @@ class ZeroTrustEgressBroker:
                     )
                 shield = enforce_localhost_http_request_shield(
                     "POST",
-                    dict(self.headers.items()),
+                    self.headers,
                     bind_host=broker.host,
                     require_json_post=True,
                     content_length=max(length, 1),

@@ -317,7 +317,7 @@ class _EvalHandler(BaseHTTPRequestHandler):
         bind_host = str(self.server.server_address[0]) if hasattr(self.server, "server_address") else "127.0.0.1"
         shield = enforce_localhost_http_request_shield(
             "GET",
-            dict(self.headers.items()),
+            self.headers,
             bind_host=bind_host,
             require_json_post=False,
         )

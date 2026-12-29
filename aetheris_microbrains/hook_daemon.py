@@ -801,7 +801,7 @@ def serve_http(
 
             shield = enforce_localhost_http_request_shield(
                 "GET",
-                dict(self.headers.items()),
+                self.headers,
                 bind_host=host,
                 require_json_post=False,
             )
@@ -843,7 +843,7 @@ def serve_http(
                 _cl_d = 0
             shield = enforce_localhost_http_request_shield(
                 "POST",
-                dict(self.headers.items()),
+                self.headers,
                 bind_host=host,
                 require_json_post=True,
                 content_length=max(0, _cl_d),

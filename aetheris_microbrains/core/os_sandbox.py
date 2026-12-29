@@ -275,19 +275,39 @@ class _AllowlistProxyHandler(socketserver.StreamRequestHandler):
             self.wfile.flush()
 
         try:
-            raw_line = self.rfile.readline(8192).decode("latin-1", errors="replace").strip()
+            raw_line_bytes = self.rfile.readline(8192)
+            raw_line = raw_line_bytes.decode("latin-1", errors="replace").strip()
             if not raw_line:
                 return
             headers: Dict[str, str] = {}
             header_lines = []
+            header_bytes_list = [raw_line_bytes]
             for _ in range(100):
-                line = self.rfile.readline(8192).decode("latin-1", errors="replace")
-                if not line or line in ("\r\n", "\n"):
+                line_b = self.rfile.readline(8192)
+                if not line_b:
                     break
+                header_bytes_list.append(line_b)
+                if line_b in (b"\r\n", b"\n"):
+                    break
+                line = line_b.decode("latin-1", errors="replace")
                 header_lines.append(line)
                 if ":" in line:
                     k, v = line.split(":", 1)
                     headers[k.strip().lower()] = v.strip()
+
+            from .http_smuggling_oauth_and_git_shield import verify_http11_header_block
+
+            smug = verify_http11_header_block(b"".join(header_bytes_list))
+            if not smug["ok"]:
+                audit_ok = _record_proxy_decision(
+                    server, "deny", str(smug["reason_code"]), headers.get("host", ""), 0
+                )
+                respond(
+                    "400 Bad Request" if audit_ok else "503 Service Unavailable",
+                    str(smug["reason_code"]) if audit_ok else "audit_unavailable",
+                    str(smug["reason_code"]) if audit_ok else "audit_unavailable",
+                )
+                return
 
             host, port, method = _extract_host_port(raw_line, headers)
             if not _is_domain_allowlisted(host, server.allowed_domains):

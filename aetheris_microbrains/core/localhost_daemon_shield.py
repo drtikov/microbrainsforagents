@@ -122,7 +122,13 @@ def enforce_localhost_http_request_shield(
     content_length: int = 0,
     has_valid_auth: bool = False,
 ) -> Dict[str, Any]:
-    """Validate Host, PNA, Fetch Metadata, Origin, WebSocket Upgrade, and CSRF Content-Type."""
+    """Validate RFC 9112 framing, Host, PNA, Fetch Metadata, Origin, WebSocket Upgrade, and CSRF Content-Type."""
+    from .http_smuggling_oauth_and_git_shield import verify_http_message_headers_no_smuggling
+
+    smug = verify_http_message_headers_no_smuggling(headers)
+    if not smug["ok"]:
+        return {"allowed": False, "status": 400, "reason": str(smug["reason_code"])}
+
     host_hdr = _get_header_ci(headers, "Host")
     if not _is_host_header_allowed(host_hdr, bind_host=bind_host, allowed_hosts=allowed_hosts):
         return {"allowed": False, "status": 403, "reason": "dns_rebinding_host_rejected"}

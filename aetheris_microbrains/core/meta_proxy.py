@@ -2239,7 +2239,7 @@ class MetaRoutingProxyServer:
 
                 shield = enforce_localhost_http_request_shield(
                     "GET",
-                    dict(self.headers.items()),
+                    self.headers,
                     bind_host=parent.config.host,
                     require_json_post=False,
                     has_valid_auth=bool(parent.auth_token) and self._is_authorized(),
@@ -2264,7 +2264,7 @@ class MetaRoutingProxyServer:
                     _cl_s = 0
                 shield = enforce_localhost_http_request_shield(
                     "POST",
-                    dict(self.headers.items()),
+                    self.headers,
                     bind_host=parent.config.host,
                     require_json_post=True,
                     content_length=max(0, _cl_s),

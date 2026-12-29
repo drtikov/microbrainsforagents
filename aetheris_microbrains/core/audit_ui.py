@@ -573,7 +573,7 @@ class AuditUIServer:
 
                 shield = enforce_localhost_http_request_shield(
                     "GET",
-                    dict(self.headers.items()),
+                    self.headers,
                     bind_host=parent.host,
                     require_json_post=False,
                     has_valid_auth=self._has_valid_token(),
@@ -630,7 +630,7 @@ class AuditUIServer:
                 raw_body = self.rfile.read(min(max(0, length), 65536)) if length > 0 else b""
                 shield = enforce_localhost_http_request_shield(
                     "POST",
-                    dict(self.headers.items()),
+                    self.headers,
                     bind_host=parent.host,
                     require_json_post=True,
                     content_length=max(0, length),
