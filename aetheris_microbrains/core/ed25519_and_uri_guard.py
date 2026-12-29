@@ -256,6 +256,17 @@ def ed25519_public_key_native(seed32: bytes | str) -> Optional[bytes]:
         return None
 
 
+def _external_ed25519():
+    """Load the selected provider lazily. Selection errors prohibit fallback."""
+    provider = os.environ.get("AETHERIS_ED25519_PROVIDER", "auto")
+    if provider == "auto":
+        return None
+    if provider != "cryptography":
+        raise ValueError("unsupported Ed25519 provider")
+    from cryptography.hazmat.primitives.asymmetric import ed25519
+    return ed25519
+
+
 def ed25519_public_key_from_seed(
     seed32: bytes | str,
     *,
@@ -266,6 +277,12 @@ def ed25519_public_key_from_seed(
     _check_signing_policy()
     if policy is not None and bool(getattr(policy, "forbid_python_ed25519_sign", False)):
         allow_non_ct_python_fallback = False
+    provider = _external_ed25519()
+    if provider is not None:
+        from cryptography.hazmat.primitives.serialization import Encoding, PublicFormat
+        seed = coerce_ed25519_key_bytes(seed32, expected_len=32)
+        key = provider.Ed25519PrivateKey.from_private_bytes(seed)
+        return key.public_key().public_bytes(Encoding.Raw, PublicFormat.Raw)
     native = ed25519_public_key_native(seed32)
     if native is not None:
         return native
@@ -326,6 +343,10 @@ def ed25519_sign(
         allow_non_ct_python_fallback = False
     prof = str(profile or "dev").strip().lower()
     allow_override = str(os.environ.get("AETHERIS_ALLOW_PYTHON_ED25519_IN_PROD") or "").strip() == "1"
+    provider = _external_ed25519()
+    if provider is not None:
+        seed = coerce_ed25519_key_bytes(seed32, expected_len=32)
+        return provider.Ed25519PrivateKey.from_private_bytes(seed).sign(bytes(msg))
     native = ed25519_sign_native(seed32, msg)
     if native is not None:
         return native
@@ -410,6 +431,20 @@ def ed25519_verify_native(pubkey32: bytes | str, msg: bytes, sig64: bytes) -> Op
 
 def ed25519_verify(pubkey32: bytes | str, msg: bytes, sig64: bytes) -> bool:
     """Verify RFC 8032 Ed25519 signature, preferring `#![no_std]` Rust C-ABI when loaded."""
+    provider = _external_ed25519()
+    if provider is not None:
+        from cryptography.exceptions import InvalidSignature
+        try:
+            pk = coerce_ed25519_key_bytes(pubkey32, expected_len=32)
+            sig = bytes(sig64)
+            if len(sig) != 64 or int.from_bytes(sig[32:], "little") >= _ED_L:
+                return False
+            if not all(ed25519_validate_public_key_python(point) for point in (pk, sig[:32])):
+                return False
+            provider.Ed25519PublicKey.from_public_bytes(pk).verify(sig, bytes(msg))
+            return True
+        except (InvalidSignature, TypeError, ValueError):
+            return False
     native = ed25519_verify_native(pubkey32, msg, sig64)
     if native is not None:
         return native

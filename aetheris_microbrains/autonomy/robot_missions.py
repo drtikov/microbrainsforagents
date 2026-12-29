@@ -168,7 +168,7 @@ def observe(session, c, model, journal=None, head=None):
     return rows, state, reason, head
 
 
-def settle(host, c, rows, case):
+def settle(host, c, rows, case, generation=0, reconcile_only=False):
     store = Effects(host)
     key = c["mission"]
     asset = c["asset"]
@@ -188,6 +188,7 @@ def settle(host, c, rows, case):
         store, key, root, grant, "result", (source,), digest([asset, c["deployment"]])
     )
     receiver = Orders(host, key, asset)
+    receiver.fence(c.get("intent", key), generation)
     # A previous process may have died after commit. Read-back never reissues
     # the effect, even when the original grant has since expired.
     op = digest([key, "result"])
@@ -208,6 +209,9 @@ def settle(host, c, rows, case):
         ):
             return "verified", "receipt_reconciled"
         return "pending", "receipt_pending"
+
+    if reconcile_only:
+        return "isolated", "unresolved_prior_effect"
 
     def apply(op, data):
         receiver.apply(op, data)
@@ -238,15 +242,37 @@ def mission(
     *,
     scope="pilot",
     guard=None,
+    generation=0,
 ):
     model = model or {}
     journal = Journal(host, actor="supervisor-v9", guard=guard)
-    key = digest(["inspection/1", profile, seed, case, arm, model, scope])
+    legacy = digest(["inspection/1", profile, seed, case, arm, model, scope])
+    intent = digest(["pump-order/1", profile, scope, seed, case, arm, "close", 0])
+    bindings, _ = journal.read(intent)
+    if bindings:
+        key = bindings[0]["data"]["execution"]
+    else:
+        key = legacy
     events, head = journal.read(key)
+    if events and not bindings:
+        journal.append(intent, None, "bound", execution=key)
+    recovered = False
     if events and events[-1]["kind"] == "terminal":
-        return events[-1]["data"]
+        result = events[-1]["data"]
+        if factory is None:
+            return result
+        probe = factory(seed, case)
+        try:
+            admit(profile, probe.manifest)
+            current = deployment_id(probe.manifest, model)
+        finally:
+            probe.close()
+        if current != events[0]["data"].get("deployment_id"):
+            return dict(result, prior_execution=True, requested_deployment=current)
+        return result
     if events:
         c = events[0]["data"]
+        recovered = factory is not None
         rows = [e["data"] for e in events if e["kind"] == "observation"]
         try:
             state, reason = decide(c, rows, model)
@@ -259,7 +285,15 @@ def mission(
         try:
             m = json.loads(encode(session.manifest))
             admit(profile, m)
+            deployment = deployment_id(m, model)
+            key = digest(["inspection/2", intent, deployment])
+            if not bindings:
+                journal.append(intent, None, "bound", execution=key)
+            elif key != bindings[0]["data"]["execution"]:
+                raise ValueError("unresolved deployment binding")
             c = dict(
+                intent=intent,
+                deployment_id=deployment,
                 mission=key,
                 asset=f"pump-{seed}",
                 profile=profile,
@@ -275,7 +309,9 @@ def mission(
         if guard:
             with host.registry.transaction(True) as db:
                 guard(db)
-        state, reason = settle(host, c, rows, case)
+        state, reason = settle(
+            host, c, rows, case, generation, reconcile_only=bool(events)
+        )
     energy = [r["response"].get("energy_mj") for r in rows]
     result = dict(
         mission=key,
@@ -295,4 +331,13 @@ def mission(
     )
     if state != "pending":
         journal.append(key, head, "terminal", **result)
-    return result
+    return dict(result, prior_execution=True) if recovered else result
+
+
+def deployment_id(manifest, model):
+    stable = {
+        k: v
+        for k, v in manifest.items()
+        if k not in ("epoch", "session", "temperature_c", "timestamp")
+    }
+    return digest(["deployment/1", stable, model])

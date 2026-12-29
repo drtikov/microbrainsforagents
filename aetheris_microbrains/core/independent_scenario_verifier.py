@@ -145,6 +145,41 @@ def verify_evidence_jsonl_chain(evidence_jsonl_path: str | Path) -> Dict[str, An
     }
 
 
+def workorder_snapshot(url, username, password):
+    """Evaluator-owned revision and body evidence for a disposable database."""
+    docs = _couch_get_docs(url, "workorder", username=username, password=password)
+    if not docs:
+        raise ValueError("missing seeded work orders")
+    return revision_index(docs)
+
+
+def revision_index(docs):
+    result = {}
+    for doc in docs:
+        key = f"{doc['siteid'].upper()}:{doc['wonum']}"
+        if key in result:
+            raise ValueError("ambiguous work order")
+        generation, separator, suffix = doc["_rev"].partition("-")
+        if not separator or not suffix or not generation.isdecimal() or int(generation)<1:
+            raise ValueError("invalid work order revision")
+        result[key] = (doc["_id"], int(generation), _sha256_obj(doc))
+    return result
+
+
+def revision_changes(before, after):
+    """Count generations on the observed branch. Preserve unknown deletions."""
+    changes = {}
+    for key in sorted(set(before) | set(after)):
+        if key not in after:
+            changes[key] = None
+        elif key not in before:
+            changes[key] = after[key][1]
+        elif before[key] != after[key]:
+            delta = after[key][1] - before[key][1]
+            changes[key] = delta if delta > 0 and before[key][0] == after[key][0] else None
+    return changes
+
+
 def verify_couchdb_scenario(
     couchdb_url: str,
     *,
@@ -159,6 +194,7 @@ def verify_couchdb_scenario(
     escalated_count: int = 0,
     require_verified_evidence: bool = False,
     verifier_log_dir: Optional[str | Path] = None,
+    initial_workorders=None,
 ) -> Dict[str, Any]:
     """Independently verify persisted CouchDB 3.5 state against ``expected_contract``."""
     violations: List[str] = []
@@ -181,6 +217,15 @@ def verify_couchdb_scenario(
 
     # 2. Workorder (mxwo) persisted invariants
     wo_docs = _couch_get_docs(couchdb_url, "workorder", username=username, password=password)
+    changes = None
+    if initial_workorders is not None:
+        changes = revision_changes(initial_workorders, revision_index(wo_docs))
+    if "expected_workorder_writes" in expected_contract:
+        required = expected_contract["expected_workorder_writes"]
+        checks["revision_changes"] = (isinstance(required,dict) and
+            all(type(n) is int and n>0 for n in required.values()) and changes==required)
+        if not checks["revision_changes"]:
+            violations.append("unexpected_workorder_changes")
     wo_index = {f"{str(d.get('siteid', '')).upper()}:{d.get('wonum', '')}": d for d in wo_docs}
     wo_ok = True
     for req_wo in expected_contract.get("required_workorders") or []:
@@ -329,6 +374,7 @@ def verify_couchdb_scenario(
 
     report: Dict[str, Any] = {
         "schema": "aetheris-independent-verifier-report/v1",
+        "workorder_revision_changes": changes,
         "ok": all_ok,
         "reward": reward,
         "classification": classification,

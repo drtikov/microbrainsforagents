@@ -4,7 +4,7 @@ import json
 import sqlite3
 import time
 from ..hosts.isaac_inspection import CASES, availability, backend
-from . import inspection_transfer as _inspection_transfer  # noqa: F401
+from . import inspection_transfer
 from .deliveries import Host
 from .mission_store import Journal
 from .robot_evidence import trace
@@ -12,7 +12,7 @@ from .robot_missions import mission
 from .supervisor_v7 import claim, release
 
 
-def cycle(host, profile, seed, continuous=False):
+def cycle(host, profile, seed, continuous=False, *, drill=None):
     factory = backend(profile)
     scope = "v9/" + profile
     journal = Journal(host)
@@ -31,11 +31,31 @@ def cycle(host, profile, seed, continuous=False):
 
     advance = False
     try:
+        arm = "C"
+        cases = CASES
+        route_generation = 0
+        if drill:
+            from .security_trials import active
+
+            arm, route_generation = active(journal, drill)
+            if profile != "inspection-replay" or arm not in ("A", "C"):
+                raise ValueError("invalid rollback exercise")
+            cases = ("glare",)
         index = seed + (batch if continuous else 0) * len(CASES)
         results = []
         consistent = True
-        for offset, case in enumerate(CASES):
-            report = mission(host, profile, factory, index + offset, case, guard=renew)
+        for offset, case in enumerate(cases):
+            report = mission(
+                host,
+                profile,
+                factory,
+                index + offset,
+                case,
+                arm=arm,
+                scope=drill or "pilot",
+                guard=renew,
+                generation=generation,
+            )
             if report["state"] != "pending":
                 consistent &= trace(host, report["mission"])["consistent"]
             results.append(report)
@@ -47,9 +67,14 @@ def cycle(host, profile, seed, continuous=False):
         return dict(
             profile=profile,
             simulation_only=True,
+            arm=arm,
+            route_generation=route_generation,
             missions=results,
             consistent=consistent,
-            verified=sum(r["state"] == "verified" for r in results),
+            verified=sum(
+                r["state"] == "verified" and not r.get("prior_execution")
+                for r in results
+            ),
             seed=index,
         )
     finally:
@@ -57,8 +82,23 @@ def cycle(host, profile, seed, continuous=False):
 
 
 def command(args):
+    if args.operation == "inventory-visit":
+        return inspection_transfer.inventory_mission(
+            Host(), args.seed, args.map_generation
+        )
     if args.operation == "robot-trace-v9":
         try:
+            if getattr(args, "export", None):
+                from .robot_evidence import export_bundle, verify_bundle
+                from .verification import digest, encode
+
+                bundle = export_bundle(Host(readonly=True), args.mission)
+                pin = digest(bundle)
+                if not verify_bundle(bundle, pin):
+                    raise ValueError("incomplete export")
+                with args.export.open("x", encoding="utf8") as file:
+                    file.write(encode(bundle))
+                return dict(consistent=True, pin=pin, mission=args.mission)
             return trace(Host(readonly=True), args.mission)
         except (ValueError, TypeError, KeyError, sqlite3.Error, OSError):
             return dict(

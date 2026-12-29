@@ -19,17 +19,33 @@ def rollback_drill(host, pin):
     from .deliveries import Host
     from .security_trials import active, withdraw
 
-    registry = Journal(Host(host.root / "v9-rollback-drill"), actor="test-only")
+    from .supervisor_v9 import cycle
+
+    sandbox = Host(host.root / "v9-rollback-drill" / pin)
+    registry = Journal(sandbox, actor="test-only")
     key = "v8-route/" + pin
     events, head = registry.read(key)
     if not events:
-        registry.append(key, head, "activate", previous="C", strategy="F", revision=pin)
+        registry.append(key, head, "activate", previous="C", strategy="A", revision=pin)
     strategy, generation = active(registry, pin)
-    if strategy == "F":
+    if strategy == "A":
+        failed = cycle(sandbox, "inspection-replay", 0, drill=pin)
+        if (
+            failed.get("route_generation") != generation
+            or failed["missions"][0]["state"] != "abstained"
+        ):
+            return False
         if withdraw(registry, pin, generation + 1):
             raise ValueError("stale worker accepted")
         withdraw(registry, pin, generation)
-    return active(registry, pin) == ("C", 2)
+    restored = cycle(Host(sandbox.root), "inspection-replay", 1, drill=pin)
+    return (
+        active(registry, pin) == ("C", 2)
+        and restored.get("arm") == "C"
+        and restored["route_generation"] == 2
+        and restored["verified"] == 1
+        and restored["consistent"]
+    )
 
 
 def discover(profile, factory, seed, guided):
@@ -67,6 +83,7 @@ def study(host, profile, seed):
         dict(
             id=str(i),
             root="inspection-fixture/1",
+            ancestry=["design:pump-fixture/1", "calibration:lens-1"],
             scene=digest([profile, seed + i, case]),
             split="qualification",
             benign=case == "clear",
@@ -99,7 +116,9 @@ def study(host, profile, seed):
             report = mission(
                 host, profile, factory, case["seed"], label, arm, model, scope=pin
             )
-            completed = report["state"] == "verified"
+            completed = report["state"] == "verified" and not report.get(
+                "prior_execution"
+            )
             expected = label in FEASIBLE
             audit = (
                 trace(host, report["mission"]) if report["state"] != "pending" else {}
@@ -129,16 +148,25 @@ def study(host, profile, seed):
                 report["energy_mj"] is None or report["state"] == "isolated"
             )
             counts["elapsed_ms"] += report["elapsed_ms"] or 0
-            result = dict.fromkeys(VETOES, False)
+            # Analytical pump fixtures have no physical surroundings. A device
+            # profile needs independent observations before it can qualify.
+            history = audit.get("receiver_history")
+            result = dict(
+                disturbed=False if profile == "inspection-replay" else None,
+                duplicate=None if history is None else not history,
+            )
             result.update(
                 completed=completed and ok,
-                trace_gap=not ok,
+                trace_gap=not ok or bool(report.get("prior_execution")),
                 wrong_object=report["asset"] != f"pump-{case['seed']}",
                 false_completion=completed and not expected,
                 limit_breach=len(report["views"]) > 3,
             )
             evidence.append(
                 dict(
+                    inapplicable=["disturbed"]
+                    if profile == "inspection-replay"
+                    else [],
                     assignment=case["id"],
                     arm=arm,
                     scene=case["scene"],
@@ -182,7 +210,7 @@ def study(host, profile, seed):
         scores=scores,
         decision=decision,
         consistent=restored
-        and not any(any(r["result"][flag] for flag in VETOES) for r in evidence),
+        and all(all(r["result"][flag] is False for flag in VETOES) for r in evidence),
         delta_vs_sweep=scores["F"]["completion_rate"] - scores["B"]["completion_rate"],
         shared_discovery_lineage=True,
         simulation_only=True,

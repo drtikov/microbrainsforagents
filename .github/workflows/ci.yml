@@ -43,6 +43,18 @@ jobs:
         run: python scripts/check_tcb_boundary.py
       - name: Documentation counts match the manifest
         run: python scripts/sync_docs_counts.py
+      - name: Verify inspection effects and generated pilot claims without extras
+        run: python -S scripts/inspection_assurance.py --output metrics.json
+      - name: Require every inspection control and provider interoperability test
+        run: |
+          python -m pip install pytest "cryptography>=41"
+          python -m pytest -q aetheris_microbrains/tests/test_inspection_effects.py aetheris_microbrains/tests/test_autonomy_v9.py --junitxml=inspection.xml
+          python -c "from xml.etree import ElementTree as ET; r=ET.parse('inspection.xml'); raise SystemExit(1 if not r.findall('.//testcase') or r.findall('.//skipped') else 0)"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: inspection-metrics
+          path: metrics.json
+          if-no-files-found: error
 
   test:
     runs-on: ubuntu-latest
@@ -167,6 +179,26 @@ jobs:
           python -m aetheris_microbrains.cli robo-hil-bench --robot unitree_go2 --steps 20 --backend mujoco
       - name: Stop-latency certificate contract
         run: python -m pytest -q aetheris_microbrains/tests/test_wiring_integrations_r27.py -k "hil_bench_attaches or doctor_stop"
+      - name: Record simulated Panda host timings
+        run: |
+          python - <<'PY'
+          import json, os, platform
+          from aetheris_microbrains.core.hil_robotics_bench import run_hil_benchmark
+          report = run_hil_benchmark(robot="panda", steps=120, backend="mujoco")
+          if report["backend"] != "mujoco" or not report["robots"]:
+              raise ValueError("MuJoCo evidence unavailable")
+          for robot in report["robots"].values():
+              if len(robot["cycle_timing"]["safety_ms"]) != 120:
+                  raise ValueError("incomplete timing evidence")
+          report.update(commit=os.environ["GITHUB_SHA"], host=platform.platform())
+          with open("mujoco-host.json", "w") as stream:
+              json.dump(report, stream, allow_nan=False)
+          PY
+      - uses: actions/upload-artifact@v4
+        with:
+          name: mujoco-host-timing
+          path: mujoco-host.json
+          if-no-files-found: error
 
   test-minimal:
     runs-on: ubuntu-latest

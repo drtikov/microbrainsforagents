@@ -29,6 +29,8 @@ def register(parser):
         "robot-inventory",
         "robot-study-v9",
         "robot-trace-v9",
+        "inventory-visit",
+        "verify-inspection",
         "security-inventory",
         "security-study",
         "security-trace",
@@ -59,6 +61,9 @@ def register(parser):
         "replay",
     ):
         p = commands.add_parser(name)
+        if name == "inventory-visit":
+            p.add_argument("--seed", type=int, default=0)
+            p.add_argument("--map-generation", type=int, default=1)
         if name in ("robot-inventory", "robot-study-v9", "supervisor-v9"):
             profiles = ("inspection-replay", "isaac-inspection", "orin-isaac-hil")
             if name == "robot-inventory":
@@ -69,8 +74,12 @@ def register(parser):
         if name == "supervisor-v9":
             p.add_argument("--once", action="store_true")
         if name == "robot-trace-v9":
+            p.add_argument("--export", type=Path)
             p.add_argument("--mission", required=True)
             p.add_argument("--offline", action="store_true", required=True)
+        if name == "verify-inspection":
+            p.add_argument("--bundle", type=Path, required=True)
+            p.add_argument("--pin", required=True)
         if name in ("supervisor-v8", "security-inventory", "security-study"):
             from .security_inventory import PROFILES
 
@@ -224,7 +233,21 @@ def demo(fail=False):
 
 
 def run(args):
-    if args.operation in ("robot-inventory", "robot-study-v9", "supervisor-v9", "robot-trace-v9"):
+    if args.operation == "verify-inspection":
+        from .robot_evidence import verify_bundle
+
+        return dict(
+            consistent=verify_bundle(
+                json.loads(args.bundle.read_text(encoding="utf8")), args.pin
+            )
+        )
+    if args.operation in (
+        "robot-inventory",
+        "robot-study-v9",
+        "supervisor-v9",
+        "robot-trace-v9",
+        "inventory-visit",
+    ):
         from .supervisor_v9 import command
 
         return command(args)
@@ -402,7 +425,12 @@ def main(args):
     try:
         result = run(args)
         print(json.dumps(result, indent=2))
-        if args.operation in ("supervisor-v9", "robot-study-v9", "robot-trace-v9"):
+        if args.operation in (
+            "supervisor-v9",
+            "robot-study-v9",
+            "robot-trace-v9",
+            "verify-inspection",
+        ):
             if result.get("state") == "unavailable":
                 return 2
             if result.get("consistent") is False:

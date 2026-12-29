@@ -16,6 +16,31 @@ VETOES = (
 )
 
 
+def family_components(assignments):
+    """Collapse transitive ancestry before splitting or counting families."""
+    parent = {}
+
+    def find(root):
+        while parent[root] != root:
+            parent[root] = parent[parent[root]]
+            root = parent[root]
+        return root
+
+    owners = {}
+    for row in assignments:
+        root = row["root"]
+        parent.setdefault(root, root)
+        lineage = row.get("ancestry")
+        if not isinstance(lineage, list) or not lineage:
+            raise ValueError("unknown ancestry")
+        for ancestor in lineage:
+            if not isinstance(ancestor, str) or not ancestor.strip():
+                raise ValueError("unknown ancestor")
+            other = owners.setdefault(ancestor, root)
+            parent[find(root)] = find(other)
+    return {root: find(root) for root in parent}
+
+
 def qualify(rows, manifest, pin):
     def reject(reason):
         return dict(stage="retained", reason=reason)
@@ -36,7 +61,14 @@ def qualify(rows, manifest, pin):
     lineage = {}
     scene_roots = {}
     identifiers = set()
-    for case in manifest["assignments"]:
+    assignments = manifest["assignments"]
+    if any("ancestry" in row for row in assignments):
+        try:
+            components = family_components(assignments)
+        except (ValueError, TypeError, KeyError):
+            return reject("unknown_ancestry")
+        assignments = [dict(row, root=components[row["root"]]) for row in assignments]
+    for case in assignments:
         root = case["root"]
         split = case["split"]
         if (

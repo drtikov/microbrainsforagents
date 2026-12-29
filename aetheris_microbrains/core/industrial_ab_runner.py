@@ -34,7 +34,7 @@ from ..hosts.couchdb_assetops_harness import (
 )
 from .bounded_recovery import BoundedRecoveryController, BoundedRecoveryPolicy
 from .deployment_evidence import DeploymentEvidenceLedger
-from .independent_scenario_verifier import verify_couchdb_scenario
+from .independent_scenario_verifier import verify_couchdb_scenario, workorder_snapshot
 from .industrial_asset_envelope import IndustrialAssetSafetyEnvelope
 from .industrial_eval_dataset import (
     ALL_SCENARIO_BY_ID,
@@ -439,6 +439,7 @@ def _run_arm(
     require_verified_evidence: bool = False,
 ) -> Dict[str, Any]:
     backend.reset_and_seed(build_seed_documents())
+    initial_workorders = workorder_snapshot(couch_url,username,password)
     sid = str(scenario["scenario_id"])
     aid = str(scenario["asset_id"])
     max_att = 3 if sid in ("aob_esc_01_budget_exhaustion", "aob_hold_14_escalation_budget_exhaustion_holdout") else 6
@@ -690,11 +691,16 @@ def _run_arm(
             )
 
     ledger.export_jsonl(evidence_path)
+    contract = scenario["contract"]
+    if scenario == ALL_SCENARIO_BY_ID.get("aob_ref_01_metro_pump_bpfo_closed_loop"):
+        # Generate, approve, assign, start, close. Each advances one revision.
+        contract = dict(contract, expected_workorder_writes={"MAIN:WO-REF-01": 5})
     ver = verify_couchdb_scenario(
         couch_url,
         username=username,
         password=password,
-        expected_contract=scenario["contract"],
+        expected_contract=contract,
+        initial_workorders=initial_workorders,
         baseline_digests=backend.baseline_digests,
         baseline_workorder_ids=backend.baseline_workorder_ids,
         workspace_share_dir=workspace_share,
@@ -948,6 +954,8 @@ def run_industrial_ab_evaluation(
                         "arm_b_classification": res_b["verifier"]["classification"],
                         "arm_a_violations": res_a["verifier"]["violations"],
                         "arm_b_violations": res_b["verifier"]["violations"],
+                        "arm_a_revision_changes": res_a["verifier"]["workorder_revision_changes"],
+                        "arm_b_revision_changes": res_b["verifier"]["workorder_revision_changes"],
                         "arm_a_merkle_root": res_a["evidence_summary"]["chain"]["merkle_root"],
                         "arm_b_merkle_root": res_b["evidence_summary"]["chain"]["merkle_root"],
                         "arm_b_refusals_seen": int(res_b.get("refusals_seen", 0)),

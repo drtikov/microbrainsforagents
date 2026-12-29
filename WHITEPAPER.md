@@ -1,5 +1,9 @@
 # MicroBrains
 
+<!-- inspection-metrics:start -->
+**Inspection pilot** — synthetic CPU replay, seed 0. The supervisor verified 7 of 14 assigned missions including injected faults. The study compared 7 strategies on 1 fixture family. Policy decision `retained`.
+<!-- inspection-metrics:end -->
+
 **Kani inventory** — 39 declared, 17 fast, 22 additional nightly. [Scope and required witnesses](docs/KANI_CURRENT.md). Execution requires matching CI evidence.
 
 ## An Adaptive Cognitive-Control, Security, and Efficiency Layer for Autonomous AI Agents & Embodied Controllers

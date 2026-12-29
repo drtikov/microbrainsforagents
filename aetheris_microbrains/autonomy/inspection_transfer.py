@@ -4,6 +4,54 @@ from ..hosts.cosmos_edge import validate_chunk
 from .robot_transfer import Resource
 
 
+def inventory_mission(host, seed, generation):
+    """Run a bounded simulated shelf visit and commit only a supported count."""
+    from .mission_store import Journal
+    from .verification import digest
+
+    journal = Journal(host, actor="inventory")
+    owner = f"observer-{seed}"
+    resource = Resource()
+    lease = resource.request(owner, 0)
+    if not resource.enter(owner, lease, 1):
+        raise ValueError("occupied route")
+    path = [(0, 0), (0, 1)]
+    shelf = f"shelf-{seed}"
+    item = f"item-{seed}"
+    route = dict(generation=1, cells=path)
+    snapshot = dict(
+        generation=generation,
+        localized=True,
+        cells=dict.fromkeys(path, "free"),
+        origin=path[0],
+        shelf_pose=path[-1],
+        shelf=shelf,
+        item=item,
+    )
+    visit = dict(
+        stopped=True,
+        pose=path[-1],
+        shelf=shelf,
+        generation=generation,
+        camera=dict(item=item, source="camera", count=seed % 10),
+        scale=dict(item=item, source="scale", count=seed % 10),
+    )
+    admitted = inventory_visit(route, snapshot, visit)
+    evidence = journal.publish(
+        "inventory_visit",
+        route=route,
+        visit=visit,
+        snapshot=dict(snapshot, cells=list(snapshot["cells"].items())),
+        admitted=admitted,
+    )
+    operation = digest(["inventory/1", seed, generation])
+    state = "abstained"
+    if admitted:
+        state = journal.inventory(operation, shelf)
+    resource.clear(owner, lease, True)
+    return dict(state=state, operation=operation, evidence=evidence, admitted=admitted)
+
+
 def inventory_visit(route, snapshot, visit):
     """Unknown cells invalidate a route. A stop and independent count are required."""
     path = route["cells"]

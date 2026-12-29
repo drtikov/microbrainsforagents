@@ -886,6 +886,36 @@ mod kani_proofs {
 
         kani::cover!(res1.admitted, "goal_22_1");
         kani::cover!(!res1.admitted, "goal_22_2");
+        // Independent paired check on a finite grid including both limits.
+        let grid = |i: u8| match i % 4 {
+            0 => 0.0,
+            1 => 0.5,
+            2 => 1.0,
+            _ => 1.5,
+        };
+        let a = grid(kani::any());
+        let b = grid(kani::any());
+        let r = grid(kani::any());
+        let s = grid(kani::any());
+        let evaluate = |age: f64, error: f64| {
+            compute_epistemic_cbf_margin(&EpistemicUncertaintyEnvelope {
+                observation_age_s: age * env1.max_age_s,
+                registration_error_m: error * env1.max_registration_error_m,
+                scale_preserved: true,
+                lineage_verified: true,
+                ..env1
+            })
+        };
+        if a <= b && r <= s {
+            let first = evaluate(a, r);
+            let second = evaluate(b, s);
+            assert!(second.authority_scale <= first.authority_scale);
+            if second.admitted {
+                assert!(first.admitted && second.margin_inflation >= first.margin_inflation);
+            }
+            kani::cover!(first.admitted && !second.admitted, "goal_22_cross");
+            kani::cover!(second.admitted && b == 1.0 && s == 1.0, "goal_22_edge");
+        }
     }
 
     #[kani::proof]
@@ -2233,6 +2263,28 @@ mod tests {
             lineage_verified: true,
         };
         let r_clean = compute_epistemic_cbf_margin(&clean);
+        assert!(!crate::rt_cbf::point_speed_margin(&clean, 2.0, false).admitted);
+        let calibrated = crate::rt_cbf::point_speed_margin(&clean, 2.0, true);
+        assert_eq!(calibrated.margin_inflation, r_clean.margin_inflation);
+        for age in 0..=26 {
+            for error in 0..=31 {
+                let env = EpistemicUncertaintyEnvelope {
+                    observation_age_s: age as f64 / 1000.0,
+                    registration_error_m: error as f64 / 1000.0,
+                    ..clean
+                };
+                let first = compute_epistemic_cbf_margin(&env);
+                for (da, dr) in [(0.001, 0.0), (0.0, 0.001)] {
+                    let later = compute_epistemic_cbf_margin(&EpistemicUncertaintyEnvelope {
+                        observation_age_s: env.observation_age_s + da,
+                        registration_error_m: env.registration_error_m + dr,
+                        ..env
+                    });
+                    assert!(later.authority_scale <= first.authority_scale);
+                    assert!(!later.admitted || later.margin_inflation >= first.margin_inflation);
+                }
+            }
+        }
         assert!(r_clean.admitted && !r_clean.crossfade_to_damping);
         assert!(r_clean.margin_inflation > 0.0);
         assert_eq!(r_clean.authority_scale, 1.0);

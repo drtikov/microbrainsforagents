@@ -1194,6 +1194,7 @@ pub fn compute_epistemic_cbf_margin(env: &EpistemicUncertaintyEnvelope) -> Epist
     }
 
     let excess_regime = max_f64(0.0, abs_f64(env.regime_residual) - env.regime_tolerance);
+    // Legacy geometry assumes a 0.5 m effective radius and a residual in metres.
     let age_drift = 0.5 * env.max_velocity_rad_s * env.observation_age_s;
     let raw_unc = env.registration_error_m + excess_regime + age_drift;
     let delta_h = env.lipschitz_h * raw_unc;
@@ -1213,6 +1214,21 @@ pub fn compute_epistemic_cbf_margin(env: &EpistemicUncertaintyEnvelope) -> Epist
         authority_scale: auth,
         crossfade_to_damping: false,
     }
+}
+
+/// Geometry-aware margin. The caller supplies a calibrated upper bound on
+/// observed point speed in m/s and the residual and tolerance in metres.
+pub fn point_speed_margin(
+    env: &EpistemicUncertaintyEnvelope,
+    point_speed_m_s: f64,
+    calibrated: bool,
+) -> EpistemicMarginResult {
+    if !calibrated || !is_finite_f64(point_speed_m_s) || point_speed_m_s < 0.0 {
+        return EpistemicMarginResult::reject();
+    }
+    let mut mapped = *env;
+    mapped.max_velocity_rad_s = point_speed_m_s / 0.5;
+    compute_epistemic_cbf_margin(&mapped)
 }
 
 /// `#![no_std]` 2-step kinematic preview PD torque law avoiding interior over-damping.

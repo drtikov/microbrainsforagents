@@ -2,6 +2,7 @@ name: Build Release Artifacts and Verify Wheel Install
 
 permissions:
   contents: write
+  actions: read
 
 on:
   push:
@@ -10,6 +11,11 @@ on:
   workflow_dispatch:
 
 jobs:
+  assurance:
+    permissions:
+      contents: read
+      actions: read
+    uses: ./.github/workflows/nightly-assurance.yml
   build-native:
     strategy:
       fail-fast: false
@@ -155,8 +161,13 @@ jobs:
           if-no-files-found: ignore
 
   publish-github-release:
+    permissions:
+      contents: write
+      actions: read
+      id-token: write
+      attestations: write
     if: startsWith(github.ref, 'refs/tags/v')
-    needs: [build-native, build-dist-and-sbom, verify-wheel-install]
+    needs: [build-native, build-dist-and-sbom, verify-wheel-install, assurance]
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v6
@@ -164,6 +175,16 @@ jobs:
         uses: actions/download-artifact@v4
         with:
           path: release-assets
+          pattern: "{aetheris-native-*,aetheris-dist-and-sbom,pure-runtime-*,runtime-*}"
+      - name: Check release payload and compute checksums
+        run: |
+          cd release-assets
+          test -f aetheris-dist-and-sbom/sbom.cdx.json
+          find . -type f -print0 | sort -z | xargs -0 sha256sum > ../SHA256SUMS
+          mv ../SHA256SUMS .
+      - uses: actions/attest@v4
+        with:
+          subject-path: release-assets/SHA256SUMS
       - name: Publish GitHub Release
         env:
           GH_TOKEN: ${{ github.token }}

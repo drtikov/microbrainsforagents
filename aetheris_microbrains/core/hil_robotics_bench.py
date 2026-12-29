@@ -1043,6 +1043,15 @@ def _run_mujoco_episode(
         "intervention_duration_s": round(interventions * dt, 6),
         "contact_steps": contact_steps,
         "step_p95_ms": _percentile(sorted(step_times),95.0),
+        "cycle_timing": {
+            "scope": "mujoco-host",
+            "safety_ms": latencies_ms,
+            "step_ms": step_times,
+            "p50_ms": _percentile(sorted_lat, 50.0),
+            "p99_ms": _percentile(sorted_lat, 99.0),
+            "max_ms": max(sorted_lat, default=0.0),
+            "safety_over_step_budget": sum(t > dt * 1000 for t in latencies_ms),
+        },
         "task": panda_progress(samples, dt) if samples else None,
         "step_s": dt,
         "latency_samples": len(latencies_ms),
@@ -1372,6 +1381,7 @@ def run_hil_benchmark(
                         epistemic_input=epistemic_input,
                     )
         guarded["baseline"] = {
+            **({"cycle_timing": baseline["cycle_timing"]} if "cycle_timing" in baseline else {}),
             "task": baseline["task"],
             "intervention_episodes": baseline["intervention_episodes"],
             "intervention_duration_s": baseline["intervention_duration_s"],

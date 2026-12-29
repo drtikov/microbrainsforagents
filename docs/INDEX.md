@@ -1,5 +1,7 @@
 # Aetheris Microbrains Documentation Index
 
+**Development roadmap** — [Autonomous effect verification, robotics evidence and bounded policy adaptation](AUTONOMOUS_EFFECT_VERIFICATION.md)
+
 **Autonomy v9** — [CPU inspection pilot and optional Isaac Sim, Jetson and model integrations](AUTONOMY_V9_ROBOTICS.md#running-the-pilot)
 
 **Autonomy v8 proposal** — [Agent security, autonomous recovery and domain priorities](AUTONOMY_V8_AGENT_SECURITY.md)

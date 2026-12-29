@@ -8,6 +8,7 @@ so security engineers can audit the minimal production surface cleanly.
 from __future__ import annotations
 
 import ast
+import sys
 from pathlib import Path
 from typing import Any, Dict, List, Tuple
 
@@ -648,7 +649,28 @@ def verify_core_isolation(pkg_root: Path | None = None, *, strict: bool = False)
     unclassified = sorted(all_py - known)
 
     total_modules = len(CORE_SECURITY_MODULES) + len(LAB_RESEARCH_MODULES) + len(EXPERIMENTAL_AND_TOOLS_MODULES)
-    ok = (len(missing) == 0 and len(numpy_violations) == 0 and (not strict or len(unclassified) == 0))
+    unexpected = []
+    if strict:
+        # Existing optional SDK imports are confined to their named adapters.
+        optional = {"core/deferred_exec_guard": {"yaml"},
+                    "core/unitree_safety_bridge": {"unitree_sdk2py","numpy"}}
+        for module in MINIMAL_TCB_MODULES:
+            path = root / (module + ".py")
+            if not path.is_file():
+                unexpected.append(module + ":missing")
+                continue
+            for node in ast.walk(ast.parse(path.read_bytes())):
+                if isinstance(node, ast.Import):
+                    names = [alias.name for alias in node.names]
+                elif isinstance(node, ast.ImportFrom) and not node.level and node.module:
+                    names = [node.module]
+                else:
+                    continue
+                for name in names:
+                    package = name.split(".")[0]
+                    if package not in sys.stdlib_module_names and package != "aetheris_microbrains" and package not in optional.get(module, ()):
+                        unexpected.append(module + ":" + name)
+    ok = not unexpected and (len(missing) == 0 and len(numpy_violations) == 0 and (not strict or len(unclassified) == 0))
     return {
         "ok": ok,
         "package_root": str(root),
@@ -660,5 +682,6 @@ def verify_core_isolation(pkg_root: Path | None = None, *, strict: bool = False)
         "consolidation_candidates": dict(CONSOLIDATION_OVERLAP_MAP),
         "missing_modules": sorted(set(missing)),
         "numpy_violations": sorted(set(numpy_violations)),
+        "unexpected_tcb_imports": sorted(set(unexpected)),
         "unclassified_modules": unclassified,
     }

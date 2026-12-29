@@ -2,6 +2,10 @@
 
 **Autonomous repair preview** — Run `aetheris autonomy demo` to see a managed function repair itself, or `aetheris autonomy demo --fail-canary` to test automatic rollback. [Execution limits and unattended worker setup](docs/AUTONOMY.md).
 
+<!-- inspection-metrics:start -->
+**Inspection pilot** — synthetic CPU replay, seed 0. The supervisor verified 7 of 14 assigned missions including injected faults. The study compared 7 strategies on 1 fixture family. Policy decision `retained`.
+<!-- inspection-metrics:end -->
+
 **Kani inventory** — 39 declared, 17 fast, 22 additional nightly. [Scope and required witnesses](docs/KANI_CURRENT.md). Execution requires matching CI evidence.
 
 [![Python 3.10+](https://img.shields.io/badge/python-3.10+-blue.svg)](https://www.python.org/downloads/)
@@ -595,19 +599,17 @@ Measured on `2026-11-23` across two fresh, isolated subagent contexts on the sam
 Hermes Agent connects directly to Aetheris Microbrains via **FastMCP** (zero-port `stdio` or Streamable HTTP) and pre/post tool execution hooks.
 
 ### ⚡ Performance Gains with Hermes
-Microbrains-side measurements are real ([benchmark.py](benchmark.py) & [BENCHMARK_RESULTS.md](BENCHMARK_RESULTS.md)) on an earlier pre-consolidation local server snapshot (`80+` models; `41` models tracked in current git `aetheris_microbrains/memory/store/neuro_brains/`). The direct-LLM column is a **simulated baseline**, not a live LLM measurement:
+Earlier local server measurements are available in [BENCHMARK_RESULTS.md](BENCHMARK_RESULTS.md).
 
-| Task / Operation | Microbrains Latency | Simulated Direct-LLM Baseline | Simulated-Baseline Speedup |
-| :--- | :--- | :--- | :--- |
-| **Intent Classification** (`/microbrain/intent`) | **6.66 ms** (median 5.83 ms) | 515.26 ms | **77.4x faster** |
-| **Code Validation** (`/microbrain/validate`) | **7.62 ms** (median 5.11 ms) | ~2,000 ms (LLM turn) | **>250x faster** |
-| **Candidate Prefiltering** (`/microbrain/prefilter`) | **11.33 ms** (median 4.96 ms) | N/A | Sub-15ms top-K selection |
-| **End-to-End Typical Agent Step** | **14.28 ms** | 2,515.26 ms | **176.1x faster** |
+| Task / Operation | Historical Microbrains latency |
+| :--- | :--- |
+| **Intent Classification** (`/microbrain/intent`) | **6.66 ms** (median 5.83 ms) |
+| **Code Validation** (`/microbrain/validate`) | **7.62 ms** (median 5.11 ms) |
+| **Candidate Prefiltering** (`/microbrain/prefilter`) | **11.33 ms** (median 4.96 ms) |
+| **End-to-End Typical Agent Step** | **14.28 ms** |
 
-> The direct-LLM baseline is simulated: 500 ms simulated LLM latency plus a hardcoded 2,000 ms manual-review allowance. Only the Microbrains latencies are measured.
 
 - **Token Economy:** Pruning full tool catalogs to top-4 candidates drops active tool schema overhead from **350 tokens down to 183 tokens** (**47.7% token reduction** per step).
-- **Aggregate 10-Step Loop:** Reduces overall routing and validation overhead from **~25.2s down to ~0.14s** (**~99.4% faster** execution).
 
 ### One-Command Setup for Hermes
 
@@ -1684,17 +1686,15 @@ Live benchmark measuring latency and token savings on an earlier pre-consolidati
 python benchmark.py
 ```
 
-| Task / Operation | Microbrains Latency | Simulated Direct-LLM Baseline | Simulated-Baseline Speedup |
-| :--- | :--- | :--- | :--- |
-| **Intent Classification** (`/microbrain/intent`) | **6.66 ms** (median 5.83 ms) | 515.26 ms | **77.4x faster** |
-| **Code Validation** (`/microbrain/validate`) | **7.62 ms** (median 5.11 ms) | ~2,000 ms (LLM lint turn) | **>250x faster** |
-| **Candidate Prefiltering** (`/microbrain/prefilter`) | **11.33 ms** (median 4.96 ms) | N/A | Sub-15ms top-K selection |
-| **End-to-End Typical Agent Step** | **14.28 ms** | 2,515.26 ms | **176.1x faster** |
+| Task / Operation | Historical Microbrains latency |
+| :--- | :--- |
+| **Intent Classification** (`/microbrain/intent`) | **6.66 ms** (median 5.83 ms) |
+| **Code Validation** (`/microbrain/validate`) | **7.62 ms** (median 5.11 ms) |
+| **Candidate Prefiltering** (`/microbrain/prefilter`) | **11.33 ms** (median 4.96 ms) |
+| **End-to-End Typical Agent Step** | **14.28 ms** |
 
-> The direct-LLM baseline is simulated (500 ms simulated latency + 2,000 ms manual-review allowance); only the Microbrains latencies are measured.
 
 - **Token Economy:** Pruning full tool catalogs to top-4 candidates drops active tool schema overhead from **350 tokens down to 183 tokens** (**47.7% token reduction** per step).
-- **Aggregate 10-Step Loop:** Reduces overall routing and validation overhead from **~25.2s down to ~0.14s** (**~99.4% faster** execution).
 
 ### 6. DeepSeek Harness On/Off A/B Benchmark (`benchmark_dsh_mcp_ab.py`)
 

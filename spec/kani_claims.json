@@ -292,11 +292,13 @@
     {
       "harness": "formal_proofs::kani_proofs::proof_epistemic_cbf_margin_fail_closed_and_monotonic",
       "lane": "nightly",
-      "scope": "Two symbolic f64 inputs and two flags with fixed limits. Both admission branches and output bounds checked.",
-      "excluded": "Monotonicity between two envelopes",
+      "scope": "Two symbolic f64 inputs and two flags at fixed limits. Ordered age/error pairs at 0, 0.5, 1 and 1.5 times limits check authority and admitted margin monotonicity.",
+      "excluded": "Arbitrary paired f64 inputs or other limits",
       "required_covers": [
         "goal_22_1",
-        "goal_22_2"
+        "goal_22_2",
+        "goal_22_cross",
+        "goal_22_edge"
       ]
     },
     {
