@@ -963,7 +963,7 @@ def safe_urlopen(
     import urllib.parse
     import urllib.request
     from .http_smuggling_oauth_and_git_shield import (
-        SessionPinnedDnsCache,
+        get_default_pinned_dns_cache,
         validate_set_cookie_security,
     )
 
@@ -972,7 +972,7 @@ def safe_urlopen(
         if allow_private is not None
         else (os.getenv("AETHERIS_ALLOW_PRIVATE_EGRESS", "").strip() == "1")
     )
-    pinned_dns_cache = SessionPinnedDnsCache(ttl_s=60.0)
+    pinned_dns_cache = get_default_pinned_dns_cache()
     target_str = url_or_req.full_url if isinstance(url_or_req, urllib.request.Request) else str(url_or_req)
     ok, res = validate_outbound_http_url(
         target_str,

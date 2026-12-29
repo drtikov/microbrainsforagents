@@ -2341,7 +2341,15 @@ class MetaRoutingProxyServer:
                 code, resp_json, extra = parent.handle_inference_request(clean_path, body, hdrs)
                 self._send_json(code, resp_json, extra)
 
-        self._httpd = ThreadingHTTPServer((self.config.host, int(self.config.port)), _Handler)
+        from .localhost_daemon_shield import configure_exclusive_loopback_server, is_loopback_bind_host
+
+        class _Server(ThreadingHTTPServer):
+            allow_reuse_address = True
+            daemon_threads = True
+
+        if is_loopback_bind_host(self.config.host):
+            configure_exclusive_loopback_server(_Server)
+        self._httpd = _Server((self.config.host, int(self.config.port)), _Handler)
         bound_port = int(self._httpd.server_address[1])
         self.config.port = bound_port
         self._thread = threading.Thread(target=self._httpd.serve_forever, daemon=True, name="aetheris-meta-proxy")

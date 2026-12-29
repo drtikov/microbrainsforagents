@@ -289,6 +289,25 @@ class BrowserTabIsolationState:
             return set(self._tab_origins.get(str(tab_id or "default"), ()))
 
 
+_SESSION_TAB_LOCK = threading.Lock()
+_SESSION_TAB_STATES: Dict[str, BrowserTabIsolationState] = {}
+_MAX_SESSION_TAB_STATES = 256
+
+
+def get_session_browser_tab_state(session_id: str = "default") -> BrowserTabIsolationState:
+    """Return the process-wide bounded `BrowserTabIsolationState` for `session_id`."""
+    key = str(session_id or "default").strip() or "default"
+    with _SESSION_TAB_LOCK:
+        st = _SESSION_TAB_STATES.get(key)
+        if st is None:
+            if len(_SESSION_TAB_STATES) >= _MAX_SESSION_TAB_STATES:
+                oldest = next(iter(_SESSION_TAB_STATES))
+                _SESSION_TAB_STATES.pop(oldest, None)
+            st = BrowserTabIsolationState()
+            _SESSION_TAB_STATES[key] = st
+        return st
+
+
 def is_browser_or_cdp_tool(tool_name: str) -> bool:
     t_low = str(tool_name or "").strip().lower()
     return t_low.startswith(_BROWSER_TOOL_PREFIXES)

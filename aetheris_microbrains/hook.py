@@ -1201,9 +1201,19 @@ def evaluate_hook_payload(
         _t_net, _inp_net = _extract_tool_and_input(payload if isinstance(payload, dict) else {})
         _args_net = _inp_net if isinstance(_inp_net, dict) else {}
         _norm_tool_net = str(norm.get("tool") or "").strip().lower()
-        from .core.websocket_and_browser_cdp_firewall import inspect_browser_agent_action
+        from .core.websocket_and_browser_cdp_firewall import (
+            get_session_browser_tab_state,
+            inspect_browser_agent_action,
+        )
 
-        _br_res = inspect_browser_agent_action(str(_t_net or ""), _args_net)
+        _priv_br_raw = os.getenv("AETHERIS_PRIVILEGED_BROWSER_ORIGINS", "")
+        _priv_br_origins = tuple(o.strip() for o in _priv_br_raw.split(",") if o.strip())
+        _br_res = inspect_browser_agent_action(
+            str(_t_net or ""),
+            _args_net,
+            tab_state=get_session_browser_tab_state(raw_sid or "default"),
+            privileged_origins=_priv_br_origins,
+        )
         if _br_res.get("matched") and not _br_res.get("safe"):
             dec = str(_br_res.get("decision") or "deny")
             verdict["decision"] = dec

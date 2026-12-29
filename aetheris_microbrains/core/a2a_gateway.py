@@ -946,7 +946,15 @@ class A2ASecurityProxyServer:
         """Start the HTTP server in a daemon thread and return the bound port."""
         if self._httpd is not None:
             return int(self._httpd.server_address[1])
-        self._httpd = ThreadingHTTPServer((self.host, self.port), self._build_handler())
+        from .localhost_daemon_shield import configure_exclusive_loopback_server, is_loopback_bind_host
+
+        class _Server(ThreadingHTTPServer):
+            allow_reuse_address = True
+            daemon_threads = True
+
+        if is_loopback_bind_host(self.host):
+            configure_exclusive_loopback_server(_Server)
+        self._httpd = _Server((self.host, self.port), self._build_handler())
         bound_port = int(self._httpd.server_address[1])
         self._thread = threading.Thread(target=self._httpd.serve_forever, daemon=True)
         self._thread.start()

@@ -399,7 +399,15 @@ def make_server(
     root: Path, host: str = "127.0.0.1", port: int = 0
 ) -> tuple[ThreadingHTTPServer, str]:
     """Bind the eval API and return ``(server, url)`` without serving yet."""
-    server = ThreadingHTTPServer((host, port), _handler_for(Registry(root)))
+    from ..core.localhost_daemon_shield import configure_exclusive_loopback_server, is_loopback_bind_host
+
+    class _Server(ThreadingHTTPServer):
+        allow_reuse_address = True
+        daemon_threads = True
+
+    if is_loopback_bind_host(host):
+        configure_exclusive_loopback_server(_Server)
+    server = _Server((host, port), _handler_for(Registry(root)))
     bound_port = server.server_address[1]
     display_host = "127.0.0.1" if host in {"0.0.0.0", "::"} else host
     return server, f"http://{display_host}:{bound_port}"

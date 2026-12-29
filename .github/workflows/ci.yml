@@ -124,8 +124,10 @@ jobs:
         with:
           distribution: temurin
           java-version: "21"
-      - name: Download TLA+ tools
-        run: curl -fsSL -o /tmp/tla2tools.jar https://github.com/tlaplus/tlaplus/releases/latest/download/tla2tools.jar
+      - name: Download TLA+ tools (pinned v1.8.0 + SHA-256)
+        run: |
+          curl -fsSL -o /tmp/tla2tools.jar https://github.com/tlaplus/tlaplus/releases/download/v1.8.0/tla2tools.jar
+          echo "660e7b331afbf57249801377f8352d12d953c838bf94e1dedd6b4c42bc6766c8  /tmp/tla2tools.jar" | sha256sum -c -
       - name: Model-check the safety arbiter and delegation attenuation
         working-directory: spec
         run: |

@@ -691,10 +691,14 @@ class AuditUIServer:
                 except Exception as exc:
                     self._send_json(400, {"ok": False, "error": f"{type(exc).__name__}: {exc}"})
 
+        from .localhost_daemon_shield import configure_exclusive_loopback_server, is_loopback_bind_host
+
         class _Server(ThreadingHTTPServer):
             allow_reuse_address = True
             daemon_threads = True
 
+        if is_loopback_bind_host(self.host):
+            configure_exclusive_loopback_server(_Server)
         self._httpd = _Server((self.host, self.requested_port), _Handler)
         self._thread = threading.Thread(target=self._httpd.serve_forever, daemon=True)
         self._thread.start()

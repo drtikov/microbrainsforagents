@@ -957,10 +957,18 @@ class MCPProxyGateway:
         max_identical_retries: int = 2,
         mission_dispatch: Optional[Any] = None,
         server_urls: Optional[Dict[str, str]] = None,
+        privileged_browser_origins: Optional[Sequence[str]] = None,
     ) -> None:
+        from .core.websocket_and_browser_cdp_firewall import BrowserTabIsolationState
+
         base = Path(state_dir) if state_dir is not None else get_state_dir()
         resolved_pin = Path(pin_path) if pin_path is not None else (base / "mcp_manifest_pins.json")
         self.state_dir = base
+        self.browser_tab_state = BrowserTabIsolationState()
+        env_priv = [o.strip() for o in os.getenv("AETHERIS_PRIVILEGED_BROWSER_ORIGINS", "").split(",") if o.strip()]
+        self.privileged_browser_origins: Tuple[str, ...] = tuple(
+            str(o).strip() for o in (privileged_browser_origins if privileged_browser_origins is not None else env_priv) if str(o).strip()
+        )
         self.pinner = MCPManifestPinner(pin_path=resolved_pin)
         self.fold_threshold_bytes = max(128, int(fold_threshold_bytes))
         self.policy = policy
@@ -1370,7 +1378,12 @@ class MCPProxyGateway:
         args_blob = json.dumps(args_dict, sort_keys=True, ensure_ascii=False, default=str)
         from .core.websocket_and_browser_cdp_firewall import inspect_browser_agent_action
 
-        _browser_res = inspect_browser_agent_action(f"mcp__{srv}__{tname}", args_dict)
+        _browser_res = inspect_browser_agent_action(
+            f"mcp__{srv}__{tname}",
+            args_dict,
+            tab_state=self.browser_tab_state,
+            privileged_origins=self.privileged_browser_origins,
+        )
         if _browser_res.get("matched") and not _browser_res.get("safe"):
             return {
                 "decision": str(_browser_res.get("decision") or "deny"),
@@ -2716,10 +2729,14 @@ class MCPStreamableHTTPServer:
 
     def _ensure_httpd(self) -> ThreadingHTTPServer:
         if self._httpd is None:
+            from .core.localhost_daemon_shield import configure_exclusive_loopback_server, is_loopback_bind_host
+
             class _Server(ThreadingHTTPServer):
                 allow_reuse_address = True
                 daemon_threads = True
 
+            if is_loopback_bind_host(self.host):
+                configure_exclusive_loopback_server(_Server)
             self._httpd = _Server((self.host, self.requested_port), self._build_handler())
         return self._httpd
 

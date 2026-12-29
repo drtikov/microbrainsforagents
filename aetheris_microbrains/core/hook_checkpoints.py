@@ -114,7 +114,7 @@ def _atomic_restore_file(src_blob: Path, dst_path: Path, mode: Optional[int] = N
         shutil.copyfile(str(src_blob), str(tmp_path))
         if mode is not None:
             try:
-                os.chmod(tmp_path, int(mode))
+                os.chmod(tmp_path, int(mode) & 0o777)
             except OSError:
                 pass
         os.replace(str(tmp_path), str(dst_path))

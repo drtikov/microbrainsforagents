@@ -793,7 +793,15 @@ class ZeroTrustEgressBroker:
             def log_message(self, format: str, *args: Any) -> None:  # noqa: A002
                 _ = format, args
 
-        self._server = ThreadingHTTPServer((self.host, self.port), _Handler)
+        from .localhost_daemon_shield import configure_exclusive_loopback_server, is_loopback_bind_host
+
+        class _Server(ThreadingHTTPServer):
+            allow_reuse_address = True
+            daemon_threads = True
+
+        if is_loopback_bind_host(self.host):
+            configure_exclusive_loopback_server(_Server)
+        self._server = _Server((self.host, self.port), _Handler)
         self._thread = threading.Thread(target=self._server.serve_forever, daemon=True)
         self._thread.start()
         return self

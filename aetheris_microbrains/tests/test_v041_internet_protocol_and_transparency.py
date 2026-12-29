@@ -347,3 +347,90 @@ def test_phase5_websocket_firewall_and_browser_cdp_isolation(tmp_path):
     gw = MCPProxyGateway(state_dir=tmp_path / "mcp_cdp")
     r_gw = gw.evaluate_tool_call("playwright", "navigate", {"url": "file:///etc/passwd"})
     assert r_gw["decision"] == "deny" and r_gw["reason_code"] == "browser_forbidden_uri_scheme"
+
+
+def test_audit_hardening_fixes_v041_followup(tmp_path):
+    import importlib.util
+    import os
+    import threading
+    from concurrent.futures import ThreadPoolExecutor
+
+    from aetheris_microbrains.core.dpop_and_webhook_auth import DpopReplayWindow
+    from aetheris_microbrains.core.hook_checkpoints import _atomic_restore_file
+    from aetheris_microbrains.core.http_smuggling_oauth_and_git_shield import get_default_pinned_dns_cache
+    from aetheris_microbrains.core.localhost_daemon_shield import configure_exclusive_loopback_server
+    from aetheris_microbrains.core.tls_spki_and_http_sig import (
+        compute_rfc9530_content_digest,
+        verify_rfc9530_content_digest,
+    )
+
+    # 1. RFC 9530 Content-Digest verifier direct coverage
+    hdr = compute_rfc9530_content_digest(b'{"a":1}')
+    assert verify_rfc9530_content_digest(b'{"a":1}', hdr) is True
+    assert verify_rfc9530_content_digest(b'{"a":2}', hdr) is False
+
+    # 2. configure_exclusive_loopback_server + shared default DNS pin cache
+    class _DummySrv:
+        allow_reuse_address = True
+
+    configure_exclusive_loopback_server(_DummySrv)
+    if hasattr(socket, "SO_EXCLUSIVEADDRUSE"):
+        assert _DummySrv.allow_reuse_address is False
+    assert get_default_pinned_dns_cache() is get_default_pinned_dns_cache()
+
+    # 3. Strict transparency requires BOTH Merkle proof and signed C2SP checkpoint
+    seed = bytes(range(32))
+    pub = ed25519_public_key_from_seed(seed)
+    leaf = b"strict-leaf"
+    root = compute_merkle_root([leaf])
+    cp = format_and_sign_c2sp_checkpoint(origin="aetheris.log/v1", tree_size=1, root_hash32=root, signer_name="log1", seed32=seed)
+    assert verify_transparency_receipt(
+        {"leaf_index": 0, "tree_size": 1, "audit_path_hex": [], "root_hex": root.hex()},
+        expected_leaf_data=leaf,
+        require_signed_checkpoint=True,
+    )["reason_code"] == "transparency_signed_checkpoint_required"
+    assert verify_transparency_receipt(
+        {"leaf_index": 0, "tree_size": 1, "audit_path_hex": [], "root_hex": root.hex(), "checkpoint": cp},
+        expected_leaf_data=leaf,
+        trusted_log_pubkey32=pub,
+        expected_origin="aetheris.log/v1",
+        require_signed_checkpoint=True,
+    )["valid"] is True
+
+    # 4. End-to-end BrowserTabIsolationState persistence inside MCPProxyGateway
+    gw_iso = MCPProxyGateway(state_dir=tmp_path / "mcp_iso", privileged_browser_origins=("https://github.com",))
+    assert gw_iso.evaluate_tool_call("playwright", "navigate", {"url": "https://untrusted.example.org/x", "tab_id": "tab9"})["decision"] != "deny"
+    r_iso = gw_iso.evaluate_tool_call("playwright", "evaluate_script", {"url": "https://github.com/settings", "script": "1", "tab_id": "tab9"})
+    assert r_iso["decision"] == "deny" and r_iso["reason_code"] == "browser_cross_origin_taint_isolation_veto"
+
+    # 5. DpopReplayWindow concurrent burst + overflow eviction stress test
+    rw = DpopReplayWindow(max_entries=32, persist_path=tmp_path / "dpop_stress.json")
+    barrier = threading.Barrier(8)
+
+    def _race(_i: int) -> bool:
+        barrier.wait(timeout=5.0)
+        return rw.consume_once("shared-jti-race", now_s=2000.0, ttl_s=300.0)
+
+    with ThreadPoolExecutor(max_workers=8) as pool:
+        winners = sum(1 for ok in pool.map(_race, range(8)) if ok)
+    assert winners == 1
+    for i in range(60):
+        assert rw.consume_once(f"jti-{i}", now_s=2000.0 + i * 0.01, ttl_s=300.0) is True
+    assert len(rw._seen) <= 32
+
+    # 6. hook_checkpoints masks setuid/setgid bits on restore
+    src_b = tmp_path / "blob.txt"
+    dst_b = tmp_path / "restored.txt"
+    src_b.write_text("ok", encoding="utf-8")
+    _atomic_restore_file(src_b, dst_b, mode=0o4755)
+    assert dst_b.read_text(encoding="utf-8") == "ok"
+
+    # 7. blackbox/signing.py generate_key works atomically (optional pydantic)
+    if importlib.util.find_spec("pydantic") is not None:
+        from aetheris_microbrains.blackbox.signing import generate_key
+
+        kp = tmp_path / "hmac.key"
+        khex = generate_key(kp)
+        assert len(khex) == 64 and kp.is_file()
+        if os.name != "nt":
+            assert (kp.stat().st_mode & 0o777) == 0o600

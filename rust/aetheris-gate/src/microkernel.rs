@@ -1773,12 +1773,32 @@ impl MicrokernelState {
         let effective_cwd = match (&vfs_mount, req_cwd) {
             (Some(m), Some(c)) => {
                 if sandbox {
-                    let mp = PathBuf::from(m)
-                        .canonicalize()
-                        .unwrap_or_else(|_| PathBuf::from(m));
-                    let cp = PathBuf::from(&c)
-                        .canonicalize()
-                        .unwrap_or_else(|_| PathBuf::from(&c));
+                    let mp = match PathBuf::from(m).canonicalize() {
+                        Ok(p) => p,
+                        Err(_) => {
+                            return Ok(obj(vec![
+                                ("ok", JsonValue::Bool(false)),
+                                (
+                                    "reason",
+                                    JsonValue::Str("vfs_confinement_violation".to_string()),
+                                ),
+                                ("vfs_mount", JsonValue::Str(m.clone())),
+                            ]));
+                        }
+                    };
+                    let cp = match PathBuf::from(&c).canonicalize() {
+                        Ok(p) => p,
+                        Err(_) => {
+                            return Ok(obj(vec![
+                                ("ok", JsonValue::Bool(false)),
+                                (
+                                    "reason",
+                                    JsonValue::Str("vfs_confinement_violation".to_string()),
+                                ),
+                                ("vfs_mount", JsonValue::Str(m.clone())),
+                            ]));
+                        }
+                    };
                     if !cp.starts_with(&mp) {
                         return Ok(obj(vec![
                             ("ok", JsonValue::Bool(false)),
@@ -1789,10 +1809,31 @@ impl MicrokernelState {
                             ("vfs_mount", JsonValue::Str(m.clone())),
                         ]));
                     }
+                    Some(cp.to_string_lossy().into_owned())
+                } else {
+                    Some(c)
                 }
-                Some(c)
             }
-            (Some(m), None) => Some(m.clone()),
+            (Some(m), None) => {
+                if sandbox {
+                    let mp = match PathBuf::from(m).canonicalize() {
+                        Ok(p) => p,
+                        Err(_) => {
+                            return Ok(obj(vec![
+                                ("ok", JsonValue::Bool(false)),
+                                (
+                                    "reason",
+                                    JsonValue::Str("vfs_confinement_violation".to_string()),
+                                ),
+                                ("vfs_mount", JsonValue::Str(m.clone())),
+                            ]));
+                        }
+                    };
+                    Some(mp.to_string_lossy().into_owned())
+                } else {
+                    Some(m.clone())
+                }
+            }
             (None, Some(c)) => Some(c),
             (None, None) => None,
         };

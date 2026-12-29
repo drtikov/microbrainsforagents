@@ -5,7 +5,9 @@ from __future__ import annotations
 import hashlib
 import hmac
 import json
+import os
 import secrets
+import tempfile
 import time
 from pathlib import Path
 
@@ -60,11 +62,23 @@ def _sign_body(
 
 
 def generate_key(path: Path | str) -> str:
-    """Create a 256-bit random hex signing key at ``path``."""
+    """Create a 256-bit random hex signing key at ``path`` with 0600 permissions."""
     target = Path(path)
     target.parent.mkdir(parents=True, exist_ok=True)
     key_hex = secrets.token_hex(32)
-    target.write_text(key_hex + "\n", encoding="utf-8")
+    fd, tmp_name = tempfile.mkstemp(prefix=f".{target.name}.", suffix=".tmp", dir=str(target.parent))
+    try:
+        with os.fdopen(fd, "w", encoding="utf-8") as fh:
+            fh.write(key_hex + "\n")
+            fh.flush()
+            os.fsync(fh.fileno())
+        if os.name != "nt":
+            os.chmod(tmp_name, 0o600)
+        os.replace(tmp_name, target)
+    except Exception:
+        if os.path.exists(tmp_name):
+            os.unlink(tmp_name)
+        raise
     return key_hex
 
 

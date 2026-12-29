@@ -15,6 +15,7 @@ import argparse
 import json
 import logging
 import os
+import shlex
 import sys
 import tempfile
 from pathlib import Path
@@ -812,13 +813,23 @@ def _install_host(args: argparse.Namespace, host: str) -> int:
             else:
                 hooks_dirs = [vscode_dir] if cline_cli_dir == vscode_dir else [vscode_dir, cline_cli_dir]
 
-        pre_args_str = " ".join(pre_args)
-        post_args_str = " ".join(post_args)
+        pre_exe_sh = shlex.quote(str(pre_exe))
+        post_exe_sh = shlex.quote(str(post_exe))
+        pre_args_sh = " ".join(shlex.quote(str(a)) for a in pre_args)
+        post_args_sh = " ".join(shlex.quote(str(a)) for a in post_args)
+
+        def _ps_quote(val: str) -> str:
+            return "'" + str(val).replace("'", "''") + "'"
+
+        pre_exe_ps = _ps_quote(pre_exe)
+        post_exe_ps = _ps_quote(post_exe)
+        pre_args_ps = " ".join(_ps_quote(a) for a in pre_args)
+        post_args_ps = " ".join(_ps_quote(a) for a in post_args)
         files_to_write = {
-            "PreToolUse": f'#!/usr/bin/env bash\nexec "{pre_exe}" {pre_args_str}\n',
-            "PostToolUse": f'#!/usr/bin/env bash\nexec "{post_exe}" {post_args_str}\n',
-            "PreToolUse.ps1": f'$inputJson = [Console]::In.ReadToEnd()\n$inputJson | & "{pre_exe}" {pre_args_str}\nexit $LASTEXITCODE\n',
-            "PostToolUse.ps1": f'$inputJson = [Console]::In.ReadToEnd()\n$inputJson | & "{post_exe}" {post_args_str}\nexit $LASTEXITCODE\n',
+            "PreToolUse": f"#!/usr/bin/env bash\nexec {pre_exe_sh} {pre_args_sh}\n",
+            "PostToolUse": f"#!/usr/bin/env bash\nexec {post_exe_sh} {post_args_sh}\n",
+            "PreToolUse.ps1": f"$inputJson = [Console]::In.ReadToEnd()\n$inputJson | & {pre_exe_ps} {pre_args_ps}\nexit $LASTEXITCODE\n",
+            "PostToolUse.ps1": f"$inputJson = [Console]::In.ReadToEnd()\n$inputJson | & {post_exe_ps} {post_args_ps}\nexit $LASTEXITCODE\n",
         }
         if args.dry_run:
             for hdir in hooks_dirs:

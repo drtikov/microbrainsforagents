@@ -521,14 +521,9 @@ def verify_rfc9421_ed25519_request(
         return {"valid": False, "reason": "missing_http_signature_headers"}
 
     expected_sha256 = hashlib.sha256(bytes(body or b"")).digest()
-    if not cdigest.lower().startswith("sha-256=:") or not cdigest.endswith(":"):
-        return {"valid": False, "reason": "invalid_content_digest_format"}
-    try:
-        claimed_sha256 = base64.b64decode(cdigest.split(":", 2)[1])
-    except Exception:
-        return {"valid": False, "reason": "invalid_content_digest_b64"}
-    if len(claimed_sha256) != 32:
-        return {"valid": False, "reason": "invalid_content_digest_length"}
+    if not verify_rfc9530_content_digest(body, cdigest):
+        return {"valid": False, "reason": "content_digest_mismatch_or_expired"}
+    claimed_sha256 = base64.b64decode(cdigest.split(":", 2)[1])
 
     m_in = _SIG_INPUT_LINE_RE.match(sig_input)
     m_val = _SIG_VALUE_RE.match(sig_hdr)

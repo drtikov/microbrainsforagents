@@ -427,8 +427,9 @@ def verify_transparency_receipt(
     trusted_log_pubkey32: Optional[bytes] = None,
     expected_origin: Optional[str] = None,
     ledger: Optional[TransparencyCheckpointLedger] = None,
+    require_signed_checkpoint: bool = False,
 ) -> Dict[str, Any]:
-    """Verify combined RFC 6962 inclusion proof + optional signed C2SP checkpoint."""
+    """Verify combined RFC 6962 inclusion proof + optional/required signed C2SP checkpoint."""
     if not isinstance(receipt, Mapping):
         return {"valid": False, "reason_code": "transparency_receipt_malformed"}
     leaf_index = int(receipt.get("leaf_index", -1))
@@ -436,6 +437,8 @@ def verify_transparency_receipt(
     audit_path = receipt.get("audit_path_hex") or ()
     root_hex = str(receipt.get("root_hex") or "").strip().lower()
     checkpoint = receipt.get("checkpoint")
+    if require_signed_checkpoint and (checkpoint is None or trusted_log_pubkey32 is None):
+        return {"valid": False, "reason_code": "transparency_signed_checkpoint_required"}
     if checkpoint is not None and trusted_log_pubkey32 is not None:
         cp_res = verify_c2sp_checkpoint(
             str(checkpoint),
@@ -518,6 +521,7 @@ def verify_slsa_v1_provenance_dsse(
     expected_source_repo: Optional[str] = None,
     transparency_receipt: Optional[Mapping[str, Any]] = None,
     trusted_log_pubkey32: Optional[bytes] = None,
+    require_signed_checkpoint: bool = False,
 ) -> Dict[str, Any]:
     """Verify DSSE in-toto / SLSA v1.0 provenance, builder ID, subject hash & optional Merkle receipt."""
     if not isinstance(envelope, Mapping):
@@ -580,6 +584,7 @@ def verify_slsa_v1_provenance_dsse(
             transparency_receipt,
             expected_leaf_data=raw_body,
             trusted_log_pubkey32=trusted_log_pubkey32,
+            require_signed_checkpoint=require_signed_checkpoint,
         )
         if not tr["valid"]:
             return tr
