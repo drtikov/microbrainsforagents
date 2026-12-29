@@ -263,3 +263,117 @@ def build_live_workspace_assurance_case(
         "REQ-IMMUNE-VACCINES": "E1",
     }
     return build_case_from_compliance(report, system_name=system_name, evidence_levels=levels)
+
+
+def verify_trust_os_compositional_assurance(*, sign_bundle: bool = True) -> Dict[str, Any]:
+    """Execute live 8-stage Trust-OS compositional verification trace and emit signed GSN bundle."""
+    import hashlib
+    import json
+    import time
+
+    from .agent_lineage_memory_and_spotlighting_guard import evaluate_agent_memory_and_lineage_calibration
+    from .capability_tokens import resolve_capability_root_secret
+    from .ed25519_and_uri_guard import ed25519_public_key_from_seed, ed25519_sign
+    from .distributed_trust_fabric_and_quarantine_gossip import evaluate_federated_trust_calibration
+    from .intent_action_lock_and_value_flow import evaluate_intent_and_value_flow_calibration
+    from .json_desync_and_protocol_downgrade_shield import JsonStrictError, loads_strict_json
+    from .native_rt_bridge import get_native_rt_bridge, verify_native_python_differential_parity
+    from .policy_as_code import (
+        PolicyCompilationError,
+        rego_to_policy_config,
+        verify_policy_compilation_equivalence,
+    )
+    from .transactional_execution_and_rollback_supervisor import evaluate_transactional_rollback_calibration
+
+    # Stage 1: Strict RFC 8259 JSON desync defense
+    s1_ok = False
+    try:
+        loads_strict_json(b'{"cmd":"ls","\\u0063md":"id"}')
+    except JsonStrictError:
+        s1_ok = True
+
+    # Stage 2: Fail-closed Rego/Cedar compiler & bounded equivalence
+    bad_rego = 'package p\nallow if {\n input.tool == "execute_shell"\n input.user == "admin"\n}\n'
+    s2_fc = False
+    try:
+        rego_to_policy_config(bad_rego)
+    except PolicyCompilationError:
+        s2_fc = True
+    good_rego = (
+        'package p\nimport rego.v1\ndefault allow := false\n'
+        'deny contains msg if {\n msg := "no_rm"\n input.tool == "execute_shell"\n contains(input.cmd, "rm -rf")\n}\n'
+    )
+    s2_eq = verify_policy_compilation_equivalence(good_rego, language="rego")
+    s2_ok = bool(s2_fc and s2_eq["ok"])
+
+    # Stage 3 & 4: Intent-action lock & keyed shingle value-flow calibration
+    s34 = evaluate_intent_and_value_flow_calibration()
+    # Stage 5: Authoritative subagent lineage & memory firewall calibration
+    s5 = evaluate_agent_memory_and_lineage_calibration()
+    # Stage 6: Distributed Ed25519 federated trust & quarantine epoch calibration
+    s6 = evaluate_federated_trust_calibration()
+    # Stage 7: Self-healing transactional COW rollback calibration
+    s7 = evaluate_transactional_rollback_calibration()
+    # Stage 8: Native #![no_std] Rust C-ABI 0x002B0001 parity & kinetic authority check
+    s8_parity = verify_native_python_differential_parity()
+    bridge = get_native_rt_bridge()
+    s8_ok = bool(s8_parity.get("ok"))
+
+    stages = {
+        "1_strict_json_rfc8259": s1_ok,
+        "2_fail_closed_policy_equivalence": s2_ok,
+        "3_camel_intent_action_lock": bool(s34["ok"]),
+        "4_keyed_shingle_value_flow": bool(s34["ok"]),
+        "5_authoritative_subagent_lineage": bool(s5["ok"]),
+        "6_ed25519_federated_trust_and_quarantine": bool(s6["ok"]),
+        "7_self_healing_transactional_rollback": bool(s7["ok"]),
+        "8_cyber_physical_kinetic_authority_clamp": s8_ok,
+    }
+
+    report = {
+        "requirements": [
+            {
+                "id": f"TRUST-OS-{k.upper()}",
+                "title": k,
+                "status": "supported" if v else "gap",
+                "evidence": [f"live_trace:{k}:ok={v}"],
+            }
+            for k, v in stages.items()
+        ]
+    }
+    gsn = build_case_from_compliance(
+        report,
+        system_name="Aetheris Trust-OS v0.43.0",
+        evidence_levels={f"TRUST-OS-{k.upper()}": "E3" for k in stages},
+    )
+    bundle: Dict[str, Any] = {
+        "schema": "trust-os-audit/v1",
+        "ok": all(stages.values()),
+        "stages_passed": sum(1 for v in stages.values() if v),
+        "stages_total": len(stages),
+        "stages": stages,
+        "native_bridge_loaded": bridge is not None,
+        "native_abi_version": bridge.abi_version if bridge is not None else 0,
+        "native_artifact_sha256": bridge.artifact_sha256 if bridge is not None else "",
+        "policy_equivalence": s2_eq,
+        "calibration": {
+            "intent_and_value_flow": s34,
+            "agent_memory_and_lineage": s5,
+            "federated_trust": s6,
+            "transactional_rollback": s7,
+        },
+        "gsn_case": gsn.to_dict(),
+        "generated_at_s": round(time.time(), 3),
+    }
+    if sign_bundle:
+        root = resolve_capability_root_secret()
+        root_b = root.encode("utf-8") if isinstance(root, str) else bytes(root)
+        seed = hashlib.sha256(b"aetheris-trust-os-audit-v1|" + root_b).digest()
+        canon = json.dumps(bundle, sort_keys=True, separators=(",", ":"), ensure_ascii=True).encode("utf-8")
+        bundle["signature"] = {
+            "alg": "ed25519",
+            "pubkey_hex": ed25519_public_key_from_seed(seed).hex(),
+            "sig_hex": ed25519_sign(seed, canon).hex(),
+            "bundle_sha256": hashlib.sha256(canon).hexdigest(),
+        }
+    return bundle

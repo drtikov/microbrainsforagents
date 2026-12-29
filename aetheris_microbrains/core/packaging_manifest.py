@@ -285,6 +285,9 @@ CORE_SECURITY_MODULES: Tuple[str, ...] = (
     "core/json_desync_and_protocol_downgrade_shield",
     "core/resultant_manifest_cicd_and_tunnel_firewall",
     "core/agent_lineage_memory_and_spotlighting_guard",
+    "core/intent_action_lock_and_value_flow",
+    "core/transactional_execution_and_rollback_supervisor",
+    "core/distributed_trust_fabric_and_quarantine_gossip",
 )
 
 LAB_RESEARCH_MODULES: Tuple[str, ...] = (

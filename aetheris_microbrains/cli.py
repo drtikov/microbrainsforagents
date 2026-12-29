@@ -1056,9 +1056,15 @@ def main(argv: Optional[List[str]] = None) -> int:
 
     p_isa = sub.add_parser(
         "internet-sec-audit",
-        help="Run v0.39.0 zero-trust internet security self-audit across all 6 pillars",
+        help="Run v0.39.0-v0.43.0 zero-trust internet security self-audit across all pillars",
     )
     p_isa.add_argument("--json", action="store_true", help="Output audit report as JSON")
+
+    p_tos = sub.add_parser(
+        "trust-os-audit",
+        help="Run v0.43.0 live 8-stage Aetheris Trust-OS compositional verification and signed GSN bundle",
+    )
+    p_tos.add_argument("--json", action="store_true", help="Output Trust-OS audit report as JSON")
     p_fv.add_argument("--enclave-dir", default=None, help="Optional SROS2 enclave directory to validate")
     p_fv.add_argument("--command-topic", action="append", default=None, help="Command topic required to be publish-allowed/encrypted in the enclave")
     p_fv.add_argument("--attestation", default=None, help="Optional node attestation evidence JSON")
@@ -1899,6 +1905,18 @@ def main(argv: Optional[List[str]] = None) -> int:
             "reverse_tunnel_lolbin_and_env_tamper_calibrated": bool(cyber_cal["ok"]),
             "subagent_taint_laundering_blocked": bool(sub_launder_blocked),
             "persistent_agent_memory_and_spotlighting_calibrated": bool(agent_cal["ok"]),
+            "intent_lock_and_value_flow_calibrated": bool(
+                __import__("aetheris_microbrains.core.intent_action_lock_and_value_flow", fromlist=["evaluate_intent_and_value_flow_calibration"]).evaluate_intent_and_value_flow_calibration()["ok"]
+            ),
+            "transactional_cow_rollback_calibrated": bool(
+                __import__("aetheris_microbrains.core.transactional_execution_and_rollback_supervisor", fromlist=["evaluate_transactional_rollback_calibration"]).evaluate_transactional_rollback_calibration()["ok"]
+            ),
+            "federated_trust_and_quarantine_calibrated": bool(
+                __import__("aetheris_microbrains.core.distributed_trust_fabric_and_quarantine_gossip", fromlist=["evaluate_federated_trust_calibration"]).evaluate_federated_trust_calibration()["ok"]
+            ),
+            "trust_os_compositional_gsn_verified": bool(
+                __import__("aetheris_microbrains.core.assurance_case", fromlist=["verify_trust_os_compositional_assurance"]).verify_trust_os_compositional_assurance(sign_bundle=False)["ok"]
+            ),
         }
         rep = {
             "schema": "internet-sec-audit/v4",
@@ -1914,6 +1932,13 @@ def main(argv: Optional[List[str]] = None) -> int:
                 "agent_memory": agent_cal,
             },
         }
+        print(json.dumps(rep, indent=2))
+        return 0 if rep["ok"] else 1
+
+    if known.command == "trust-os-audit":
+        from .core.assurance_case import verify_trust_os_compositional_assurance
+
+        rep = verify_trust_os_compositional_assurance(sign_bundle=True)
         print(json.dumps(rep, indent=2))
         return 0 if rep["ok"] else 1
 
