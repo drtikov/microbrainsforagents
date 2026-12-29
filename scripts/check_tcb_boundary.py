@@ -117,6 +117,9 @@ TIER0_STRICT_FIREWALL_MODULES: Set[str] = set(MINIMAL_TCB_MODULES) | {
     "core/http_smuggling_oauth_and_git_shield",
     "core/transparency_merkle_and_slsa",
     "core/websocket_and_browser_cdp_firewall",
+    "core/json_desync_and_protocol_downgrade_shield",
+    "core/resultant_manifest_cicd_and_tunnel_firewall",
+    "core/agent_lineage_memory_and_spotlighting_guard",
 }
 
 FORBIDDEN_TIER0_PREFIXES = (

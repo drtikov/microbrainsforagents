@@ -282,6 +282,9 @@ CORE_SECURITY_MODULES: Tuple[str, ...] = (
     "core/http_smuggling_oauth_and_git_shield",
     "core/transparency_merkle_and_slsa",
     "core/websocket_and_browser_cdp_firewall",
+    "core/json_desync_and_protocol_downgrade_shield",
+    "core/resultant_manifest_cicd_and_tunnel_firewall",
+    "core/agent_lineage_memory_and_spotlighting_guard",
 )
 
 LAB_RESEARCH_MODULES: Tuple[str, ...] = (
