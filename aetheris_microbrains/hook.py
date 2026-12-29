@@ -1251,6 +1251,29 @@ def evaluate_hook_payload(
                 _secret_tainted_net = True
                 _untrusted_tainted_net = True
 
+        # v0.43.0: Trust-OS intent-action lock, keyed shingle value-flow guard, and tx quarantine check.
+        from .core.intent_action_lock_and_value_flow import (
+            get_default_intent_lock_registry,
+            get_default_value_flow_guard,
+        )
+        from .core.transactional_execution_and_rollback_supervisor import (
+            get_default_tx_supervisor,
+        )
+
+        _tx_sup_pre = get_default_tx_supervisor()
+        if (
+            dec in ("allow", "escalate")
+            and raw_sid
+            and _norm_tool_net in _EDIT_WRITE_CANONICAL_TOOLS
+            and norm.get("path")
+            and _tx_sup_pre.is_path_quarantined(str(raw_sid), str(norm.get("path")))
+        ):
+            dec = "deny"
+            verdict["decision"] = "deny"
+            verdict["reason_code"] = "tx_quarantined_path_retry_blocked"
+            verdict["label"] = "Transactional rollback supervisor quarantined this path after a failed/rolled-back write."
+            verdict["layer"] = 1
+
         # v0.42.0: Subagent non-laundering lineage & env-dict injection gate
         from .core.agent_lineage_memory_and_spotlighting_guard import (
             SubagentLineageGuard,
@@ -1452,6 +1475,67 @@ def evaluate_hook_payload(
                         session_id=str(raw_sid or ""),
                         project_dir=_proj_dir_syn or None,
                     )
+
+        # v0.43.0: Run IntentActionLock & KeyedShingleValueFlowGuard after point scanners
+        # so specific v0.39-v0.42 reason codes take precedence when both match.
+        if dec in ("allow", "escalate") and raw_sid:
+            _ilk_res = get_default_intent_lock_registry().verify_action(
+                str(raw_sid),
+                tool_name=str(_t_net or _norm_tool_net),
+                command=str(norm.get("cmd") or ""),
+                path=str(norm.get("path") or ""),
+                target_url=str(
+                    _args_net.get("url") or _args_net.get("uri") or _args_net.get("href") or ""
+                ),
+                is_mutation=(_norm_tool_net in _EDIT_WRITE_CANONICAL_TOOLS),
+            )
+            if not _ilk_res.allowed:
+                dec = "deny"
+                verdict["decision"] = "deny"
+                verdict["reason_code"] = _ilk_res.reason_code
+                verdict["label"] = f"CaMeL IntentActionLock blocked action ({_ilk_res.reason_code})."
+                verdict["layer"] = 1
+
+        if dec in ("allow", "escalate") and raw_sid and _norm_tool_net in ("execute_shell", "webfetch"):
+            _vf_text = (
+                str(norm.get("cmd") or "")
+                if _norm_tool_net == "execute_shell"
+                else json.dumps(_args_net, ensure_ascii=False, default=str)
+            )
+            _vf_url = str(_args_net.get("url") or _args_net.get("uri") or _args_net.get("href") or "")
+            _vf_res = get_default_value_flow_guard().inspect_outbound_payload(
+                str(raw_sid),
+                _vf_text,
+                destination_origin=_vf_url,
+            )
+            if _vf_res.blocked:
+                dec = "deny"
+                verdict["decision"] = "deny"
+                verdict["reason_code"] = _vf_res.reason_code
+                verdict["label"] = "Keyed shingle value-flow guard blocked sensitive value exfiltration."
+                verdict["layer"] = 1
+
+        if dec in ("allow", "escalate") and raw_sid and _norm_tool_net in _EDIT_WRITE_CANONICAL_TOOLS and norm.get("path"):
+            _eff_prof_tx = str(profile or os.getenv("AETHERIS_PROFILE") or "").strip().lower()
+            _proj_dir_tx = str(ctx.get("project_dir") or (payload.get("cwd") if isinstance(payload, dict) else "") or "").strip()
+            _snap_target_p = Path(str(norm.get("path")))
+            if not _snap_target_p.is_absolute() and _proj_dir_tx:
+                _snap_target_p = Path(_proj_dir_tx) / _snap_target_p
+            _always_snap = bool(locals().get("_cfg_res", {}).get("matched"))
+            if (
+                _always_snap
+                or _eff_prof_tx in ("strict", "prod")
+                or os.getenv("AETHERIS_TX_ROLLBACK") == "1"
+            ):
+                import hashlib as _hl_tx
+
+                _synth_tx = locals().get("_synth") or {}
+                _exp_sha_tx = _hl_tx.sha256(_synth_tx["after_text"].encode("utf-8")).hexdigest() if _synth_tx.get("synthesized_from_disk") else ""
+                _tx_sup_pre.capture_pre_mutation_snapshot(
+                    str(raw_sid),
+                    _snap_target_p,
+                    expected_post_sha256=_exp_sha_tx,
+                )
 
     vac_proj = ctx.get("project_dir") or (payload.get("cwd") if isinstance(payload, dict) else None)
     if (
@@ -2700,14 +2784,108 @@ def evaluate_post_tool_use_payload(
                     approval_recorded = full_key
 
     post_sid = _extract_session_id(payload)
-    if post_sid and not shadow_mode and os.getenv("AETHERIS_IFC_TAINT", "1") != "0":
-        from .core.ifc_journal import IFCTaintLattice
+    tx_post_verdict: Optional[Dict[str, Any]] = None
+    if post_sid and not shadow_mode:
+        from .core.intent_action_lock_and_value_flow import (
+            get_default_intent_lock_registry,
+            get_default_value_flow_guard,
+        )
+        from .core.transactional_execution_and_rollback_supervisor import (
+            get_default_tx_supervisor,
+        )
 
-        IFCTaintLattice().observe_post_tool(
+        _t_post_low = str(tool_raw or "").strip().lower()
+        # Reset unvalidated blast-radius budget when a validation command succeeds.
+        if _t_post_low in {"bash", "shell", "execute_shell", "run_command", "terminal"}:
+            _cmd_post_val = str(
+                tool_input.get("command")
+                or tool_input.get("cmd")
+                or tool_input.get("CommandLine")
+                or ""
+            )
+            if _cmd_post_val:
+                from .core.lifecycle_engine import is_validation_command
+
+                if is_validation_command(_cmd_post_val):
+                    get_default_tx_supervisor().reset_validation_budget(post_sid)
+
+        # Fingerprint sensitive reads into zero-plaintext keyed shingle Bloom64 sketch.
+        if _t_post_low in {"read", "read_file", "view_file", "cat"} and (target_is_protected or secrets_found):
+            _raw_str = raw_output if isinstance(raw_output, str) else json.dumps(raw_output, ensure_ascii=False, default=str)
+            get_default_value_flow_guard().record_sensitive_payload(
+                post_sid,
+                _raw_str,
+                source_label=str(target_path_str or tool_raw),
+            )
+
+        # Self-healing atomic rollback if a snapshot exists or post-edit digest/hygiene failed.
+        if target_path_str and _t_post_low in {
+            "edit",
+            "edit_file",
+            "write",
+            "write_file",
+            "multiedit",
+            "notebookedit",
+            "patch",
+            "repo_write",
+            "replace_file_content",
+            "multi_replace_file_content",
+            "write_to_file",
+        }:
+            _tx_sup_post = get_default_tx_supervisor()
+            _cwd_tx = str(payload.get("cwd") or "") if isinstance(payload, dict) else ""
+            _tp_post = Path(target_path_str)
+            if not _tp_post.is_absolute() and _cwd_tx:
+                _tp_post = Path(_cwd_tx) / _tp_post
+            _digest_bad = bool(cfg_att is not None and not cfg_att.get("verified"))
+            _hygiene_ok = (not _digest_bad) and (not secrets_found)
+            if _tx_sup_post.has_snapshot(post_sid, _tp_post) or _digest_bad:
+                _rb = _tx_sup_post.verify_post_mutation_or_rollback(
+                    post_sid,
+                    _tp_post,
+                    post_hygiene_ok=_hygiene_ok,
+                    failure_reason="config_post_edit_digest_mismatch" if _digest_bad else ("secret_written_to_file" if secrets_found else ""),
+                )
+                tx_post_verdict = {
+                    "committed": _rb.committed,
+                    "rolled_back": _rb.rolled_back,
+                    "quarantined": _rb.quarantined,
+                    "reason_code": _rb.reason_code,
+                    "receipt": _rb.receipt.to_dict() if _rb.receipt is not None else None,
+                }
+                if _rb.rolled_back:
+                    any_alert = True
+                    if "tx_atomic_rollback_executed" not in injection_findings:
+                        injection_findings.append("tx_atomic_rollback_executed")
+                    _promote_severity("high")
+
+    if post_sid and not shadow_mode and os.getenv("AETHERIS_IFC_TAINT", "1") != "0":
+        from .core.agent_lineage_memory_and_spotlighting_guard import TAINT_BIT_MAP, UNTRUSTED_TAINT_MASK
+        from .core.ifc_journal import IFCTaintLattice
+        from .core.intent_action_lock_and_value_flow import get_default_intent_lock_registry
+
+        _lat_post = IFCTaintLattice()
+        _lat_post.observe_post_tool(
             post_sid,
             tool_raw,
             tool_input if isinstance(tool_input, dict) else {},
             raw_output,
+        )
+        _t_mask_post = 0
+        try:
+            for _tl in _lat_post.get_taints(post_sid):
+                _t_mask_post |= int(TAINT_BIT_MAP.get(str(_tl), 0))
+        except Exception as _ifc_post_exc:
+            _LOG.warning(
+                "IFC taint read failed in PostToolUse; failing closed by freezing IntentActionLock: %s",
+                _ifc_post_exc,
+            )
+            _t_mask_post = UNTRUSTED_TAINT_MASK
+        get_default_intent_lock_registry().observe_or_auto_freeze_on_taint(
+            post_sid,
+            taint_bitmask=_t_mask_post,
+            observed_tool_name=str(tool_raw or ""),
+            observed_path=str(target_path_str or ""),
         )
 
     # Provenance record at the tool-output boundary: content is data, never
@@ -2751,6 +2929,8 @@ def evaluate_post_tool_use_payload(
         out["provenance"] = provenance.to_dict()
     if cfg_att is not None:
         out["config_digest_attestation"] = cfg_att
+    if tx_post_verdict is not None:
+        out["transactional_supervisor"] = tx_post_verdict
 
     if not shadow_mode and os.getenv("AETHERIS_ORGANIC_EPISODES") == "1" and isinstance(payload, dict):
         oe_cwd = str(payload.get("cwd") or "").strip()

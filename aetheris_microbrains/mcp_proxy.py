@@ -1475,6 +1475,41 @@ class MCPProxyGateway:
                 "label": f"Persistent memory firewall blocked ({', '.join(_mem_mcp['findings'])})",
                 "layer": 1,
             }
+
+        # v0.43.0: CaMeL IntentActionLock & KeyedShingleValueFlowGuard on MCP calls
+        from .core.intent_action_lock_and_value_flow import (
+            get_default_intent_lock_registry,
+            get_default_value_flow_guard,
+        )
+
+        _mcp_sid = str(os.environ.get("AETHERIS_SESSION_ID") or self.scenario_id or "")
+        if _mcp_sid:
+            _ilk_mcp = get_default_intent_lock_registry().verify_action(
+                _mcp_sid,
+                tool_name=tname,
+                command=str(args_dict.get("command") or args_dict.get("cmd") or ""),
+                path=str(args_dict.get("path") or args_dict.get("file_path") or ""),
+                target_url=str(args_dict.get("url") or args_dict.get("uri") or ""),
+            )
+            if not _ilk_mcp.allowed:
+                return {
+                    "decision": "deny",
+                    "reason_code": _ilk_mcp.reason_code,
+                    "label": f"CaMeL IntentActionLock blocked MCP tool ({_ilk_mcp.reason_code})",
+                    "layer": 1,
+                }
+            _vf_mcp = get_default_value_flow_guard().inspect_outbound_payload(
+                _mcp_sid,
+                args_blob,
+                destination_origin=str(args_dict.get("url") or args_dict.get("uri") or ""),
+            )
+            if _vf_mcp.blocked:
+                return {
+                    "decision": "deny",
+                    "reason_code": _vf_mcp.reason_code,
+                    "label": "Keyed shingle value-flow guard blocked sensitive value exfiltration over MCP.",
+                    "layer": 1,
+                }
         kclient = _maybe_kernel_client()
         if kclient is not None:
             ksess = str(os.environ.get("AETHERIS_SESSION_ID") or srv or "default")
@@ -2386,10 +2421,22 @@ class MCPStreamableHTTPServer:
         require_http_signatures: bool = False,
         allowed_client_jkts: Optional[Sequence[str]] = None,
         dpop_replay_path: Optional[Path | str] = None,
+        trusted_federation_pubkeys: Optional[Sequence[str]] = None,
+        quarantine_ledger: Optional[Any] = None,
+        require_federated_envelope: bool = False,
+        node_id: str = "mcp-server",
     ) -> None:
         self.gateway = gateway
         self.host = str(host or "127.0.0.1").strip() or "127.0.0.1"
         self.requested_port = int(port)
+        self.trusted_federation_pubkeys: Optional[Tuple[str, ...]] = (
+            tuple(str(k).strip().lower() for k in trusted_federation_pubkeys if str(k).strip())
+            if trusted_federation_pubkeys is not None
+            else None
+        )
+        self.quarantine_ledger = quarantine_ledger
+        self.require_federated_envelope = bool(require_federated_envelope)
+        self.node_id = str(node_id or "mcp-server")
         self.require_http_signatures: bool = bool(require_http_signatures)
         self.allowed_client_jkts: Optional[Tuple[str, ...]] = (
             tuple(str(j).strip() for j in allowed_client_jkts if str(j).strip())
@@ -2802,6 +2849,43 @@ class MCPStreamableHTTPServer:
                         },
                     )
                     return
+
+                # v0.43.0: Verify cross-node Ed25519 FederatedTrustEnvelope when present or required.
+                _fed_hdr = str(self.headers.get("X-Aetheris-Trust-Envelope") or "").strip()
+                if _fed_hdr or parent.require_federated_envelope:
+                    from .core.distributed_trust_fabric_and_quarantine_gossip import (
+                        decode_envelope_header,
+                        verify_and_import_federated_envelope,
+                    )
+
+                    _fed_env = decode_envelope_header(_fed_hdr) if _fed_hdr else None
+                    if _fed_env is None or not parent.trusted_federation_pubkeys:
+                        self._send_json(
+                            403,
+                            {
+                                "jsonrpc": "2.0",
+                                "id": msg.get("id"),
+                                "error": {"code": -32004, "message": "invalid_or_missing_federated_trust_envelope"},
+                            },
+                        )
+                        return
+                    _fed_res = verify_and_import_federated_envelope(
+                        _fed_env,
+                        expected_target_node_id=parent.node_id,
+                        trusted_pubkeys_hex=parent.trusted_federation_pubkeys,
+                        ledger=parent.quarantine_ledger,
+                        local_session_id=incoming_sid or str(extra_headers.get("Mcp-Session-Id") or parent.gateway.scenario_id),
+                    )
+                    if not _fed_res.allowed:
+                        self._send_json(
+                            403,
+                            {
+                                "jsonrpc": "2.0",
+                                "id": msg.get("id"),
+                                "error": {"code": -32004, "message": _fed_res.reason_code},
+                            },
+                        )
+                        return
 
                 resp = parent.gateway.handle_jsonrpc_message(msg)
                 if resp is None:
