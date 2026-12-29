@@ -825,8 +825,24 @@ class A2ASecurityProxyServer:
                     if not s_res["valid"]:
                         self._send_json(HTTPStatus.UNAUTHORIZED, {"jsonrpc": "2.0", "id": None, "error": {"code": -32004, "message": f"http_signature_invalid:{s_res['reason']}"}})
                         return
+                from .json_desync_and_protocol_downgrade_shield import JsonStrictError, loads_strict_json
+
                 try:
-                    msg = json.loads(raw_body.decode("utf-8")) if raw_body else {}
+                    msg = loads_strict_json(raw_body) if raw_body else {}
+                except JsonStrictError as jse:
+                    self._send_json(
+                        HTTPStatus.BAD_REQUEST,
+                        {
+                            "jsonrpc": "2.0",
+                            "id": None,
+                            "error": {
+                                "code": -32700,
+                                "message": f"Parse error ({jse.reason_code})",
+                                "data": {"reason_code": jse.reason_code},
+                            },
+                        },
+                    )
+                    return
                 except (UnicodeDecodeError, json.JSONDecodeError):
                     self._send_json(HTTPStatus.BAD_REQUEST, {"jsonrpc": "2.0", "id": None, "error": {"code": -32700, "message": "Parse error"}})
                     return

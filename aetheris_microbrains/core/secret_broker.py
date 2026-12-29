@@ -777,9 +777,18 @@ class ZeroTrustEgressBroker:
                     _send_err(401, "unauthorized_broker_token")
                     return
                 raw = self.rfile.read(length)
-                try:
-                    req_obj = json.loads(raw.decode("utf-8"))
-                except Exception:
+                if raw.strip():
+                    from .json_desync_and_protocol_downgrade_shield import JsonStrictError, loads_strict_json
+
+                    try:
+                        req_obj = loads_strict_json(raw)
+                    except JsonStrictError as jse:
+                        _send_err(400, jse.reason_code)
+                        return
+                    except (UnicodeDecodeError, json.JSONDecodeError):
+                        _send_err(400, "invalid_json_body")
+                        return
+                else:
                     req_obj = {}
                 code, out = broker.forward_request(req_obj if isinstance(req_obj, dict) else {})
                 encoded = json.dumps(out, ensure_ascii=False).encode("utf-8")

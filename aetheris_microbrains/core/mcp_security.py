@@ -1098,6 +1098,11 @@ def safe_urlopen(
             )
             if not hop_ok:
                 raise urllib.error.URLError(f"Blocked unsafe HTTP redirect ({hop_res})")
+            from .json_desync_and_protocol_downgrade_shield import get_default_hsts_ledger
+
+            hsts_hop = get_default_hsts_ledger().check_request_url(hop_res)
+            if not hsts_hop["allowed"]:
+                raise urllib.error.URLError(f"Blocked HTTP downgrade to HSTS host ({hsts_hop['reason_code']})")
             prev_origin = extract_rfc6454_origin(req.full_url)
             next_origin = extract_rfc6454_origin(hop_res)
             if prev_origin is not None and next_origin is not None and prev_origin[0] == "https" and next_origin[0] == "http":
@@ -1113,6 +1118,12 @@ def safe_urlopen(
                 }
             return new_req
 
+    from .json_desync_and_protocol_downgrade_shield import get_default_hsts_ledger, validate_alt_svc_header
+
+    hsts_chk = get_default_hsts_ledger().check_request_url(res)
+    if not hsts_chk["allowed"]:
+        raise urllib.error.URLError(f"Blocked HTTP downgrade to HSTS host ({hsts_chk['reason_code']})")
+
     opener = urllib.request.build_opener(
         _ValidatedRedirectHandler(),
         _PinnedHTTPHandler(),
@@ -1124,13 +1135,21 @@ def safe_urlopen(
         else urllib.request.Request(res)
     )
     resp = opener.open(req_obj, timeout=timeout)
-    if strict_cookies and hasattr(resp, "headers") and hasattr(resp.headers, "get_all"):
+    if hasattr(resp, "headers") and hasattr(resp.headers, "get_all"):
         eff_url = resp.geturl() if hasattr(resp, "geturl") else req_obj.full_url
-        for sc in resp.headers.get_all("Set-Cookie") or ():
-            c_res = validate_set_cookie_security(sc, request_url=eff_url)
-            if not c_res["valid"]:
+        for sts_val in resp.headers.get_all("Strict-Transport-Security") or ():
+            get_default_hsts_ledger().observe_sts_header(eff_url, sts_val)
+        for alt_val in resp.headers.get_all("Alt-Svc") or ():
+            alt_res = validate_alt_svc_header(alt_val, origin_url=eff_url)
+            if not alt_res["valid"]:
                 resp.close()
-                raise urllib.error.URLError(f"Blocked unsafe Set-Cookie ({c_res['reason_code']})")
+                raise urllib.error.URLError(f"Blocked unsafe Alt-Svc ({alt_res['reason_code']})")
+        if strict_cookies:
+            for sc in resp.headers.get_all("Set-Cookie") or ():
+                c_res = validate_set_cookie_security(sc, request_url=eff_url)
+                if not c_res["valid"]:
+                    resp.close()
+                    raise urllib.error.URLError(f"Blocked unsafe Set-Cookie ({c_res['reason_code']})")
     return resp
 
 
