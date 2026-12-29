@@ -158,7 +158,10 @@ def test_cline_post_tool_dlp_and_cli_subprocess_and_installer(tmp_path, capsys):
         fpath = hooks_dir / fname
         assert fpath.is_file(), f"Missing {fpath}"
         txt = fpath.read_text(encoding="utf-8")
-        assert "-I -m aetheris_microbrains.hook --host cline" in txt
+        if fpath.suffix == ".ps1":
+            assert "'-I' '-m' 'aetheris_microbrains.hook' '--host' 'cline'" in txt
+        else:
+            assert "-I -m aetheris_microbrains.hook --host cline" in txt
 
     assert cli_main(["install", "cline", "--self-test"]) == 0
     assert "CLINE SELF-TEST PASSED" in capsys.readouterr().out
