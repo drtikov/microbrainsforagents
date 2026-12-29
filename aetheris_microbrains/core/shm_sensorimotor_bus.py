@@ -193,7 +193,8 @@ class SharedMemorySensorimotorBus:
         taint_mask: int,
         payload_bytes: bytes,
     ) -> bytes:
-        assert self._auth_key is not None
+        if self._auth_key is None:
+            raise RuntimeError("ASMB v2 auth_key is not configured")
         p_digest = hashlib.sha256(payload_bytes).digest()
         meta = struct.pack(
             "<IIQQQI",
@@ -839,12 +840,49 @@ class CertifiedPrefixSlot:
         self.close()
 
 
+def benchmark_asmb_v2_rt_latency(iterations: int = 1000) -> Dict[str, Any]:
+    """Measure publish + authenticated-read round-trip latency distribution in microseconds."""
+    n = max(10, int(iterations))
+    key = b"asmb-v2-rt-latency-bench-key-32!"
+    bus = SharedMemorySensorimotorBus(
+        state_dim=6, control_dim=3, capacity=16, auth_key=key, unlink_on_exit=True
+    )
+    samples_us = []
+    state = [0.1, -0.2, 0.3, 0.0, 0.1, -0.1]
+    u_nom = [1.0, -0.5, 0.2]
+    u_flt = [0.8, -0.4, 0.2]
+    try:
+        for _ in range(n):
+            t0 = time.perf_counter_ns()
+            bus.publish_frame(state=state, u_nominal=u_nom, u_filtered=u_flt, lease_generation=1)
+            res = bus.read_latest_authenticated()
+            t1 = time.perf_counter_ns()
+            if not res.get("authenticated"):
+                raise RuntimeError(f"ASMB v2 auth failed during benchmark: {res.get('reject_reason')}")
+            samples_us.append((t1 - t0) / 1000.0)
+    finally:
+        bus.close()
+    samples_us.sort()
+    def _pct(p: float) -> float:
+        idx = min(len(samples_us) - 1, max(0, int(len(samples_us) * p) - 1))
+        return round(samples_us[idx], 3)
+    return {
+        "iterations": n,
+        "p50_us": _pct(0.50),
+        "p95_us": _pct(0.95),
+        "p99_us": _pct(0.99),
+        "max_us": round(samples_us[-1], 3),
+        "meets_1khz_budget": _pct(0.99) < 1000.0,
+    }
+
+
 __all__ = [
     "ASUP_FRAME_BYTES",
     "ASUP_MAGIC",
     "CertifiedPrefixSlot",
     "SharedMemorySensorimotorBus",
     "SupervisorHeartbeatWriter",
+    "benchmark_asmb_v2_rt_latency",
     "decode_asup_frame",
     "encode_asup_frame",
 ]

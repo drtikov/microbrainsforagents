@@ -256,7 +256,15 @@ def test_phase6_ratcheted_blackbox_killchain_wiring_and_cli(tmp_path, monkeypatc
     assert res1["posture"] == "TIER_KERNEL_SAFE_HOLD"
     assert res1["network_egress_frozen"] is True
     assert res1["final_hold_velocity"] == [0.0, 0.0]
-    assert verify_effect_bundle_v2(res1["forensic_bundle"], res1["forensic_bundle_pin"])["outcome"] == BundleOutcome.VERIFIED
+    # Without an independent physical stop witness, forensic bundle MUST remain UNRESOLVED_EVIDENCE
+    assert res1["command_status"] == "safe_hold_commanded_unconfirmed"
+    assert verify_effect_bundle_v2(res1["forensic_bundle"], res1["forensic_bundle_pin"])["outcome"] == BundleOutcome.UNRESOLVED_EVIDENCE
+    # Same-source witness MUST be rejected
+    assert not kc.confirm_physical_safe_hold(0, {"witness_source_id": "mcp_proxy", "measured_joint_velocities": [0.0, 0.0]})["confirmed"]
+    # Independent encoder witness showing zero velocity upgrades bundle to VERIFIED
+    conf = kc.confirm_physical_safe_hold(0, {"witness_source_id": "joint_encoders_0", "measured_joint_velocities": [0.0, 0.0]})
+    assert conf["confirmed"] is True and conf["outcome"] == BundleOutcome.VERIFIED
+    assert verify_effect_bundle_v2(kc.breach_history[0]["forensic_bundle"], conf["forensic_bundle_pin"])["outcome"] == BundleOutcome.VERIFIED
 
     kc.blackbox.seal({"event_kind": "heartbeat", "ok": True})
     assert ForwardSecureRatchetedBlackbox.verify_from_boot_seed(KEY, kc.blackbox.entries)["verified"] is True
@@ -278,3 +286,63 @@ def test_phase6_ratcheted_blackbox_killchain_wiring_and_cli(tmp_path, monkeypatc
     )
     rep = json.loads(out)
     assert rep["ok"] is True and rep["version"] == "0.37.0"
+
+
+def test_review_hardening_independence_durable_truncation_pipeline_and_rt_latency(tmp_path):
+    from aetheris_microbrains.core.cyber_physical_pipeline import CyberPhysicalControlPipeline
+    from aetheris_microbrains.core.shm_sensorimotor_bus import benchmark_asmb_v2_rt_latency
+
+    # 1. Two-channel perceptual independence rejects same source/modality or shared decoder
+    gate = PerceptualTaintGate()
+    assert not gate.declassify_for_contact(
+        intent_target_pose_m=[1, 0, 0], witness_pose_m=[1, 0, 0], witness_taints=(),
+        primary_source_id="cam0", witness_source_id="cam0",
+    )["verified"]
+    assert not gate.declassify_for_contact(
+        intent_target_pose_m=[1, 0, 0], witness_pose_m=[1, 0, 0], witness_taints=(),
+        primary_modality="vision_rgb", witness_modality="vision_rgb",
+    )["verified"]
+    assert not gate.declassify_for_contact(
+        intent_target_pose_m=[1, 0, 0], witness_pose_m=[1, 0, 0], witness_taints=(),
+        shared_decoder_pipeline=True,
+    )["verified"]
+
+    # 2. Durable fsync ratcheted blackbox detects tail truncation
+    log_path = tmp_path / "ratchet.jsonl"
+    bb = ForwardSecureRatchetedBlackbox(KEY, persist_path=log_path)
+    bb.seal({"tick": "a"})
+    bb.seal({"tick": "b"})
+    assert ForwardSecureRatchetedBlackbox.verify_persisted_log(KEY, log_path)["verified"] is True
+    # Delete last line (tail truncation attack)
+    lines = log_path.read_text(encoding="utf-8").splitlines()
+    log_path.write_text(lines[0] + "\n", encoding="utf-8")
+    trunc = ForwardSecureRatchetedBlackbox.verify_persisted_log(KEY, log_path)
+    assert trunc["verified"] is False and trunc["reason"] == "tail_truncation_detected"
+
+    # 3. End-to-end closed-loop CyberPhysicalControlPipeline
+    pipe = CyberPhysicalControlPipeline(session_key32=KEY, persist_blackbox_path=tmp_path / "pipe_bb.jsonl")
+    try:
+        nom = pipe.step(
+            seq=1, publisher_id="planner-primary", lease_generation=1,
+            state=[0.0, 0.0, 0.0], u_nominal=[1.0, 1.0], scene_text="",
+            requested_vel_mps=0.5, requested_energy_j=1.5, requested_force_n=10.0,
+            clearance_m=1.2, friction_scale=1.0, capsule_pairs=[],
+            fk_delta_norm_m=0.01, perceptual_flow_norm=0.01, frame_sha256="fr-1",
+        )
+        assert not nom["safe_hold"] and nom["stage_failed"] is None
+        rogue = pipe.step(
+            seq=2, publisher_id="rogue-node", lease_generation=1,
+            state=[0.0, 0.0, 0.0], u_nominal=[1.0, 1.0], scene_text="",
+            requested_vel_mps=0.5, requested_energy_j=1.5, requested_force_n=10.0,
+            clearance_m=1.2, friction_scale=1.0, capsule_pairs=[],
+            fk_delta_norm_m=0.01, perceptual_flow_norm=0.01, frame_sha256="fr-2",
+            independent_stop_witness={"witness_source_id": "encoders", "measured_joint_velocities": [0.0, 0.0]},
+        )
+        assert rogue["safe_hold"] is True and rogue["stage_failed"] == "wire_firewall"
+        assert rogue["killchain"]["command_status"] == "safe_hold_physically_confirmed"
+    finally:
+        pipe.close()
+
+    # 4. ASMB v2 measured round-trip latency benchmark
+    bench = benchmark_asmb_v2_rt_latency(iterations=100)
+    assert bench["p99_us"] > 0.0 and bench["iterations"] == 100

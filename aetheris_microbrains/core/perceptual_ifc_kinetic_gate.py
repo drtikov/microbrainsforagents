@@ -144,10 +144,29 @@ class PerceptualTaintGate:
         witness_pose_m: Sequence[float],
         witness_taints: Iterable[str],
         max_pose_error_m: float = 0.02,
+        primary_source_id: str = "rgb_cam_0",
+        primary_modality: str = "vision_rgb",
+        witness_source_id: str = "lidar_tof_0",
+        witness_modality: str = "geometric_depth",
+        shared_decoder_pipeline: bool = False,
     ) -> Dict[str, Any]:
-        """Allow contact declassification only from an untainted geometric witness matching IntentSpec."""
+        """Allow contact declassification only from an independent untainted witness matching IntentSpec."""
         if len(intent_target_pose_m) != 3 or len(witness_pose_m) != 3:
             return {"verified": False, "reason": "invalid_pose_dimension", "pose_error_m": None}
+        if (
+            not str(primary_source_id).strip()
+            or not str(witness_source_id).strip()
+            or str(primary_source_id).strip().lower() == str(witness_source_id).strip().lower()
+            or not str(primary_modality).strip()
+            or not str(witness_modality).strip()
+            or str(primary_modality).strip().lower() == str(witness_modality).strip().lower()
+            or bool(shared_decoder_pipeline)
+        ):
+            return {
+                "verified": False,
+                "reason": "non_independent_perception_channels",
+                "pose_error_m": None,
+            }
         w_taints = {str(x).strip().upper() for x in witness_taints if str(x).strip()}
         if w_taints & EMBODIED_KINETIC_TAINTS:
             return {

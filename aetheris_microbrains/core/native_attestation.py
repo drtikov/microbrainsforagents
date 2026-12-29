@@ -24,8 +24,8 @@ def _sha256_file(path: Path) -> str:
     return h.hexdigest()
 
 
-def probe_native_enforcement(*, require_native: bool = False) -> Dict[str, Any]:
-    """Probe compiled Rust `aetheris-rt-core` / `aetheris-gate` artifacts and return SHA-256 attestation."""
+def identify_native_artifact(*, require_artifact: bool = False) -> Dict[str, Any]:
+    """Identify compiled Rust artifact presence and SHA-256 WITHOUT claiming native execution."""
     repo_root = Path(__file__).resolve().parents[2]
     candidates = [
         repo_root / "rust" / "target" / "release" / "libaetheris_rt_core.so",
@@ -40,20 +40,27 @@ def probe_native_enforcement(*, require_native: bool = False) -> Dict[str, Any]:
             found = cand
             break
     if found is None:
-        if require_native:
-            raise PermissionError("native_enforcement_unavailable")
+        if require_artifact:
+            raise PermissionError("native_artifact_unavailable")
         return {
+            "artifact_detected": False,
             "native_available": False,
             "enforcement_backend": "python-reference-compat",
             "artifact_path": "",
             "artifact_sha256": "",
         }
     return {
+        "artifact_detected": True,
         "native_available": True,
-        "enforcement_backend": "rust-native-attested",
+        "enforcement_backend": "native-artifact-detected-not-invoked",
         "artifact_path": str(found),
         "artifact_sha256": _sha256_file(found),
     }
+
+
+def probe_native_enforcement(*, require_native: bool = False) -> Dict[str, Any]:
+    """Backwards-compatible wrapper around `identify_native_artifact`."""
+    return identify_native_artifact(require_artifact=require_native)
 
 
 def _finite_nonneg(value: Any) -> Optional[float]:
@@ -82,8 +89,11 @@ def evaluate_calibrated_point_speed_margin(
     lineage_verified: bool = True,
     require_native: bool = False,
 ) -> Dict[str, Any]:
-    """Fail-closed calibrated point-speed epistemic CBF margin (metres, m/s, seconds)."""
-    att = probe_native_enforcement(require_native=require_native)
+    """Fail-closed calibrated point-speed epistemic CBF margin (honestly reports Python execution)."""
+    att = identify_native_artifact(require_artifact=False)
+    if require_native:
+        # Pure-Python formula is executed here; refuse to misrepresent artifact presence as native call.
+        raise PermissionError("native_execution_not_invoked")
 
     def _reject(reason: str) -> Dict[str, Any]:
         return {
@@ -94,7 +104,10 @@ def evaluate_calibrated_point_speed_margin(
             "reason": reason,
             "frame_id": str(frame_id or ""),
             "calibration_digest": str(calibration_digest or ""),
-            "enforcement_backend": att["enforcement_backend"],
+            "execution_backend": "python-reference-executed",
+            "enforcement_backend": "python-reference-executed",
+            "native_invoked": False,
+            "detected_native_artifact_sha256": att["artifact_sha256"],
             "artifact_sha256": att["artifact_sha256"],
         }
 
@@ -154,6 +167,9 @@ def evaluate_calibrated_point_speed_margin(
         "reason": "ok",
         "frame_id": str(frame_id).strip(),
         "calibration_digest": str(calibration_digest).strip(),
-        "enforcement_backend": att["enforcement_backend"],
+        "execution_backend": "python-reference-executed",
+        "enforcement_backend": "python-reference-executed",
+        "native_invoked": False,
+        "detected_native_artifact_sha256": att["artifact_sha256"],
         "artifact_sha256": att["artifact_sha256"],
     }

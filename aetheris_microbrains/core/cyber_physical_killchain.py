@@ -14,7 +14,9 @@ import hashlib
 import hmac
 import json
 import math
-from typing import Any, Dict, List, Mapping, Optional, Sequence
+import os
+from pathlib import Path
+from typing import Any, Dict, List, Mapping, Optional, Sequence, Union
 
 from .capability_tokens import bump_capability_revocation_epoch
 from .causal_effect_kernel import canonical_digest, canonical_encode
@@ -36,13 +38,55 @@ def _chain_step(prev_chain: bytes, tick: int, payload_digest_hex: str) -> bytes:
 class ForwardSecureRatchetedBlackbox:
     """Key-evolving HMAC-SHA256 flight blackbox zeroizing old keys immediately after sealing."""
 
-    def __init__(self, boot_seed32: bytes) -> None:
+    def __init__(self, boot_seed32: bytes, *, persist_path: Optional[Union[str, Path]] = None) -> None:
         if not isinstance(boot_seed32, (bytes, bytearray)) or len(boot_seed32) != 32:
             raise ValueError("boot_seed32 must be exactly 32 bytes")
         self._key = bytearray(boot_seed32)
         self._head_chain: bytes = b"\x00" * 32
         self._tick: int = 0
         self.entries: List[Dict[str, Any]] = []
+        self.persist_path: Optional[Path] = Path(persist_path) if persist_path is not None else None
+        self.manifest_path: Optional[Path] = (
+            self.persist_path.with_suffix(self.persist_path.suffix + ".head.json")
+            if self.persist_path is not None
+            else None
+        )
+        if self.persist_path is not None:
+            self.persist_path.parent.mkdir(parents=True, exist_ok=True)
+
+    def _persist_entry(self, entry: Dict[str, Any]) -> None:
+        if self.persist_path is None or self.manifest_path is None:
+            return
+        with self.persist_path.open("a", encoding="utf-8") as fh:
+            fh.write(canonical_encode(entry) + "\n")
+            fh.flush()
+            try:
+                os.fsync(fh.fileno())
+            except OSError:
+                pass
+        # Ratcheted completeness anchor catches tail truncation attacks.
+        head_tag = hmac.new(
+            bytes(self._key),
+            f"{self._tick}:{self._head_chain.hex()}".encode("ascii"),
+            hashlib.sha256,
+        ).hexdigest()
+        tmp = self.manifest_path.with_suffix(".tmp")
+        with tmp.open("w", encoding="utf-8") as fh:
+            fh.write(
+                canonical_encode(
+                    {
+                        "entry_count": self._tick,
+                        "head_chain": self._head_chain.hex(),
+                        "terminal_tag": head_tag,
+                    }
+                )
+            )
+            fh.flush()
+            try:
+                os.fsync(fh.fileno())
+            except OSError:
+                pass
+        os.replace(tmp, self.manifest_path)
 
     def seal(self, event_payload: Mapping[str, Any]) -> Dict[str, Any]:
         payload_digest_hex = canonical_digest(dict(event_payload))
@@ -64,7 +108,41 @@ class ForwardSecureRatchetedBlackbox:
             "ratchet_tag": tag.hex(),
         }
         self.entries.append(entry)
+        self._persist_entry(entry)
         return entry
+
+    @classmethod
+    def verify_persisted_log(cls, boot_seed32: bytes, log_path: Union[str, Path]) -> Dict[str, Any]:
+        """Verify durable JSONL log and ratcheted completeness anchor (catches tail truncation)."""
+        path = Path(log_path)
+        head_path = path.with_suffix(path.suffix + ".head.json")
+        if not path.is_file() or not head_path.is_file():
+            return {"verified": False, "first_tampered_tick": 0, "reason": "missing_log_or_head_anchor"}
+        lines = [ln for ln in path.read_text(encoding="utf-8").splitlines() if ln.strip()]
+        entries = [json.loads(ln) for ln in lines]
+        base = cls.verify_from_boot_seed(boot_seed32, entries)
+        if not base["verified"]:
+            return base
+        head = json.loads(head_path.read_text(encoding="utf-8"))
+        if int(head.get("entry_count", -1)) != len(entries):
+            return {
+                "verified": False,
+                "first_tampered_tick": len(entries),
+                "reason": "tail_truncation_detected",
+                "expected_count": int(head.get("entry_count", -1)),
+                "actual_count": len(entries),
+            }
+        # Derive terminal key matching head anchor
+        key = bytes(boot_seed32)
+        for _ in entries:
+            key = _ratchet_bytes(key)
+        chain_hex = entries[-1]["chain_hash"] if entries else (b"\x00" * 32).hex()
+        expected_head_tag = hmac.new(
+            key, f"{len(entries)}:{chain_hex}".encode("ascii"), hashlib.sha256
+        ).hexdigest()
+        if not hmac.compare_digest(expected_head_tag, str(head.get("terminal_tag", ""))):
+            return {"verified": False, "first_tampered_tick": len(entries), "reason": "terminal_anchor_mismatch"}
+        return base
 
     @staticmethod
     def verify_from_boot_seed(boot_seed32: bytes, entries: Sequence[Mapping[str, Any]]) -> Dict[str, Any]:
@@ -119,12 +197,42 @@ class CyberPhysicalKillChain:
         "rogue_dds_publisher",
     })
 
-    def __init__(self, boot_seed32: bytes) -> None:
-        self.blackbox = ForwardSecureRatchetedBlackbox(boot_seed32)
+    def __init__(self, boot_seed32: bytes, *, persist_path: Optional[Union[str, Path]] = None) -> None:
+        self.blackbox = ForwardSecureRatchetedBlackbox(boot_seed32, persist_path=persist_path)
         self.posture: str = "NOMINAL"
         self.safe_hold_latched: bool = False
         self.network_egress_frozen: bool = False
         self.breach_history: List[Dict[str, Any]] = []
+
+    @staticmethod
+    def _validate_physical_witness(
+        *,
+        source: str,
+        witness: Optional[Mapping[str, Any]],
+        stop_vel_eps: float = 0.01,
+    ) -> Dict[str, Any]:
+        if witness is None:
+            return {"confirmed": False, "reason": "no_independent_physical_witness"}
+        w_src = str(witness.get("witness_source_id", "")).strip()
+        if not w_src or w_src.lower() == str(source).strip().lower():
+            return {"confirmed": False, "reason": "witness_not_independent_of_source"}
+        vels = witness.get("measured_joint_velocities")
+        if not isinstance(vels, (list, tuple)) or not vels:
+            return {"confirmed": False, "reason": "missing_measured_joint_velocities"}
+        if any(
+            isinstance(v, bool)
+            or not isinstance(v, (int, float))
+            or not math.isfinite(float(v))
+            for v in vels
+        ):
+            return {"confirmed": False, "reason": "nonfinite_measured_velocity"}
+        stopped = all(abs(float(v)) <= float(stop_vel_eps) for v in vels)
+        return {
+            "confirmed": stopped,
+            "witness_source_id": w_src,
+            "measured_joint_velocities": [float(v) for v in vels],
+            "reason": "physical_stop_independently_confirmed" if stopped else "measured_velocity_not_zero",
+        }
 
     def handle_cyber_event(
         self,
@@ -134,8 +242,10 @@ class CyberPhysicalKillChain:
         current_joint_velocities: Sequence[float],
         revoke_epoch: bool = True,
         detail: str = "",
+        independent_physical_witness: Optional[Mapping[str, Any]] = None,
+        stop_vel_eps: float = 0.01,
     ) -> Dict[str, Any]:
-        """Escalate critical cyber events to controlled braking, safe-hold latch, epoch revocation, and sealed receipt."""
+        """Escalate critical cyber events, separating commanded hold from independently measured stop."""
         kind = str(event_kind or "").strip()
         sealed = self.blackbox.seal({"event_kind": kind, "source": str(source), "detail": str(detail)})
         if kind not in self.CRITICAL_BREACH_EVENTS:
@@ -153,6 +263,20 @@ class CyberPhysicalKillChain:
         braking_traj = compute_minimum_jerk_braking_profile(current_joint_velocities)
         revocation = bump_capability_revocation_epoch() if revoke_epoch else {"ok": False, "skipped": True}
 
+        w_check = self._validate_physical_witness(
+            source=source, witness=independent_physical_witness, stop_vel_eps=stop_vel_eps
+        )
+        # Only emit a receiver commit witness when an independent sensor actually confirms physical stop!
+        commit_feed = (
+            [{"seq": 1, "kind": "committed_write", "slot_id": f"killchain-{sealed['tick']}", "target": "actuator_bus"}]
+            if w_check["confirmed"]
+            else None
+        )
+        after_snap = (
+            {"actuator_bus": {"posture": "TIER_KERNEL_SAFE_HOLD", "measured_velocities": w_check["measured_joint_velocities"]}}
+            if w_check["confirmed"]
+            else None
+        )
         bundle = build_effect_bundle_v2(
             intent={"schema": "intent/1", "event_kind": kind, "source": str(source)},
             deployment={"schema": "deployment/1", "policy_version": "v0.37.0-killchain"},
@@ -160,18 +284,25 @@ class CyberPhysicalKillChain:
             slot_id=f"killchain-{sealed['tick']}",
             target_resource="actuator_bus",
             claimed_completed=True,
-            applied_intervals=[{"seq": 1, "applied": True}],
+            applied_intervals=[{"seq": 1, "applied": True}] if w_check["confirmed"] else None,
             before_snapshot={"actuator_bus": {"posture": "NOMINAL"}},
-            after_snapshot={"actuator_bus": {"posture": "TIER_KERNEL_SAFE_HOLD"}},
-            commit_feed=[{"seq": 1, "kind": "committed_write", "slot_id": f"killchain-{sealed['tick']}", "target": "actuator_bus"}],
+            after_snapshot=after_snap,
+            commit_feed=commit_feed,
             allowed_targets=["actuator_bus"],
         )
         record = {
             "triggered": True,
             "event_kind": kind,
+            "source": str(source),
             "posture": self.posture,
             "safe_hold_latched": True,
             "network_egress_frozen": True,
+            "command_status": (
+                "safe_hold_physically_confirmed"
+                if w_check["confirmed"]
+                else "safe_hold_commanded_unconfirmed"
+            ),
+            "physical_confirmation": w_check,
             "braking_profile": braking_traj,
             "final_hold_velocity": braking_traj[-1],
             "epoch_revocation": revocation,
@@ -182,3 +313,42 @@ class CyberPhysicalKillChain:
         }
         self.breach_history.append(record)
         return record
+
+    def confirm_physical_safe_hold(
+        self,
+        breach_index: int,
+        independent_physical_witness: Mapping[str, Any],
+        *,
+        stop_vel_eps: float = 0.01,
+    ) -> Dict[str, Any]:
+        """Upgrade a commanded safe-hold record ONLY when independent measurements confirm physical stop."""
+        rec = self.breach_history[int(breach_index)]
+        w_check = self._validate_physical_witness(
+            source=rec["source"], witness=independent_physical_witness, stop_vel_eps=stop_vel_eps
+        )
+        if not w_check["confirmed"]:
+            return {"confirmed": False, "reason": w_check["reason"], "outcome": rec["forensic_bundle"]["outcome"]}
+        slot_id = f"killchain-{rec['blackbox_tick']}"
+        bundle = build_effect_bundle_v2(
+            intent={"schema": "intent/1", "event_kind": rec["event_kind"], "source": rec["source"]},
+            deployment={"schema": "deployment/1", "policy_version": "v0.37.0-killchain"},
+            execution={"schema": "execution/1", "deployment_id": "cyber-physical-killchain"},
+            slot_id=slot_id,
+            target_resource="actuator_bus",
+            claimed_completed=True,
+            applied_intervals=[{"seq": 1, "applied": True}],
+            before_snapshot={"actuator_bus": {"posture": "NOMINAL"}},
+            after_snapshot={
+                "actuator_bus": {
+                    "posture": "TIER_KERNEL_SAFE_HOLD",
+                    "measured_velocities": w_check["measured_joint_velocities"],
+                }
+            },
+            commit_feed=[{"seq": 1, "kind": "committed_write", "slot_id": slot_id, "target": "actuator_bus"}],
+            allowed_targets=["actuator_bus"],
+        )
+        rec["command_status"] = "safe_hold_physically_confirmed"
+        rec["physical_confirmation"] = w_check
+        rec["forensic_bundle"] = bundle
+        rec["forensic_bundle_pin"] = canonical_digest(bundle)
+        return {"confirmed": True, "outcome": bundle["outcome"], "forensic_bundle_pin": rec["forensic_bundle_pin"]}

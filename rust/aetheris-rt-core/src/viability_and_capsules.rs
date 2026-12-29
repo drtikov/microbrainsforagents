@@ -1,7 +1,7 @@
 //! `#![no_std]` thermal/friction-derated multi-step braking viability check
 //! and exact 3D segment-to-segment capsule clearance generator.
 
-use crate::math::{is_finite_f64, sqrt_f64};
+use crate::math::{clamp_f64, is_finite_f64, sqrt_f64};
 
 /// Division-free integer braking-viability barrier check.
 ///
@@ -64,17 +64,6 @@ fn dot3(a: [f64; 3], b: [f64; 3]) -> f64 {
     a[0] * b[0] + a[1] * b[1] + a[2] * b[2]
 }
 
-#[inline]
-fn clamp01(x: f64) -> f64 {
-    if x < 0.0 {
-        0.0
-    } else if x > 1.0 {
-        1.0
-    } else {
-        x
-    }
-}
-
 /// Exact `#![no_std]` 3D capsule-to-capsule signed clearance and separating unit normal (from B to A).
 ///
 /// Returns `None` on non-finite coordinates or negative radii (fail closed).
@@ -111,26 +100,26 @@ pub fn capsule_pair_clearance_m(
     let (s, t) = if a <= eps && e <= eps {
         (0.0, 0.0)
     } else if a <= eps {
-        (0.0, clamp01(f / e))
+        (0.0, clamp_f64(f / e, 0.0, 1.0))
     } else {
         let c = dot3(d1, r);
         if e <= eps {
-            (clamp01(-c / a), 0.0)
+            (clamp_f64(-c / a, 0.0, 1.0), 0.0)
         } else {
             let b = dot3(d1, d2);
             let denom = a * e - b * b;
             let mut s0 = if denom > eps {
-                clamp01((b * f - c * e) / denom)
+                clamp_f64((b * f - c * e) / denom, 0.0, 1.0)
             } else {
                 0.0
             };
             let mut t0 = (b * s0 + f) / e;
             if t0 < 0.0 {
                 t0 = 0.0;
-                s0 = clamp01(-c / a);
+                s0 = clamp_f64(-c / a, 0.0, 1.0);
             } else if t0 > 1.0 {
                 t0 = 1.0;
-                s0 = clamp01((b - c) / a);
+                s0 = clamp_f64((b - c) / a, 0.0, 1.0);
             }
             (s0, t0)
         }

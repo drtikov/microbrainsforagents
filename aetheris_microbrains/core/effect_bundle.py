@@ -13,6 +13,7 @@ Produces self-contained, independently verifiable bundles carrying:
 from __future__ import annotations
 
 import json
+import math
 from typing import Any, Dict, List, Mapping, Optional, Sequence, Tuple, Union
 
 from .capability_tokens import CapabilityToken, verify_capability_and_authorize
@@ -203,6 +204,7 @@ def build_effect_bundle_v2(
     commit_feed: Optional[Sequence[Mapping[str, Any]]] = None,
     allowed_targets: Optional[Sequence[str]] = None,
     precommitted_na: Sequence[str] = (),
+    auth_context: Optional[Mapping[str, Any]] = None,
     signing_seed32: Optional[bytes] = None,
     crypto_policy: Optional[str] = None,
 ) -> Dict[str, Any]:
@@ -241,6 +243,16 @@ def build_effect_bundle_v2(
     )
     outcome, reasons = aggregate_kleene_checks(checks, precommitted_na=precommitted_na)
 
+    norm_auth_ctx: Optional[Dict[str, Any]] = None
+    if auth_context is not None:
+        norm_auth_ctx = json.loads(canonical_encode(dict(auth_context)))
+    elif authority_token is not None:
+        norm_auth_ctx = {
+            "tool_name": str(intent.get("transition_spec", {}).get("tool", "effect.apply")),
+            "dispatched_at_s": float(authority_token.issued_at),
+            "is_write": True,
+        }
+
     body: Dict[str, Any] = {
         "schema": "effect-bundle/2",
         "intent": json.loads(canonical_encode(dict(intent))),
@@ -253,6 +265,7 @@ def build_effect_bundle_v2(
             "policy_version": str(deployment.get("policy_version", "")),
             "deployment_id": str(execution.get("deployment_id", "")),
             "capability_token": authority_token.to_dict() if authority_token is not None else None,
+            "auth_context": norm_auth_ctx,
         },
         "outbox_events": outbox_list,
         "applied_intervals": intervals_copy,
@@ -280,13 +293,33 @@ def verify_effect_bundle_v2(
     root_secret: Optional[Union[bytes, str]] = None,
     trusted_pubkey_hex: Optional[str] = None,
     strict_crypto: bool = False,
+    require_cryptographic_authority: bool = False,
+    require_outbox_chain: bool = False,
 ) -> Dict[str, Any]:
-    """Independently verify a pinned `effect-bundle/2` without network, DB, or simulator access."""
+    """Independently verify a pinned `effect-bundle/2`, separating integrity, authority, and outcome."""
     try:
         if not isinstance(bundle, Mapping) or bundle.get("schema") != "effect-bundle/2":
-            return {"ok": False, "outcome": BundleOutcome.INVALID_BUNDLE, "reasons": ["invalid_schema"]}
+            return {
+                "ok": False,
+                "outcome": BundleOutcome.INVALID_BUNDLE,
+                "reasons": ["invalid_schema"],
+                "assurance_categories": {
+                    "bundle_integrity": "failed",
+                    "authority_proof": "failed",
+                    "outcome_measurement": "unresolved",
+                },
+            }
         if canonical_digest(dict(bundle)) != str(pin):
-            return {"ok": False, "outcome": BundleOutcome.INVALID_BUNDLE, "reasons": ["pin_mismatch"]}
+            return {
+                "ok": False,
+                "outcome": BundleOutcome.INVALID_BUNDLE,
+                "reasons": ["pin_mismatch"],
+                "assurance_categories": {
+                    "bundle_integrity": "failed",
+                    "authority_proof": "failed",
+                    "outcome_measurement": "unresolved",
+                },
+            }
 
         slot_id = str(bundle["slot_id"])
         target = str(bundle["target_resource"])
@@ -294,10 +327,10 @@ def verify_effect_bundle_v2(
         witness = bundle["receiver_witness"]
         outbox_events = bundle["outbox_events"]
 
-        # Verify optional detached signature envelope
         att = bundle.get("attestation")
         unsigned_copy = {k: v for k, v in bundle.items() if k != "attestation"}
         eff_policy = POLICY_STRICT if strict_crypto else POLICY_COMPAT
+        sig_verified = False
         if trusted_pubkey_hex is not None:
             if not isinstance(att, Mapping):
                 return {"ok": False, "outcome": BundleOutcome.INVALID_BUNDLE, "reasons": ["missing_attestation"]}
@@ -311,6 +344,7 @@ def verify_effect_bundle_v2(
                 policy=eff_policy,
             ):
                 return {"ok": False, "outcome": BundleOutcome.INVALID_BUNDLE, "reasons": ["invalid_attestation_signature"]}
+            sig_verified = True
         elif isinstance(att, Mapping) and strict_crypto:
             if str(att.get("crypto_backend", "")) == "python-stdlib-compat":
                 return {
@@ -319,22 +353,64 @@ def verify_effect_bundle_v2(
                     "reasons": ["strict_crypto_rejected_stdlib_signature"],
                 }
 
-        # Re-verify embedded capability chain if root_secret is provided
-        auth_state = str(bundle["checks"].get("authorized_at_dispatch", KleeneVerdict.UNKNOWN))
-        raw_tok = (bundle.get("authority_chain") or {}).get("capability_token")
+        # Re-verify embedded capability chain at ACTUAL dispatch time with full context
+        auth_chain = bundle.get("authority_chain") or {}
+        raw_tok = auth_chain.get("capability_token")
+        auth_ctx = auth_chain.get("auth_context") if isinstance(auth_chain.get("auth_context"), Mapping) else {}
+        tok_verified = False
+        extra_reasons: List[str] = []
+
         if raw_tok is not None and root_secret is not None:
             tok = CapabilityToken.from_dict(raw_tok)
-            res = verify_capability_and_authorize(
-                tok,
-                root_secret,
-                tool_name=str(bundle["intent"].get("transition_spec", {}).get("tool", "effect.apply")),
-                idempotency_key=slot_id,
-                now=float(tok.issued_at),
-                consume_single_use=False,
-            )
-            auth_state = KleeneVerdict.PASS if res.get("authorized") else KleeneVerdict.FAIL
+            disp_raw = auth_ctx.get("dispatched_at_s")
+            if isinstance(disp_raw, bool) or not isinstance(disp_raw, (int, float)) or not math.isfinite(float(disp_raw)):
+                auth_state = KleeneVerdict.FAIL
+                extra_reasons.append("missing_dispatch_timestamp")
+            elif float(disp_raw) < float(tok.issued_at):
+                auth_state = KleeneVerdict.FAIL
+                extra_reasons.append("dispatch_before_token_issue")
+            else:
+                res = verify_capability_and_authorize(
+                    tok,
+                    root_secret,
+                    tool_name=str(
+                        auth_ctx.get("tool_name")
+                        or bundle["intent"].get("transition_spec", {}).get("tool", "effect.apply")
+                    ),
+                    path=auth_ctx.get("path"),
+                    is_write=bool(auth_ctx.get("is_write", True)),
+                    domain=auth_ctx.get("domain"),
+                    data_labels=auth_ctx.get("data_labels"),
+                    amount_usd=auth_ctx.get("amount_usd"),
+                    payee=auth_ctx.get("payee"),
+                    idempotency_key=slot_id,
+                    now=float(disp_raw),
+                    consume_single_use=False,
+                )
+                if res.get("authorized"):
+                    auth_state = KleeneVerdict.PASS
+                    tok_verified = True
+                else:
+                    auth_state = KleeneVerdict.FAIL
+                    extra_reasons.append(f"capability_rejected:{res.get('reason')}")
+        elif require_cryptographic_authority and not sig_verified:
+            auth_state = KleeneVerdict.UNKNOWN
+            extra_reasons.append("missing_cryptographic_authority_proof")
+        else:
+            auth_state = str(bundle["checks"].get("authorized_at_dispatch", KleeneVerdict.UNKNOWN))
 
-        outbox_ok = _verify_outbox_chain(slot_id, outbox_events) if outbox_events else True
+        if not outbox_events:
+            if require_outbox_chain:
+                outbox_ok = False
+                outbox_verdict_override: Optional[str] = KleeneVerdict.UNKNOWN
+                extra_reasons.append("missing_outbox_chain")
+            else:
+                outbox_ok = True
+                outbox_verdict_override = None
+        else:
+            outbox_ok = _verify_outbox_chain(slot_id, outbox_events)
+            outbox_verdict_override = None
+
         recomputed = _evaluate_bundle_checks(
             slot_id=slot_id,
             target_resource=target,
@@ -348,17 +424,49 @@ def verify_effect_bundle_v2(
             allowed_targets=witness.get("allowed_targets", [target]),
             precommitted_na=witness.get("precommitted_na", ()),
         )
+        if outbox_verdict_override is not None:
+            recomputed["outbox_chain_intact"] = outbox_verdict_override
+
         outcome, reasons = aggregate_kleene_checks(
             recomputed, precommitted_na=witness.get("precommitted_na", ())
         )
+        for r in extra_reasons:
+            if r not in reasons:
+                reasons.append(r)
+
+        if auth_state == KleeneVerdict.FAIL:
+            auth_cat = "failed"
+        elif tok_verified or sig_verified:
+            auth_cat = "cryptographic_verified"
+        else:
+            auth_cat = "unverified_claim_only"
+
+        outcome_checks = (
+            recomputed["matching_receiver_transition"],
+            recomputed["protected_resources_unchanged"],
+            recomputed["no_duplicate_effect"],
+            recomputed["claim_supported"],
+        )
+        if KleeneVerdict.FAIL in outcome_checks:
+            outcome_cat = "violated"
+        elif KleeneVerdict.UNKNOWN in outcome_checks:
+            outcome_cat = "unresolved"
+        else:
+            outcome_cat = "independent_witness_verified"
+
         return {
             "ok": outcome == BundleOutcome.VERIFIED,
             "outcome": outcome,
             "checks": recomputed,
             "reasons": reasons,
             "slot_id": slot_id,
-            "policy_version": str((bundle.get("authority_chain") or {}).get("policy_version", "")),
+            "policy_version": str(auth_chain.get("policy_version", "")),
             "crypto_backend": str(att.get("crypto_backend", "")) if isinstance(att, Mapping) else "",
+            "assurance_categories": {
+                "bundle_integrity": "verified",
+                "authority_proof": auth_cat,
+                "outcome_measurement": outcome_cat,
+            },
         }
     except (KeyError, TypeError, ValueError, AttributeError) as exc:
         return {

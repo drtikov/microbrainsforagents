@@ -512,6 +512,43 @@ class CausalEffectOutbox:
         )
         return ev_hash
 
+    def register_execution(
+        self,
+        *,
+        intent: IntentSpec,
+        deployment: DeploymentDescriptor,
+        execution: ExecutionContext,
+    ) -> Dict[str, str]:
+        """Persist orthogonal Intent/Deployment/Execution identity records in the unified outbox."""
+        intent_id = intent.intent_id()
+        dep_id = deployment.deployment_id()
+        exe_id = execution.execution_id()
+        ts = time.time()
+        conn = self._connect()
+        try:
+            conn.execute("BEGIN IMMEDIATE")
+            conn.execute(
+                "INSERT OR IGNORE INTO cek_intents(intent_id, spec_json, created_at) VALUES(?,?,?)",
+                (intent_id, canonical_encode(intent.to_dict()), ts),
+            )
+            conn.execute(
+                "INSERT OR IGNORE INTO cek_executions("
+                "execution_id, intent_id, deployment_id, descriptor_json, context_json, created_at) "
+                "VALUES(?,?,?,?,?,?)",
+                (
+                    exe_id,
+                    intent_id,
+                    dep_id,
+                    canonical_encode(deployment.to_dict()),
+                    canonical_encode(execution.to_dict()),
+                    ts,
+                ),
+            )
+            conn.execute("COMMIT")
+            return {"intent_id": intent_id, "deployment_id": dep_id, "execution_id": exe_id}
+        finally:
+            conn.close()
+
     def get_effect(self, slot_id: str) -> Optional[Dict[str, Any]]:
         conn = self._connect()
         try:
@@ -845,6 +882,8 @@ class CausalEffectOutbox:
                 new_state=EffectOutcome.IN_DOUBT_FENCED,
                 receipt=None,
                 reason=f"transport_ambiguous:{type(exc).__name__}",
+                expected_fence_generation=fence_gen,
+                allowed_prev_states=(EffectOutcome.DISPATCHED,),
             )
 
         if (
@@ -858,6 +897,8 @@ class CausalEffectOutbox:
                 new_state=EffectOutcome.COMMITTED,
                 receipt=receipt,
                 reason="verified_commit",
+                expected_fence_generation=fence_gen,
+                allowed_prev_states=(EffectOutcome.DISPATCHED,),
             )
         return self._transition_post_io(
             slot_id=slot_id,
@@ -865,6 +906,8 @@ class CausalEffectOutbox:
             new_state=EffectOutcome.ISOLATED_VIOLATION,
             receipt=receipt,
             reason="receipt_mismatch",
+            expected_fence_generation=fence_gen,
+            allowed_prev_states=(EffectOutcome.DISPATCHED,),
         )
 
     def _transition_post_io(
@@ -875,36 +918,95 @@ class CausalEffectOutbox:
         new_state: str,
         receipt: Optional[Mapping[str, Any]],
         reason: str,
+        expected_fence_generation: Optional[int] = None,
+        allowed_prev_states: Optional[Tuple[str, ...]] = None,
+        new_fence_generation: Optional[int] = None,
     ) -> Dict[str, Any]:
+        """Compare-and-swap post-I/O transition guarded by fence_generation and allowed previous states."""
         conn = self._connect()
         try:
             conn.execute("BEGIN IMMEDIATE")
             row = conn.execute("SELECT * FROM cek_effects WHERE slot_id=?", (slot_id,)).fetchone()
-            orig_exe = str(row["originating_execution_id"]) if row is not None else execution_id
+            if row is None:
+                conn.execute("ROLLBACK")
+                raise KeyError(f"unknown slot_id: {slot_id}")
+            orig_exe = str(row["originating_execution_id"])
+            cur_state = str(row["state"])
+            cur_gen = int(row["fence_generation"])
+            target_gen = cur_gen if new_fence_generation is None else int(new_fence_generation)
+
+            if (
+                (expected_fence_generation is not None and cur_gen != int(expected_fence_generation))
+                or (allowed_prev_states is not None and cur_state not in allowed_prev_states)
+            ):
+                self._append_event(
+                    conn,
+                    slot_id=slot_id,
+                    execution_id=execution_id,
+                    kind="stale_post_io_fenced_noop",
+                    body={
+                        "attempted_state": new_state,
+                        "expected_fence_generation": expected_fence_generation,
+                        "current_fence_generation": cur_gen,
+                        "current_state": cur_state,
+                        "reason": reason,
+                    },
+                )
+                conn.execute("COMMIT")
+                return {
+                    "ok": False,
+                    "state": cur_state,
+                    "reason": "fenced_by_concurrent_generation",
+                    "fenced_noop": True,
+                    "slot_id": slot_id,
+                    "originating_execution_id": orig_exe,
+                    "prior_execution": orig_exe != execution_id,
+                    "receipt": json.loads(row["receipt_json"]) if row["receipt_json"] else None,
+                }
+
             watermark = int((receipt or {}).get("committed_watermark") or 0)
-            conn.execute(
-                "UPDATE cek_effects SET state=?, receiver_watermark=?, receipt_json=?, updated_at=? "
-                "WHERE slot_id=?",
-                (
-                    new_state,
-                    watermark,
-                    canonical_encode(dict(receipt)) if receipt is not None else None,
-                    time.time(),
-                    slot_id,
-                ),
+            where_sql = "slot_id=? AND fence_generation=? AND state=?"
+            params: Tuple[Any, ...] = (
+                new_state,
+                target_gen,
+                watermark,
+                canonical_encode(dict(receipt)) if receipt is not None else None,
+                time.time(),
+                slot_id,
+                cur_gen,
+                cur_state,
             )
+            cur = conn.execute(
+                f"UPDATE cek_effects SET state=?, fence_generation=?, receiver_watermark=?, "
+                f"receipt_json=?, updated_at=? WHERE {where_sql}",
+                params,
+            )
+            if cur.rowcount != 1:
+                conn.execute("ROLLBACK")
+                return {
+                    "ok": False,
+                    "state": cur_state,
+                    "reason": "fenced_by_concurrent_generation",
+                    "fenced_noop": True,
+                    "slot_id": slot_id,
+                }
             self._append_event(
                 conn,
                 slot_id=slot_id,
                 execution_id=execution_id,
                 kind=new_state,
-                body={"reason": reason, "receipt": dict(receipt) if receipt is not None else None},
+                body={
+                    "reason": reason,
+                    "fence_generation": target_gen,
+                    "receipt": dict(receipt) if receipt is not None else None,
+                },
             )
             conn.execute("COMMIT")
             return {
                 "ok": new_state == EffectOutcome.COMMITTED,
                 "state": new_state,
                 "reason": reason,
+                "fenced_noop": False,
                 "slot_id": slot_id,
                 "originating_execution_id": orig_exe,
                 "prior_execution": orig_exe != execution_id,
@@ -960,6 +1062,12 @@ class CausalEffectOutbox:
 
         probe = dict(lookup_receiver_fn(slot_id))
         watermark = int(probe.get("watermark") or 0)
+        in_doubt_states = (
+            EffectOutcome.DISPATCHED,
+            EffectOutcome.IN_DOUBT_FENCED,
+            EffectOutcome.RESERVED_AND_BURNED,
+        )
+        prior_gen = int(effect["fence_generation"])
         if watermark < min_authoritative_watermark:
             return self._transition_post_io(
                 slot_id=slot_id,
@@ -967,6 +1075,9 @@ class CausalEffectOutbox:
                 new_state=EffectOutcome.IN_DOUBT_FENCED,
                 receipt=None,
                 reason="replica_watermark_behind",
+                expected_fence_generation=prior_gen,
+                allowed_prev_states=in_doubt_states,
+                new_fence_generation=new_fence_generation,
             )
 
         if probe.get("committed") and isinstance(probe.get("receipt"), Mapping):
@@ -981,6 +1092,9 @@ class CausalEffectOutbox:
                     new_state=EffectOutcome.COMMITTED,
                     receipt=rec,
                     reason="reconciled_committed_from_receiver",
+                    expected_fence_generation=prior_gen,
+                    allowed_prev_states=in_doubt_states,
+                    new_fence_generation=new_fence_generation,
                 )
                 res["earned_new_completion"] = False
                 return res
@@ -990,41 +1104,23 @@ class CausalEffectOutbox:
                 new_state=EffectOutcome.ISOLATED_VIOLATION,
                 receipt=rec,
                 reason="reconciled_payload_conflict",
+                expected_fence_generation=prior_gen,
+                allowed_prev_states=in_doubt_states,
+                new_fence_generation=new_fence_generation,
             )
             res["earned_new_completion"] = False
             return res
 
-        conn = self._connect()
-        try:
-            conn.execute("BEGIN IMMEDIATE")
-            conn.execute(
-                "UPDATE cek_effects SET state=?, fence_generation=?, receiver_watermark=?, updated_at=? "
-                "WHERE slot_id=?",
-                (
-                    EffectOutcome.ABORTED_PROVEN,
-                    new_fence_generation,
-                    watermark,
-                    time.time(),
-                    slot_id,
-                ),
-            )
-            self._append_event(
-                conn,
-                slot_id=slot_id,
-                execution_id=reconciling_execution_id,
-                kind=EffectOutcome.ABORTED_PROVEN,
-                body={"fenced_at_generation": new_fence_generation, "watermark": watermark},
-            )
-            conn.execute("COMMIT")
-        finally:
-            conn.close()
-
-        return {
-            "ok": True,
-            "state": EffectOutcome.ABORTED_PROVEN,
-            "reason": "fenced_non_arrival_proven",
-            "slot_id": slot_id,
-            "originating_execution_id": orig_exe,
-            "prior_execution": True,
-            "earned_new_completion": False,
-        }
+        res = self._transition_post_io(
+            slot_id=slot_id,
+            execution_id=reconciling_execution_id,
+            new_state=EffectOutcome.ABORTED_PROVEN,
+            receipt=None,
+            reason="fenced_non_arrival_proven",
+            expected_fence_generation=prior_gen,
+            allowed_prev_states=in_doubt_states,
+            new_fence_generation=new_fence_generation,
+        )
+        res["ok"] = res.get("state") == EffectOutcome.ABORTED_PROVEN and not res.get("fenced_noop")
+        res["earned_new_completion"] = False
+        return res

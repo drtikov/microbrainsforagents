@@ -393,3 +393,112 @@ def test_phase6_capability_tiers_and_version_sync():
     assert not tiers["missing_domains"]
     assert not tiers["phantom_domains"]
     assert not tiers["duplicates"]
+
+
+def test_review_hardening_cas_race_pceb_authority_wheel_tiers_and_native_honesty(tmp_path, monkeypatch):
+    """Verify CAS recovery race fencing, PCEB v2 dispatch-time auth & 3-category verdicts, wheel tiers, and native honesty."""
+    import pathlib
+    from aetheris_microbrains.core.multi_family_effect_bench import verify_ancestry_collapse_control
+    from aetheris_microbrains.core.native_attestation import identify_native_artifact
+
+    monkeypatch.setenv("AETHERIS_STATE_DIR", str(tmp_path / "state"))
+
+    # 1. Wheel-packaged capability_tiers.json matches spec/capability_tiers.json byte-for-byte
+    pkg_json = pathlib.Path("aetheris_microbrains/core/capability_tiers.json")
+    spec_json = pathlib.Path("spec/capability_tiers.json")
+    assert pkg_json.is_file() and pkg_json.read_bytes() == spec_json.read_bytes()
+
+    # 2. Native attestation honestly separates artifact detection from execution
+    _art = identify_native_artifact(require_artifact=False)
+    margin = evaluate_calibrated_point_speed_margin(
+        point_speed_m_s=1.0,
+        calibrated=True,
+        frame_id="base_link",
+        calibration_digest="cal-v1",
+        observation_age_s=0.05,
+        max_age_s=0.5,
+        registration_error_m=0.02,
+        max_registration_error_m=0.2,
+    )
+    assert margin["native_invoked"] is False
+    assert margin["execution_backend"] == "python-reference-executed"
+    with pytest.raises(PermissionError, match="native_execution_not_invoked"):
+        evaluate_calibrated_point_speed_margin(
+            point_speed_m_s=1.0,
+            calibrated=True,
+            frame_id="base_link",
+            calibration_digest="cal-v1",
+            observation_age_s=0.05,
+            max_age_s=0.5,
+            registration_error_m=0.02,
+            max_registration_error_m=0.2,
+            require_native=True,
+        )
+
+    # 3. CAS fencing in _transition_post_io prevents stale Worker A from overwriting reconciled Worker B
+    intent, dep1, _dep2, exe1, exe2, att1, slot = _sample_ids()
+    outbox = CausalEffectOutbox(tmp_path / "cas.sqlite")
+    recv = FencedTransactionalReceiver({"order-7": {"status": "open"}})
+    tok = mint_root_capability(
+        ROOT_SECRET,
+        subject="worker-a",
+        caveat=CapabilityCaveat(
+            allowed_tools=("order.close",),
+            bound_payee="order-7",
+            bound_idempotency_key=slot.slot_id(),
+            single_use=True,
+            policy_version="pol-v1",
+            expires_at=1_500.0,
+        ),
+        now=1_000.0,
+    )
+    assert outbox.reserve_and_burn(
+        intent=intent, deployment=dep1, execution=exe1, attempt=att1, slot=slot,
+        token=tok, root_secret=ROOT_SECRET, tool_name="order.close",
+        payload={"status": "closed"}, payee="order-7", now=1_000.0,
+    )["ok"]
+
+    def _racy_apply(sid, fg, tgt, pl):
+        # Concurrent recovery worker reconciles & advances fence generation BEFORE Worker A finishes!
+        outbox.reconcile_in_doubt(
+            slot_id=sid,
+            reconciling_execution_id=exe2.execution_id(),
+            new_fence_generation=2,
+            advance_receiver_fence_fn=recv.advance_fence,
+            lookup_receiver_fn=recv.lookup_slot,
+        )
+        return {"slot_id": sid, "target": tgt, "payload_sha256": canonical_digest(pl)}
+
+    racy_res = outbox.execute_fenced(slot_id=slot.slot_id(), execution_id=exe1.execution_id(), apply_fn=_racy_apply)
+    assert racy_res["fenced_noop"] is True
+    assert racy_res["reason"] == "fenced_by_concurrent_generation"
+    assert outbox.get_effect(slot.slot_id())["state"] == EffectOutcome.ABORTED_PROVEN
+
+    # 4. PCEB v2 enforces dispatch-time token expiry, require_cryptographic_authority, and require_outbox_chain
+    b_exp = build_effect_bundle_v2(
+        intent={"schema": "intent/1", "transition_spec": {"tool": "order.close"}},
+        deployment={"schema": "deployment/1", "policy_version": "pol-v1"},
+        execution={"schema": "execution/1", "deployment_id": "dep-1"},
+        slot_id=slot.slot_id(),
+        target_resource="order-7",
+        claimed_completed=True,
+        authority_token=tok,
+        auth_context={"tool_name": "order.close", "dispatched_at_s": 1_600.0, "payee": "order-7"},
+        applied_intervals=[{"seq": 1, "applied": True}],
+        before_snapshot={"order-7": {"s": 0}},
+        after_snapshot={"order-7": {"s": 1}},
+        commit_feed=[{"seq": 1, "kind": "committed_write", "slot_id": slot.slot_id(), "target": "order-7"}],
+    )
+    v_exp = verify_effect_bundle_v2(b_exp, canonical_digest(b_exp), root_secret=ROOT_SECRET)
+    assert v_exp["outcome"] == BundleOutcome.ISOLATED_VIOLATION
+    assert v_exp["assurance_categories"]["bundle_integrity"] == "verified"
+    assert v_exp["assurance_categories"]["authority_proof"] == "failed"
+
+    v_strict_auth = verify_effect_bundle_v2(
+        b_exp, canonical_digest(b_exp), require_cryptographic_authority=True, require_outbox_chain=True
+    )
+    assert v_strict_auth["outcome"] == BundleOutcome.UNRESOLVED_EVIDENCE
+    assert v_strict_auth["assurance_categories"]["authority_proof"] == "unverified_claim_only"
+
+    # 5. Ancestry collapse negative control
+    assert verify_ancestry_collapse_control()["ok"] is True

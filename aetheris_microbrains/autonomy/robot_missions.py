@@ -189,6 +189,34 @@ def settle(host, c, rows, case, generation=0, reconcile_only=False):
     )
     receiver = Orders(host, key, asset)
     receiver.fence(c.get("intent", key), generation)
+    # Mirror mission identity into the unified 2PCEC outbox ledger for cross-version audit parity.
+    if not getattr(host, "readonly", False):
+        from ..core.causal_effect_kernel import (
+            CausalEffectOutbox,
+            DeploymentDescriptor,
+            EffectSlot,
+            ExecutionContext,
+            IntentSpec,
+        )
+        cek = CausalEffectOutbox(host.root / "cek_v36.sqlite")
+        c_intent = IntentSpec(
+            tenant=str(c.get("issuer") or "fixture"),
+            site=str(c["profile"]),
+            upstream_request_id=str(c.get("intent", key)),
+            target_resource=str(asset),
+            expected_revision=0,
+            transition_spec={"tool": "close", "mission": str(key)},
+        )
+        c_dep = DeploymentDescriptor(
+            provider_id=str(c["profile"]),
+            build_digest=str(c["deployment"]),
+            model_id="inspection",
+            calibration_digest="default",
+            controller_contract="inspection/2",
+            policy_version="v9/1",
+        )
+        c_exe = ExecutionContext(c_intent.intent_id(), c_dep.deployment_id(), "default", "v9")
+        cek.register_execution(intent=c_intent, deployment=c_dep, execution=c_exe)
     # A previous process may have died after commit. Read-back never reissues
     # the effect, even when the original grant has since expired.
     op = digest([key, "result"])

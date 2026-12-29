@@ -10,6 +10,9 @@ from .domain_gateway import DomainEnvelopeGateway
 
 
 def default_tiers_path() -> Path:
+    packaged = Path(__file__).resolve().parent / "capability_tiers.json"
+    if packaged.is_file():
+        return packaged
     return Path(__file__).resolve().parents[2] / "spec" / "capability_tiers.json"
 
 

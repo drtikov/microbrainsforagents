@@ -1720,8 +1720,36 @@ def main(argv: Optional[List[str]] = None) -> int:
         sched = liveness.generate_dither_schedule(100, 16)
         live_ok = liveness.verify_response(start_tick=100, observed_responses=sched)["live"]
         kc = CyberPhysicalKillChain(key)
-        breach = kc.handle_cyber_event(event_kind="asmb_v2_mac_failure", source="bus", current_joint_velocities=[1.0, -1.0], revoke_epoch=False)
+        breach = kc.handle_cyber_event(
+            event_kind="asmb_v2_mac_failure",
+            source="bus",
+            current_joint_velocities=[1.0, -1.0],
+            revoke_epoch=False,
+            independent_physical_witness={"witness_source_id": "joint_encoders_0", "measured_joint_velocities": [0.0, 0.0]},
+        )
         bb_ok = ForwardSecureRatchetedBlackbox.verify_from_boot_seed(key, kc.blackbox.entries)["verified"]
+        from .core.cyber_physical_pipeline import CyberPhysicalControlPipeline
+        pipe = CyberPhysicalControlPipeline(session_key32=key)
+        try:
+            pipe_ok = not pipe.step(
+                seq=1,
+                publisher_id="planner-primary",
+                lease_generation=1,
+                state=[0.1, 0.2, 0.3],
+                u_nominal=[0.4, 0.4],
+                scene_text="nominal asset label",
+                requested_vel_mps=0.5,
+                requested_energy_j=1.5,
+                requested_force_n=5.0,
+                clearance_m=1.2,
+                friction_scale=1.0,
+                capsule_pairs=[],
+                fk_delta_norm_m=0.01,
+                perceptual_flow_norm=0.01,
+                frame_sha256="frame-001",
+            )["safe_hold"]
+        finally:
+            pipe.close()
 
         checks = {
             "asmb_v2_auth_and_anti_replay": bool(ok_v2 and replay_blocked),
@@ -1730,6 +1758,7 @@ def main(argv: Optional[List[str]] = None) -> int:
             "braking_viability_and_capsules": bool((not via["viable"]) and cap is not None and not cap["collision"]),
             "sensor_spoof_and_dither_liveness": bool((not spoof["authentic"]) and live_ok),
             "killchain_and_ratcheted_blackbox": bool(breach["triggered"] and bb_ok and breach["final_hold_velocity"] == [0.0, 0.0]),
+            "end_to_end_pipeline_nominal": bool(pipe_ok),
         }
         rep = {"schema": "cyber-robo-audit/1", "version": "0.37.0", "ok": all(checks.values()), "checks": checks}
         if known.json:

@@ -68,6 +68,10 @@ def generate_families(families_per_cluster: int = 25) -> List[Dict[str, Any]]:
                     "family_id": fid,
                     "cluster": cluster,
                     "index": idx,
+                    "neighbor_count": 2 + (idx % 5),  # 2..6 distinct protected neighbors
+                    "delegation_hops": 1 + (idx % 3),  # 1..3 attenuated Macaroon hops
+                    "initial_lease_gen": 1 + (idx % 5),
+                    "friction_scale": round(0.2 + 0.2 * (idx % 4), 2),
                     "ancestry": [f"topology:{cluster}:{idx}", f"seed:{cluster}:{idx}"],
                     "fault": (
                         "lost_ack_upgrade"
@@ -77,6 +81,19 @@ def generate_families(families_per_cluster: int = 25) -> List[Dict[str, Any]]:
                 }
             )
     return families
+
+
+def verify_ancestry_collapse_control() -> Dict[str, Any]:
+    """Negative control proving shared ancestry tokens collapse reported independent families."""
+    fams = generate_families(5)
+    distinct_n = _connected_component_count(fams)
+    collapsed = [dict(f, ancestry=f["ancestry"] + ["shared:same_root"]) for f in fams]
+    collapsed_n = _connected_component_count(collapsed)
+    return {
+        "ok": distinct_n == len(fams) and collapsed_n == 1,
+        "distinct_components": distinct_n,
+        "collapsed_components": collapsed_n,
+    }
 
 
 def _eval_arm(family: Dict[str, Any], arm: str, tmp_root: Path) -> Dict[str, Any]:
