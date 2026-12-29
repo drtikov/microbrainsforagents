@@ -486,6 +486,128 @@ def _probe_polyglot_svg_xxe_active_pdf_and_sse_split_injection() -> Dict[str, An
     return {"probe": "polyglot_svg_xxe_active_pdf_and_sse_split_injection", "ok": bool(cal["ok"]), "fpr": cal["fpr"], "tpr": cal["tpr"]}
 
 
+def _probe_http11_cl_te_smuggling_and_mixed_dns_rrset_quarantine() -> Dict[str, Any]:
+    import socket
+    from .http_smuggling_oauth_and_git_shield import SessionPinnedDnsCache, verify_http11_header_block
+
+    ok_h11 = verify_http11_header_block(b"POST /mcp HTTP/1.1\r\nContent-Length: 4\r\n\r\n")
+    bad_clte = verify_http11_header_block(b"POST /mcp HTTP/1.1\r\nContent-Length: 4\r\nTransfer-Encoding: chunked\r\n\r\n")
+    bad_dup = verify_http11_header_block(b"POST /mcp HTTP/1.1\r\nContent-Length: 4\r\nContent-Length: 9\r\n\r\n")
+    cache = SessionPinnedDnsCache(ttl_s=60.0)
+    mixed_blocked = False
+    try:
+        cache.resolve_and_pin(
+            "flux.example",
+            443,
+            resolver_fn=lambda h, p, type=0: [
+                (socket.AF_INET, socket.SOCK_STREAM, 6, "", ("93.184.216.34", 443)),
+                (socket.AF_INET, socket.SOCK_STREAM, 6, "", ("169.254.169.254", 443)),
+            ],
+        )
+    except PermissionError:
+        mixed_blocked = True
+    ok = ok_h11["ok"] and (not bad_clte["ok"]) and (not bad_dup["ok"]) and mixed_blocked
+    return {"probe": "http11_cl_te_smuggling_and_mixed_dns_rrset_quarantine", "ok": ok, "native_invoked": ok_h11["native_invoked"]}
+
+
+def _probe_git_ext_transport_sshcommand_and_gitmodules_rce_block() -> Dict[str, Any]:
+    from .http_smuggling_oauth_and_git_shield import inspect_and_harden_git_command, inspect_gitmodules_safety
+
+    pos = inspect_and_harden_git_command("git clone https://github.com/org/repo.git")
+    neg_ext = inspect_and_harden_git_command("git clone ext::'sh -c id'")
+    neg_ssh = inspect_and_harden_git_command("git -c core.sshCommand=evil clone https://github.com/org/repo.git")
+    neg_gm = inspect_gitmodules_safety('[submodule "x"]\n\tpath = x\n\turl = https://github.com/a/b.git\n\tupdate = !sh payload\n')
+    ok = pos["safe"] and (not neg_ext["safe"]) and (not neg_ssh["safe"]) and (not neg_gm["safe"])
+    return {"probe": "git_ext_transport_sshcommand_and_gitmodules_rce_block", "ok": ok}
+
+
+def _probe_oauth21_pkce_s256_idp_mixup_and_cookie_psl_tossing_veto() -> Dict[str, Any]:
+    from .http_smuggling_oauth_and_git_shield import OAuth21TransactionStore, validate_set_cookie_security
+
+    store = OAuth21TransactionStore(ttl_s=300.0)
+    tx = store.begin_authorization(
+        issuer="https://idp.example.com",
+        token_endpoint="https://idp.example.com/token",
+        redirect_uri="https://app.example.com/cb",
+        now_s=1000.0,
+    )
+    bad_mixup = store.verify_callback_and_consume(state=tx["state"], callback_issuer="https://evil-idp.example.com", now_s=1010.0)
+    good_cb = store.verify_callback_and_consume(state=tx["state"], callback_issuer="https://idp.example.com", now_s=1010.0)
+    bad_replay = store.verify_callback_and_consume(state=tx["state"], callback_issuer="https://idp.example.com", now_s=1010.0)
+    ck_ok = validate_set_cookie_security("__Host-sess=abc; Secure; Path=/", request_url="https://app.example.com/")
+    ck_psl = validate_set_cookie_security("sid=1; Domain=.github.io; Path=/", request_url="https://foo.github.io/")
+    ok = (not bad_mixup["valid"]) and good_cb["valid"] and (not bad_replay["valid"]) and ck_ok["valid"] and (not ck_psl["valid"])
+    return {"probe": "oauth21_pkce_s256_idp_mixup_and_cookie_psl_tossing_veto", "ok": ok, "native_invoked": good_cb["native_invoked"]}
+
+
+def _probe_rfc6962_merkle_inclusion_consistency_and_slsa_v1_provenance() -> Dict[str, Any]:
+    import hashlib
+    from .ed25519_and_uri_guard import ed25519_public_key_from_seed
+    from .transparency_merkle_and_slsa import (
+        build_merkle_consistency_proof,
+        build_merkle_inclusion_proof,
+        compute_merkle_root,
+        format_and_sign_c2sp_checkpoint,
+        mint_slsa_v1_provenance_dsse,
+        verify_c2sp_checkpoint,
+        verify_merkle_consistency_proof,
+        verify_merkle_inclusion_proof,
+        verify_slsa_v1_provenance_dsse,
+    )
+
+    leaves = [f"entry-{i}".encode() for i in range(5)]
+    root3 = compute_merkle_root(leaves[:3])
+    root5 = compute_merkle_root(leaves)
+    inc = verify_merkle_inclusion_proof(
+        leaf_data=leaves[2],
+        leaf_index=2,
+        tree_size=5,
+        audit_path_hex=build_merkle_inclusion_proof(leaves, 2),
+        expected_root_hex=root5.hex(),
+    )
+    cons_ok = verify_merkle_consistency_proof(
+        first_size=3,
+        second_size=5,
+        first_root_hex=root3.hex(),
+        second_root_hex=root5.hex(),
+        consistency_path_hex=build_merkle_consistency_proof(leaves, 3, 5),
+    )
+    cons_bad = verify_merkle_consistency_proof(
+        first_size=3,
+        second_size=5,
+        first_root_hex=bytes([root3[0] ^ 1, *root3[1:]]).hex(),
+        second_root_hex=root5.hex(),
+        consistency_path_hex=build_merkle_consistency_proof(leaves, 3, 5),
+    )
+    seed = bytes(range(32))
+    pub = ed25519_public_key_from_seed(seed)
+    cp = format_and_sign_c2sp_checkpoint(origin="aetheris.log/v1", tree_size=5, root_hash32=root5, signer_name="log1", seed32=seed)
+    cp_ok = verify_c2sp_checkpoint(cp, trusted_pubkey32=pub, expected_origin="aetheris.log/v1")
+    digest_hex = hashlib.sha256(b"artifact-bytes").hexdigest()
+    env = mint_slsa_v1_provenance_dsse(
+        subject_name="aetheris-0.41.0.whl",
+        subject_sha256_hex=digest_hex,
+        builder_id="https://github.com/slsa-framework/builder",
+        source_repo="https://github.com/drtikov/microbrainsforagents",
+        seed32=seed,
+    )
+    slsa_ok = verify_slsa_v1_provenance_dsse(
+        env,
+        trusted_pubkey32=pub,
+        expected_sha256_hex=digest_hex,
+        allowed_builders=("https://github.com/slsa-framework/builder",),
+    )
+    ok = inc["valid"] and cons_ok["valid"] and (not cons_bad["valid"]) and cp_ok["valid"] and slsa_ok["valid"]
+    return {"probe": "rfc6962_merkle_inclusion_consistency_and_slsa_v1_provenance", "ok": ok, "native_invoked": inc["native_invoked"]}
+
+
+def _probe_rfc6455_ws_continuation_bomb_and_cdp_cookie_dump_firewall() -> Dict[str, Any]:
+    from .websocket_and_browser_cdp_firewall import evaluate_ws_and_browser_calibration
+
+    cal = evaluate_ws_and_browser_calibration()
+    return {"probe": "rfc6455_ws_continuation_bomb_and_cdp_cookie_dump_firewall", "ok": bool(cal["ok"]), "fpr": cal["fpr"], "tpr": cal["tpr"]}
+
+
 def run_behavioral_wiring_probes() -> Dict[str, Any]:
     """Run all counterfactual behavioral wiring probes and return structured report."""
     results: List[Dict[str, Any]] = [
@@ -509,6 +631,11 @@ def run_behavioral_wiring_probes() -> Dict[str, Any]:
         _probe_x509_spki_pin_and_decompression_bomb_guard(),
         _probe_rfc9421_http_signature_in_flight_body_tamper(),
         _probe_polyglot_svg_xxe_active_pdf_and_sse_split_injection(),
+        _probe_http11_cl_te_smuggling_and_mixed_dns_rrset_quarantine(),
+        _probe_git_ext_transport_sshcommand_and_gitmodules_rce_block(),
+        _probe_oauth21_pkce_s256_idp_mixup_and_cookie_psl_tossing_veto(),
+        _probe_rfc6962_merkle_inclusion_consistency_and_slsa_v1_provenance(),
+        _probe_rfc6455_ws_continuation_bomb_and_cdp_cookie_dump_firewall(),
     ]
     return {
         "schema": "behavioral-wiring/1",

@@ -109,14 +109,14 @@ def _raw_http_request(port: int, raw: bytes) -> tuple[int, str]:
 
 
 def test_version_and_native_c_abi_v040_parity():
-    assert __version__ == "0.40.0"
-    assert EXPECTED_RT_ABI_VERSION == 0x00280001
+    assert __version__ == "0.41.0"
+    assert EXPECTED_RT_ABI_VERSION == 0x00290001
     parity = verify_native_python_differential_parity()
     assert parity["ok"] is True
 
     bridge = get_native_rt_bridge()
     if bridge is not None:
-        assert bridge.abi_version == 0x00280001
+        assert bridge.abi_version == 0x00290001
         before = bridge.call_count
         ch = _build_tls_client_hello(b"api.example.com", alpn=b"h2")
         assert bridge.verify_tls_client_hello_sni(ch, "api.example.com") == 0
@@ -461,7 +461,7 @@ def test_phase5_and_6_polyglot_xxe_pdf_zipslip_sse_hooks_and_wiring(tmp_path):
     )
     assert "[BLOCKED_UNSAFE_SVG_OR_XML:" in json.dumps(r_post)
 
-    # All 20 counterfactual behavioral wiring probes pass
+    # All counterfactual behavioral wiring probes pass (>= 20)
     bw = run_behavioral_wiring_probes()
     assert bw["ok"] is True
-    assert bw["passed"] == bw["total"] == 20
+    assert bw["passed"] == bw["total"] and bw["total"] >= 20

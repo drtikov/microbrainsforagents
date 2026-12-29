@@ -67,8 +67,8 @@ from aetheris_microbrains.mcp_proxy import validate_mcp_oauth_metadata
 
 
 def test_version_and_native_rt_internet_egress_parity():
-    assert __version__ == "0.40.0"
-    assert EXPECTED_RT_ABI_VERSION == 0x00280001
+    assert __version__ == "0.41.0"
+    assert EXPECTED_RT_ABI_VERSION == 0x00290001
     parity = verify_native_python_differential_parity()
     assert parity["ok"] is True
 

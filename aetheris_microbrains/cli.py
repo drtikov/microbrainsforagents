@@ -1708,6 +1708,13 @@ def main(argv: Optional[List[str]] = None) -> int:
             sanitize_zero_click_beacons,
         )
         from .core.dpop_and_webhook_auth import DpopReplayWindow, mint_ed25519_dpop_proof, verify_ed25519_dpop_proof
+        from .core.http_smuggling_oauth_and_git_shield import (
+            OAuth21TransactionStore,
+            SessionPinnedDnsCache,
+            inspect_and_harden_git_command,
+            validate_set_cookie_security,
+            verify_http11_header_block,
+        )
         from .core.localhost_daemon_shield import enforce_localhost_http_request_shield
         from .core.mcp_security import detect_prompt_injection
         from .core.native_rt_bridge import get_native_rt_bridge
@@ -1720,7 +1727,15 @@ def main(argv: Optional[List[str]] = None) -> int:
             verify_rfc9421_ed25519_request,
             verify_tls_client_hello_sni,
         )
+        from .core.transparency_merkle_and_slsa import (
+            build_merkle_inclusion_proof,
+            compute_merkle_root,
+            mint_slsa_v1_provenance_dsse,
+            verify_merkle_inclusion_proof,
+            verify_slsa_v1_provenance_dsse,
+        )
         from .core.web_dom_and_phishing_shield import inspect_origin_phishing_and_oauth
+        from .core.websocket_and_browser_cdp_firewall import evaluate_ws_and_browser_calibration
 
         bridge = get_native_rt_bridge()
         teredo_imds = ipaddress.IPv6Address(
@@ -1743,8 +1758,56 @@ def main(argv: Optional[List[str]] = None) -> int:
             0x30, 16, 0x30, 3, 0x06, 1, 1, 0x03, 9, 0x00, 1, 2, 3, 4, 5, 6, 7, 8,
             0x30, 0, 0x03, 2, 0x00, 0x00,
         ])
+        import hashlib as _hl
+        import socket as _sock
+        from .core.ed25519_and_uri_guard import ed25519_public_key_from_seed as _ed_pub
+
+        dns_c = SessionPinnedDnsCache(ttl_s=30.0)
+        mixed_dns_blocked = False
+        try:
+            dns_c.resolve_and_pin(
+                "mixed.example",
+                443,
+                resolver_fn=lambda h, p, type=0: [
+                    (_sock.AF_INET, _sock.SOCK_STREAM, 6, "", ("93.184.216.34", 443)),
+                    (_sock.AF_INET, _sock.SOCK_STREAM, 6, "", ("169.254.169.254", 443)),
+                ],
+            )
+        except PermissionError:
+            mixed_dns_blocked = True
+        oa_store = OAuth21TransactionStore(ttl_s=300.0)
+        oa_tx = oa_store.begin_authorization(
+            issuer="https://idp.example.com",
+            token_endpoint="https://idp.example.com/token",
+            redirect_uri="https://app.example.com/cb",
+            now_s=1000.0,
+        )
+        m_leaves = [b"a", b"b", b"c", b"d"]
+        m_root = compute_merkle_root(m_leaves)
+        m_ok = verify_merkle_inclusion_proof(
+            leaf_data=b"c",
+            leaf_index=2,
+            tree_size=4,
+            audit_path_hex=build_merkle_inclusion_proof(m_leaves, 2),
+            expected_root_hex=m_root.hex(),
+        )["valid"]
+        slsa_dig = _hl.sha256(b"pkg").hexdigest()
+        slsa_env = mint_slsa_v1_provenance_dsse(
+            subject_name="pkg.whl",
+            subject_sha256_hex=slsa_dig,
+            builder_id="https://github.com/slsa-framework/builder",
+            source_repo="https://github.com/drtikov/microbrainsforagents",
+            seed32=dpop_seed,
+        )
+        slsa_ok = verify_slsa_v1_provenance_dsse(
+            slsa_env,
+            trusted_pubkey32=_ed_pub(dpop_seed),
+            expected_sha256_hex=slsa_dig,
+            allowed_builders=("https://github.com/slsa-framework/builder",),
+        )["valid"]
         exfil_cal = evaluate_exfil_detector_calibration()
         poly_cal = evaluate_polyglot_detector_calibration()
+        ws_cal = evaluate_ws_and_browser_calibration()
         checks = {
             "ipv6_teredo_imds_blocked": check_ip_egress_canonical(teredo_imds, allow_loopback=True, allow_private=True) is not None,
             "cross_origin_redirect_strips_auth": ("Authorization" not in hdrs_clean) and ("Authorization" in hdrs_strip),
@@ -1766,14 +1829,26 @@ def main(argv: Optional[List[str]] = None) -> int:
             ),
             "exfil_detector_calibrated": bool(exfil_cal["ok"]),
             "polyglot_detector_calibrated": bool(poly_cal["ok"]),
+            "http11_cl_te_smuggling_blocked": not verify_http11_header_block(b"POST / HTTP/1.1\r\nContent-Length: 4\r\nTransfer-Encoding: chunked\r\n\r\n")["ok"],
+            "mixed_dns_rrset_quarantined": mixed_dns_blocked,
+            "git_ext_and_sshcommand_rce_blocked": (
+                not inspect_and_harden_git_command("git clone ext::'sh -c id'")["safe"]
+                and not inspect_and_harden_git_command("git -c core.sshCommand=bad clone https://github.com/a/b.git")["safe"]
+            ),
+            "oauth21_idp_mixup_and_psl_cookie_blocked": (
+                not oa_store.verify_callback_and_consume(state=oa_tx["state"], callback_issuer="https://evil.example.com", now_s=1005.0)["valid"]
+                and not validate_set_cookie_security("s=1; Domain=.github.io; Path=/", request_url="https://x.github.io/")["valid"]
+            ),
+            "rfc6962_merkle_and_slsa_v1_verified": bool(m_ok and slsa_ok),
+            "ws_browser_cdp_detector_calibrated": bool(ws_cal["ok"]),
         }
         rep = {
-            "schema": "internet-sec-audit/v2",
+            "schema": "internet-sec-audit/v3",
             "ok": all(checks.values()),
             "native_bridge_loaded": bridge is not None,
             "native_abi_version": bridge.abi_version if bridge is not None else 0,
             "checks": checks,
-            "calibration": {"exfil": exfil_cal, "polyglot": poly_cal},
+            "calibration": {"exfil": exfil_cal, "polyglot": poly_cal, "ws_browser": ws_cal},
         }
         print(json.dumps(rep, indent=2))
         return 0 if rep["ok"] else 1
