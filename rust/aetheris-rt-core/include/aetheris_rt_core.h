@@ -57,7 +57,7 @@ int32_t aetheris_rt_motor_pd_step(
     int32_t *out_brownout_intervened
 );
 
-/** Returns the packed v0.39.0 C-ABI version (`0x00270001u`). */
+/** Returns the packed v0.40.0 C-ABI version (`0x00280001u`). */
 uint32_t aetheris_rt_abi_version(void);
 
 /** Evaluate quintic minimum-jerk blend kernel alpha(s), alpha'(s), alpha''(s) on s in [0, 1]. */
@@ -134,6 +134,33 @@ int32_t aetheris_rt_classify_ipv6_egress(
 int32_t aetheris_rt_inspect_dns_exfil(
     const uint8_t *host_ptr,
     uintptr_t host_len
+);
+
+/** Verify plaintext TLS ClientHello SNI & ALPN against expected_host (0 match, 1..=6 reject, -1 null). */
+int32_t aetheris_rt_verify_tls_client_hello_sni(
+    const uint8_t *buf_ptr,
+    uintptr_t buf_len,
+    const uint8_t *host_ptr,
+    uintptr_t host_len
+);
+
+/** Extract canonical ASN.1 DER X.509 SubjectPublicKeyInfo byte range (0 ok, 1..=5 DerError, -1 null). */
+int32_t aetheris_rt_extract_x509_spki_range(
+    const uint8_t *cert_ptr,
+    uintptr_t cert_len,
+    uintptr_t *out_start,
+    uintptr_t *out_end
+);
+
+/** Constant-time SHA-256 digest match and RFC 9421 timestamp window check (1 valid, 0 invalid, -1 null). */
+int32_t aetheris_rt_verify_http_sig_window_and_digest32(
+    const uint8_t *exp32_ptr,
+    const uint8_t *act32_ptr,
+    uint64_t created_s,
+    uint64_t expires_s,
+    uint64_t now_s,
+    uint64_t max_ttl_s,
+    uint64_t skew_s
 );
 
 #ifdef __cplusplus

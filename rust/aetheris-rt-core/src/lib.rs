@@ -33,6 +33,7 @@ pub mod security_tcb;
 pub mod seqlock;
 pub mod temporal_obligation;
 pub mod tether_thermal_and_wave;
+pub mod tls_sni_and_der_tcb;
 pub mod trajectory_and_deception;
 pub mod viability_and_capsules;
 

@@ -1,7 +1,7 @@
 """Attested zero-dependency ctypes bridge to `#![no_std]` `aetheris-rt-core` C-ABI (pure stdlib).
 
 Computes the SHA-256 digest of the compiled `aetheris_gate` shared library BEFORE loading,
-verifies `aetheris_rt_abi_version() == 0x00270001`, binds all v0.38.0/v0.39.0 real-time safety
+verifies `aetheris_rt_abi_version() == 0x00280001`, binds all v0.38.0–v0.40.0 real-time safety
 entrypoints, and falls back cleanly when the native library is absent or disabled via
 `AETHERIS_DISABLE_NATIVE_RT=1`.
 """
@@ -18,7 +18,7 @@ from typing import Any, Dict, Optional, Sequence, Tuple
 
 from .rust_shim import find_aetheris_gate_cdylib
 
-EXPECTED_RT_ABI_VERSION = 0x00270001
+EXPECTED_RT_ABI_VERSION = 0x00280001
 
 _LOCK = threading.Lock()
 _BRIDGE_CACHE: Dict[str, Optional["NativeRTCoreBridge"]] = {}
@@ -222,6 +222,76 @@ class NativeRTCoreBridge:
         buf = (ctypes.c_uint8 * len(raw))(*raw)
         return int(self._lib.aetheris_rt_inspect_dns_exfil(buf, ctypes.c_size_t(len(raw))))
 
+    def verify_tls_client_hello_sni(self, record_bytes: bytes, expected_host: str) -> int:
+        raw = bytes(record_bytes or b"")
+        host_b = str(expected_host or "").encode("ascii", errors="replace")
+        if len(raw) > 65536 or len(host_b) > 4096:
+            return -1
+        self.call_count += 1
+        self.last_symbol = "aetheris_rt_verify_tls_client_hello_sni"
+        b_arr = (ctypes.c_uint8 * max(1, len(raw)))(*raw) if raw else (ctypes.c_uint8 * 1)(0)
+        h_arr = (ctypes.c_uint8 * max(1, len(host_b)))(*host_b) if host_b else (ctypes.c_uint8 * 1)(0)
+        return int(
+            self._lib.aetheris_rt_verify_tls_client_hello_sni(
+                b_arr,
+                ctypes.c_size_t(len(raw)),
+                h_arr,
+                ctypes.c_size_t(len(host_b)),
+            )
+        )
+
+    def extract_x509_spki_range(self, cert_der: bytes) -> Optional[Tuple[int, int]]:
+        raw = bytes(cert_der or b"")
+        if not raw or len(raw) > 1048576:
+            return None
+        self.call_count += 1
+        self.last_symbol = "aetheris_rt_extract_x509_spki_range"
+        c_arr = (ctypes.c_uint8 * len(raw))(*raw)
+        out_s = ctypes.c_size_t(0)
+        out_e = ctypes.c_size_t(0)
+        rc = int(
+            self._lib.aetheris_rt_extract_x509_spki_range(
+                c_arr,
+                ctypes.c_size_t(len(raw)),
+                ctypes.byref(out_s),
+                ctypes.byref(out_e),
+            )
+        )
+        if rc != 0:
+            return None
+        return int(out_s.value), int(out_e.value)
+
+    def verify_http_sig_window_and_digest32(
+        self,
+        expected_sha256: bytes,
+        actual_sha256: bytes,
+        created_s: int,
+        expires_s: int,
+        now_s: int,
+        max_ttl_s: int = 300,
+        skew_s: int = 60,
+    ) -> Optional[bool]:
+        if len(expected_sha256) != 32 or len(actual_sha256) != 32:
+            return None
+        self.call_count += 1
+        self.last_symbol = "aetheris_rt_verify_http_sig_window_and_digest32"
+        e_arr = (ctypes.c_uint8 * 32)(*expected_sha256)
+        a_arr = (ctypes.c_uint8 * 32)(*actual_sha256)
+        rc = int(
+            self._lib.aetheris_rt_verify_http_sig_window_and_digest32(
+                e_arr,
+                a_arr,
+                ctypes.c_uint64(int(created_s)),
+                ctypes.c_uint64(int(expires_s)),
+                ctypes.c_uint64(int(now_s)),
+                ctypes.c_uint64(int(max_ttl_s)),
+                ctypes.c_uint64(int(skew_s)),
+            )
+        )
+        if rc < 0:
+            return None
+        return rc == 1
+
 
 def _bind_symbols(lib: ctypes.CDLL) -> Optional[int]:
     if not hasattr(lib, "aetheris_rt_abi_version"):
@@ -243,6 +313,9 @@ def _bind_symbols(lib: ctypes.CDLL) -> Optional[int]:
         "aetheris_rt_classify_ipv4_egress",
         "aetheris_rt_classify_ipv6_egress",
         "aetheris_rt_inspect_dns_exfil",
+        "aetheris_rt_verify_tls_client_hello_sni",
+        "aetheris_rt_extract_x509_spki_range",
+        "aetheris_rt_verify_http_sig_window_and_digest32",
     )
     for sym in required:
         if not hasattr(lib, sym):
@@ -307,11 +380,29 @@ def _bind_symbols(lib: ctypes.CDLL) -> Optional[int]:
 
     lib.aetheris_rt_inspect_dns_exfil.argtypes = [u8_p, ctypes.c_size_t]
     lib.aetheris_rt_inspect_dns_exfil.restype = ctypes.c_int32
+
+    usize_p = ctypes.POINTER(ctypes.c_size_t)
+    lib.aetheris_rt_verify_tls_client_hello_sni.argtypes = [u8_p, ctypes.c_size_t, u8_p, ctypes.c_size_t]
+    lib.aetheris_rt_verify_tls_client_hello_sni.restype = ctypes.c_int32
+
+    lib.aetheris_rt_extract_x509_spki_range.argtypes = [u8_p, ctypes.c_size_t, usize_p, usize_p]
+    lib.aetheris_rt_extract_x509_spki_range.restype = ctypes.c_int32
+
+    lib.aetheris_rt_verify_http_sig_window_and_digest32.argtypes = [
+        u8_p,
+        u8_p,
+        ctypes.c_uint64,
+        ctypes.c_uint64,
+        ctypes.c_uint64,
+        ctypes.c_uint64,
+        ctypes.c_uint64,
+    ]
+    lib.aetheris_rt_verify_http_sig_window_and_digest32.restype = ctypes.c_int32
     return ver
 
 
 def get_native_rt_bridge(repo_root: Optional[Path] = None) -> Optional[NativeRTCoreBridge]:
-    """Return attested `NativeRTCoreBridge` if compiled v0.39.0 C-ABI library is available."""
+    """Return attested `NativeRTCoreBridge` if compiled v0.40.0 C-ABI library is available."""
     if os.getenv("AETHERIS_DISABLE_NATIVE_RT") == "1":
         return None
     raw = find_aetheris_gate_cdylib(repo_root=repo_root)
@@ -403,6 +494,16 @@ def verify_native_python_differential_parity(repo_root: Optional[Path] = None) -
     ip6_teredo = bridge.classify_ipv6_egress(bytes([0x20, 0x01, 0x00, 0x00, 8, 8, 8, 8, 0, 0, 0, 0, 169 ^ 0xff, 254 ^ 0xff, 169 ^ 0xff, 254 ^ 0xff]), allow_loopback=True, allow_private=True)
     dns_clean = bridge.inspect_dns_exfil("api.github.com")
     dns_tun = bridge.inspect_dns_exfil("a1b2c3d4e5f60718293a4b5c6d7e8f90.attacker.tld")
+    sni_non_tls = bridge.verify_tls_client_hello_sni(b"SSH-2.0-OpenSSH", "api.example.com")
+    dig_ok = bridge.verify_http_sig_window_and_digest32(b"\x11" * 32, b"\x11" * 32, 1000, 1060, 1020, 300, 5)
+    dig_bad = bridge.verify_http_sig_window_and_digest32(b"\x11" * 32, b"\x12" * 32, 1000, 1060, 1020, 300, 5)
+    min_cert = bytes([
+        0x30, 42, 0x30, 34, 0xa0, 3, 0x02, 1, 2, 0x02, 1, 1,
+        0x30, 0, 0x30, 0, 0x30, 0, 0x30, 0,
+        0x30, 16, 0x30, 3, 0x06, 1, 1, 0x03, 9, 0x00, 1, 2, 3, 4, 5, 6, 7, 8,
+        0x30, 0, 0x03, 2, 0x00, 0x00,
+    ])
+    spki_rng = bridge.extract_x509_spki_range(min_cert)
     ok = (
         math.isfinite(max_err)
         and max_err < 1e-9
@@ -415,6 +516,10 @@ def verify_native_python_differential_parity(repo_root: Optional[Path] = None) -
         and ip6_teredo == 1
         and dns_clean == 0
         and dns_tun == 2
+        and sni_non_tls == 1
+        and dig_ok is True
+        and dig_bad is False
+        and spki_rng == (20, 38)
     )
     return {
         "native_available": True,

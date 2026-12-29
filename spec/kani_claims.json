@@ -579,6 +579,66 @@
         "goal_58_1",
         "goal_58_2"
       ]
+    },
+    {
+      "harness": "formal_proofs::kani_proofs::proof_tls_client_hello_arbitrary_bytes_never_panic_and_reject_non_tls",
+      "lane": "nightly",
+      "scope": "Symbolic 32-byte buffer and 8-byte host verify panic-freedom, exact NonTlsRecord rejection when buf[0]!=0x16, and AllowedMatch anchor on a valid TLS 1.3 ClientHello.",
+      "excluded": "Multi-record fragmented TLS handshakes",
+      "required_covers": [
+        "goal_59_1",
+        "goal_59_2"
+      ]
+    },
+    {
+      "harness": "formal_proofs::kani_proofs::proof_tls_client_hello_sni_mismatch_always_rejected",
+      "lane": "nightly",
+      "scope": "Symbolic 4-character SNI and expected host inside a valid TLS 1.3 ClientHello prove AllowedMatch iff equal and SniMismatch otherwise.",
+      "excluded": "Internationalized punycode equivalence beyond ASCII DNS bytes",
+      "required_covers": [
+        "goal_60_1",
+        "goal_60_2"
+      ]
+    },
+    {
+      "harness": "formal_proofs::kani_proofs::proof_der_tlv_canonical_length_rejects_indefinite_nonminimal_and_oob",
+      "lane": "nightly",
+      "scope": "Symbolic 12-byte DER input proves panic-freedom, bounds safety (value_end<=len), indefinite 0x80 rejection, and non-minimal length rejection.",
+      "excluded": "Multi-tag BER constructed encodings",
+      "required_covers": [
+        "goal_61_1",
+        "goal_61_2"
+      ]
+    },
+    {
+      "harness": "formal_proofs::kani_proofs::proof_x509_spki_extractor_bounds_and_tamper_invariance",
+      "lane": "nightly",
+      "scope": "Symbolic 24-byte buffer bounds check plus valid minimal X.509 v3 DER certificate with symbolic 8-byte public key proving exact SPKI (20,38) slice extraction.",
+      "excluded": "Full X.509 signature chain verification (delegated to OS TLS verifier)",
+      "required_covers": [
+        "goal_62_1",
+        "goal_62_2"
+      ]
+    },
+    {
+      "harness": "formal_proofs::kani_proofs::proof_tunnel_quota_monotonic_saturation_and_permanent_latch",
+      "lane": "nightly",
+      "scope": "Symbolic two-step upload deltas and cap prove exact admission iff tx1+tx2<=cap and permanent exceeded_latched enforcement.",
+      "excluded": "Multi-process distributed quota synchronization",
+      "required_covers": [
+        "goal_63_1",
+        "goal_63_2"
+      ]
+    },
+    {
+      "harness": "formal_proofs::kani_proofs::proof_http_sig_timestamp_window_and_content_digest_binding",
+      "lane": "nightly",
+      "scope": "Symbolic 32-byte digest with single-bit flip mutation and symbolic timestamp delta prove exact digest+window validity.",
+      "excluded": "Ed25519 signature mathematics (covered separately)",
+      "required_covers": [
+        "goal_64_1",
+        "goal_64_2"
+      ]
     }
   ]
 }

@@ -1251,10 +1251,10 @@ pub extern "C" fn aetheris_rt_cbf_watchdog_scale(age_ms: f64, ttl_ms: f64, ramp_
     rt_cbf::watchdog_authority_scale(age_ms, ttl_ms, ramp_ms)
 }
 
-/// Returns the packed v0.39.0 real-time C-ABI version (`0x00270001`).
+/// Returns the packed v0.40.0 real-time C-ABI version (`0x00280001`).
 #[no_mangle]
 pub extern "C" fn aetheris_rt_abi_version() -> u32 {
-    0x0027_0001
+    0x0028_0001
 }
 
 /// Evaluates the C2 quintic minimum-jerk blend kernel `(alpha, dalpha, ddalpha)` on `s in [0, 1]`.
@@ -1491,6 +1491,90 @@ pub unsafe extern "C" fn aetheris_rt_inspect_dns_exfil(
     // SAFETY: Null and bounded-length checks passed above; caller guarantees readable slice.
     let bytes = unsafe { core::slice::from_raw_parts(host_ptr, host_len) };
     aetheris_rt_core::internet_egress_tcb::inspect_dns_exfil_bytes(bytes) as i32
+}
+
+/// Verifies plaintext TLS `ClientHello` SNI & ALPN against `expected_host` (`0` match, `1..=6` reject, `-1` null/oversize).
+///
+/// # Safety
+/// `buf_ptr` must be readable for `buf_len` bytes and `host_ptr` readable for `host_len` bytes.
+#[no_mangle]
+pub unsafe extern "C" fn aetheris_rt_verify_tls_client_hello_sni(
+    buf_ptr: *const u8,
+    buf_len: usize,
+    host_ptr: *const u8,
+    host_len: usize,
+) -> i32 {
+    if buf_ptr.is_null() || host_ptr.is_null() || buf_len > 65_536 || host_len > 4096 {
+        return -1;
+    }
+    // SAFETY: Null and bounded-length checks passed above; caller guarantees readable slices.
+    let buf = unsafe { core::slice::from_raw_parts(buf_ptr, buf_len) };
+    // SAFETY: Null and bounded-length checks passed above; caller guarantees readable slices.
+    let host = unsafe { core::slice::from_raw_parts(host_ptr, host_len) };
+    aetheris_rt_core::tls_sni_and_der_tcb::verify_tls_client_hello_sni(buf, host) as i32
+}
+
+/// Extracts canonical ASN.1 DER X.509 `SubjectPublicKeyInfo` byte range (`0` ok, `1..=5` DerError, `-1` null/oversize).
+///
+/// # Safety
+/// `cert_ptr` must be readable for `cert_len` bytes; `out_start` and `out_end` must be aligned writable pointers.
+#[no_mangle]
+pub unsafe extern "C" fn aetheris_rt_extract_x509_spki_range(
+    cert_ptr: *const u8,
+    cert_len: usize,
+    out_start: *mut usize,
+    out_end: *mut usize,
+) -> i32 {
+    if cert_ptr.is_null() || out_start.is_null() || out_end.is_null() || cert_len > 1_048_576 {
+        return -1;
+    }
+    // SAFETY: Null and bounded-length checks passed above; caller guarantees readable slice.
+    let cert = unsafe { core::slice::from_raw_parts(cert_ptr, cert_len) };
+    match aetheris_rt_core::tls_sni_and_der_tcb::extract_x509_spki_der_range(cert) {
+        Ok((s, e)) => {
+            // SAFETY: Non-null checks passed above; caller guarantees aligned writable output pointers.
+            unsafe {
+                *out_start = s;
+                *out_end = e;
+            }
+            0
+        }
+        Err(err) => err as i32,
+    }
+}
+
+/// Constant-time 32-byte digest match plus RFC 9421 timestamp validity window (`1` valid, `0` invalid, `-1` null).
+///
+/// # Safety
+/// `exp32_ptr` and `act32_ptr` must each point to 32 readable `u8` bytes.
+#[no_mangle]
+pub unsafe extern "C" fn aetheris_rt_verify_http_sig_window_and_digest32(
+    exp32_ptr: *const u8,
+    act32_ptr: *const u8,
+    created_s: u64,
+    expires_s: u64,
+    now_s: u64,
+    max_ttl_s: u64,
+    skew_s: u64,
+) -> i32 {
+    if exp32_ptr.is_null() || act32_ptr.is_null() {
+        return -1;
+    }
+    // SAFETY: Null checks passed above; caller guarantees 32 readable bytes for each digest pointer.
+    let exp_s = unsafe { core::slice::from_raw_parts(exp32_ptr, 32) };
+    // SAFETY: Null checks passed above; caller guarantees 32 readable bytes for each digest pointer.
+    let act_s = unsafe { core::slice::from_raw_parts(act32_ptr, 32) };
+    let mut exp_arr = [0u8; 32];
+    let mut act_arr = [0u8; 32];
+    exp_arr.copy_from_slice(exp_s);
+    act_arr.copy_from_slice(act_s);
+    if aetheris_rt_core::tls_sni_and_der_tcb::verify_http_sig_window_and_digest32(
+        &exp_arr, &act_arr, created_s, expires_s, now_s, max_ttl_s, skew_s,
+    ) {
+        1
+    } else {
+        0
+    }
 }
 
 /// Zero-heap C-ABI ISO/TS 15066 Speed & Separation Monitoring max safe speed (m/s).

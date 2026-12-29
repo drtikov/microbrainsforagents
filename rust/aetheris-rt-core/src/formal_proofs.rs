@@ -1919,6 +1919,248 @@ mod kani_proofs {
         kani::cover!(recent == 10, "goal_58_1");
         kani::cover!(recent > 10, "goal_58_2");
     }
+
+    #[kani::proof]
+    fn proof_tls_client_hello_arbitrary_bytes_never_panic_and_reject_non_tls() {
+        use crate::tls_sni_and_der_tcb::{verify_tls_client_hello_sni, TlsSniVerdict};
+
+        let buf: [u8; 32] = kani::any();
+        let host: [u8; 8] = kani::any();
+        let _ = verify_tls_client_hello_sni(&buf, &host);
+
+        let v_fixed = verify_tls_client_hello_sni(&buf, b"a.io");
+        if buf[0] != 0x16 {
+            assert!(v_fixed == TlsSniVerdict::NonTlsRecord);
+        }
+
+        // Valid constructed TLS 1.3 ClientHello anchor for "a.io" (72 bytes)
+        let valid_ch: [u8; 72] = [
+            0x16, 0x03, 0x01, 0x00, 0x43, // TLS record hdr (67 bytes)
+            0x01, 0x00, 0x00, 0x3f, // ClientHello (63 bytes)
+            0x03, 0x03, // legacy_version TLS 1.2
+            0x11, 0x11, 0x11, 0x11, 0x11, 0x11, 0x11, 0x11,
+            0x11, 0x11, 0x11, 0x11, 0x11, 0x11, 0x11, 0x11,
+            0x11, 0x11, 0x11, 0x11, 0x11, 0x11, 0x11, 0x11,
+            0x11, 0x11, 0x11, 0x11, 0x11, 0x11, 0x11, 0x11,
+            0x00, // session_id_len = 0
+            0x00, 0x02, 0x13, 0x01, // cipher_suites (2 bytes)
+            0x01, 0x00, // compression_methods (1 byte)
+            0x00, 0x14, // extensions_len = 20
+            // server_name ext (13 bytes): "a.io"
+            0x00, 0x00, 0x00, 0x09, 0x00, 0x07, 0x00, 0x00, 0x04, b'a', b'.', b'i', b'o',
+            // supported_versions ext (7 bytes): TLS 1.3
+            0x00, 0x2b, 0x00, 0x03, 0x02, 0x03, 0x04,
+        ];
+        assert!(verify_tls_client_hello_sni(&valid_ch, b"a.io") == TlsSniVerdict::AllowedMatch);
+
+        kani::cover!(buf[0] != 0x16, "goal_59_1");
+        kani::cover!(buf[0] == 0x16, "goal_59_2");
+    }
+
+    #[kani::proof]
+    fn proof_tls_client_hello_sni_mismatch_always_rejected() {
+        use crate::tls_sni_and_der_tcb::{verify_tls_client_hello_sni, TlsSniVerdict};
+
+        let raw_sni: [u8; 4] = kani::any();
+        let raw_exp: [u8; 4] = kani::any();
+        let sni_host: [u8; 8] = [
+            b'a' + (raw_sni[0] & 0x0f),
+            b'a' + (raw_sni[1] & 0x0f),
+            b'a' + (raw_sni[2] & 0x0f),
+            b'a' + (raw_sni[3] & 0x0f),
+            b'.',
+            b'c',
+            b'o',
+            b'm',
+        ];
+        let exp_host: [u8; 8] = [
+            b'a' + (raw_exp[0] & 0x0f),
+            b'a' + (raw_exp[1] & 0x0f),
+            b'a' + (raw_exp[2] & 0x0f),
+            b'a' + (raw_exp[3] & 0x0f),
+            b'.',
+            b'c',
+            b'o',
+            b'm',
+        ];
+        let mut ch = [0u8; 73];
+        ch[0] = 0x16;
+        ch[1] = 0x03;
+        ch[2] = 0x01;
+        ch[3] = 0x00;
+        ch[4] = 0x44; // 68
+        ch[5] = 0x01;
+        ch[6] = 0x00;
+        ch[7] = 0x00;
+        ch[8] = 0x40; // 64
+        ch[9] = 0x03;
+        ch[10] = 0x03;
+        // random [11..43] = 0
+        ch[43] = 0x00; // sid_len
+        ch[44] = 0x00;
+        ch[45] = 0x02;
+        ch[46] = 0x13;
+        ch[47] = 0x01;
+        ch[48] = 0x01;
+        ch[49] = 0x00;
+        ch[50] = 0x00;
+        ch[51] = 0x18; // ext_len = 24
+        ch[52] = 0x00;
+        ch[53] = 0x00; // server_name
+        ch[54] = 0x00;
+        ch[55] = 0x0d; // 13
+        ch[56] = 0x00;
+        ch[57] = 0x0b; // 11
+        ch[58] = 0x00; // host_name
+        ch[59] = 0x00;
+        ch[60] = 0x08; // 8 bytes
+        let mut i = 0usize;
+        while i < 8usize {
+            ch[61 + i] = sni_host[i];
+            i += 1;
+        }
+        ch[69] = 0x00;
+        ch[70] = 0x2b; // supported_versions? Wait: ch total is 73, leave TLS 1.2 legacy_version 0x0303 -> fill pad
+        // Actually adjust cleanly: 76 bytes including supported_versions
+        let mut ch2 = [0u8; 76];
+        let mut k = 0usize;
+        while k < 69usize {
+            ch2[k] = ch[k];
+            k += 1;
+        }
+        ch2[4] = 0x47; // 71
+        ch2[8] = 0x43; // 67
+        ch2[51] = 0x1b; // ext_len = 27 (17 + 10? wait: 4+13=17 + 4+3=7 = 24; 24 bytes total)
+        ch2[51] = 0x18; // 24
+        ch2[4] = 0x44; // 68
+        ch2[8] = 0x40; // 64
+        ch2[69] = 0x00;
+        ch2[70] = 0x2b;
+        ch2[71] = 0x00;
+        ch2[72] = 0x03;
+        ch2[73] = 0x02;
+        ch2[74] = 0x03;
+        ch2[75] = 0x04;
+        // Fix lengths for 76 bytes: rec_len = 71, hs_len = 67, ext_len = 24
+        ch2[4] = 0x47;
+        ch2[8] = 0x43;
+
+        let verdict = verify_tls_client_hello_sni(&ch2, &exp_host);
+        let eq = sni_host[0] == exp_host[0]
+            && sni_host[1] == exp_host[1]
+            && sni_host[2] == exp_host[2]
+            && sni_host[3] == exp_host[3];
+        if eq {
+            assert!(verdict == TlsSniVerdict::AllowedMatch);
+        } else {
+            assert!(verdict == TlsSniVerdict::SniMismatch);
+        }
+
+        kani::cover!(eq, "goal_60_1");
+        kani::cover!(!eq, "goal_60_2");
+    }
+
+    #[kani::proof]
+    fn proof_der_tlv_canonical_length_rejects_indefinite_nonminimal_and_oob() {
+        use crate::tls_sni_and_der_tcb::{read_der_tlv, DerError};
+
+        let buf: [u8; 12] = kani::any();
+        match read_der_tlv(&buf, 0) {
+            Ok(t) => {
+                assert!(t.value_start <= t.value_end && t.value_end <= buf.len());
+                assert!(buf[1] != 0x80);
+            }
+            Err(_) => {}
+        }
+        assert!(read_der_tlv(&[0x30, 0x80, 0x00, 0x00], 0) == Err(DerError::IndefiniteLength));
+        assert!(read_der_tlv(&[0x30, 0x81, 0x7f], 0) == Err(DerError::NonMinimalLength));
+        assert!(read_der_tlv(&[0x30, 0x82, 0x00, 0xff], 0) == Err(DerError::NonMinimalLength));
+        assert!(read_der_tlv(&[0x30, 0x0a, 0x01], 0) == Err(DerError::Truncated));
+
+        kani::cover!(buf[1] == 0x80, "goal_61_1");
+        kani::cover!(buf[1] < 0x80, "goal_61_2");
+    }
+
+    #[kani::proof]
+    fn proof_x509_spki_extractor_bounds_and_tamper_invariance() {
+        use crate::tls_sni_and_der_tcb::extract_x509_spki_der_range;
+
+        let raw: [u8; 24] = kani::any();
+        if let Ok((s, e)) = extract_x509_spki_der_range(&raw) {
+            assert!(s < e && e <= raw.len());
+            assert!(raw[s] == 0x30);
+        }
+
+        // Valid minimal X.509 v3 DER certificate with symbolic 8-byte public key.
+        let pk: [u8; 8] = kani::any();
+        let cert: [u8; 44] = [
+            0x30, 42, // Certificate
+            0x30, 34, // TBSCertificate (34 bytes: 5+3+2+2+2+2+18)
+            0xa0, 3, 0x02, 1, 2, // version v3 (5)
+            0x02, 1, 1, // serialNumber (3)
+            0x30, 0, // signature (2)
+            0x30, 0, // issuer (2)
+            0x30, 0, // validity (2)
+            0x30, 0, // subject (2)
+            0x30, 16, // SPKI at offset 20..38 (18 bytes)
+            0x30, 3, 0x06, 1, 1, // algId (5)
+            0x03, 9, 0x00, pk[0], pk[1], pk[2], pk[3], pk[4], pk[5], pk[6], pk[7], // BIT STRING (11)
+            0x30, 0, // outer signatureAlgorithm (2)
+            0x03, 2, 0x00, 0x00, // outer signatureValue (4)
+        ];
+        let res = extract_x509_spki_der_range(&cert);
+        assert!(res == Ok((20, 38)));
+
+        kani::cover!(pk[0] == 0, "goal_62_1");
+        kani::cover!(pk[0] != 0, "goal_62_2");
+    }
+
+    #[kani::proof]
+    fn proof_tunnel_quota_monotonic_saturation_and_permanent_latch() {
+        use crate::tls_sni_and_der_tcb::TunnelQuotaState;
+
+        let tx1_r: u32 = kani::any();
+        let tx2_r: u32 = kani::any();
+        let cap_r: u32 = kani::any();
+        let cap = 100u64 + ((cap_r as u64) % 10_000u64);
+        let tx1 = (tx1_r as u64) % 12_000u64;
+        let tx2 = (tx2_r as u64) % 12_000u64;
+
+        let mut q = TunnelQuotaState::new(cap, cap, cap);
+        let ok1 = q.charge(tx1, 0);
+        let ok2 = q.charge(tx2, 0);
+        assert!(ok1 == (tx1 <= cap));
+        assert!(ok2 == (tx1.saturating_add(tx2) <= cap));
+        if !ok2 {
+            assert!(q.exceeded_latched);
+            assert!(!q.charge(0, 0));
+        }
+
+        kani::cover!(ok2, "goal_63_1");
+        kani::cover!(!ok2, "goal_63_2");
+    }
+
+    #[kani::proof]
+    fn proof_http_sig_timestamp_window_and_content_digest_binding() {
+        use crate::tls_sni_and_der_tcb::verify_http_sig_window_and_digest32;
+
+        let dig_a: [u8; 32] = kani::any();
+        let flip: u8 = kani::any();
+        let idx_r: u8 = kani::any();
+        let mut dig_b = dig_a;
+        let flipped = flip != 0;
+        if flipped {
+            dig_b[(idx_r as usize) & 31usize] ^= 1u8;
+        }
+        let dt_r: u16 = kani::any();
+        let now = 1000u64 + ((dt_r as u64) % 120u64);
+        let ok = verify_http_sig_window_and_digest32(&dig_a, &dig_b, 1000, 1060, now, 300, 0);
+        let expected = (!flipped) && (now <= 1060);
+        assert!(ok == expected);
+
+        kani::cover!(ok, "goal_64_1");
+        kani::cover!(!ok, "goal_64_2");
+    }
 }
 
 #[cfg(test)]
