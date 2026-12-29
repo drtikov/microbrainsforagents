@@ -1023,7 +1023,7 @@ def main(argv: Optional[List[str]] = None) -> int:
     p_fv.add_argument("--journal-path", default="", help="Optional decision_journal.jsonl path for attestation")
     p_fv.add_argument("--json", action="store_true", help="Output verification/attestation report as JSON")
 
-    p_vb = sub.add_parser("verify-bundle", help="Verify a pinned effect-bundle/2 or inspection-receipt/1 offline")
+    p_vb = sub.add_parser("verify-effect-bundle", help="Verify a pinned effect-bundle/2 or inspection-receipt/1 offline")
     p_vb.add_argument("--bundle", required=True, help="Path to bundle JSON")
     p_vb.add_argument("--pin", required=True, help="Expected SHA-256 bundle pin")
     p_vb.add_argument("--trust-anchor", default=None, help="Expected Ed25519 public key hex")
@@ -1663,7 +1663,7 @@ def main(argv: Optional[List[str]] = None) -> int:
                 print(f"  Starter policy written to: {known.write_policy}")
         return 0
 
-    if known.command == "verify-bundle":
+    if known.command == "verify-effect-bundle":
         bundle_data = json.loads(Path(known.bundle).read_text(encoding="utf-8"))
         if bundle_data.get("schema") == "inspection-receipt/1":
             from .autonomy.robot_evidence import verify_bundle as _verify_legacy
