@@ -1545,30 +1545,29 @@ mod kani_proofs {
 
         let q0: i32 = kani::any();
         let dq_end: i32 = kani::any();
-        kani::assume(q0 >= -500 && q0 <= 500);
-        kani::assume(dq_end >= -10 && dq_end <= 10);
-
-        let mut arb = ChunkTailArbiter1D::new(0);
-        let ok = arb.commit_chunk_with_tail(
-            &[q0, q0 + 10],
-            &[100, 100],
-            &[q0 + 20, q0 + 25],
-            &[50, dq_end],
-            1000,
-            500,
-        );
-        if dq_end != 0 {
-            assert!(!ok);
-        } else {
-            assert!(ok);
-            let (_, _, m1) = arb.step_tick(true);
-            assert!(m1 == ChunkArbiterMode::ActiveChunk);
-            let (_, _, m2) = arb.step_tick(false);
-            assert!(m2 == ChunkArbiterMode::SafeStopTail);
-            let (qf, dqf, m3) = arb.step_tick(false);
-            assert!(m3 == ChunkArbiterMode::SafeStopTail && dqf == 0 && qf == q0 + 25);
-            let (qh, dqh, m4) = arb.step_tick(false);
-            assert!(m4 == ChunkArbiterMode::HaltedSafeHold && dqh == 0 && qh == q0 + 25);
+        if (-500..=500).contains(&q0) && (-10..=10).contains(&dq_end) {
+            let mut arb = ChunkTailArbiter1D::new(0);
+            let ok = arb.commit_chunk_with_tail(
+                &[q0, q0 + 10],
+                &[100, 100],
+                &[q0 + 20, q0 + 25],
+                &[50, dq_end],
+                1000,
+                500,
+            );
+            if dq_end != 0 {
+                assert!(!ok);
+            } else {
+                assert!(ok);
+                let (_, _, m1) = arb.step_tick(true);
+                assert!(m1 == ChunkArbiterMode::ActiveChunk);
+                let (_, _, m2) = arb.step_tick(false);
+                assert!(m2 == ChunkArbiterMode::SafeStopTail);
+                let (qf, dqf, m3) = arb.step_tick(false);
+                assert!(m3 == ChunkArbiterMode::SafeStopTail && dqf == 0 && qf == q0 + 25);
+                let (qh, dqh, m4) = arb.step_tick(false);
+                assert!(m4 == ChunkArbiterMode::HaltedSafeHold && dqh == 0 && qh == q0 + 25);
+            }
         }
 
         kani::cover!(dq_end != 0, "goal_48_1");
@@ -1581,10 +1580,10 @@ mod kani_proofs {
             ContactAutomatonState, ContactReflexMode, ContactStepParams,
         };
 
-        let force_milli: i64 = kani::any();
-        let progress_um: i64 = kani::any();
-        kani::assume(force_milli >= 0 && force_milli <= 15_000);
-        kani::assume(progress_um >= 0 && progress_um <= 200);
+        let raw_f: u16 = kani::any();
+        let raw_p: u8 = kani::any();
+        let force_milli: i64 = (raw_f as i64) % 15_001;
+        let progress_um: i64 = (raw_p as i64) % 201;
 
         let mut st = ContactAutomatonState {
             mode: ContactReflexMode::CompliantContact,
@@ -1630,10 +1629,10 @@ mod kani_proofs {
             ContactStepParams,
         };
 
-        let gmo_r: i64 = kani::any();
-        let wrist_ft: i64 = kani::any();
-        kani::assume(gmo_r >= -20_000 && gmo_r <= 20_000);
-        kani::assume(wrist_ft >= -20_000 && wrist_ft <= 20_000);
+        let raw_g: i16 = kani::any();
+        let raw_w: i16 = kani::any();
+        let gmo_r: i64 = (raw_g as i64) % 20_001;
+        let wrist_ft: i64 = (raw_w as i64) % 20_001;
 
         let hit = detect_upstream_link_impact_milli(gmo_r, wrist_ft, true, 5_000);
         let mut st = ContactAutomatonState {
@@ -1677,12 +1676,12 @@ mod kani_proofs {
     fn proof_set_membership_sysid_encloses_noisy_payload_and_slip() {
         use crate::payload_friction_sysid::PayloadFrictionIntervalSysId;
 
-        let m_true_g: u32 = kani::any();
-        let err_mn: i64 = kani::any();
-        let slip_f_tan: u64 = kani::any();
-        kani::assume(m_true_g <= 10_000);
-        kani::assume(err_mn >= -500 && err_mn <= 500);
-        kani::assume(slip_f_tan <= 10_000);
+        let raw_m: u16 = kani::any();
+        let raw_e: i16 = kani::any();
+        let raw_s: u16 = kani::any();
+        let m_true_g: u32 = (raw_m as u32) % 10_001;
+        let err_mn: i64 = (raw_e as i64) % 501;
+        let slip_f_tan: u64 = (raw_s as u64) % 10_001;
 
         let mut sys = PayloadFrictionIntervalSysId::new(10_000, 100, 700).unwrap();
         let f_meas = (m_true_g as i64) * 10 + err_mn;
@@ -1705,12 +1704,16 @@ mod kani_proofs {
         assert!(compute_worst_case_braking_scale_milli(10_000, 1000, 0, 500) == 0);
         assert!(compute_worst_case_braking_scale_milli(10_000, 1000, 700, 0) == 0);
 
-        let p1: u32 = kani::any();
-        let p2: u32 = kani::any();
-        let mu1: u32 = kani::any();
-        let mu2: u32 = kani::any();
-        kani::assume(p1 <= p2 && p2 <= 20_000);
-        kani::assume(mu2 >= 100 && mu2 <= mu1 && mu1 <= 1_000);
+        let a_p_raw: u16 = kani::any();
+        let b_p_raw: u16 = kani::any();
+        let a_p: u32 = (a_p_raw as u32) % 20_001;
+        let b_p: u32 = (b_p_raw as u32) % 20_001;
+        let (p1, p2) = if a_p <= b_p { (a_p, b_p) } else { (b_p, a_p) };
+        let a_mu_raw: u16 = kani::any();
+        let b_mu_raw: u16 = kani::any();
+        let a_mu: u32 = 100 + ((a_mu_raw as u32) % 901);
+        let b_mu: u32 = 100 + ((b_mu_raw as u32) % 901);
+        let (mu2, mu1) = if a_mu <= b_mu { (a_mu, b_mu) } else { (b_mu, a_mu) };
 
         let s_light_dry = compute_worst_case_braking_scale_milli(10_000, p1, 700, mu1);
         let s_heavy_wet = compute_worst_case_braking_scale_milli(10_000, p2, 700, mu2);
