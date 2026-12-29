@@ -523,8 +523,8 @@
     {
       "harness": "formal_proofs::kani_proofs::proof_ipv6_nat64_6to4_isatap_never_bypass_imds_or_loopback",
       "lane": "nightly",
-      "scope": "NAT64, 6to4, and ISATAP IPv6 encodings of 169.254.169.254 and NAT64 127.0.0.1 always fail closed.",
-      "excluded": "Arbitrary outer DNS rebinding chains",
+      "scope": "Full 2^32 symbolic inner IPv4 with symbolic allow_loopback/allow_private across NAT64 well-known (64:ff9b::/96), NAT64 local (64:ff9b:1::/48), 6to4 (2002::/16), and ISATAP over global unicast: proves exact verdict equivalence classify_ipv6_egress(ip6) == classify_ipv4_egress(ip4).",
+      "excluded": "Outer private/multicast IPv6 prefixes outside those four templates and DNS rebinding",
       "required_covers": [
         "goal_53_1",
         "goal_53_2"
@@ -533,7 +533,7 @@
     {
       "harness": "formal_proofs::kani_proofs::proof_ipv6_teredo_xor_obfuscated_imds_always_blocked",
       "lane": "nightly",
-      "scope": "Teredo IPv6 addresses with symbolic server bytes and XOR-inverted AWS/Alibaba IMDS client IPv4 always reject public egress.",
+      "scope": "Full 2^96 symbolic Teredo (2001:0000::/32) space over server IPv4, flags, obfuscated port, and XOR-inverted client IPv4 with symbolic policy flags: proves exact composition (server verdict if non-public, else client verdict) with no ISATAP fallthrough.",
       "excluded": "Non-standard proprietary tunneling protocols",
       "required_covers": [
         "goal_54_1",
@@ -553,8 +553,8 @@
     {
       "harness": "formal_proofs::kani_proofs::proof_dns_label_rfc_overflow_and_hex_tunnel_detected",
       "lane": "nightly",
-      "scope": "Checks RFC 1035 >63-byte label rejection, hex-encoded tunnel detection, and clean apex hostname admission.",
-      "excluded": "Low-bandwidth 1-bit/query covert timing channels",
+      "scope": "Symbolic 16^18 24-byte hex subdomain labels (>=6 distinct hex digits via 012345 prefix) trigger HighDensityEncodedTunnel; symbolic 64..=71-byte RFC 1035 label overflow triggers InvalidDnsSyntax; clean anchor api.github.com returns Clean.",
+      "excluded": "Subdomain labels <24 bytes, mixed/non-hex encodings, and multi-query low-bandwidth covert channels",
       "required_covers": [
         "goal_56_1",
         "goal_56_2"

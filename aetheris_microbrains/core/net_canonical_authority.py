@@ -207,10 +207,17 @@ def unwrap_embedded_ipv4s(ip_obj: IPAddress) -> List[ipaddress.IPv4Address]:
             found.append(ipaddress.IPv4Address(server_int))
             found.append(ipaddress.IPv4Address(client_int))
 
-    # 7. RFC 5214 ISATAP (interface ID bytes 8..12 match 0x00005efe or 0x02005efe)
-    iid_upper = (raw_int >> 32) & 0xFDFFFFFF
-    if iid_upper == 0x00005EFE:
-        found.append(ipaddress.IPv4Address(raw_int & 0xFFFFFFFF))
+    # 7. RFC 5214 ISATAP (interface ID bytes 8..12 match 0x00005efe or 0x02005efe).
+    # Exclude disjoint transition prefixes so e.g. Teredo obfuscated port 0x5efe is never misparsed.
+    if (
+        ip_obj not in _TEREDO_NET
+        and ip_obj not in _NAT64_WELL_KNOWN_NET
+        and ip_obj not in _NAT64_LOCAL_NET
+        and ip_obj not in _SIXTOFOUR_NET
+    ):
+        iid_upper = (raw_int >> 32) & 0xFDFFFFFF
+        if iid_upper == 0x00005EFE:
+            found.append(ipaddress.IPv4Address(raw_int & 0xFFFFFFFF))
 
     # Deduplicate while preserving deterministic order
     seen: set[int] = set()

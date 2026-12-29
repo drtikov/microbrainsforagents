@@ -195,34 +195,25 @@ pub const fn classify_ipv6_egress(
         && ip[4] == 0x00
         && ip[5] == 0x01;
     if nat64_wk || nat64_local {
-        let v = classify_ipv4_egress([ip[12], ip[13], ip[14], ip[15]], allow_loopback, allow_private);
-        if !matches!(v, IpEgressVerdict::AllowedPublic) {
-            return v;
-        }
+        return classify_ipv4_egress([ip[12], ip[13], ip[14], ip[15]], allow_loopback, allow_private);
     }
 
     // 4. 6to4 2002::/16
     if ip[0] == 0x20 && ip[1] == 0x02 {
-        let v = classify_ipv4_egress([ip[2], ip[3], ip[4], ip[5]], allow_loopback, allow_private);
-        if !matches!(v, IpEgressVerdict::AllowedPublic) {
-            return v;
-        }
+        return classify_ipv4_egress([ip[2], ip[3], ip[4], ip[5]], allow_loopback, allow_private);
     }
 
-    // 5. Teredo 2001:0000::/32 (check BOTH server & XOR-inverted client IPv4)
+    // 5. Teredo 2001:0000::/32 (check BOTH server & XOR-inverted client IPv4; do not fall through to ISATAP)
     if ip[0] == 0x20 && ip[1] == 0x01 && ip[2] == 0x00 && ip[3] == 0x00 {
         let srv = classify_ipv4_egress([ip[4], ip[5], ip[6], ip[7]], allow_loopback, allow_private);
         if !matches!(srv, IpEgressVerdict::AllowedPublic) {
             return srv;
         }
-        let cli = classify_ipv4_egress(
+        return classify_ipv4_egress(
             [ip[12] ^ 0xff, ip[13] ^ 0xff, ip[14] ^ 0xff, ip[15] ^ 0xff],
             allow_loopback,
             allow_private,
         );
-        if !matches!(cli, IpEgressVerdict::AllowedPublic) {
-            return cli;
-        }
     }
 
     // 6. ISATAP (interface ID ::0000:5efe:w.x.y.z or ::0200:5efe:w.x.y.z)

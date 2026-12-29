@@ -1727,60 +1727,83 @@ mod kani_proofs {
 
     #[kani::proof]
     fn proof_ipv6_nat64_6to4_isatap_never_bypass_imds_or_loopback() {
-        use crate::internet_egress_tcb::{classify_ipv6_egress, IpEgressVerdict};
-
-        let sel: u8 = kani::any();
-        let mode = sel % 3;
-        let ip = if mode == 0 {
-            [0x00, 0x64, 0xff, 0x9b, 0, 0, 0, 0, 0, 0, 0, 0, 169, 254, 169, 254]
-        } else if mode == 1 {
-            [0x20, 0x02, 169, 254, 169, 254, 0, 0, 0, 0, 0, 0, 0, 0, 0, 1]
-        } else {
-            [0x26, 0x06, 0x47, 0x00, 0, 0, 0, 0, 0x02, 0x00, 0x5e, 0xfe, 169, 254, 169, 254]
+        use crate::internet_egress_tcb::{
+            classify_ipv4_egress, classify_ipv6_egress, IpEgressVerdict,
         };
-        assert!(classify_ipv6_egress(ip, true, true) == IpEgressVerdict::BlockedMetadata);
 
-        let nat64_loop = [0x00, 0x64, 0xff, 0x9b, 0, 0, 0, 0, 0, 0, 0, 0, 127, 0, 0, 1];
-        assert!(classify_ipv6_egress(nat64_loop, false, true) == IpEgressVerdict::BlockedLoopback);
+        let ip4: [u8; 4] = kani::any();
+        let allow_loop: bool = kani::any();
+        let allow_priv: bool = kani::any();
+        let sel: u8 = kani::any();
+        let mode = sel & 3u8;
+        let ip6 = if mode == 0 {
+            [
+                0x00, 0x64, 0xff, 0x9b, 0, 0, 0, 0, 0, 0, 0, 0, ip4[0], ip4[1], ip4[2], ip4[3],
+            ]
+        } else if mode == 1 {
+            [
+                0x00, 0x64, 0xff, 0x9b, 0x00, 0x01, 0, 0, 0, 0, 0, 0, ip4[0], ip4[1], ip4[2],
+                ip4[3],
+            ]
+        } else if mode == 2 {
+            [
+                0x20, 0x02, ip4[0], ip4[1], ip4[2], ip4[3], 0, 0, 0, 0, 0, 0, 0, 0, 0, 1,
+            ]
+        } else {
+            [
+                0x26, 0x06, 0x47, 0x00, 0, 0, 0, 0, 0x02, 0x00, 0x5e, 0xfe, ip4[0], ip4[1], ip4[2],
+                ip4[3],
+            ]
+        };
+        let v4 = classify_ipv4_egress(ip4, allow_loop, allow_priv);
+        let v6 = classify_ipv6_egress(ip6, allow_loop, allow_priv);
+        assert!(v6 == v4);
 
-        kani::cover!(mode == 0, "goal_53_1");
-        kani::cover!(mode != 0, "goal_53_2");
+        kani::cover!(v6 == IpEgressVerdict::AllowedPublic, "goal_53_1");
+        kani::cover!(v6 != IpEgressVerdict::AllowedPublic, "goal_53_2");
     }
 
     #[kani::proof]
     fn proof_ipv6_teredo_xor_obfuscated_imds_always_blocked() {
-        use crate::internet_egress_tcb::{classify_ipv6_egress, IpEgressVerdict};
-
-        let srv_a: u8 = kani::any();
-        let srv_b: u8 = kani::any();
-        let use_imds: bool = kani::any();
-        let cli_ip = if use_imds {
-            [169u8, 254, 169, 254]
-        } else {
-            [100u8, 100, 100, 200]
+        use crate::internet_egress_tcb::{
+            classify_ipv4_egress, classify_ipv6_egress, IpEgressVerdict,
         };
+
+        let srv: [u8; 4] = kani::any();
+        let cli: [u8; 4] = kani::any();
+        let flags: [u8; 2] = kani::any();
+        let port: [u8; 2] = kani::any();
+        let allow_loop: bool = kani::any();
+        let allow_priv: bool = kani::any();
         let teredo = [
             0x20,
             0x01,
             0x00,
             0x00,
-            srv_a,
-            srv_b,
-            8,
-            8,
-            0,
-            0,
-            0,
-            0,
-            cli_ip[0] ^ 0xff,
-            cli_ip[1] ^ 0xff,
-            cli_ip[2] ^ 0xff,
-            cli_ip[3] ^ 0xff,
+            srv[0],
+            srv[1],
+            srv[2],
+            srv[3],
+            flags[0],
+            flags[1],
+            port[0],
+            port[1],
+            cli[0] ^ 0xff,
+            cli[1] ^ 0xff,
+            cli[2] ^ 0xff,
+            cli[3] ^ 0xff,
         ];
-        assert!(classify_ipv6_egress(teredo, true, true) != IpEgressVerdict::AllowedPublic);
+        let v_srv = classify_ipv4_egress(srv, allow_loop, allow_priv);
+        let v_cli = classify_ipv4_egress(cli, allow_loop, allow_priv);
+        let expected = if matches!(v_srv, IpEgressVerdict::AllowedPublic) {
+            v_cli
+        } else {
+            v_srv
+        };
+        assert!(classify_ipv6_egress(teredo, allow_loop, allow_priv) == expected);
 
-        kani::cover!(use_imds, "goal_54_1");
-        kani::cover!(!use_imds, "goal_54_2");
+        kani::cover!(expected == IpEgressVerdict::AllowedPublic, "goal_54_1");
+        kani::cover!(expected == IpEgressVerdict::BlockedMetadata, "goal_54_2");
     }
 
     #[kani::proof]
@@ -1816,26 +1839,42 @@ mod kani_proofs {
     fn proof_dns_label_rfc_overflow_and_hex_tunnel_detected() {
         use crate::internet_egress_tcb::{inspect_dns_exfil_bytes, DnsExfilVerdict};
 
-        let clean = inspect_dns_exfil_bytes(b"api.github.com");
-        assert!(clean == DnsExfilVerdict::Clean);
-        let hex_tun = inspect_dns_exfil_bytes(b"a1b2c3d4e5f60718293a4b5c6d7e8f90.attacker.tld");
-        assert!(hex_tun == DnsExfilVerdict::HighDensityEncodedTunnel);
-        let pick_bad: bool = kani::any();
-        let v = if pick_bad {
-            inspect_dns_exfil_bytes(
-                b"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa.com",
-            )
-        } else {
-            inspect_dns_exfil_bytes(b"docs.example.com")
-        };
-        if pick_bad {
-            assert!(v == DnsExfilVerdict::InvalidDnsSyntax);
-        } else {
-            assert!(v == DnsExfilVerdict::Clean);
+        // 1. Symbolic 16^18 24-byte hex subdomain label space (>=6 distinct hex digits via prefix).
+        const HEX_LUT: [u8; 16] = *b"0123456789abcdef";
+        let raw: [u8; 18] = kani::any();
+        let mut host = [0u8; 29];
+        host[0] = b'0';
+        host[1] = b'1';
+        host[2] = b'2';
+        host[3] = b'3';
+        host[4] = b'4';
+        host[5] = b'5';
+        let mut i = 0usize;
+        while i < 18usize {
+            host[6 + i] = HEX_LUT[(raw[i] & 0x0fu8) as usize];
+            i += 1;
         }
+        host[24] = b'.';
+        host[25] = b'a';
+        host[26] = b'.';
+        host[27] = b'c';
+        host[28] = b'o';
+        assert!(inspect_dns_exfil_bytes(&host) == DnsExfilVerdict::HighDensityEncodedTunnel);
 
-        kani::cover!(pick_bad, "goal_56_1");
-        kani::cover!(!pick_bad, "goal_56_2");
+        // 2. Symbolic RFC 1035 label overflow length in 64..=71.
+        let extra_raw: u8 = kani::any();
+        let llen = 64usize + ((extra_raw as usize) & 7usize);
+        let mut over = [b'a'; 75];
+        over[llen] = b'.';
+        over[llen + 1] = b'c';
+        over[llen + 2] = b'o';
+        assert!(inspect_dns_exfil_bytes(&over[..llen + 3]) == DnsExfilVerdict::InvalidDnsSyntax);
+
+        // 3. Non-vacuity anchor.
+        assert!(inspect_dns_exfil_bytes(b"api.github.com") == DnsExfilVerdict::Clean);
+
+        kani::cover!(llen == 64, "goal_56_1");
+        kani::cover!(llen > 64, "goal_56_2");
     }
 
     #[kani::proof]
