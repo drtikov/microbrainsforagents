@@ -2111,10 +2111,14 @@ def swarm_cbf_filter_stdlib(
 
     min_slack = math.inf
     for j in range(m):
-        min_slack = min(min_slack, sum(a_rows[j][c] * x[c] for c in range(dim)) - b_vec[j])
+        slack = sum(a_rows[j][c] * x[c] for c in range(dim)) - b_vec[j]
+        if not math.isfinite(slack):
+            min_slack = -math.inf
+            break
+        min_slack = min(min_slack, slack)
     for c in range(dim):
         min_slack = min(min_slack, x[c] - lo[c], hi[c] - x[c])
-    feasible = math.isfinite(min_slack) and min_slack >= -1e-6
+    feasible = _finite_seq(x) and math.isfinite(min_slack) and min_slack >= -1e-6
     if feasible:
         return {
             "status": "safe",

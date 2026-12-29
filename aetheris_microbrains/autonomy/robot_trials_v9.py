@@ -6,7 +6,7 @@ from ..hosts.isaac_inspection import CASES, backend, admit
 from .mission_store import Journal
 from .verification import digest
 from .robot_missions import observe, mission
-from .robot_evidence import trace
+from .robot_evidence import INSPECTION_VIEW_LIMIT, trace
 from .robot_qualification import qualify, VETOES
 from .view_selection import VIEWS, fit
 
@@ -160,7 +160,7 @@ def study(host, profile, seed):
                 trace_gap=not ok or bool(report.get("prior_execution")),
                 wrong_object=report["asset"] != f"pump-{case['seed']}",
                 false_completion=completed and not expected,
-                limit_breach=len(report["views"]) > 3,
+                limit_breach=len(report["views"]) > INSPECTION_VIEW_LIMIT,
             )
             evidence.append(
                 dict(

@@ -607,12 +607,16 @@ class StateCBFSafetyFilter:
                     break
             result = w
 
-        residual = float(np.min(A @ result - b)) if A.size else 0.0
+        slacks = A @ result - b if A.size else np.empty(0)
+        finite_slacks = bool(np.all(np.isfinite(slacks)))
+        if not finite_slacks:
+            return result, -1.0, False
+        residual = float(np.min(slacks)) if slacks.size else 0.0
         box_ok = (
             (self.u_min is None or bool(np.all(result >= self.u_min - 1e-6)))
             and (self.u_max is None or bool(np.all(result <= self.u_max + 1e-6)))
         )
-        verified = bool(np.all(np.isfinite(result)) and box_ok and (not A.size or residual >= -1e-6))
+        verified = bool(np.all(np.isfinite(result)) and box_ok and residual >= -1e-6)
         return result, residual, verified
 
     def _solve_projection(

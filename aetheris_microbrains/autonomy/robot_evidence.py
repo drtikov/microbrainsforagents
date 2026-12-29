@@ -2,12 +2,15 @@
 
 import json
 import sqlite3
+import math
 from contextlib import closing
 from ..core.flight_recorder import FlightDataRecorder
 from ..hosts.isaac_inspection import admit, fresh
 from .verification import digest, encode
 from .effect_store import Effects
 from .mission_store import Journal
+
+INSPECTION_VIEW_LIMIT = 3
 
 
 def record(request, response):
@@ -29,7 +32,7 @@ def supported(contract, rows):
     """Check contiguous applied feedback and intersect independently sourced intervals."""
     m = contract["deployment"]
     admit(contract["profile"], m)
-    if not 1 <= len(rows) <= 3:
+    if not 1 <= len(rows) <= INSPECTION_VIEW_LIMIT:
         return False
     pose = "front"
     now = 1000
@@ -278,6 +281,8 @@ def trace(host, key):
         )
         observed = history == want
         ok = ok and observed
+    elif c.get("intent") and result["state"] == "verified":
+        ok = False
     return dict(
         receiver_history=observed,
         consistent=bool(ok),
@@ -310,6 +315,13 @@ def export_bundle(host, key):
 
 def verify_bundle(bundle, pin):
     """Reconstruct a verified receipt from a frozen, independently pinned export."""
+    try:
+        return _verify_bundle(bundle, pin)
+    except (AttributeError, IndexError, KeyError, TypeError, ValueError, OverflowError):
+        return False
+
+
+def _verify_bundle(bundle, pin):
     if digest(bundle) != pin or bundle["schema"] != "inspection-receipt/1":
         return False
     key = bundle["mission"]
@@ -317,13 +329,15 @@ def verify_bundle(bundle, pin):
     head = None
     for seq, event in enumerate(events):
         head = digest([key, seq, head, event])
-    if head != bundle["head"] or len(events) not in (4, 6, 8):
+    if head != bundle["head"] or not events:
         return False
     if events[0]["kind"] != "inspection" or events[-1]["kind"] != "terminal":
         return False
     c = events[0]["data"]
     result = events[-1]["data"]
     rows = []
+    if (len(events) - 2) % 2:
+        return False
     for request, observation in zip(events[1:-1:2], events[2:-1:2]):
         if request["kind"] != "request" or observation["kind"] != "observation":
             return False
@@ -337,6 +351,8 @@ def verify_bundle(bundle, pin):
     effects = bundle["effects"]
     if not effects or any(e.get("operation") != op for e in effects):
         return False
+    if sum(event["kind"] == "dispatched" for event in effects) > 2:
+        return False
     previous = None
     transitions = {
         None: ("reserved",),
@@ -349,11 +365,37 @@ def verify_bundle(bundle, pin):
             return False
         previous = event["kind"]
     request = effects[0]["request"]
+    # Inspection receipts use one host-owned grant, with no delegations.
+    # Reconstruct that contract without treating the bundle as source attestation.
+    from ..core.mission_authority import Grant, decide
+
+    grant = Grant(
+        "fixture",
+        "observer",
+        c["profile"],
+        ("close",),
+        (c["asset"],),
+        ("internal",),
+        c["expiry"],
+        "v9/1",
+    )
+    grant_id = "v8-" + digest([key, None, grant.record()])
+    issued = request["issued"]
+    if (
+        type(issued) not in (int, float)
+        or not math.isfinite(issued)
+        or effects[0]["grant"] != grant_id
+        or decide(grant, request, issued) != "allow"
+        or request["size"] != len(encode(body).encode())
+        or request["pin"] != digest([c["asset"], c["deployment"]])
+    ):
+        return False
     return (
         key == c["mission"] == result["mission"]
         and result["asset"] == c["asset"]
         and result["state"] == "verified"
         and result["evidence"] == digest(rows)
+        and result["views"] == [row["request"]["action"] for row in rows]
         and supported(c, rows)
         and previous == "settled"
         and request["tool"] == "close"

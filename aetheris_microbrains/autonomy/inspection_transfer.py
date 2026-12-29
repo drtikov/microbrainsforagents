@@ -4,7 +4,7 @@ from ..hosts.cosmos_edge import validate_chunk
 from .robot_transfer import Resource
 
 
-def inventory_mission(host, seed, generation):
+def inventory_mission(host, seed, generation, *, count_conflict=False):
     """Run a bounded simulated shelf visit and commit only a supported count."""
     from .mission_store import Journal
     from .verification import digest
@@ -34,7 +34,7 @@ def inventory_mission(host, seed, generation):
         shelf=shelf,
         generation=generation,
         camera=dict(item=item, source="camera", count=seed % 10),
-        scale=dict(item=item, source="scale", count=seed % 10),
+        scale=dict(item=item, source="scale", count=seed % 10 + int(count_conflict)),
     )
     admitted = inventory_visit(route, snapshot, visit)
     evidence = journal.publish(

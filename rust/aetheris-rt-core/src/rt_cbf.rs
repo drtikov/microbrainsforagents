@@ -313,6 +313,9 @@ pub fn dykstra_cbf_project(
 
                 let a_norm2 = dot_n(&hs.a, &hs.a, dim);
                 let viol = hs.b - dot_n(&hs.a, &y, dim);
+                if !is_finite_f64(a_norm2) || !is_finite_f64(viol) {
+                    return CbfFilterResult::error(CbfStatus::UnsafeNoSolution, dim, u_nominal);
+                }
                 let mut proj = y;
                 if viol > 0.0 && a_norm2 > 1e-18 {
                     let step = viol / a_norm2;
@@ -327,6 +330,9 @@ pub fn dykstra_cbf_project(
                 d = 0;
                 while d < dim {
                     let s_new = y[d] - proj[d];
+                    if !is_finite_f64(s_new) || !is_finite_f64(proj[d]) {
+                        return CbfFilterResult::error(CbfStatus::UnsafeNoSolution, dim, u_nominal);
+                    }
                     if abs_f64(s_new - s_half[h_idx][d]) > tol {
                         converged = false;
                     }
@@ -346,6 +352,9 @@ pub fn dykstra_cbf_project(
                         converged = false;
                     }
                     let s_new = y - proj;
+                    if !is_finite_f64(s_new) || !is_finite_f64(proj) {
+                        return CbfFilterResult::error(CbfStatus::UnsafeNoSolution, dim, u_nominal);
+                    }
                     if abs_f64(s_new - s_box[d]) > tol {
                         converged = false;
                     }
@@ -367,6 +376,9 @@ pub fn dykstra_cbf_project(
     let mut h_idx = 0usize;
     while h_idx < m {
         let slack = dot_n(&halfspaces[h_idx].a, &w, dim) - halfspaces[h_idx].b;
+        if !is_finite_f64(slack) {
+            return CbfFilterResult::error(CbfStatus::UnsafeNoSolution, dim, u_nominal);
+        }
         if slack < min_slack {
             min_slack = slack;
         }
@@ -513,7 +525,11 @@ pub fn weighted_cbf_qp_solve(
     while d < dim {
         h_inv[d] = 1.0 / h_diag[d];
         z[d] = -c_vec[d];
-        u[d] = clamp_box_dim(z[d] * h_inv[d], d, u_min, u_max);
+        let candidate = z[d] * h_inv[d];
+        if !is_finite_f64(candidate) {
+            return WeightedQpResult::error(CbfStatus::UnsafeNoSolution, dim);
+        }
+        u[d] = clamp_box_dim(candidate, d, u_min, u_max);
         d += 1;
     }
 
@@ -530,6 +546,9 @@ pub fn weighted_cbf_qp_solve(
         }
         if hard_flags[j] == 0 {
             acc += inv_rho;
+        }
+        if !is_finite_f64(acc) {
+            return WeightedQpResult::error(CbfStatus::UnsafeNoSolution, dim);
         }
         d_jj[j] = acc;
         j += 1;
@@ -549,9 +568,16 @@ pub fn weighted_cbf_qp_solve(
                 let is_soft = hard_flags[j] == 0;
                 let au = dot_n(&halfspaces[j].a, &u, dim);
                 let r_j = halfspaces[j].b - au - if is_soft { lambda[j] * inv_rho } else { 0.0 };
+                if !is_finite_f64(r_j) {
+                    return WeightedQpResult::error(CbfStatus::UnsafeNoSolution, dim);
+                }
 
                 if d_jj[j] > 1e-18 {
-                    let lam_new = (lambda[j] + r_j / d_jj[j]).clamp(0.0, 1e12);
+                    let candidate = lambda[j] + r_j / d_jj[j];
+                    if !is_finite_f64(candidate) {
+                        return WeightedQpResult::error(CbfStatus::UnsafeNoSolution, dim);
+                    }
+                    let lam_new = candidate.clamp(0.0, 1e12);
                     let d_lam = lam_new - lambda[j];
                     let ad = abs_f64(d_lam);
                     if ad > max_delta {
@@ -562,13 +588,20 @@ pub fn weighted_cbf_qp_solve(
                         d = 0;
                         while d < dim {
                             z[d] += d_lam * halfspaces[j].a[d];
-                            u[d] = clamp_box_dim(z[d] * h_inv[d], d, u_min, u_max);
+                            let candidate = z[d] * h_inv[d];
+                            if !is_finite_f64(candidate) {
+                                return WeightedQpResult::error(CbfStatus::UnsafeNoSolution, dim);
+                            }
+                            u[d] = clamp_box_dim(candidate, d, u_min, u_max);
                             d += 1;
                         }
                     }
                 }
 
                 let au_after = dot_n(&halfspaces[j].a, &u, dim);
+                if !is_finite_f64(au_after) {
+                    return WeightedQpResult::error(CbfStatus::UnsafeNoSolution, dim);
+                }
                 let kkt_r = if is_soft {
                     let g = halfspaces[j].b - au_after - lambda[j] * inv_rho;
                     if lambda[j] > 0.0 || g > 0.0 {
@@ -606,6 +639,9 @@ pub fn weighted_cbf_qp_solve(
     j = 0;
     while j < m {
         let slack = dot_n(&halfspaces[j].a, &u, dim) - halfspaces[j].b;
+        if !is_finite_f64(slack) {
+            return WeightedQpResult::error(CbfStatus::UnsafeNoSolution, dim);
+        }
         if hard_flags[j] != 0 {
             if slack < min_hard_slack {
                 min_hard_slack = slack;

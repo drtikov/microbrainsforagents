@@ -15,6 +15,30 @@ pub const fn capability_mask_is_subset(child_caps: u64, parent_caps: u64) -> boo
     (child_caps & !parent_caps) == 0
 }
 
+#[cfg(test)]
+#[test]
+fn full_capacity_mixed_slack_fails_closed() {
+    use crate::rt_cbf::{
+        dykstra_cbf_project, weighted_cbf_qp_solve, CbfHalfspace, SolverConfig,
+    };
+    let mut command = [0.0; 64];
+    command[..4].fill(2.0);
+    let mut coefficients = [0.0; 64];
+    coefficients[..4].copy_from_slice(&[f64::MAX, f64::MAX, -f64::MAX, -f64::MAX]);
+    let good = CbfHalfspace::new(&[0.0; 64], -1.0);
+    let mut barriers = [good; 128];
+    let config = SolverConfig { u_min: None, u_max: None, max_iters: 0, tol: 1e-6 };
+    let weighted = |barriers: &[CbfHalfspace]| {
+        weighted_cbf_qp_solve(&[1.0; 64], &command.map(|v| -v), barriers, &[1; 128], 0.0, &config)
+    };
+    assert!(dykstra_cbf_project(&command, &barriers, None, None, 0, 1e-6).verified_safe);
+    assert!(weighted(&barriers).verified_safe);
+    barriers[127] = CbfHalfspace::new(&coefficients, 0.0);
+    assert!(!dykstra_cbf_project(&command, &barriers, None, None, 0, 1e-6).verified_safe);
+    assert!(!dykstra_cbf_project(&command, &barriers, None, None, 4, 1e-6).verified_safe);
+    assert!(!weighted(&barriers).verified_safe);
+}
+
 #[cfg(kani)]
 mod kani_proofs {
     use super::*;

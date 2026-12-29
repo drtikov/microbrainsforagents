@@ -40,3 +40,6 @@
 | [MPPI minimum](https://github.com/drtikov/microbrainsforagents/blob/cd4dc020789c613de763c095ecf4f3f53ef424fd/rust/aetheris-rt-core/src/rt_mppi.rs#L154 "proof_best_sample_index_is_minimal") | Nightly | 4 | Three symbolic f32 costs. Returns a finite minimum or None only when all are nonfinite. | Tie index, arbitrary lengths or full MPPI control |
 
 The push job used Kani 0.69.0. The 17 summaries total 2,450 checks, including 34 unreachable checks across six harnesses. The unreachable descriptions concern indexing and arithmetic checks. They do not identify 34 unreachable business rules. No harness in this inventory declares a `kani::cover!` witness. The [Kani result definitions](https://model-checking.github.io/kani/verification-results.html) distinguish unreachable assertions from satisfied cover goals.
+## Capacity and numeric regression coverage
+
+The Rust CBF crate tests a feasible command and rejection of overflowing constraint arithmetic with 64 coordinates and 128 barriers. These are execution tests at the supported capacity. The symbolic projection harnesses retain the bounded dimensions in [the generated scope table](KANI_CURRENT.md). The Seqlock has a separate [Loom model](../rust/slot-model/src/lib.rs) for concurrent readers and writers.

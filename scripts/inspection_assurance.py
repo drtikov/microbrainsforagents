@@ -37,6 +37,9 @@ def measure(state):
     visits = [run(state, "inventory-visit", "--map-generation", str(i)) for i in (1, 2)]
     if [v["state"] for v in visits] != ["confirmed", "abstained"]:
         raise ValueError("map generation control failed")
+    disagreement = run(state, "inventory-visit", "--seed", "1", "--count-conflict")
+    if disagreement["state"] != "abstained":
+        raise ValueError("independent count disagreement control failed")
     with sqlite3.connect(state / "autonomy/v3/delivery.sqlite") as db:
         if db.execute("SELECT id FROM robot_received").fetchall() != [
             (visits[0]["operation"],)

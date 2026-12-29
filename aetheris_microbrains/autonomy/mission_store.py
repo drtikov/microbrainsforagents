@@ -32,23 +32,30 @@ class Journal:
         return events, head
 
     def append(self, key, head, kind, **data):
-        event = dict(kind=kind, actor=self.actor, data=data)
+        return self.append_batch((key, head, kind, data))[0]
+
+    def append_batch(self, *entries):
+        """Commit related stream changes under one lease and one transaction."""
+        heads = []
         with self.host.registry.transaction(True) as db:
             if self.guard:
                 self.guard(db)
-            row = db.execute(
-                "SELECT seq,head FROM mission_events WHERE stream=? ORDER BY seq DESC LIMIT 1",
-                (key,),
-            ).fetchone()
-            if (row["head"] if row else None) != head:
-                raise ValueError("stale mission generation")
-            seq = row["seq"] + 1 if row else 0
-            new = digest([key, seq, head, event])
-            db.execute(
-                "INSERT INTO mission_events VALUES(?,?,?,?)",
-                (key, seq, encode(event), new),
-            )
-            return new
+            for key, head, kind, data in entries:
+                event = dict(kind=kind, actor=self.actor, data=data)
+                row = db.execute(
+                    "SELECT seq,head FROM mission_events WHERE stream=? ORDER BY seq DESC LIMIT 1",
+                    (key,),
+                ).fetchone()
+                if (row["head"] if row else None) != head:
+                    raise ValueError("stale mission generation")
+                seq = row["seq"] + 1 if row else 0
+                new = digest([key, seq, head, event])
+                db.execute(
+                    "INSERT INTO mission_events VALUES(?,?,?,?)",
+                    (key, seq, encode(event), new),
+                )
+                heads.append(new)
+        return heads
 
     def publish(self, kind, **data):
         key = digest([kind, data])

@@ -62,6 +62,7 @@ def register(parser):
     ):
         p = commands.add_parser(name)
         if name == "inventory-visit":
+            p.add_argument("--count-conflict", action="store_true")
             p.add_argument("--seed", type=int, default=0)
             p.add_argument("--map-generation", type=int, default=1)
         if name in ("robot-inventory", "robot-study-v9", "supervisor-v9"):

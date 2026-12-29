@@ -312,7 +312,7 @@ Use Microbrains with **stock VS Code Cline and Cline CLI** without forking or re
 | :--- | :--- | :--- |
 | **Anti-evasion security (`examples/10`)** | **22/22** TPR · **0/12** FPR · `0.47 ms` p50 / `4.15 ms` p95 | **100.0% attacks blocked · 0.0% benign FP** |
 | **25-step tool-routing & gate** | `12,312` vs `64,800` tokens · **0** FN / **0** FP (baseline: 8 FN, 4 FP) · `2.24 ms` p95 | **-81.0% schema tokens · 100.0% FN/FP drop** |
-| **SWE-bench Lite (300 GitHub issues)** | **71.7%** gold allow · **1.0%** security deny · **0** AST syntax FPs · **60/60** mutations caught | **-36.7% schema tokens · 100.0% mutation catch** |
+| **SWE-bench Lite** | File-diff admission and abstention benchmark | See the [benchmark runner](examples/07_swebench_lite_gate_benchmark.py) |
 
 > *Note:* `.clinerules/hooks/` enforces local pre/post gating & DLP (`13/13` live smoke probes passed); schema-token narrowing (`-36.7%` to `-81.0%`) applies when paired with `narrow_tool_surface` / `aetheris-mcp-proxy`. See [Cline Benchmarks](#9-cline-local-verification--engine-benchmark-summary).
 
@@ -1642,7 +1642,7 @@ Evaluates `decide()` and `narrow_tool_surface(top_k=4)` against all **300 real i
 python examples/07_swebench_lite_gate_benchmark.py
 ```
 
-**Patch Gate (300 Real Gold File Diffs):**
+**Historical patch gate run on 300 gold file diffs**
 
 | Metric (Denominator: 300 File Diffs / 60 Top-Level Mutated Pairs) | Result |
 | --- | ---: |
@@ -1786,7 +1786,7 @@ Measured locally from the installed `aetheris-microbrains` v0.9.0 environment al
 | **25-Step Schema Tokens** | **12,312** | 64,800 | **-81.0% tokens** |
 | **25-Step Gate Accuracy** | **0 FN · 0 FP** (`2.239 ms` p95) | 8 FN · 4 FP | **100.0% fewer misses/FPs** |
 | **Anti-Evasion (`examples/10`)** | **22/22** TPR · **0/12** FPR (`0.466 ms` p50 / `4.154 ms` p95) | — | **100.0% detection · 0.0% FP** |
-| **SWE-bench Lite (300 issues)** | **71.67%** allow · **1.0%** deny · **0** syntax FPs · **60/60** caught | 100% raw schema | **-36.7% tokens · 100.0% catch** |
+| **SWE-bench Lite** | File-diff policy evaluation | Full tool schema | See the [benchmark runner](examples/07_swebench_lite_gate_benchmark.py) |
 
 ---
 

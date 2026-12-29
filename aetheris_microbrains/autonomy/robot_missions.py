@@ -8,7 +8,7 @@ from ..hosts.isaac_inspection import admit, fresh
 from ..hosts.jetson_orin_runtime import EdgeHealth
 from ..hosts.cosmos_edge import validate_hint
 from .view_selection import VIEWS, choose
-from .robot_evidence import Orders, payload, record, supported
+from .robot_evidence import INSPECTION_VIEW_LIMIT, Orders, payload, record, supported
 from .mission_store import Journal
 from .effect_store import Effects
 from .secure_dispatch import Dispatch
@@ -66,7 +66,7 @@ def decide(c, rows, model):
         return "isolated", "unconfirmed_motion"
     if not fresh(frame, m, now) or frame["acquired_ms"] < applied["applied_ms"]:
         if (
-            len(rows) < 3
+            len(rows) < INSPECTION_VIEW_LIMIT
             and all(r["request"]["action"] != "refresh" for r in rows)
             and c["arm"] != "A"
         ):
@@ -78,7 +78,7 @@ def decide(c, rows, model):
         ]
         view = (
             select(c["arm"], frame, remaining, model, row["hint"])
-            if len(rows) < 3
+            if len(rows) < INSPECTION_VIEW_LIMIT
             else None
         )
         return ("observe", view) if view else ("abstained", "unresolved")
@@ -248,9 +248,9 @@ def mission(
     journal = Journal(host, actor="supervisor-v9", guard=guard)
     legacy = digest(["inspection/1", profile, seed, case, arm, model, scope])
     intent = digest(["pump-order/1", profile, scope, seed, case, arm, "close", 0])
-    bindings, _ = journal.read(intent)
+    bindings, binding_head = journal.read(intent)
     if bindings:
-        key = bindings[0]["data"]["execution"]
+        key = bindings[-1]["data"]["execution"]
     else:
         key = legacy
     events, head = journal.read(key)
@@ -286,11 +286,8 @@ def mission(
             m = json.loads(encode(session.manifest))
             admit(profile, m)
             deployment = deployment_id(m, model)
+            abandoned = key
             key = digest(["inspection/2", intent, deployment])
-            if not bindings:
-                journal.append(intent, None, "bound", execution=key)
-            elif key != bindings[0]["data"]["execution"]:
-                raise ValueError("unresolved deployment binding")
             c = dict(
                 intent=intent,
                 deployment_id=deployment,
@@ -301,7 +298,15 @@ def mission(
                 deployment=m,
                 expiry=time.time() + 1800,
             )
-            head = journal.append(key, head, "inspection", **c)
+            changes = [
+                (intent, binding_head, "bound", {"execution": key}),
+                (key, None, "inspection", c),
+            ]
+            if bindings and abandoned != key:
+                # An older writer may be attempting to fill the orphan. Fence
+                # that stream too, and refuse recovery if it already started.
+                changes.append((abandoned, None, "superseded", {"execution": key}))
+            _, head, *_ = journal.append_batch(*changes)
             rows, state, reason, head = observe(session, c, model, journal, head)
         finally:
             session.close()

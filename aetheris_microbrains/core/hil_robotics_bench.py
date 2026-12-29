@@ -259,6 +259,7 @@ def _stdlib_dykstra_cbf_or_brake(
     """Pure-stdlib Dykstra alternating projection CBF-QP with Simplex braking fallback."""
     dim = len(u_nom)
     m = len(A_rows)
+    finite_command = all(math.isfinite(value) for value in u_nom)
     u = [max(u_min[j], min(u_max[j], float(u_nom[j]))) for j in range(dim)]
     p_box = [0.0] * dim
     p_hs = [[0.0] * dim for _ in range(m)]
@@ -293,12 +294,15 @@ def _stdlib_dykstra_cbf_or_brake(
         if max_shift < tol:
             break
 
-    min_slack = math.inf
+    min_slack = math.inf if m else 0.0
     for r_idx, row in enumerate(A_rows):
         slack = sum(row[j] * u[j] for j in range(dim)) - b_vec[r_idx]
+        if not math.isfinite(slack):
+            min_slack = -math.inf
+            break
         min_slack = min(min_slack, slack)
-    if not math.isfinite(min_slack):
-        min_slack = 0.0
+    if not finite_command or not all(math.isfinite(value) for value in u) or not math.isfinite(min_slack):
+        min_slack = -1.0
 
     if min_slack < -1e-3:
         u_brake = [

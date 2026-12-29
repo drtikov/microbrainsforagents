@@ -84,7 +84,7 @@ def cycle(host, profile, seed, continuous=False, *, drill=None):
 def command(args):
     if args.operation == "inventory-visit":
         return inspection_transfer.inventory_mission(
-            Host(), args.seed, args.map_generation
+            Host(), args.seed, args.map_generation, count_conflict=args.count_conflict
         )
     if args.operation == "robot-trace-v9":
         try:
