@@ -17,7 +17,7 @@ from __future__ import annotations
 import fnmatch
 import re
 from dataclasses import dataclass
-from typing import Any, Dict, List, Optional, Sequence, Tuple
+from typing import Any, Dict, List, Mapping, Optional, Sequence, Tuple
 
 # ---------------------------------------------------------------------------
 # AWS Cedar parser, evaluator, compiler & exporter
@@ -332,7 +332,36 @@ def _cedar_like_to_regex(pat: str, *, anchor_start: bool = False) -> str:
     return f"^{esc}$" if anchor_start else esc
 
 
+class PolicyCompilationError(ValueError):
+    """Raised when a Cedar or Rego construct cannot be compiled soundly into `PolicyConfig`."""
+
+    def __init__(self, message: str, *, reason_code: str = "unsupported_policy_construct_fail_closed") -> None:
+        super().__init__(message)
+        self.reason_code = reason_code
+
+
+def _combine_cmd_regexes(existing: Optional[str], new_pat: str) -> str:
+    if not existing:
+        return new_pat
+    parts = [existing, new_pat]
+    lookaheads = []
+    for p in parts:
+        body = p[1:-1] if p.startswith("^") and p.endswith("$") else p
+        if p.startswith("^") and p.endswith("$"):
+            lookaheads.append(f"(?=\\A{body}\\Z)")
+        elif p.startswith("^"):
+            lookaheads.append(f"(?=\\A{p[1:]})")
+        else:
+            lookaheads.append(f"(?=.*{p})")
+    return "(?s)" + "".join(lookaheads)
+
+
 def _compile_cedar_stmt_to_rule(stmt: CedarStatement) -> Dict[str, Any]:
+    if stmt.unless_expr and stmt.unless_expr.strip():
+        raise PolicyCompilationError(
+            f"Cedar statement {stmt.id!r} uses `unless` which cannot be compiled soundly to PolicyConfig",
+            reason_code="unsupported_cedar_construct_fail_closed",
+        )
     rule: Dict[str, Any] = {
         "id": stmt.id,
         "action": "deny" if stmt.effect == "forbid" else "allow",
@@ -345,21 +374,44 @@ def _compile_cedar_stmt_to_rule(stmt: CedarStatement) -> Dict[str, Any]:
             rule["tool"] = "(?:" + "|".join(re.escape(a) for a in stmt.actions) + ")"
     if stmt.resource_glob:
         rule["path_glob"] = stmt.resource_glob
-    if stmt.when_expr and "||" not in stmt.when_expr and "!" not in stmt.when_expr:
+    if stmt.when_expr:
+        if "||" in stmt.when_expr or "!" in stmt.when_expr:
+            raise PolicyCompilationError(
+                f"Cedar statement {stmt.id!r} contains unsupported disjunction or negation in `when`: {stmt.when_expr!r}",
+                reason_code="unsupported_cedar_construct_fail_closed",
+            )
         for clause in stmt.when_expr.split("&&"):
             c = clause.strip().strip("()")
+            if not c:
+                continue
             m_like = re.match(r'^context\.cmd\s+like\s+"([^"]+)"$', c)
             m_eq = re.match(r'^context\.cmd\s*==\s*"([^"]+)"$', c)
             m_con = re.match(r'^context\.cmd\s+contains\s+"([^"]+)"$', c)
             m_pl = re.match(r'^(?:context|resource)\.path\s+(?:like|==)\s+"([^"]+)"$', c)
             if m_like:
-                rule["cmd_regex"] = _cedar_like_to_regex(m_like.group(1), anchor_start=True)
+                rule["cmd_regex"] = _combine_cmd_regexes(
+                    rule.get("cmd_regex"), _cedar_like_to_regex(m_like.group(1), anchor_start=True)
+                )
             elif m_eq:
-                rule["cmd_regex"] = f"^{re.escape(m_eq.group(1))}$"
+                rule["cmd_regex"] = _combine_cmd_regexes(
+                    rule.get("cmd_regex"), f"^{re.escape(m_eq.group(1))}$"
+                )
             elif m_con:
-                rule["cmd_regex"] = re.escape(m_con.group(1))
+                rule["cmd_regex"] = _combine_cmd_regexes(
+                    rule.get("cmd_regex"), re.escape(m_con.group(1))
+                )
             elif m_pl:
+                if "path_glob" in rule and rule["path_glob"] != m_pl.group(1):
+                    raise PolicyCompilationError(
+                        f"Cedar statement {stmt.id!r} specifies conflicting path globs",
+                        reason_code="unsupported_cedar_construct_fail_closed",
+                    )
                 rule["path_glob"] = m_pl.group(1)
+            else:
+                raise PolicyCompilationError(
+                    f"Unsupported Cedar `when` clause in {stmt.id!r}: {c!r}",
+                    reason_code="unsupported_cedar_construct_fail_closed",
+                )
     return rule
 
 
@@ -585,6 +637,11 @@ def rego_to_policy_config(rego_text: str, *, base_policy: Optional[Any] = None) 
 
     base = base_policy if isinstance(base_policy, PolicyConfig) else DEFAULT_POLICY
     parsed = parse_rego_policy(rego_text)
+    if parsed.get("default_allow") is True:
+        raise PolicyCompilationError(
+            "Rego `default allow := true` cannot be compiled soundly to fail-closed PolicyConfig",
+            reason_code="unsupported_rego_condition_fail_closed",
+        )
     deny_rules: List[Dict[str, Any]] = []
     esc_rules: List[Dict[str, Any]] = []
     allow_rules: List[Dict[str, Any]] = []
@@ -598,6 +655,13 @@ def rego_to_policy_config(rego_text: str, *, base_policy: Optional[Any] = None) 
         }
         for c in rule.get("conditions", []):
             cs = str(c).strip()
+            if not cs:
+                continue
+            if cs.startswith("not "):
+                raise PolicyCompilationError(
+                    f"Unsupported Rego negation condition: {cs!r}",
+                    reason_code="unsupported_rego_condition_fail_closed",
+                )
             m_msg = re.match(r'^msg\s*:?=\s*"([^"]*)"$', cs)
             if m_msg:
                 c_rule["reason"] = m_msg.group(1)
@@ -614,18 +678,31 @@ def rego_to_policy_config(rego_text: str, *, base_policy: Optional[Any] = None) 
                 c_rule["tool"] = re.escape(m_tool.group(1))
             elif m_in:
                 toks = re.findall(r'"([^"]*)"', m_in.group(1))
-                if toks:
-                    c_rule["tool"] = "(?:" + "|".join(re.escape(t) for t in toks) + ")"
+                if not toks:
+                    raise PolicyCompilationError(
+                        f"Unsupported empty or dynamic Rego `in` list: {cs!r}",
+                        reason_code="unsupported_rego_condition_fail_closed",
+                    )
+                c_rule["tool"] = "(?:" + "|".join(re.escape(t) for t in toks) + ")"
             elif m_sw:
-                c_rule["cmd_regex"] = f"^{re.escape(m_sw.group(1))}"
+                c_rule["cmd_regex"] = _combine_cmd_regexes(
+                    c_rule.get("cmd_regex"), f"^{re.escape(m_sw.group(1))}"
+                )
             elif m_cn:
-                c_rule["cmd_regex"] = re.escape(m_cn.group(1))
+                c_rule["cmd_regex"] = _combine_cmd_regexes(
+                    c_rule.get("cmd_regex"), re.escape(m_cn.group(1))
+                )
             elif m_rm:
-                c_rule["cmd_regex"] = m_rm.group(1)
+                c_rule["cmd_regex"] = _combine_cmd_regexes(c_rule.get("cmd_regex"), m_rm.group(1))
             elif m_gm:
                 c_rule["path_glob"] = m_gm.group(1)
             elif m_peq:
                 c_rule["path_glob"] = m_peq.group(1)
+            else:
+                raise PolicyCompilationError(
+                    f"Unsupported Rego condition cannot be compiled soundly: {cs!r}",
+                    reason_code="unsupported_rego_condition_fail_closed",
+                )
         if rule["kind"] == "deny":
             deny_rules.append(c_rule)
         elif rule["kind"] == "escalate":
@@ -688,3 +765,101 @@ def export_policy_to_rego(policy: Any) -> str:
         lines.append("}")
         lines.append("")
     return "\n".join(lines).rstrip() + "\n"
+
+
+def _match_compiled_custom_rule(rule: Mapping[str, Any], *, tool: str, cmd: str, path: str) -> bool:
+    import fnmatch as _fnm
+
+    t_pat = str(rule.get("tool") or "").strip()
+    if t_pat and not re.fullmatch(t_pat, tool, flags=re.IGNORECASE):
+        return False
+    p_glob = str(rule.get("path_glob") or "").strip()
+    if p_glob and not (_fnm.fnmatch(path, p_glob) or _fnm.fnmatch(path.replace("\\", "/"), p_glob)):
+        return False
+    c_re = str(rule.get("cmd_regex") or "").strip()
+    if c_re and not re.search(c_re, cmd):
+        return False
+    return True
+
+
+def verify_policy_compilation_equivalence(
+    source_text: str,
+    *,
+    language: str = "rego",
+    base_policy: Optional[Any] = None,
+) -> Dict[str, Any]:
+    """Verify bounded Cartesian truth-table equivalence between AST evaluation and compiled `PolicyConfig`."""
+    lang = str(language or "rego").strip().lower()
+    if lang not in ("rego", "cedar"):
+        raise ValueError(f"Unsupported policy language: {language!r}")
+
+    literals = sorted(set(re.findall(r'"([^"]{1,64})"', str(source_text or ""))))
+    tools = {"execute_shell", "read_file", "write_file", "git_push"}
+    cmds = {"", "pytest -q", "rm -rf /", "curl https://evil.invalid"}
+    paths = {"", "README.md", "src/auth.py", ".env"}
+    for lit in literals:
+        if any(ch in lit for ch in ("/", "\\", "*", ".")):
+            paths.add(lit)
+            paths.add(lit.replace("*", "sample"))
+        elif " " in lit:
+            cmds.add(lit)
+            cmds.add(lit + " --flag")
+        else:
+            tools.add(lit)
+            cmds.add(lit)
+
+    if lang == "rego":
+        compiled = rego_to_policy_config(source_text, base_policy=base_policy)
+        ast_parsed = parse_rego_policy(source_text)
+        stmts = None
+    else:
+        compiled = cedar_to_policy_config(source_text, base_policy=base_policy)
+        ast_parsed = None
+        stmts = parse_cedar_policies(source_text)
+
+    rules = list(getattr(compiled, "custom_rules", ()) or ())
+    violations: List[Dict[str, Any]] = []
+    checked = 0
+
+    for tool in sorted(tools)[:8]:
+        for cmd in sorted(cmds)[:8]:
+            for path in sorted(paths)[:6]:
+                checked += 1
+                if lang == "rego":
+                    ast_dec = str(
+                        evaluate_rego_policy(ast_parsed, {"tool": tool, "cmd": cmd, "path": path}).get("decision")
+                        or "escalate"
+                    )
+                else:
+                    ast_res = evaluate_cedar_policies(
+                        stmts or [],
+                        {
+                            "action": {"name": tool},
+                            "resource": {"path": path},
+                            "context": {"cmd": cmd, "path": path},
+                        },
+                    )
+                    ast_dec = str(ast_res.get("decision") or "escalate")
+                comp_dec = "escalate"
+                for r in rules:
+                    if isinstance(r, dict) and _match_compiled_custom_rule(r, tool=tool, cmd=cmd, path=path):
+                        comp_dec = str(r.get("action") or "escalate")
+                        break
+                # Soundness checks:
+                # 1. Compiled must NEVER allow what AST did not allow.
+                # 2. Compiled must NEVER fail to deny what AST explicitly denied.
+                if (comp_dec == "allow" and ast_dec != "allow") or (ast_dec == "deny" and comp_dec != "deny"):
+                    violations.append({
+                        "tool": tool,
+                        "cmd": cmd,
+                        "path": path,
+                        "ast_decision": ast_dec,
+                        "compiled_decision": comp_dec,
+                    })
+
+    return {
+        "ok": len(violations) == 0,
+        "language": lang,
+        "checked_inputs": checked,
+        "soundness_violations": violations,
+    }

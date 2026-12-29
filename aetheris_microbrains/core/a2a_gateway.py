@@ -263,6 +263,13 @@ def prepare_outbound_a2a_task(
     now_s: Optional[float] = None,
     dpop_seed32: Optional[bytes] = None,
     target_url: Optional[str] = None,
+    federation_privkey: Optional[bytes] = None,
+    lineage_root_id: str = "",
+    sender_node_id: str = "a2a-coordinator",
+    lamport_epoch: int = 1,
+    revocation_epoch: int = 1,
+    cap_bitmask: int = 0xFFFFFFFF,
+    intent_lock_hash: str = "",
 ) -> Dict[str, Any]:
     """Screen outbound A2A `tasks/send` payload for IFC/provenance taint, privacy budget, DLP leaks, and delegation."""
     role_norm = str(target_agent_role or "").strip().lower()
@@ -327,7 +334,8 @@ def prepare_outbound_a2a_task(
 
     texts: List[str] = []
     _extract_a2a_parts_strings(task_payload, texts)
-    scrub = scrub_tool_output("\n".join(texts))
+    joined_texts = "\n".join(texts)
+    scrub = scrub_tool_output(joined_texts)
     if scrub.get("secrets_found"):
         return {
             "allowed": False,
@@ -335,6 +343,23 @@ def prepare_outbound_a2a_task(
             "reason": "a2a_secret_egress_blocked:" + ",".join(scrub.get("secret_types") or ()),
             "forwarded_task": None,
         }
+
+    # v0.43.0: Non-regex shingle value-flow DLP screening on outbound A2A payloads.
+    if session_id and joined_texts:
+        from .intent_action_lock_and_value_flow import get_default_value_flow_guard
+
+        vf_a2a = get_default_value_flow_guard().inspect_outbound_payload(
+            session_id,
+            joined_texts,
+            destination_origin=str(target_url or target_agent_id),
+        )
+        if vf_a2a.blocked:
+            return {
+                "allowed": False,
+                "decision": "deny",
+                "reason": vf_a2a.reason_code,
+                "forwarded_task": None,
+            }
 
     out = copy.deepcopy(dict(task_payload))
     task_id = str(out.get("id") or f"task-{uuid.uuid4().hex[:12]}")
@@ -350,6 +375,35 @@ def prepare_outbound_a2a_task(
             ttl_s=ttl_s,
             now_s=now_s,
         )
+        out["metadata"] = meta
+
+    if federation_privkey is not None or lineage_root_id:
+        from .agent_lineage_memory_and_spotlighting_guard import TAINT_BIT_MAP
+        from .distributed_trust_fabric_and_quarantine_gossip import (
+            encode_envelope_header,
+            mint_federated_trust_envelope,
+        )
+
+        _t_mask = 0
+        _eff_lat = ifc_lattice or IFCTaintLattice()
+        for _tl in _eff_lat.get_taints(session_id):
+            _t_mask |= int(TAINT_BIT_MAP.get(str(_tl), 0))
+        meta = dict(out.get("metadata") or {})
+        _fed_env = mint_federated_trust_envelope(
+            lineage_root_id=str(lineage_root_id or f"a2a:{session_id}"),
+            sender_node_id=str(sender_node_id or "a2a-coordinator"),
+            target_node_id=str(target_agent_id),
+            lamport_epoch=int(lamport_epoch),
+            revocation_epoch=int(revocation_epoch),
+            taint_bitmask=_t_mask,
+            cap_bitmask=int(cap_bitmask),
+            intent_lock_hash=str(intent_lock_hash or ""),
+            ttl_s=ttl_s,
+            privkey_bytes=federation_privkey,
+            now_s=now_s,
+        )
+        meta["aetheris_trust_envelope"] = _fed_env
+        meta["aetheris_trust_envelope_header"] = encode_envelope_header(_fed_env)
         out["metadata"] = meta
 
     dpop_proof: Optional[str] = None
@@ -686,10 +740,20 @@ class A2ASecurityProxyServer:
         state_dir: Optional[Any] = None,
         require_http_signatures: bool = False,
         allowed_client_jkts: Optional[Sequence[str]] = None,
+        trusted_federation_pubkeys: Optional[Sequence[str]] = None,
+        quarantine_ledger: Optional[Any] = None,
+        require_federated_envelope: bool = False,
     ) -> None:
         self.host = str(host or "127.0.0.1")
         self.port = int(port)
         self.agent_id = str(agent_id or "aetheris-a2a-proxy")
+        self.trusted_federation_pubkeys: Optional[Tuple[str, ...]] = (
+            tuple(str(k).strip().lower() for k in trusted_federation_pubkeys if str(k).strip())
+            if trusted_federation_pubkeys is not None
+            else None
+        )
+        self.quarantine_ledger = quarantine_ledger
+        self.require_federated_envelope = bool(require_federated_envelope)
         self.agent_card = dict(agent_card) if isinstance(agent_card, Mapping) else None
         self.root_secret = root_secret
         self.upstream_url = str(upstream_url).strip() if upstream_url else None
@@ -876,6 +940,38 @@ class A2ASecurityProxyServer:
                         return
 
                 sid = str(params.get("sessionId") or params.get("id") or "a2a-proxy")
+                # v0.43.0: Verify cross-node Ed25519 FederatedTrustEnvelope (metadata or header).
+                _fed_env = meta.get("aetheris_trust_envelope")
+                _fed_hdr = str(self.headers.get("X-Aetheris-Trust-Envelope") or "").strip()
+                if not isinstance(_fed_env, Mapping) and _fed_hdr:
+                    from .distributed_trust_fabric_and_quarantine_gossip import decode_envelope_header
+
+                    _fed_env = decode_envelope_header(_fed_hdr)
+                if isinstance(_fed_env, Mapping) or parent.require_federated_envelope:
+                    from .distributed_trust_fabric_and_quarantine_gossip import (
+                        get_default_quarantine_ledger,
+                        verify_and_import_federated_envelope,
+                    )
+
+                    if not isinstance(_fed_env, Mapping) or not parent.trusted_federation_pubkeys:
+                        self._send_json(
+                            HTTPStatus.FORBIDDEN,
+                            {"jsonrpc": "2.0", "id": req_id, "error": {"code": -32004, "message": "invalid_or_missing_federated_trust_envelope"}},
+                        )
+                        return
+                    _fed_res = verify_and_import_federated_envelope(
+                        _fed_env,
+                        expected_target_node_id=parent.agent_id,
+                        trusted_pubkeys_hex=parent.trusted_federation_pubkeys,
+                        ledger=parent.quarantine_ledger or get_default_quarantine_ledger(),
+                        local_session_id=sid,
+                    )
+                    if not _fed_res.allowed:
+                        self._send_json(
+                            HTTPStatus.FORBIDDEN,
+                            {"jsonrpc": "2.0", "id": req_id, "error": {"code": -32004, "message": _fed_res.reason_code}},
+                        )
+                        return
                 inbound_msg = params.get("message")
                 if isinstance(inbound_msg, Mapping) and isinstance(inbound_msg.get("parts"), list):
                     in_chk = screen_inbound_a2a_artifact(

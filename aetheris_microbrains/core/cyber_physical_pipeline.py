@@ -145,12 +145,47 @@ class CyberPhysicalControlPipeline:
         now_s: Optional[float] = None,
         independent_stop_witness: Optional[Mapping[str, Any]] = None,
         revoke_epoch_on_breach: bool = False,
+        federated_trust_envelope: Optional[Mapping[str, Any]] = None,
+        trusted_federation_pubkeys: Optional[Sequence[str]] = None,
+        quarantine_ledger: Optional[Any] = None,
     ) -> Dict[str, Any]:
         # 1. Capability check (if provided)
         from .native_rt_bridge import get_native_rt_bridge
 
         _bridge = get_native_rt_bridge()
         _calls_before = _bridge.call_count if _bridge is not None else 0
+        # 1a. v0.43.0: Federated agent-to-robot causal trust envelope & quarantine fence.
+        _fed_kinetic_scale = 1.0
+        _fed_taint_mask = 0
+        if federated_trust_envelope is not None:
+            from .distributed_trust_fabric_and_quarantine_gossip import (
+                get_default_quarantine_ledger,
+                verify_and_import_federated_envelope,
+            )
+
+            _fed_res = verify_and_import_federated_envelope(
+                federated_trust_envelope,
+                trusted_pubkeys_hex=trusted_federation_pubkeys or (),
+                ledger=quarantine_ledger or get_default_quarantine_ledger(),
+            )
+            if not _fed_res.allowed:
+                kc = self.killchain.handle_cyber_event(
+                    event_kind="federated_trust_breach",
+                    source="federated_trust_fabric",
+                    current_joint_velocities=[requested_vel_mps] * len(u_nominal),
+                    revoke_epoch=True,
+                    detail=str(_fed_res.reason_code),
+                    independent_physical_witness=independent_stop_witness,
+                )
+                return {
+                    "stage_failed": "federated_trust",
+                    "safe_hold": True,
+                    "federated_reason": _fed_res.reason_code,
+                    "federated_kinetic_scale": 0.0,
+                    "killchain": kc,
+                }
+            _fed_kinetic_scale = float(_fed_res.kinetic_scale_milli) / 1000.0
+            _fed_taint_mask = int(_fed_res.merged_taint_bitmask)
         if capability_token is not None and root_secret is not None:
             auth = verify_capability_and_authorize(
                 capability_token,
@@ -174,11 +209,11 @@ class CyberPhysicalControlPipeline:
         scan = self.taint_gate.scan_scene_text(scene_text)
         k_env = self.taint_gate.evaluate_kinetic_envelope(
             taint_labels=scan["taint_labels"],
-            requested_vel_mps=requested_vel_mps,
+            requested_vel_mps=requested_vel_mps * _fed_kinetic_scale,
             requested_energy_j=requested_energy_j,
             requested_force_n=requested_force_n,
         )
-        taint_mask = labels_to_taint_mask(scan["taint_labels"])
+        taint_mask = labels_to_taint_mask(scan["taint_labels"]) | _fed_taint_mask
 
         # 3. Derated braking viability + optional online SysID / contact reflex + 3D capsule geometry
         eff_friction = float(friction_scale)
@@ -204,7 +239,7 @@ class CyberPhysicalControlPipeline:
             u_cmd = [0.0] * len(u_nominal)
             watchdog_scale = 0.0
         else:
-            scale = k_env["kp_scale"]
+            scale = min(float(k_env["kp_scale"]), _fed_kinetic_scale)
             u_cmd = [float(v) * scale for v in u_nominal]
             watchdog_scale = scale
 
@@ -275,7 +310,8 @@ class CyberPhysicalControlPipeline:
         return {
             "stage_failed": None,
             "safe_hold": False,
-            "non_contact_standoff": k_env["non_contact_standoff"],
+            "non_contact_standoff": k_env["non_contact_standoff"] or (_fed_kinetic_scale < 1.0),
+            "federated_kinetic_scale": _fed_kinetic_scale,
             "u_filtered": rx["u_filtered"],
             "viability": via,
             "wire_firewall": fw,
