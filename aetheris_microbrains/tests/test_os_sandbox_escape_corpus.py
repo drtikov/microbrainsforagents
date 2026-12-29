@@ -529,8 +529,8 @@ def test_domain_allowlist_proxy_serves_unix_socket_and_audits_denials(tmp_path):
     ) as _, socket.socket(socket.AF_UNIX, socket.SOCK_STREAM) as conn:
         conn.connect(str(socket_path))
         conn.sendall(
-            b"CONNECT blocked.example:443 HTTP/1.1\n"
-            b"Host: blocked.example:443\n\n"
+            b"CONNECT blocked.example:443 HTTP/1.1\r\n"
+            b"Host: blocked.example:443\r\n\r\n"
         )
         response = conn.recv(1024).decode("latin-1")
 
