@@ -1400,6 +1400,79 @@ class MCPProxyGateway:
                 "secret_types": dlp["secret_types"],
                 "layer": 1,
             }
+
+        # v0.42.0: Env-tamper / reverse-tunnel / LOLBin / subagent lineage / persistent memory firewall
+        from .core.agent_lineage_memory_and_spotlighting_guard import (
+            SubagentLineageGuard,
+            inspect_persistent_agent_memory_write,
+        )
+        from .core.resultant_manifest_cicd_and_tunnel_firewall import (
+            inspect_env_tampering_and_injection,
+            inspect_reverse_tunnel_lolbin_and_cloud_exfil,
+        )
+
+        _cur_taints_mcp: List[str] = []
+        if self.scenario_id and os.getenv("AETHERIS_IFC_TAINT", "1") != "0":
+            try:
+                from .core.ifc_journal import IFCTaintLattice
+
+                _cur_taints_mcp = sorted(IFCTaintLattice().get_taints(self.scenario_id))
+            except Exception as _ifc_exc:
+                _LOG.warning("MCPProxyGateway IFC taint lookup failed (fail-closed): %s", _ifc_exc)
+                _cur_taints_mcp = ["UNTRUSTED_MCP", "SECRET_READ"]
+
+        if isinstance(args_dict.get("env"), Mapping):
+            _env_mcp = inspect_env_tampering_and_injection(env_mapping=args_dict["env"])
+            if not _env_mcp["safe"]:
+                return {
+                    "decision": str(_env_mcp["decision"]),
+                    "reason_code": str(_env_mcp["reason_code"]),
+                    "label": f"Env-var security violation ({', '.join(_env_mcp['findings'])})",
+                    "layer": 0 if _env_mcp["reason_code"].startswith("layer0_") else 1,
+                }
+
+        _t_low_mcp = tname.lower()
+        _cmd_arg_mcp = str(args_dict.get("command") or args_dict.get("cmd") or "").strip()
+        if _cmd_arg_mcp and any(tok in _t_low_mcp for tok in ("bash", "shell", "exec", "run_command", "terminal")):
+            _tun_mcp = inspect_reverse_tunnel_lolbin_and_cloud_exfil(
+                _cmd_arg_mcp,
+                secret_or_untrusted_taint=bool(_cur_taints_mcp),
+            )
+            if not _tun_mcp["safe"]:
+                return {
+                    "decision": str(_tun_mcp["decision"]),
+                    "reason_code": str(_tun_mcp["reason_code"]),
+                    "label": f"Tunnel/LOLBin/env firewall blocked ({', '.join(_tun_mcp['findings'])})",
+                    "layer": 0 if _tun_mcp["reason_code"].startswith("layer0_") else 1,
+                }
+
+        _qual_tool_mcp = f"mcp__{srv}__{tname}"
+        _sub_mcp = SubagentLineageGuard().inspect_and_propagate_subagent_call(
+            _qual_tool_mcp,
+            args_dict,
+            parent_session_id=self.scenario_id,
+            parent_taints=_cur_taints_mcp,
+        )
+        if _sub_mcp.get("matched") and not _sub_mcp.get("safe"):
+            return {
+                "decision": str(_sub_mcp["decision"]),
+                "reason_code": str(_sub_mcp["reason_code"]),
+                "label": f"Subagent delegation guard blocked ({_sub_mcp['reason_code']})",
+                "layer": 1,
+            }
+
+        _mem_mcp = inspect_persistent_agent_memory_write(
+            tool_name=_qual_tool_mcp,
+            content_text=args_blob,
+            session_taints=_cur_taints_mcp,
+        )
+        if _mem_mcp.get("matched") and not _mem_mcp.get("safe"):
+            return {
+                "decision": str(_mem_mcp["decision"]),
+                "reason_code": str(_mem_mcp["reason_code"]),
+                "label": f"Persistent memory firewall blocked ({', '.join(_mem_mcp['findings'])})",
+                "layer": 1,
+            }
         kclient = _maybe_kernel_client()
         if kclient is not None:
             ksess = str(os.environ.get("AETHERIS_SESSION_ID") or srv or "default")
@@ -2662,8 +2735,24 @@ class MCPStreamableHTTPServer:
                     if not s_res["valid"]:
                         self._send_json(401, {"jsonrpc": "2.0", "id": None, "error": {"code": -32004, "message": f"http_signature_invalid:{s_res['reason']}"}})
                         return
+                from .core.json_desync_and_protocol_downgrade_shield import JsonStrictError, loads_strict_json
+
                 try:
-                    msg = json.loads(raw_body.decode("utf-8"))
+                    msg = loads_strict_json(raw_body)
+                except JsonStrictError as jse:
+                    self._send_json(
+                        400,
+                        {
+                            "jsonrpc": "2.0",
+                            "id": None,
+                            "error": {
+                                "code": -32700,
+                                "message": f"Parse error ({jse.reason_code})",
+                                "data": {"reason_code": jse.reason_code},
+                            },
+                        },
+                    )
+                    return
                 except Exception:
                     self._send_json(400, {"jsonrpc": "2.0", "id": None, "error": {"code": -32700, "message": "Parse error"}})
                     return

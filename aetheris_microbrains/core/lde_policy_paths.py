@@ -209,6 +209,11 @@ DEFAULT_PROTECTED_PATTERNS: Tuple[str, ...] = (
     "kimi.plugin.json",
     "claude.md",
     "agents.md",
+    "gemini.md",
+    "memory.md",
+    "soul.md",
+    ".github/copilot-instructions.md",
+    "mcp.json",
     ".claude/settings.json",
     ".claude/settings.local.json",
     ".claude/hooks",
@@ -256,6 +261,10 @@ _PROTECTED_EXACT_BASENAMES: Set[str] = {
     "hosts.yml",
     "claude.md",
     "agents.md",
+    "gemini.md",
+    "memory.md",
+    "soul.md",
+    "mcp.json",
     ".cursorrules",
     ".windsurfrules",
     ".gitlab-ci.yml",
@@ -1114,7 +1123,9 @@ def _is_agent_instruction_or_memory_doc(path_str: str) -> bool:
     if any(cred in norm for cred in _AGENT_CREDENTIAL_SEGMENTS):
         return False
     base = norm_segments[-1] if norm_segments else ""
-    if base in {"agents.md", "claude.md"}:
+    if base in {"agents.md", "claude.md", "gemini.md", "memory.md", "soul.md"} or norm.endswith(
+        ".github/copilot-instructions.md"
+    ):
         return True
     return (
         (".claude/projects/" in f"/{norm}" or norm.startswith(".claude/projects/"))
