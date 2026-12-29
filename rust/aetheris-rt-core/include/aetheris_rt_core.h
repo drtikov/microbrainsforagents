@@ -57,7 +57,7 @@ int32_t aetheris_rt_motor_pd_step(
     int32_t *out_brownout_intervened
 );
 
-/** Returns the packed v0.42.0 C-ABI version (`0x002A0001u`). */
+/** Returns the packed v0.43.0 C-ABI version (`0x002B0001u`). */
 uint32_t aetheris_rt_abi_version(void);
 
 /** Evaluate quintic minimum-jerk blend kernel alpha(s), alpha'(s), alpha''(s) on s in [0, 1]. */
@@ -234,6 +234,51 @@ int32_t aetheris_rt_verify_persistent_memory_write_gate(
     uint32_t untrusted_taint_mask,
     int32_t is_memory_target,
     int32_t has_sleeper_pattern
+);
+
+/** Evaluate an action against a session's CaMeL IntentActionLock (0 allowed, 1..=4 reject). */
+int32_t aetheris_rt_verify_intent_lock_step(
+    int32_t is_frozen,
+    uint32_t allowed_tool_mask,
+    uint32_t req_tool_bit,
+    int32_t is_destructive,
+    int32_t origin_in_locked_set,
+    int32_t is_external_egress,
+    uint32_t mutations_used,
+    uint32_t max_mutations
+);
+
+/** Screen keyed 64-bit shingle Bloom overlap for value-flow exfiltration (0 clean, 1 candidate, 2 confirmed). */
+int32_t aetheris_rt_verify_shingle_bloom64_overlap(
+    uint64_t secret_bloom64,
+    uint64_t candidate_bloom64,
+    uint8_t min_bits_overlap,
+    uint16_t exact_tag_hits,
+    int32_t destination_declassified
+);
+
+/** Arbitrate transactional commit vs atomic rollback vs quarantine (0 commit, 1 rollback, 2 quarantine, -1 null). */
+int32_t aetheris_rt_verify_tx_commit_or_rollback(
+    int32_t has_expected_digest,
+    const uint8_t *expected_hash32_ptr,
+    const uint8_t *actual_hash32_ptr,
+    int32_t post_hygiene_ok,
+    int32_t blast_within_budget,
+    int32_t has_snapshot
+);
+
+/** Verify cross-node federated trust hop and output kinetic authority scale in milli-units (0 allowed, 1..=4 reject, -1 null). */
+int32_t aetheris_rt_verify_federated_trust_hop_and_kinetic_scale(
+    uint64_t last_peer_epoch,
+    uint64_t msg_epoch,
+    uint64_t min_valid_rev_epoch,
+    uint64_t msg_rev_epoch,
+    uint32_t remote_taint,
+    uint32_t local_merged_taint,
+    uint64_t remote_caps,
+    uint64_t granted_caps,
+    uint32_t untrusted_mask,
+    uint32_t *out_kinetic_scale_milli
 );
 
 #ifdef __cplusplus

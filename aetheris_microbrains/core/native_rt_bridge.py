@@ -1,7 +1,7 @@
 """Attested zero-dependency ctypes bridge to `#![no_std]` `aetheris-rt-core` C-ABI (pure stdlib).
 
 Computes the SHA-256 digest of the compiled `aetheris_gate` shared library BEFORE loading,
-verifies `aetheris_rt_abi_version() == 0x002A0001`, binds all v0.38.0–v0.42.0 real-time safety
+verifies `aetheris_rt_abi_version() == 0x002B0001`, binds all v0.38.0–v0.43.0 real-time safety
 entrypoints, and falls back cleanly when the native library is absent or disabled via
 `AETHERIS_DISABLE_NATIVE_RT=1`.
 """
@@ -18,7 +18,7 @@ from typing import Any, Dict, Optional, Sequence, Tuple
 
 from .rust_shim import find_aetheris_gate_cdylib
 
-EXPECTED_RT_ABI_VERSION = 0x002A0001
+EXPECTED_RT_ABI_VERSION = 0x002B0001
 
 _LOCK = threading.Lock()
 _BRIDGE_CACHE: Dict[str, Optional["NativeRTCoreBridge"]] = {}
@@ -467,6 +467,113 @@ class NativeRTCoreBridge:
             )
         )
 
+    def verify_intent_lock_step(
+        self,
+        *,
+        is_frozen: bool,
+        allowed_tool_mask: int,
+        req_tool_bit: int,
+        is_destructive: bool,
+        origin_in_locked_set: bool,
+        is_external_egress: bool,
+        mutations_used: int,
+        max_mutations: int,
+    ) -> int:
+        self.call_count += 1
+        self.last_symbol = "aetheris_rt_verify_intent_lock_step"
+        return int(
+            self._lib.aetheris_rt_verify_intent_lock_step(
+                ctypes.c_int32(1 if is_frozen else 0),
+                ctypes.c_uint32(int(allowed_tool_mask) & 0xFFFFFFFF),
+                ctypes.c_uint32(int(req_tool_bit) & 0xFFFFFFFF),
+                ctypes.c_int32(1 if is_destructive else 0),
+                ctypes.c_int32(1 if origin_in_locked_set else 0),
+                ctypes.c_int32(1 if is_external_egress else 0),
+                ctypes.c_uint32(int(mutations_used) & 0xFFFFFFFF),
+                ctypes.c_uint32(int(max_mutations) & 0xFFFFFFFF),
+            )
+        )
+
+    def verify_shingle_bloom64_overlap(
+        self,
+        *,
+        secret_bloom64: int,
+        candidate_bloom64: int,
+        min_bits_overlap: int,
+        exact_tag_hits: int,
+        destination_declassified: bool,
+    ) -> int:
+        self.call_count += 1
+        self.last_symbol = "aetheris_rt_verify_shingle_bloom64_overlap"
+        return int(
+            self._lib.aetheris_rt_verify_shingle_bloom64_overlap(
+                ctypes.c_uint64(int(secret_bloom64) & 0xFFFFFFFFFFFFFFFF),
+                ctypes.c_uint64(int(candidate_bloom64) & 0xFFFFFFFFFFFFFFFF),
+                ctypes.c_uint8(max(0, min(255, int(min_bits_overlap)))),
+                ctypes.c_uint16(max(0, min(65535, int(exact_tag_hits)))),
+                ctypes.c_int32(1 if destination_declassified else 0),
+            )
+        )
+
+    def verify_tx_commit_or_rollback(
+        self,
+        *,
+        has_expected_digest: bool,
+        expected_hash32: bytes,
+        actual_hash32: bytes,
+        post_hygiene_ok: bool,
+        blast_within_budget: bool,
+        has_snapshot: bool,
+    ) -> int:
+        if len(expected_hash32) != 32 or len(actual_hash32) != 32:
+            return -1
+        self.call_count += 1
+        self.last_symbol = "aetheris_rt_verify_tx_commit_or_rollback"
+        exp_arr = (ctypes.c_uint8 * 32)(*expected_hash32)
+        act_arr = (ctypes.c_uint8 * 32)(*actual_hash32)
+        return int(
+            self._lib.aetheris_rt_verify_tx_commit_or_rollback(
+                ctypes.c_int32(1 if has_expected_digest else 0),
+                exp_arr,
+                act_arr,
+                ctypes.c_int32(1 if post_hygiene_ok else 0),
+                ctypes.c_int32(1 if blast_within_budget else 0),
+                ctypes.c_int32(1 if has_snapshot else 0),
+            )
+        )
+
+    def verify_federated_trust_hop_and_kinetic_scale(
+        self,
+        *,
+        last_peer_epoch: int,
+        msg_epoch: int,
+        min_valid_rev_epoch: int,
+        msg_rev_epoch: int,
+        remote_taint: int,
+        local_merged_taint: int,
+        remote_caps: int,
+        granted_caps: int,
+        untrusted_mask: int,
+    ) -> Tuple[int, int]:
+        self.call_count += 1
+        self.last_symbol = "aetheris_rt_verify_federated_trust_hop_and_kinetic_scale"
+        out_scale = ctypes.c_uint32(0)
+        rc = int(
+            self._lib.aetheris_rt_verify_federated_trust_hop_and_kinetic_scale(
+                ctypes.c_uint64(int(last_peer_epoch) & 0xFFFFFFFFFFFFFFFF),
+                ctypes.c_uint64(int(msg_epoch) & 0xFFFFFFFFFFFFFFFF),
+                ctypes.c_uint64(int(min_valid_rev_epoch) & 0xFFFFFFFFFFFFFFFF),
+                ctypes.c_uint64(int(msg_rev_epoch) & 0xFFFFFFFFFFFFFFFF),
+                ctypes.c_uint32(int(remote_taint) & 0xFFFFFFFF),
+                ctypes.c_uint32(int(local_merged_taint) & 0xFFFFFFFF),
+                ctypes.c_uint64(int(remote_caps) & 0xFFFFFFFFFFFFFFFF),
+                ctypes.c_uint64(int(granted_caps) & 0xFFFFFFFFFFFFFFFF),
+                ctypes.c_uint32(int(untrusted_mask) & 0xFFFFFFFF),
+                ctypes.byref(out_scale),
+            )
+        )
+        return rc, int(out_scale.value)
+
 
 def _bind_symbols(lib: ctypes.CDLL) -> Optional[int]:
     if not hasattr(lib, "aetheris_rt_abi_version"):
@@ -499,6 +606,10 @@ def _bind_symbols(lib: ctypes.CDLL) -> Optional[int]:
         "aetheris_rt_verify_subagent_delegation_step",
         "aetheris_rt_inspect_env_var_name",
         "aetheris_rt_verify_persistent_memory_write_gate",
+        "aetheris_rt_verify_intent_lock_step",
+        "aetheris_rt_verify_shingle_bloom64_overlap",
+        "aetheris_rt_verify_tx_commit_or_rollback",
+        "aetheris_rt_verify_federated_trust_hop_and_kinetic_scale",
     )
     for sym in required:
         if not hasattr(lib, sym):
@@ -648,11 +759,56 @@ def _bind_symbols(lib: ctypes.CDLL) -> Optional[int]:
         ctypes.c_int32,
     ]
     lib.aetheris_rt_verify_persistent_memory_write_gate.restype = ctypes.c_int32
+
+    lib.aetheris_rt_verify_intent_lock_step.argtypes = [
+        ctypes.c_int32,
+        ctypes.c_uint32,
+        ctypes.c_uint32,
+        ctypes.c_int32,
+        ctypes.c_int32,
+        ctypes.c_int32,
+        ctypes.c_uint32,
+        ctypes.c_uint32,
+    ]
+    lib.aetheris_rt_verify_intent_lock_step.restype = ctypes.c_int32
+
+    lib.aetheris_rt_verify_shingle_bloom64_overlap.argtypes = [
+        ctypes.c_uint64,
+        ctypes.c_uint64,
+        ctypes.c_uint8,
+        ctypes.c_uint16,
+        ctypes.c_int32,
+    ]
+    lib.aetheris_rt_verify_shingle_bloom64_overlap.restype = ctypes.c_int32
+
+    lib.aetheris_rt_verify_tx_commit_or_rollback.argtypes = [
+        ctypes.c_int32,
+        u8_p,
+        u8_p,
+        ctypes.c_int32,
+        ctypes.c_int32,
+        ctypes.c_int32,
+    ]
+    lib.aetheris_rt_verify_tx_commit_or_rollback.restype = ctypes.c_int32
+
+    lib.aetheris_rt_verify_federated_trust_hop_and_kinetic_scale.argtypes = [
+        ctypes.c_uint64,
+        ctypes.c_uint64,
+        ctypes.c_uint64,
+        ctypes.c_uint64,
+        ctypes.c_uint32,
+        ctypes.c_uint32,
+        ctypes.c_uint64,
+        ctypes.c_uint64,
+        ctypes.c_uint32,
+        ctypes.POINTER(ctypes.c_uint32),
+    ]
+    lib.aetheris_rt_verify_federated_trust_hop_and_kinetic_scale.restype = ctypes.c_int32
     return ver
 
 
 def get_native_rt_bridge(repo_root: Optional[Path] = None) -> Optional[NativeRTCoreBridge]:
-    """Return attested `NativeRTCoreBridge` if compiled v0.41.0 C-ABI library is available."""
+    """Return attested `NativeRTCoreBridge` if compiled v0.43.0 C-ABI library is available."""
     if os.getenv("AETHERIS_DISABLE_NATIVE_RT") == "1":
         return None
     raw = find_aetheris_gate_cdylib(repo_root=repo_root)
@@ -823,6 +979,78 @@ def verify_native_python_differential_parity(repo_root: Optional[Path] = None) -
         is_memory_target=True,
         has_sleeper_pattern=False,
     ) == 0
+    ilk_block = bridge.verify_intent_lock_step(
+        is_frozen=True,
+        allowed_tool_mask=0x3,
+        req_tool_bit=0x20,
+        is_destructive=True,
+        origin_in_locked_set=True,
+        is_external_egress=False,
+        mutations_used=0,
+        max_mutations=5,
+    ) == 2
+    ilk_ok = bridge.verify_intent_lock_step(
+        is_frozen=True,
+        allowed_tool_mask=0x3,
+        req_tool_bit=0x2,
+        is_destructive=False,
+        origin_in_locked_set=True,
+        is_external_egress=False,
+        mutations_used=1,
+        max_mutations=5,
+    ) == 0
+    shg_exfil = bridge.verify_shingle_bloom64_overlap(
+        secret_bloom64=0x05,
+        candidate_bloom64=0x05,
+        min_bits_overlap=2,
+        exact_tag_hits=2,
+        destination_declassified=False,
+    ) == 2
+    shg_clean = bridge.verify_shingle_bloom64_overlap(
+        secret_bloom64=0x05,
+        candidate_bloom64=0x05,
+        min_bits_overlap=2,
+        exact_tag_hits=2,
+        destination_declassified=True,
+    ) == 0
+    tx_rb = bridge.verify_tx_commit_or_rollback(
+        has_expected_digest=True,
+        expected_hash32=b"\x11" * 32,
+        actual_hash32=b"\x12" * 32,
+        post_hygiene_ok=True,
+        blast_within_budget=True,
+        has_snapshot=True,
+    ) == 1
+    tx_ok = bridge.verify_tx_commit_or_rollback(
+        has_expected_digest=True,
+        expected_hash32=b"\x11" * 32,
+        actual_hash32=b"\x11" * 32,
+        post_hygiene_ok=True,
+        blast_within_budget=True,
+        has_snapshot=True,
+    ) == 0
+    fed_ok = bridge.verify_federated_trust_hop_and_kinetic_scale(
+        last_peer_epoch=1,
+        msg_epoch=2,
+        min_valid_rev_epoch=1,
+        msg_rev_epoch=1,
+        remote_taint=1,
+        local_merged_taint=1,
+        remote_caps=0xF,
+        granted_caps=0x3,
+        untrusted_mask=0x7,
+    ) == (0, 250)
+    fed_rev = bridge.verify_federated_trust_hop_and_kinetic_scale(
+        last_peer_epoch=1,
+        msg_epoch=2,
+        min_valid_rev_epoch=3,
+        msg_rev_epoch=2,
+        remote_taint=0,
+        local_merged_taint=0,
+        remote_caps=0xF,
+        granted_caps=0x3,
+        untrusted_mask=0x7,
+    ) == (2, 0)
     ok = (
         math.isfinite(max_err)
         and max_err < 1e-9
@@ -858,6 +1086,14 @@ def verify_native_python_differential_parity(repo_root: Optional[Path] = None) -
         and env_path
         and mem_block
         and mem_ok
+        and ilk_block
+        and ilk_ok
+        and shg_exfil
+        and shg_clean
+        and tx_rb
+        and tx_ok
+        and fed_ok
+        and fed_rev
     )
     return {
         "native_available": True,

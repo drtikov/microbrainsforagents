@@ -2574,6 +2574,255 @@ mod kani_proofs {
         kani::cover!(is_mem && !expected_ok, "goal_76_1");
         kani::cover!(expected_ok, "goal_76_2");
     }
+
+    #[kani::proof]
+    fn proof_intent_lock_freeze_blocks_all_tool_origin_and_destructive_drift() {
+        use crate::trust_os_intent_and_federation_tcb::{
+            verify_intent_lock_step, IntentLockVerdict,
+        };
+
+        let is_frozen: bool = kani::any();
+        let allowed_mask: u32 = kani::any();
+        let req_bit: u32 = kani::any();
+        let is_destructive: bool = kani::any();
+        let origin_ok: bool = kani::any();
+        let is_egress: bool = kani::any();
+        let used: u32 = kani::any();
+        let max_mut: u32 = kani::any();
+
+        let v = verify_intent_lock_step(
+            is_frozen,
+            allowed_mask,
+            req_bit,
+            is_destructive,
+            origin_ok,
+            is_egress,
+            used,
+            max_mut,
+        );
+        let expected_ok = !is_frozen
+            || ((max_mut == 0 || used < max_mut)
+                && (!is_destructive || (allowed_mask & req_bit) != 0)
+                && (req_bit == 0 || (allowed_mask & req_bit) != 0)
+                && (!is_egress || origin_ok));
+        assert!((v == IntentLockVerdict::Allowed) == expected_ok);
+
+        kani::cover!(is_frozen && !expected_ok, "goal_77_1");
+        kani::cover!(is_frozen && expected_ok, "goal_77_2");
+    }
+
+    #[kani::proof]
+    fn proof_shingle_bloom64_subset_inclusion_and_declassification_soundness() {
+        use crate::trust_os_intent_and_federation_tcb::{
+            verify_shingle_bloom64_overlap, ValueFlowVerdict,
+        };
+
+        let sec_bloom: u64 = kani::any();
+        let cand_bloom: u64 = kani::any();
+        let min_bits: u8 = kani::any();
+        let exact_hits: u16 = kani::any();
+        let declass: bool = kani::any();
+
+        let v = verify_shingle_bloom64_overlap(sec_bloom, cand_bloom, min_bits, exact_hits, declass);
+        let eff_min = if min_bits == 0 { 2u32 } else { min_bits as u32 };
+        let overlap = (sec_bloom & cand_bloom).count_ones();
+        let expected_exfil = !declass && overlap >= eff_min && exact_hits >= 1;
+        assert!((v == ValueFlowVerdict::ConfirmedValueExfiltration) == expected_exfil);
+        if declass {
+            assert_eq!(v, ValueFlowVerdict::Clean);
+        }
+
+        kani::cover!(expected_exfil, "goal_78_1");
+        kani::cover!(v == ValueFlowVerdict::Clean, "goal_78_2");
+    }
+
+    #[kani::proof]
+    fn proof_tx_commit_or_rollback_constant_time_digest_and_hygiene_arbitration() {
+        use crate::trust_os_intent_and_federation_tcb::{
+            verify_tx_commit_or_rollback, TxSupervisorVerdict,
+        };
+
+        let has_exp: bool = kani::any();
+        let exp: [u8; 32] = kani::any();
+        let flip_idx_raw: u8 = kani::any();
+        let do_flip: bool = kani::any();
+        let hygiene_ok: bool = kani::any();
+        let budget_ok: bool = kani::any();
+        let has_snap: bool = kani::any();
+
+        let mut act = exp;
+        if do_flip {
+            let idx = (flip_idx_raw as usize) & 31;
+            act[idx] ^= 0x01;
+        }
+        let v = verify_tx_commit_or_rollback(has_exp, &exp, &act, hygiene_ok, budget_ok, has_snap);
+        let expected_commit = (!has_exp || !do_flip) && hygiene_ok && budget_ok;
+        assert!((v == TxSupervisorVerdict::CommitVerified) == expected_commit);
+        if !expected_commit {
+            if has_snap {
+                assert_eq!(v, TxSupervisorVerdict::TriggerAtomicRollback);
+            } else {
+                assert_eq!(v, TxSupervisorVerdict::UnrecoverableQuarantine);
+            }
+        }
+
+        kani::cover!(expected_commit, "goal_79_1");
+        kani::cover!(v == TxSupervisorVerdict::TriggerAtomicRollback, "goal_79_2");
+    }
+
+    #[kani::proof]
+    fn proof_federated_trust_hop_epoch_monotonicity_revocation_fence_and_kinetic_clamp() {
+        use crate::trust_os_intent_and_federation_tcb::{
+            verify_federated_trust_hop_and_kinetic_scale, FederationVerdict,
+        };
+
+        let last_ep: u64 = kani::any();
+        let msg_ep: u64 = kani::any();
+        let min_rev: u64 = kani::any();
+        let msg_rev: u64 = kani::any();
+        let r_taint: u32 = kani::any();
+        let l_taint: u32 = kani::any();
+        let r_cap: u64 = kani::any();
+        let g_cap: u64 = kani::any();
+        const UNTRUSTED: u32 = 0x7;
+
+        let (v, scale) = verify_federated_trust_hop_and_kinetic_scale(
+            last_ep, msg_ep, min_rev, msg_rev, r_taint, l_taint, r_cap, g_cap, UNTRUSTED,
+        );
+        let expected_ok = msg_ep > last_ep
+            && msg_rev >= min_rev
+            && (l_taint & r_taint) == r_taint
+            && (g_cap & !r_cap) == 0;
+        assert!((v == FederationVerdict::Allowed) == expected_ok);
+        if !expected_ok {
+            assert_eq!(scale, 0);
+        } else if (l_taint & UNTRUSTED) != 0 {
+            assert_eq!(scale, 250);
+        } else {
+            assert_eq!(scale, 1000);
+        }
+
+        kani::cover!(expected_ok && scale == 250, "goal_80_1");
+        kani::cover!(!expected_ok && scale == 0, "goal_80_2");
+    }
+
+    #[kani::proof]
+    fn proof_federated_two_node_transitive_quarantine_and_taint_preservation() {
+        use crate::trust_os_intent_and_federation_tcb::{
+            verify_federated_trust_hop_and_kinetic_scale, FederationVerdict,
+        };
+
+        let ep_a: u64 = kani::any();
+        let ep_b: u64 = kani::any();
+        let ep_c: u64 = kani::any();
+        let min_rev: u64 = kani::any();
+        let rev_a: u64 = kani::any();
+        let rev_b: u64 = kani::any();
+        let t_a: u32 = kani::any();
+        let t_b: u32 = kani::any();
+        let t_c: u32 = kani::any();
+        let c_a: u64 = kani::any();
+        let c_b: u64 = kani::any();
+        let c_c: u64 = kani::any();
+        const UNTRUSTED: u32 = 0x7;
+
+        let (v1, s1) = verify_federated_trust_hop_and_kinetic_scale(
+            ep_a, ep_b, min_rev, rev_a, t_a, t_b, c_a, c_b, UNTRUSTED,
+        );
+        let (v2, s2) = verify_federated_trust_hop_and_kinetic_scale(
+            ep_b, ep_c, min_rev, rev_b, t_b, t_c, c_b, c_c, UNTRUSTED,
+        );
+        if v1 == FederationVerdict::Allowed && v2 == FederationVerdict::Allowed {
+            assert!(ep_a < ep_b && ep_b < ep_c);
+            assert!(rev_a >= min_rev && rev_b >= min_rev);
+            assert!((t_c & t_a) == t_a);
+            assert!((c_c & !c_a) == 0);
+            assert!(s2 <= s1);
+        }
+
+        kani::cover!(
+            v1 == FederationVerdict::Allowed && v2 == FederationVerdict::Allowed,
+            "goal_81_1"
+        );
+        kani::cover!(
+            v1 == FederationVerdict::Allowed && v2 != FederationVerdict::Allowed,
+            "goal_81_2"
+        );
+    }
+
+    #[kani::proof]
+    fn proof_compositional_four_stage_trust_os_pipeline_soundness() {
+        use crate::trust_os_intent_and_federation_tcb::{
+            verify_federated_trust_hop_and_kinetic_scale, verify_intent_lock_step,
+            verify_shingle_bloom64_overlap, verify_tx_commit_or_rollback, FederationVerdict,
+            IntentLockVerdict, TxSupervisorVerdict, ValueFlowVerdict,
+        };
+
+        let is_frozen: bool = kani::any();
+        let allowed_mask: u32 = kani::any();
+        let req_bit: u32 = kani::any();
+        let is_destr: bool = kani::any();
+        let origin_ok: bool = kani::any();
+        let is_egress: bool = kani::any();
+        let used: u32 = kani::any();
+        let max_mut: u32 = kani::any();
+
+        let sec_b: u64 = kani::any();
+        let cand_b: u64 = kani::any();
+        let min_b: u8 = kani::any();
+        let exact_hits: u16 = kani::any();
+        let declass: bool = kani::any();
+
+        let last_ep: u64 = kani::any();
+        let msg_ep: u64 = kani::any();
+        let min_rev: u64 = kani::any();
+        let msg_rev: u64 = kani::any();
+        let r_taint: u32 = kani::any();
+        let l_taint: u32 = kani::any();
+        let r_cap: u64 = kani::any();
+        let g_cap: u64 = kani::any();
+
+        let has_exp: bool = kani::any();
+        let exp: [u8; 32] = kani::any();
+        let act: [u8; 32] = kani::any();
+        let hygiene_ok: bool = kani::any();
+        let budget_ok: bool = kani::any();
+        let has_snap: bool = kani::any();
+
+        const UNTRUSTED: u32 = 0x7;
+
+        let s1 = verify_intent_lock_step(
+            is_frozen,
+            allowed_mask,
+            req_bit,
+            is_destr,
+            origin_ok,
+            is_egress,
+            used,
+            max_mut,
+        );
+        let s2 = verify_shingle_bloom64_overlap(sec_b, cand_b, min_b, exact_hits, declass);
+        let (s3, k_scale) = verify_federated_trust_hop_and_kinetic_scale(
+            last_ep, msg_ep, min_rev, msg_rev, r_taint, l_taint, r_cap, g_cap, UNTRUSTED,
+        );
+        let s4 = verify_tx_commit_or_rollback(has_exp, &exp, &act, hygiene_ok, budget_ok, has_snap);
+
+        let full_authority_commit = s1 == IntentLockVerdict::Allowed
+            && s2 != ValueFlowVerdict::ConfirmedValueExfiltration
+            && s3 == FederationVerdict::Allowed
+            && k_scale == 1000
+            && s4 == TxSupervisorVerdict::CommitVerified;
+
+        if full_authority_commit {
+            assert!((l_taint & UNTRUSTED) == 0);
+            assert!(msg_ep > last_ep && msg_rev >= min_rev);
+            assert!(hygiene_ok && budget_ok);
+            assert!(!has_exp || exp == act);
+        }
+
+        kani::cover!(full_authority_commit, "goal_82_1");
+        kani::cover!(!full_authority_commit, "goal_82_2");
+    }
 }
 
 #[cfg(test)]

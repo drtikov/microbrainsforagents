@@ -1251,10 +1251,10 @@ pub extern "C" fn aetheris_rt_cbf_watchdog_scale(age_ms: f64, ttl_ms: f64, ramp_
     rt_cbf::watchdog_authority_scale(age_ms, ttl_ms, ramp_ms)
 }
 
-/// Returns the packed v0.42.0 real-time C-ABI version (`0x002A0001`).
+/// Returns the packed v0.43.0 real-time C-ABI version (`0x002B0001`).
 #[no_mangle]
 pub extern "C" fn aetheris_rt_abi_version() -> u32 {
-    0x002A_0001
+    0x002B_0001
 }
 
 /// Evaluates the C2 quintic minimum-jerk blend kernel `(alpha, dalpha, ddalpha)` on `s in [0, 1]`.
@@ -1817,6 +1817,123 @@ pub extern "C" fn aetheris_rt_verify_persistent_memory_write_gate(
         is_memory_target != 0,
         has_sleeper_pattern != 0,
     ) as i32
+}
+
+/// Evaluates a pre-tool action against a CaMeL `IntentActionLock` (`0` allowed, `1..=4` reject).
+#[no_mangle]
+#[allow(clippy::too_many_arguments)]
+pub extern "C" fn aetheris_rt_verify_intent_lock_step(
+    is_frozen: i32,
+    allowed_tool_mask: u32,
+    req_tool_bit: u32,
+    is_destructive: i32,
+    origin_in_locked_set: i32,
+    is_external_egress: i32,
+    mutations_used: u32,
+    max_mutations: u32,
+) -> i32 {
+    aetheris_rt_core::trust_os_intent_and_federation_tcb::verify_intent_lock_step(
+        is_frozen != 0,
+        allowed_tool_mask,
+        req_tool_bit,
+        is_destructive != 0,
+        origin_in_locked_set != 0,
+        is_external_egress != 0,
+        mutations_used,
+        max_mutations,
+    ) as i32
+}
+
+/// Screens keyed 64-bit shingle Bloom overlap for value-flow exfiltration (`0` clean, `1` candidate, `2` confirmed).
+#[no_mangle]
+pub extern "C" fn aetheris_rt_verify_shingle_bloom64_overlap(
+    secret_bloom64: u64,
+    candidate_bloom64: u64,
+    min_bits_overlap: u8,
+    exact_tag_hits: u16,
+    destination_declassified: i32,
+) -> i32 {
+    aetheris_rt_core::trust_os_intent_and_federation_tcb::verify_shingle_bloom64_overlap(
+        secret_bloom64,
+        candidate_bloom64,
+        min_bits_overlap,
+        exact_tag_hits,
+        destination_declassified != 0,
+    ) as i32
+}
+
+/// Arbitrates transactional commit vs atomic rollback vs quarantine (`0` commit, `1` rollback, `2` quarantine, `-1` null pointer).
+///
+/// # Safety
+/// Both `expected_hash32_ptr` and `actual_hash32_ptr` must be valid for reads of 32 bytes when non-null.
+#[no_mangle]
+pub unsafe extern "C" fn aetheris_rt_verify_tx_commit_or_rollback(
+    has_expected_digest: i32,
+    expected_hash32_ptr: *const u8,
+    actual_hash32_ptr: *const u8,
+    post_hygiene_ok: i32,
+    blast_within_budget: i32,
+    has_snapshot: i32,
+) -> i32 {
+    if expected_hash32_ptr.is_null() || actual_hash32_ptr.is_null() {
+        return -1;
+    }
+    // SAFETY: Non-null checks passed above; caller guarantees each pointer is readable for 32 bytes.
+    let exp_slice = unsafe { core::slice::from_raw_parts(expected_hash32_ptr, 32) };
+    // SAFETY: Non-null checks passed above; caller guarantees each pointer is readable for 32 bytes.
+    let act_slice = unsafe { core::slice::from_raw_parts(actual_hash32_ptr, 32) };
+    let mut exp = [0u8; 32];
+    let mut act = [0u8; 32];
+    exp.copy_from_slice(exp_slice);
+    act.copy_from_slice(act_slice);
+    aetheris_rt_core::trust_os_intent_and_federation_tcb::verify_tx_commit_or_rollback(
+        has_expected_digest != 0,
+        &exp,
+        &act,
+        post_hygiene_ok != 0,
+        blast_within_budget != 0,
+        has_snapshot != 0,
+    ) as i32
+}
+
+/// Verifies a cross-node federated trust hop and writes kinetic authority scaling in milli-units (`0` allowed, `1..=4` reject, `-1` null pointer).
+///
+/// # Safety
+/// When `out_kinetic_scale_milli` is non-null, it must be aligned and writable for one `u32`.
+#[no_mangle]
+#[allow(clippy::too_many_arguments)]
+pub unsafe extern "C" fn aetheris_rt_verify_federated_trust_hop_and_kinetic_scale(
+    last_peer_epoch: u64,
+    msg_epoch: u64,
+    min_valid_rev_epoch: u64,
+    msg_rev_epoch: u64,
+    remote_taint: u32,
+    local_merged_taint: u32,
+    remote_caps: u64,
+    granted_caps: u64,
+    untrusted_mask: u32,
+    out_kinetic_scale_milli: *mut u32,
+) -> i32 {
+    if out_kinetic_scale_milli.is_null() {
+        return -1;
+    }
+    let (verdict, scale_milli) =
+        aetheris_rt_core::trust_os_intent_and_federation_tcb::verify_federated_trust_hop_and_kinetic_scale(
+            last_peer_epoch,
+            msg_epoch,
+            min_valid_rev_epoch,
+            msg_rev_epoch,
+            remote_taint,
+            local_merged_taint,
+            remote_caps,
+            granted_caps,
+            untrusted_mask,
+        );
+    // SAFETY: Non-null check passed above; caller guarantees alignment and writability for one `u32`.
+    unsafe {
+        *out_kinetic_scale_milli = scale_milli;
+    }
+    verdict as i32
 }
 
 /// Zero-heap C-ABI ISO/TS 15066 Speed & Separation Monitoring max safe speed (m/s).

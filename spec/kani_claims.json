@@ -759,6 +759,66 @@
         "goal_76_1",
         "goal_76_2"
       ]
+    },
+    {
+      "harness": "formal_proofs::kani_proofs::proof_intent_lock_freeze_blocks_all_tool_origin_and_destructive_drift",
+      "lane": "nightly",
+      "scope": "Fully symbolic frozen flag, tool mask, tool bit, destructive flag, egress origin flag, and blast-budget counters prove Allowed iff all intent-lock invariants hold.",
+      "excluded": "Glob-matching regex semantics on filesystem paths (covered in Python unit/calibration tests)",
+      "required_covers": [
+        "goal_77_1",
+        "goal_77_2"
+      ]
+    },
+    {
+      "harness": "formal_proofs::kani_proofs::proof_shingle_bloom64_subset_inclusion_and_declassification_soundness",
+      "lane": "nightly",
+      "scope": "Fully symbolic 64-bit Bloom sketches, overlap threshold, exact tag hit count, and declassification flag prove ConfirmedValueExfiltration iff !declassified, popcount overlap >= eff_min, and exact_tag_hits >= 1.",
+      "excluded": "HMAC-SHA256 collision resistance and encoding extraction heuristics",
+      "required_covers": [
+        "goal_78_1",
+        "goal_78_2"
+      ]
+    },
+    {
+      "harness": "formal_proofs::kani_proofs::proof_tx_commit_or_rollback_constant_time_digest_and_hygiene_arbitration",
+      "lane": "nightly",
+      "scope": "Fully symbolic 32-byte digest with single-bit mutation, hygiene flag, budget flag, and snapshot flag prove CommitVerified iff all checks pass and clean Rollback vs Quarantine partition.",
+      "excluded": "OS filesystem rename atomicity and power-loss fsync durability",
+      "required_covers": [
+        "goal_79_1",
+        "goal_79_2"
+      ]
+    },
+    {
+      "harness": "formal_proofs::kani_proofs::proof_federated_trust_hop_epoch_monotonicity_revocation_fence_and_kinetic_clamp",
+      "lane": "nightly",
+      "scope": "Fully symbolic epochs, revocation floor, taint masks, and capability masks prove stale/revoked hops yield kinetic_scale_milli==0, untrusted taint clamps to 250, and clean hops yield 1000.",
+      "excluded": "Network transport reliability and Ed25519 signature verification (proved/tested separately)",
+      "required_covers": [
+        "goal_80_1",
+        "goal_80_2"
+      ]
+    },
+    {
+      "harness": "formal_proofs::kani_proofs::proof_federated_two_node_transitive_quarantine_and_taint_preservation",
+      "lane": "nightly",
+      "scope": "Fully symbolic two-node chain (Node A -> Node B -> Robot C) proves transitive taint monotonicity, capability subset, strict epoch ordering, and non-increasing kinetic scale.",
+      "excluded": "Byzantine equivocation across unauthenticated gossip relays",
+      "required_covers": [
+        "goal_81_1",
+        "goal_81_2"
+      ]
+    },
+    {
+      "harness": "formal_proofs::kani_proofs::proof_compositional_four_stage_trust_os_pipeline_soundness",
+      "lane": "nightly",
+      "scope": "Fully symbolic 4-stage compositional proof chaining intent lock, shingle value-flow, federated trust/kinetic scale, and transactional commit/rollback.",
+      "excluded": "External LLM instruction-following reliability and physical actuator tracking error",
+      "required_covers": [
+        "goal_82_1",
+        "goal_82_2"
+      ]
     }
   ]
 }
