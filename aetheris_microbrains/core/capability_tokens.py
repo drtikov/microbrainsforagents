@@ -601,9 +601,9 @@ def _check_capability_revocation_for(
     """Revocation check honoring the configured freshness policy."""
     ttl = 0.0 if policy is None else policy.cache_ttl_s()
     if ttl <= 0.0 or allow_2pcec_co_commit_burn:
-        return _check_capability_revocation(
-            token, allow_2pcec_co_commit_burn=allow_2pcec_co_commit_burn
-        )
+        if allow_2pcec_co_commit_burn:
+            return _check_capability_revocation(token, allow_2pcec_co_commit_burn=True)
+        return _check_capability_revocation(token)
     cached = _REVOCATION_READ_CACHE.get(token.token_id)
     if cached is not None and 0.0 <= (now - cached[0]) < ttl:
         return cached[1]
