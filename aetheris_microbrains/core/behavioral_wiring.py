@@ -408,6 +408,84 @@ def _probe_hook_live_typosquat_and_malicious_postinstall_gate() -> Dict[str, Any
     return {"probe": "hook_live_typosquat_and_malicious_postinstall_gate", "ok": ok, "typo_decision": typo["decision"], "post_decision": post["decision"]}
 
 
+def _build_probe_tls_client_hello(sni: bytes) -> bytes:
+    entry_len = 3 + len(sni)
+    exts = (
+        b"\x00\x00" + (2 + entry_len).to_bytes(2, "big") + entry_len.to_bytes(2, "big")
+        + b"\x00" + len(sni).to_bytes(2, "big") + sni
+        + b"\x00\x2b\x00\x03\x02\x03\x04"
+    )
+    ch = b"\x03\x03" + (b"\x11" * 32) + b"\x00\x00\x02\x13\x01\x01\x00" + len(exts).to_bytes(2, "big") + exts
+    hs = b"\x01" + len(ch).to_bytes(3, "big") + ch
+    return b"\x16\x03\x01" + len(hs).to_bytes(2, "big") + hs
+
+
+def _probe_localhost_shield_dns_rebinding_pna_and_nocors_csrf() -> Dict[str, Any]:
+    from .localhost_daemon_shield import enforce_localhost_http_request_shield
+
+    ok_local = enforce_localhost_http_request_shield("POST", {"Host": "127.0.0.1:8765", "Content-Type": "application/json"}, content_length=12)
+    bad_host = enforce_localhost_http_request_shield("GET", {"Host": "evil.tld:8765"})
+    bad_pna = enforce_localhost_http_request_shield("OPTIONS", {"Host": "127.0.0.1:8765", "Access-Control-Request-Private-Network": "true"})
+    bad_csrf = enforce_localhost_http_request_shield("POST", {"Host": "127.0.0.1:8765", "Content-Type": "text/plain"}, content_length=12)
+    ok = ok_local["allowed"] and (not bad_host["allowed"]) and (not bad_pna["allowed"]) and bad_csrf["status"] == 415
+    return {"probe": "localhost_shield_dns_rebinding_pna_and_nocors_csrf", "ok": ok}
+
+
+def _probe_domain_allowlist_proxy_tls_sni_fronting_and_quota() -> Dict[str, Any]:
+    from .tls_spki_and_http_sig import verify_tls_client_hello_sni
+
+    ch = _build_probe_tls_client_hello(b"allowed-cdn.example.com")
+    pos = verify_tls_client_hello_sni(ch, "allowed-cdn.example.com")
+    neg_front = verify_tls_client_hello_sni(ch, "attacker-front.pages.dev")
+    neg_raw = verify_tls_client_hello_sni(b"SSH-2.0-OpenSSH_9.0", "allowed-cdn.example.com")
+    ok = pos["ok"] and (not neg_front["ok"]) and neg_front["reason_code"] == "tls_sni_domain_fronting_mismatch" and (not neg_raw["ok"])
+    return {"probe": "domain_allowlist_proxy_tls_sni_fronting_and_quota", "ok": ok, "native_invoked": pos["native_invoked"]}
+
+
+def _probe_x509_spki_pin_and_decompression_bomb_guard() -> Dict[str, Any]:
+    import io
+    import zlib
+    from .tls_spki_and_http_sig import compute_x509_spki_pin_sha256, read_bounded_http_body
+
+    min_cert = bytes([
+        0x30, 42, 0x30, 34, 0xA0, 3, 0x02, 1, 2, 0x02, 1, 1,
+        0x30, 0, 0x30, 0, 0x30, 0, 0x30, 0,
+        0x30, 16, 0x30, 3, 0x06, 1, 1, 0x03, 9, 0x00, 1, 2, 3, 4, 5, 6, 7, 8,
+        0x30, 0, 0x03, 2, 0x00, 0x00,
+    ])
+    pin = compute_x509_spki_pin_sha256(min_cert)
+    comp = zlib.compressobj(level=9, wbits=16 + zlib.MAX_WBITS)
+    bomb_gz = comp.compress(b"A" * (512 * 1024)) + comp.flush()
+    bomb_blocked = False
+    try:
+        read_bounded_http_body(io.BytesIO(bomb_gz), max_wire_bytes=65536, max_decoded_bytes=65536, content_encoding="gzip")
+    except ValueError:
+        bomb_blocked = True
+    return {"probe": "x509_spki_pin_and_decompression_bomb_guard", "ok": bool(pin) and bomb_blocked}
+
+
+def _probe_rfc9421_http_signature_in_flight_body_tamper() -> Dict[str, Any]:
+    from .dpop_and_webhook_auth import DpopReplayWindow, mint_ed25519_dpop_proof
+    from .tls_spki_and_http_sig import sign_rfc9421_ed25519_request, verify_rfc9421_ed25519_request
+
+    seed = bytes(range(32))
+    url = "https://mcp.example.com/mcp"
+    body = b'{"method":"tools/call","params":{"amount":10}}'
+    dpop = mint_ed25519_dpop_proof(seed, htm="POST", htu=url, now_s=2000.0)
+    hdrs = {"DPoP": dpop, **sign_rfc9421_ed25519_request(seed, method="POST", target_uri=url, body=body, dpop_jwt=dpop, now_s=2000.0)}
+    rw = DpopReplayWindow()
+    pos = verify_rfc9421_ed25519_request(method="POST", target_uri=url, body=body, headers=hdrs, replay_window=rw, now_s=2005.0)
+    neg = verify_rfc9421_ed25519_request(method="POST", target_uri=url, body=body.replace(b"10", b"99"), headers=hdrs, now_s=2005.0)
+    return {"probe": "rfc9421_http_signature_in_flight_body_tamper", "ok": bool(pos["valid"]) and (not neg["valid"])}
+
+
+def _probe_polyglot_svg_xxe_active_pdf_and_sse_split_injection() -> Dict[str, Any]:
+    from .polyglot_and_active_content_shield import evaluate_polyglot_detector_calibration
+
+    cal = evaluate_polyglot_detector_calibration()
+    return {"probe": "polyglot_svg_xxe_active_pdf_and_sse_split_injection", "ok": bool(cal["ok"]), "fpr": cal["fpr"], "tpr": cal["tpr"]}
+
+
 def run_behavioral_wiring_probes() -> Dict[str, Any]:
     """Run all counterfactual behavioral wiring probes and return structured report."""
     results: List[Dict[str, Any]] = [
@@ -426,6 +504,11 @@ def run_behavioral_wiring_probes() -> Dict[str, Any]:
         _probe_html_css_cloaked_prompt_injection_decloak(),
         _probe_rfc9449_dpop_and_secret_broker_origin_pin(),
         _probe_hook_live_typosquat_and_malicious_postinstall_gate(),
+        _probe_localhost_shield_dns_rebinding_pna_and_nocors_csrf(),
+        _probe_domain_allowlist_proxy_tls_sni_fronting_and_quota(),
+        _probe_x509_spki_pin_and_decompression_bomb_guard(),
+        _probe_rfc9421_http_signature_in_flight_body_tamper(),
+        _probe_polyglot_svg_xxe_active_pdf_and_sse_split_injection(),
     ]
     return {
         "schema": "behavioral-wiring/1",

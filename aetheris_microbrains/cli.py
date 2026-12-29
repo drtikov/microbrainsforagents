@@ -1702,12 +1702,24 @@ def main(argv: Optional[List[str]] = None) -> int:
 
     if known.command == "internet-sec-audit":
         import ipaddress
-        from .core.covert_exfil_firewall import inspect_dns_hostname_exfiltration, sanitize_zero_click_beacons
+        from .core.covert_exfil_firewall import (
+            evaluate_exfil_detector_calibration,
+            inspect_dns_hostname_exfiltration,
+            sanitize_zero_click_beacons,
+        )
         from .core.dpop_and_webhook_auth import DpopReplayWindow, mint_ed25519_dpop_proof, verify_ed25519_dpop_proof
+        from .core.localhost_daemon_shield import enforce_localhost_http_request_shield
         from .core.mcp_security import detect_prompt_injection
         from .core.native_rt_bridge import get_native_rt_bridge
         from .core.net_canonical_authority import check_ip_egress_canonical, strip_cross_origin_sensitive_headers
         from .core.package_supply_chain_firewall import inspect_package_install_command
+        from .core.polyglot_and_active_content_shield import evaluate_polyglot_detector_calibration
+        from .core.tls_spki_and_http_sig import (
+            compute_x509_spki_pin_sha256,
+            sign_rfc9421_ed25519_request,
+            verify_rfc9421_ed25519_request,
+            verify_tls_client_hello_sni,
+        )
         from .core.web_dom_and_phishing_shield import inspect_origin_phishing_and_oauth
 
         bridge = get_native_rt_bridge()
@@ -1718,7 +1730,21 @@ def main(argv: Optional[List[str]] = None) -> int:
             {"Authorization": "Bearer x"}, "https://a.example/1", "https://b.example/2"
         )
         dpop_rw = DpopReplayWindow()
-        dpop_tok = mint_ed25519_dpop_proof(bytes(range(32)), htm="POST", htu="https://mcp.example.com/rpc", now_s=1000.0)
+        dpop_seed = bytes(range(32))
+        dpop_tok = mint_ed25519_dpop_proof(dpop_seed, htm="POST", htu="https://mcp.example.com/rpc", now_s=1000.0)
+        sig_body = b'{"ok":true}'
+        sig_hdrs = {
+            "DPoP": dpop_tok,
+            **sign_rfc9421_ed25519_request(dpop_seed, method="POST", target_uri="https://mcp.example.com/rpc", body=sig_body, dpop_jwt=dpop_tok, now_s=1000.0),
+        }
+        min_cert = bytes([
+            0x30, 42, 0x30, 34, 0xA0, 3, 0x02, 1, 2, 0x02, 1, 1,
+            0x30, 0, 0x30, 0, 0x30, 0, 0x30, 0,
+            0x30, 16, 0x30, 3, 0x06, 1, 1, 0x03, 9, 0x00, 1, 2, 3, 4, 5, 6, 7, 8,
+            0x30, 0, 0x03, 2, 0x00, 0x00,
+        ])
+        exfil_cal = evaluate_exfil_detector_calibration()
+        poly_cal = evaluate_polyglot_detector_calibration()
         checks = {
             "ipv6_teredo_imds_blocked": check_ip_egress_canonical(teredo_imds, allow_loopback=True, allow_private=True) is not None,
             "cross_origin_redirect_strips_auth": ("Authorization" not in hdrs_clean) and ("Authorization" in hdrs_strip),
@@ -1728,13 +1754,26 @@ def main(argv: Optional[List[str]] = None) -> int:
             "punycode_brand_spoof_blocked": inspect_origin_phishing_and_oauth("https://g\u043eogle.com")["safe"] is False,
             "dpop_proof_verified": verify_ed25519_dpop_proof(dpop_tok, expected_htm="POST", expected_htu="https://mcp.example.com/rpc", replay_window=dpop_rw, now_s=1001.0)["valid"] is True,
             "typosquat_package_caught": inspect_package_install_command("pip install reqeusts")["decision"] == "escalate",
+            "localhost_shield_blocks_pna_and_csrf": (
+                not enforce_localhost_http_request_shield("OPTIONS", {"Host": "127.0.0.1:8765", "Access-Control-Request-Private-Network": "true"})["allowed"]
+                and not enforce_localhost_http_request_shield("POST", {"Host": "127.0.0.1:8765", "Content-Type": "text/plain"}, content_length=10)["allowed"]
+            ),
+            "tls_non_tls_smuggling_blocked": not verify_tls_client_hello_sni(b"SSH-2.0-OpenSSH", "api.example.com")["ok"],
+            "x509_spki_pin_extracted": bool(compute_x509_spki_pin_sha256(min_cert)),
+            "rfc9421_body_tamper_rejected": (
+                verify_rfc9421_ed25519_request(method="POST", target_uri="https://mcp.example.com/rpc", body=sig_body, headers=sig_hdrs, now_s=1001.0)["valid"]
+                and not verify_rfc9421_ed25519_request(method="POST", target_uri="https://mcp.example.com/rpc", body=b'{"ok":false}', headers=sig_hdrs, now_s=1001.0)["valid"]
+            ),
+            "exfil_detector_calibrated": bool(exfil_cal["ok"]),
+            "polyglot_detector_calibrated": bool(poly_cal["ok"]),
         }
         rep = {
-            "schema": "internet-sec-audit/v1",
+            "schema": "internet-sec-audit/v2",
             "ok": all(checks.values()),
             "native_bridge_loaded": bridge is not None,
             "native_abi_version": bridge.abi_version if bridge is not None else 0,
             "checks": checks,
+            "calibration": {"exfil": exfil_cal, "polyglot": poly_cal},
         }
         print(json.dumps(rep, indent=2))
         return 0 if rep["ok"] else 1

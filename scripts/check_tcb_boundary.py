@@ -111,6 +111,9 @@ TIER0_STRICT_FIREWALL_MODULES: Set[str] = set(MINIMAL_TCB_MODULES) | {
     "core/web_dom_and_phishing_shield",
     "core/dpop_and_webhook_auth",
     "core/package_supply_chain_firewall",
+    "core/localhost_daemon_shield",
+    "core/tls_spki_and_http_sig",
+    "core/polyglot_and_active_content_shield",
 }
 
 FORBIDDEN_TIER0_PREFIXES = (

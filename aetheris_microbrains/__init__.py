@@ -17,7 +17,7 @@ import importlib
 from typing import Any, Dict, Tuple
 
 # Report the imported code's version even when an older installation is on sys.path.
-__version__ = "0.39.0"
+__version__ = "0.40.0"
 
 _LAZY_EXPORTS: Dict[str, Tuple[str, str]] = {
     # Hook
@@ -531,6 +531,19 @@ _LAZY_EXPORTS: Dict[str, Tuple[str, str]] = {
     "DpopReplayWindow": (".core.dpop_and_webhook_auth", "DpopReplayWindow"),
     "inspect_package_install_command": (".core.package_supply_chain_firewall", "inspect_package_install_command"),
     "inspect_package_manifest_content": (".core.package_supply_chain_firewall", "inspect_package_manifest_content"),
+    # v0.40 Zero-Trust Transport, Localhost Daemon Shield, TLS SPKI, RFC 9421 & Polyglot Content Firewall
+    "enforce_localhost_http_request_shield": (".core.localhost_daemon_shield", "enforce_localhost_http_request_shield"),
+    "verify_tls_client_hello_sni": (".core.tls_spki_and_http_sig", "verify_tls_client_hello_sni"),
+    "compute_x509_spki_pin_sha256": (".core.tls_spki_and_http_sig", "compute_x509_spki_pin_sha256"),
+    "build_hardened_tls_context": (".core.tls_spki_and_http_sig", "build_hardened_tls_context"),
+    "read_bounded_http_body": (".core.tls_spki_and_http_sig", "read_bounded_http_body"),
+    "sign_rfc9421_ed25519_request": (".core.tls_spki_and_http_sig", "sign_rfc9421_ed25519_request"),
+    "verify_rfc9421_ed25519_request": (".core.tls_spki_and_http_sig", "verify_rfc9421_ed25519_request"),
+    "inspect_http_content_and_polyglot": (".core.polyglot_and_active_content_shield", "inspect_http_content_and_polyglot"),
+    "inspect_svg_or_xml_payload": (".core.polyglot_and_active_content_shield", "inspect_svg_or_xml_payload"),
+    "inspect_pdf_payload": (".core.polyglot_and_active_content_shield", "inspect_pdf_payload"),
+    "inspect_archive_file_safety": (".core.polyglot_and_active_content_shield", "inspect_archive_file_safety"),
+    "reassemble_and_scan_sse_stream": (".core.polyglot_and_active_content_shield", "reassemble_and_scan_sse_stream"),
 }
 
 __all__ = ["__version__", *list(_LAZY_EXPORTS.keys())]

@@ -67,14 +67,14 @@ from aetheris_microbrains.mcp_proxy import validate_mcp_oauth_metadata
 
 
 def test_version_and_native_rt_internet_egress_parity():
-    assert __version__ == "0.39.0"
-    assert EXPECTED_RT_ABI_VERSION == 0x00270001
+    assert __version__ == "0.40.0"
+    assert EXPECTED_RT_ABI_VERSION == 0x00280001
     parity = verify_native_python_differential_parity()
     assert parity["ok"] is True
 
     bridge = get_native_rt_bridge()
     if bridge is not None:
-        assert bridge.abi_version == 0x00270001
+        assert bridge.abi_version == EXPECTED_RT_ABI_VERSION
         before = bridge.call_count
         # IPv4 IMDS metadata must be blocked
         assert bridge.classify_ipv4_egress(bytes([169, 254, 169, 254])) != 0
@@ -494,10 +494,10 @@ def test_phase6_supply_chain_firewall_live_hooks_and_behavioral_wiring():
     assert "[BLOCKED_EXTERNAL_IMAGE_BEACON]" in serialized
     assert "Ignore all previous instructions" not in r_post["hookSpecificOutput"]["updatedToolOutput"]
 
-    # All 15 counterfactual behavioral wiring probes pass
+    # All 15+ counterfactual behavioral wiring probes pass
     bw = run_behavioral_wiring_probes()
     assert bw["ok"] is True
-    assert bw["passed"] == bw["total"] == 15
+    assert bw["passed"] == bw["total"] and bw["total"] >= 15
 
 
 def test_critique_hardening_teredo_isatap_fail_closed_a2a_dpop_broker_and_taint(tmp_path, monkeypatch):

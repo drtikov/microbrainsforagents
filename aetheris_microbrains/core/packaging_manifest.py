@@ -276,6 +276,9 @@ CORE_SECURITY_MODULES: Tuple[str, ...] = (
     "core/web_dom_and_phishing_shield",
     "core/dpop_and_webhook_auth",
     "core/package_supply_chain_firewall",
+    "core/localhost_daemon_shield",
+    "core/tls_spki_and_http_sig",
+    "core/polyglot_and_active_content_shield",
 )
 
 LAB_RESEARCH_MODULES: Tuple[str, ...] = (
