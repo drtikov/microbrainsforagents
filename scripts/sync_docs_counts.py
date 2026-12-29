@@ -139,6 +139,16 @@ def main(argv: Optional[List[str]] = None) -> int:
         print("Current Kani scope changed")
         if args.write:
             current.write_text(table, encoding="utf8")
+    spec_tiers = repo / "spec/capability_tiers.json"
+    pkg_tiers = repo / "aetheris_microbrains/core/capability_tiers.json"
+    if spec_tiers.is_file():
+        spec_text = spec_tiers.read_text(encoding="utf-8")
+        if not pkg_tiers.is_file() or pkg_tiers.read_text(encoding="utf-8") != spec_text:
+            stale = True
+            print("capability_tiers.json parity drift between spec/ and aetheris_microbrains/core/")
+            if args.write:
+                pkg_tiers.write_text(spec_text, encoding="utf-8")
+                print("  synced aetheris_microbrains/core/capability_tiers.json from spec/capability_tiers.json")
     for name in DOCS:
         path = repo / name
         if not path.is_file():

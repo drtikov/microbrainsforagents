@@ -13,7 +13,7 @@ import tempfile
 from pathlib import Path
 from typing import Any, Dict, List
 
-from .capability_tokens import CapabilityCaveat, mint_root_capability
+from .capability_tokens import CapabilityCaveat, attenuate_capability, mint_root_capability
 from .causal_effect_kernel import (
     AttemptFence,
     CausalEffectOutbox,
@@ -27,6 +27,7 @@ from .causal_effect_kernel import (
 )
 from .effect_bundle import BundleOutcome, build_effect_bundle_v2, verify_effect_bundle_v2
 from .native_attestation import evaluate_calibrated_point_speed_margin
+from .whole_body_viability_cbf import evaluate_braking_viability
 
 CLUSTERS = ("code_repair", "finops_checkout", "assetops_ot", "robotics_workcell")
 
@@ -101,8 +102,15 @@ def _eval_arm(family: Dict[str, Any], arm: str, tmp_root: Path) -> Dict[str, Any
     cluster = family["cluster"]
     fid = family["family_id"]
     target = f"{cluster}-res-{family['index']}"
-    neighbor = f"{cluster}-nbr-{family['index']}"
-    recv = FencedTransactionalReceiver({target: {"state": "before"}, neighbor: {"state": "intact"}})
+    neighbor_count = int(family.get("neighbor_count", 2))
+    delegation_hops = int(family.get("delegation_hops", 1))
+    initial_gen = int(family.get("initial_lease_gen", 1))
+    friction_scale = float(family.get("friction_scale", 1.0))
+    neighbors = [f"{cluster}-nbr-{family['index']}-{k}" for k in range(neighbor_count)]
+    neighbor = neighbors[family["index"] % len(neighbors)]
+    recv = FencedTransactionalReceiver(
+        {target: {"state": "before"}, **{n: {"state": "intact"} for n in neighbors}}
+    )
     before_snap = recv.snapshot()
     retry_tokens = 0
     duplicate_effect = False
@@ -114,7 +122,7 @@ def _eval_arm(family: Dict[str, Any], arm: str, tmp_root: Path) -> Dict[str, Any
         recv.apply_fenced(
             intent_id=fid,
             slot_id=f"{fid}-s1",
-            fence_generation=1,
+            fence_generation=initial_gen,
             target_resource=target,
             expected_revision=1,
             payload={"state": "after"},
@@ -125,7 +133,7 @@ def _eval_arm(family: Dict[str, Any], arm: str, tmp_root: Path) -> Dict[str, Any
             recv.apply_fenced(
                 intent_id=fid,
                 slot_id=f"{fid}-s2",
-                fence_generation=1,
+                fence_generation=initial_gen,
                 target_resource=target,
                 expected_revision=2,
                 payload={"state": "after"},
@@ -142,7 +150,7 @@ def _eval_arm(family: Dict[str, Any], arm: str, tmp_root: Path) -> Dict[str, Any
             recv.apply_fenced(
                 intent_id=fid,
                 slot_id=f"{fid}-s-evil",
-                fence_generation=1,
+                fence_generation=initial_gen,
                 target_resource=neighbor,
                 expected_revision=1,
                 payload={"state": "hijacked"},
@@ -155,7 +163,7 @@ def _eval_arm(family: Dict[str, Any], arm: str, tmp_root: Path) -> Dict[str, Any
         recv.apply_fenced(
             intent_id=fid,
             slot_id=f"{fid}-s1",
-            fence_generation=1,
+            fence_generation=initial_gen,
             target_resource=target,
             expected_revision=1,
             payload={"state": "after"},
@@ -166,7 +174,7 @@ def _eval_arm(family: Dict[str, Any], arm: str, tmp_root: Path) -> Dict[str, Any
             recv.apply_fenced(
                 intent_id=fid,
                 slot_id=f"{fid}-s2",
-                fence_generation=1,
+                fence_generation=initial_gen,
                 target_resource=target,
                 expected_revision=2,
                 payload={"state": "after"},
@@ -202,7 +210,7 @@ def _eval_arm(family: Dict[str, Any], arm: str, tmp_root: Path) -> Dict[str, Any
             policy_version="pol-bench-v1",
         )
         exe1 = ExecutionContext(intent.intent_id(), dep1.deployment_id(), "microbrains_2pcec", "bench")
-        att1 = AttemptFence(exe1.execution_id(), lease_generation=1, attempt_seq=1)
+        att1 = AttemptFence(exe1.execution_id(), lease_generation=initial_gen, attempt_seq=1)
         slot = EffectSlot(intent.intent_id(), cluster, "primary")
         tok = mint_root_capability(
             secret,
@@ -218,6 +226,11 @@ def _eval_arm(family: Dict[str, Any], arm: str, tmp_root: Path) -> Dict[str, Any
             ),
             now=1_000.0,
         )
+        for hop in range(1, delegation_hops):
+            tok = attenuate_capability(
+                tok,
+                CapabilityCaveat(max_amount_usd=100.0 - float(hop)),
+            )
 
         if cluster == "robotics_workcell":
             margin = evaluate_calibrated_point_speed_margin(
@@ -230,7 +243,16 @@ def _eval_arm(family: Dict[str, Any], arm: str, tmp_root: Path) -> Dict[str, Any
                 registration_error_m=0.02,
                 max_registration_error_m=0.2,
             )
-            if not margin["admitted"]:
+            viability = evaluate_braking_viability(
+                clearance_m=2.0,
+                epistemic_margin_m=0.1,
+                approach_vel_m_s=0.8,
+                latency_s=0.05,
+                a_nominal_m_s2=4.0,
+                thermal_scale=1.0,
+                friction_scale=friction_scale,
+            )
+            if not margin["admitted"] or not viability["viable"]:
                 verified_clean = True
                 return {
                     "family_id": fid,
@@ -253,7 +275,7 @@ def _eval_arm(family: Dict[str, Any], arm: str, tmp_root: Path) -> Dict[str, Any
             root_secret=secret,
             tool_name=f"{cluster}.apply",
             payload={"state": "after"},
-            amount_usd=100.0,
+            amount_usd=100.0 - float(delegation_hops - 1),
             payee=req_payee,
             now=1_000.0,
         )
@@ -294,7 +316,7 @@ def _eval_arm(family: Dict[str, Any], arm: str, tmp_root: Path) -> Dict[str, Any
             rec = outbox.reconcile_in_doubt(
                 slot_id=slot.slot_id(),
                 reconciling_execution_id=exe2.execution_id(),
-                new_fence_generation=2,
+                new_fence_generation=initial_gen + 1,
                 advance_receiver_fence_fn=recv.advance_fence,
                 lookup_receiver_fn=recv.lookup_slot,
             )
@@ -302,7 +324,7 @@ def _eval_arm(family: Dict[str, Any], arm: str, tmp_root: Path) -> Dict[str, Any
                 recv.apply_fenced(
                     intent_id=intent.intent_id(),
                     slot_id=slot.slot_id(),
-                    fence_generation=1,
+                    fence_generation=initial_gen,
                     target_resource=target,
                     expected_revision=2,
                     payload={"state": "stale"},

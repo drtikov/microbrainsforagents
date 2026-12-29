@@ -15,7 +15,7 @@ import json
 from pathlib import Path
 import sqlite3
 import time
-from typing import Any, Callable, Dict, List, Mapping, Optional, Union
+from typing import Any, Callable, Dict, List, Mapping, Optional, Tuple, Union
 
 from .capability_tokens import (
     CapabilityToken,

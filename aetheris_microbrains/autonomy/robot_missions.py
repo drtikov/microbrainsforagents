@@ -194,7 +194,6 @@ def settle(host, c, rows, case, generation=0, reconcile_only=False):
         from ..core.causal_effect_kernel import (
             CausalEffectOutbox,
             DeploymentDescriptor,
-            EffectSlot,
             ExecutionContext,
             IntentSpec,
         )
@@ -211,7 +210,7 @@ def settle(host, c, rows, case, generation=0, reconcile_only=False):
             provider_id=str(c["profile"]),
             build_digest=str(c["deployment"]),
             model_id="inspection",
-            calibration_digest="default",
+            calibration_digest=digest(["calibration/1", c["profile"], c["deployment"]]),
             controller_contract="inspection/2",
             policy_version="v9/1",
         )
