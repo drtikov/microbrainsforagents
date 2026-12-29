@@ -33,7 +33,7 @@ int main() {
   for (unsigned i=0;i<22;++i)
     assert(std::abs(blend(i,20)-aetheris_rt_raised_cosine_blend(i,20))<1e-6);
   const auto alloc_before_cabi = allocations;
-  assert(aetheris_rt_abi_version() == 0x00280001u);
+  assert(aetheris_rt_abi_version() == 0x00290001u);
   const std::uint8_t imds4[4] = {169, 254, 169, 254};
   assert(aetheris_rt_classify_ipv4_egress(imds4, 1, 1) == 1);
   const std::uint8_t nat64_imds[16] = {0x00, 0x64, 0xff, 0x9b, 0, 0, 0, 0, 0, 0, 0, 0, 169, 254, 169, 254};

@@ -1,7 +1,7 @@
 """Attested zero-dependency ctypes bridge to `#![no_std]` `aetheris-rt-core` C-ABI (pure stdlib).
 
 Computes the SHA-256 digest of the compiled `aetheris_gate` shared library BEFORE loading,
-verifies `aetheris_rt_abi_version() == 0x00280001`, binds all v0.38.0–v0.40.0 real-time safety
+verifies `aetheris_rt_abi_version() == 0x00290001`, binds all v0.38.0–v0.41.0 real-time safety
 entrypoints, and falls back cleanly when the native library is absent or disabled via
 `AETHERIS_DISABLE_NATIVE_RT=1`.
 """
@@ -18,7 +18,7 @@ from typing import Any, Dict, Optional, Sequence, Tuple
 
 from .rust_shim import find_aetheris_gate_cdylib
 
-EXPECTED_RT_ABI_VERSION = 0x00280001
+EXPECTED_RT_ABI_VERSION = 0x00290001
 
 _LOCK = threading.Lock()
 _BRIDGE_CACHE: Dict[str, Optional["NativeRTCoreBridge"]] = {}
@@ -292,6 +292,111 @@ class NativeRTCoreBridge:
             return None
         return rc == 1
 
+    def verify_http11_framing(self, hdr_bytes: bytes) -> int:
+        raw = bytes(hdr_bytes or b"")
+        if len(raw) > 65536:
+            return -1
+        self.call_count += 1
+        self.last_symbol = "aetheris_rt_verify_http11_framing"
+        b_arr = (ctypes.c_uint8 * max(1, len(raw)))(*raw) if raw else (ctypes.c_uint8 * 1)(0)
+        return int(self._lib.aetheris_rt_verify_http11_framing(b_arr, ctypes.c_size_t(len(raw))))
+
+    def validate_ws_frame_header(
+        self, hdr_bytes: bytes, *, expect_masked: bool = True
+    ) -> Tuple[int, Optional[Tuple[bool, int, int, int]]]:
+        raw = bytes(hdr_bytes or b"")
+        if len(raw) > 65536:
+            return -1, None
+        self.call_count += 1
+        self.last_symbol = "aetheris_rt_validate_ws_frame_header"
+        b_arr = (ctypes.c_uint8 * max(1, len(raw)))(*raw) if raw else (ctypes.c_uint8 * 1)(0)
+        out_fin = ctypes.c_uint8(0)
+        out_op = ctypes.c_uint8(0)
+        out_hlen = ctypes.c_size_t(0)
+        out_plen = ctypes.c_uint64(0)
+        rc = int(
+            self._lib.aetheris_rt_validate_ws_frame_header(
+                b_arr,
+                ctypes.c_size_t(len(raw)),
+                ctypes.c_int32(1 if expect_masked else 0),
+                ctypes.byref(out_fin),
+                ctypes.byref(out_op),
+                ctypes.byref(out_hlen),
+                ctypes.byref(out_plen),
+            )
+        )
+        if rc != 0:
+            return rc, None
+        return 0, (bool(out_fin.value), int(out_op.value), int(out_hlen.value), int(out_plen.value))
+
+    def verify_rfc6962_inclusion_root32(
+        self,
+        leaf_hash32: bytes,
+        leaf_index: int,
+        tree_size: int,
+        proof_nodes32: Sequence[bytes],
+        expected_root32: bytes,
+    ) -> Optional[bool]:
+        if len(leaf_hash32) != 32 or len(expected_root32) != 32 or len(proof_nodes32) > 64:
+            return None
+        for node in proof_nodes32:
+            if len(node) != 32:
+                return None
+        self.call_count += 1
+        self.last_symbol = "aetheris_rt_verify_rfc6962_inclusion_root32"
+        l_arr = (ctypes.c_uint8 * 32)(*leaf_hash32)
+        r_arr = (ctypes.c_uint8 * 32)(*expected_root32)
+        flat = b"".join(proof_nodes32)
+        p_arr = (ctypes.c_uint8 * max(1, len(flat)))(*flat) if flat else (ctypes.c_uint8 * 1)(0)
+        rc = int(
+            self._lib.aetheris_rt_verify_rfc6962_inclusion_root32(
+                l_arr,
+                ctypes.c_uint64(int(leaf_index)),
+                ctypes.c_uint64(int(tree_size)),
+                p_arr,
+                ctypes.c_size_t(len(proof_nodes32)),
+                r_arr,
+            )
+        )
+        if rc < 0:
+            return None
+        return rc == 1
+
+    def verify_oauth21_callback_invariants(
+        self,
+        *,
+        is_s256: bool,
+        already_consumed: bool,
+        state_exp16: bytes,
+        state_got16: bytes,
+        iss_exp32: bytes,
+        iss_got32: bytes,
+        issued_at_s: int,
+        now_s: int,
+        max_ttl_s: int,
+    ) -> int:
+        if len(state_exp16) != 16 or len(state_got16) != 16 or len(iss_exp32) != 32 or len(iss_got32) != 32:
+            return -1
+        self.call_count += 1
+        self.last_symbol = "aetheris_rt_verify_oauth21_callback_invariants"
+        se = (ctypes.c_uint8 * 16)(*state_exp16)
+        sg = (ctypes.c_uint8 * 16)(*state_got16)
+        ie = (ctypes.c_uint8 * 32)(*iss_exp32)
+        ig = (ctypes.c_uint8 * 32)(*iss_got32)
+        return int(
+            self._lib.aetheris_rt_verify_oauth21_callback_invariants(
+                ctypes.c_int32(1 if is_s256 else 0),
+                ctypes.c_int32(1 if already_consumed else 0),
+                se,
+                sg,
+                ie,
+                ig,
+                ctypes.c_uint64(int(issued_at_s)),
+                ctypes.c_uint64(int(now_s)),
+                ctypes.c_uint64(int(max_ttl_s)),
+            )
+        )
+
 
 def _bind_symbols(lib: ctypes.CDLL) -> Optional[int]:
     if not hasattr(lib, "aetheris_rt_abi_version"):
@@ -316,6 +421,10 @@ def _bind_symbols(lib: ctypes.CDLL) -> Optional[int]:
         "aetheris_rt_verify_tls_client_hello_sni",
         "aetheris_rt_extract_x509_spki_range",
         "aetheris_rt_verify_http_sig_window_and_digest32",
+        "aetheris_rt_verify_http11_framing",
+        "aetheris_rt_validate_ws_frame_header",
+        "aetheris_rt_verify_rfc6962_inclusion_root32",
+        "aetheris_rt_verify_oauth21_callback_invariants",
     )
     for sym in required:
         if not hasattr(lib, sym):
@@ -398,11 +507,48 @@ def _bind_symbols(lib: ctypes.CDLL) -> Optional[int]:
         ctypes.c_uint64,
     ]
     lib.aetheris_rt_verify_http_sig_window_and_digest32.restype = ctypes.c_int32
+
+    lib.aetheris_rt_verify_http11_framing.argtypes = [u8_p, ctypes.c_size_t]
+    lib.aetheris_rt_verify_http11_framing.restype = ctypes.c_int32
+
+    lib.aetheris_rt_validate_ws_frame_header.argtypes = [
+        u8_p,
+        ctypes.c_size_t,
+        ctypes.c_int32,
+        u8_p,
+        u8_p,
+        usize_p,
+        ctypes.POINTER(ctypes.c_uint64),
+    ]
+    lib.aetheris_rt_validate_ws_frame_header.restype = ctypes.c_int32
+
+    lib.aetheris_rt_verify_rfc6962_inclusion_root32.argtypes = [
+        u8_p,
+        ctypes.c_uint64,
+        ctypes.c_uint64,
+        u8_p,
+        ctypes.c_size_t,
+        u8_p,
+    ]
+    lib.aetheris_rt_verify_rfc6962_inclusion_root32.restype = ctypes.c_int32
+
+    lib.aetheris_rt_verify_oauth21_callback_invariants.argtypes = [
+        ctypes.c_int32,
+        ctypes.c_int32,
+        u8_p,
+        u8_p,
+        u8_p,
+        u8_p,
+        ctypes.c_uint64,
+        ctypes.c_uint64,
+        ctypes.c_uint64,
+    ]
+    lib.aetheris_rt_verify_oauth21_callback_invariants.restype = ctypes.c_int32
     return ver
 
 
 def get_native_rt_bridge(repo_root: Optional[Path] = None) -> Optional[NativeRTCoreBridge]:
-    """Return attested `NativeRTCoreBridge` if compiled v0.40.0 C-ABI library is available."""
+    """Return attested `NativeRTCoreBridge` if compiled v0.41.0 C-ABI library is available."""
     if os.getenv("AETHERIS_DISABLE_NATIVE_RT") == "1":
         return None
     raw = find_aetheris_gate_cdylib(repo_root=repo_root)
@@ -504,6 +650,37 @@ def verify_native_python_differential_parity(repo_root: Optional[Path] = None) -
         0x30, 0, 0x03, 2, 0x00, 0x00,
     ])
     spki_rng = bridge.extract_x509_spki_range(min_cert)
+    h11_ok = bridge.verify_http11_framing(b"POST /mcp HTTP/1.1\r\nContent-Length: 4\r\n\r\n") == 0
+    h11_bad = bridge.verify_http11_framing(b"POST /mcp HTTP/1.1\r\nContent-Length: 4\r\nTransfer-Encoding: chunked\r\n\r\n") == 4
+    ws_rc, ws_meta = bridge.validate_ws_frame_header(bytes([0x81, 0x85, 1, 2, 3, 4]), expect_masked=True)
+    ws_bad_rc, _ = bridge.validate_ws_frame_header(bytes([0x09, 0x80, 1, 2, 3, 4]), expect_masked=True)
+    leaf0 = hashlib.sha256(b"\x00leaf0").digest()
+    leaf1 = hashlib.sha256(b"\x00leaf1").digest()
+    root01 = hashlib.sha256(b"\x01" + leaf0 + leaf1).digest()
+    mrk_ok = bridge.verify_rfc6962_inclusion_root32(leaf0, 0, 2, (leaf1,), root01) is True
+    mrk_bad = bridge.verify_rfc6962_inclusion_root32(leaf0, 1, 2, (leaf1,), root01) is False
+    oa_ok = bridge.verify_oauth21_callback_invariants(
+        is_s256=True,
+        already_consumed=False,
+        state_exp16=b"\x01" * 16,
+        state_got16=b"\x01" * 16,
+        iss_exp32=b"\x02" * 32,
+        iss_got32=b"\x02" * 32,
+        issued_at_s=100,
+        now_s=150,
+        max_ttl_s=300,
+    ) == 0
+    oa_bad = bridge.verify_oauth21_callback_invariants(
+        is_s256=True,
+        already_consumed=False,
+        state_exp16=b"\x01" * 16,
+        state_got16=b"\x01" * 16,
+        iss_exp32=b"\x02" * 32,
+        iss_got32=b"\x03" * 32,
+        issued_at_s=100,
+        now_s=150,
+        max_ttl_s=300,
+    ) == 4
     ok = (
         math.isfinite(max_err)
         and max_err < 1e-9
@@ -520,6 +697,15 @@ def verify_native_python_differential_parity(repo_root: Optional[Path] = None) -
         and dig_ok is True
         and dig_bad is False
         and spki_rng == (20, 38)
+        and h11_ok
+        and h11_bad
+        and ws_rc == 0
+        and ws_meta == (True, 1, 6, 5)
+        and ws_bad_rc == 5
+        and mrk_ok
+        and mrk_bad
+        and oa_ok
+        and oa_bad
     )
     return {
         "native_available": True,

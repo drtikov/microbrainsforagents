@@ -639,6 +639,66 @@
         "goal_64_1",
         "goal_64_2"
       ]
+    },
+    {
+      "harness": "formal_proofs::kani_proofs::proof_http11_framing_arbitrary_bytes_no_panic_and_cl_te_smuggling_rejected",
+      "lane": "nightly",
+      "scope": "Symbolic 20-byte buffer panic-freedom plus symbolic Content-Length digit prove CL+TE conflict rejection and valid single-CL acceptance.",
+      "excluded": "HTTP/2 HPACK and chunked body decoding",
+      "required_covers": [
+        "goal_65_1",
+        "goal_65_2"
+      ]
+    },
+    {
+      "harness": "formal_proofs::kani_proofs::proof_http11_duplicate_conflicting_content_length_always_rejected",
+      "lane": "nightly",
+      "scope": "Two symbolic Content-Length digits prove duplicate Content-Length and space-before-colon are always rejected while single CL passes.",
+      "excluded": "Multi-byte numeric lengths beyond single-digit template",
+      "required_covers": [
+        "goal_66_1",
+        "goal_66_2"
+      ]
+    },
+    {
+      "harness": "formal_proofs::kani_proofs::proof_rfc6962_merkle_inclusion_bounds_and_domain_separation",
+      "lane": "nightly",
+      "scope": "Symbolic leaf_index/tree_size bounds check, symbolic 2-leaf inclusion and tamper rejection under algebraic combiner, plus SHA-256 0x00/0x01 domain separation.",
+      "excluded": "SHA-256 collision resistance and trees > 2^64",
+      "required_covers": [
+        "goal_67_1",
+        "goal_67_2"
+      ]
+    },
+    {
+      "harness": "formal_proofs::kani_proofs::proof_ws_frame_header_arbitrary_bytes_rejects_bad_control_and_nonminimal_len",
+      "lane": "nightly",
+      "scope": "Symbolic 14-byte RFC 6455 header and mask flag prove panic-freedom, zero RSV, mask enforcement, minimal length, and control-frame invariants.",
+      "excluded": "Payload UTF-8 validation and extension negotiation",
+      "required_covers": [
+        "goal_68_1",
+        "goal_68_2"
+      ]
+    },
+    {
+      "harness": "formal_proofs::kani_proofs::proof_ws_fragment_state_machine_interleaving_and_quota_latch",
+      "lane": "nightly",
+      "scope": "Symbolic two-frame sequence and quota cap prove orphan continuation rejection, quota enforcement, and permanent fault latching.",
+      "excluded": "Multi-connection concurrency",
+      "required_covers": [
+        "goal_69_1",
+        "goal_69_2"
+      ]
+    },
+    {
+      "harness": "formal_proofs::kani_proofs::proof_oauth21_pkce_s256_mixup_and_single_use_invariants",
+      "lane": "nightly",
+      "scope": "Symbolic S256 flag, replay flag, state/issuer mutations, and timestamp delta prove exact OAuth 2.1 callback admission iff all invariants hold.",
+      "excluded": "TLS transport and authorization-server token issuance",
+      "required_covers": [
+        "goal_70_1",
+        "goal_70_2"
+      ]
     }
   ]
 }

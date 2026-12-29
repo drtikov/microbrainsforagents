@@ -1251,10 +1251,10 @@ pub extern "C" fn aetheris_rt_cbf_watchdog_scale(age_ms: f64, ttl_ms: f64, ramp_
     rt_cbf::watchdog_authority_scale(age_ms, ttl_ms, ramp_ms)
 }
 
-/// Returns the packed v0.40.0 real-time C-ABI version (`0x00280001`).
+/// Returns the packed v0.41.0 real-time C-ABI version (`0x00290001`).
 #[no_mangle]
 pub extern "C" fn aetheris_rt_abi_version() -> u32 {
-    0x0028_0001
+    0x0029_0001
 }
 
 /// Evaluates the C2 quintic minimum-jerk blend kernel `(alpha, dalpha, ddalpha)` on `s in [0, 1]`.
@@ -1575,6 +1575,170 @@ pub unsafe extern "C" fn aetheris_rt_verify_http_sig_window_and_digest32(
     } else {
         0
     }
+}
+
+/// Verifies raw HTTP/1.1 start-line and header framing against smuggling (`0` ok, `1..=6` reject, `-1` null/oversize).
+///
+/// # Safety
+/// `hdr_ptr` must be valid for reading `hdr_len` bytes.
+#[no_mangle]
+pub unsafe extern "C" fn aetheris_rt_verify_http11_framing(
+    hdr_ptr: *const u8,
+    hdr_len: usize,
+) -> i32 {
+    if hdr_ptr.is_null() || hdr_len > 65_536 {
+        return -1;
+    }
+    // SAFETY: Null and bounded-length checks passed above; caller guarantees readable slice.
+    let hdr = unsafe { core::slice::from_raw_parts(hdr_ptr, hdr_len) };
+    aetheris_rt_core::http_ws_and_merkle_tcb::verify_http11_framing_no_smuggling(hdr) as i32
+}
+
+/// Validates an RFC 6455 WebSocket frame header (`0` ok, `1..=6` reject, `-1` null/oversize).
+///
+/// # Safety
+/// `hdr_ptr` must be readable for `hdr_len` bytes; output pointers must be aligned and writable.
+#[no_mangle]
+pub unsafe extern "C" fn aetheris_rt_validate_ws_frame_header(
+    hdr_ptr: *const u8,
+    hdr_len: usize,
+    expect_masked: i32,
+    out_fin: *mut u8,
+    out_opcode: *mut u8,
+    out_header_len: *mut usize,
+    out_payload_len: *mut u64,
+) -> i32 {
+    if hdr_ptr.is_null()
+        || hdr_len > 65_536
+        || out_fin.is_null()
+        || out_opcode.is_null()
+        || out_header_len.is_null()
+        || out_payload_len.is_null()
+    {
+        return -1;
+    }
+    // SAFETY: Null and bounded-length checks passed above; caller guarantees readable slice.
+    let hdr = unsafe { core::slice::from_raw_parts(hdr_ptr, hdr_len) };
+    match aetheris_rt_core::http_ws_and_merkle_tcb::validate_ws_frame_header(
+        hdr,
+        expect_masked != 0,
+    ) {
+        Ok(meta) => {
+            // SAFETY: Output pointers were checked non-null and caller guarantees aligned writable slots.
+            unsafe {
+                *out_fin = u8::from(meta.fin);
+                *out_opcode = meta.opcode;
+                *out_header_len = meta.header_len;
+                *out_payload_len = meta.payload_len;
+            }
+            0
+        }
+        Err(err) => err as i32,
+    }
+}
+
+/// Verifies an RFC 6962 / RFC 9162 SHA-256 Merkle inclusion proof (`1` valid, `0` invalid, `-1` null/oversize).
+///
+/// # Safety
+/// `leaf32_ptr` and `expected_root32_ptr` must each point to 32 readable bytes; when `proof_node_count > 0`,
+/// `proof_ptr` must point to `proof_node_count * 32` readable bytes.
+#[no_mangle]
+pub unsafe extern "C" fn aetheris_rt_verify_rfc6962_inclusion_root32(
+    leaf32_ptr: *const u8,
+    leaf_index: u64,
+    tree_size: u64,
+    proof_ptr: *const u8,
+    proof_node_count: usize,
+    expected_root32_ptr: *const u8,
+) -> i32 {
+    if leaf32_ptr.is_null()
+        || expected_root32_ptr.is_null()
+        || proof_node_count > aetheris_rt_core::http_ws_and_merkle_tcb::MAX_MERKLE_PROOF_DEPTH
+        || (proof_node_count > 0 && proof_ptr.is_null())
+    {
+        return -1;
+    }
+    // SAFETY: Null checks passed above; caller guarantees 32 readable bytes each.
+    let leaf_s = unsafe { core::slice::from_raw_parts(leaf32_ptr, 32) };
+    // SAFETY: Null checks passed above; caller guarantees 32 readable bytes each.
+    let root_s = unsafe { core::slice::from_raw_parts(expected_root32_ptr, 32) };
+    let mut leaf = [0u8; 32];
+    let mut root = [0u8; 32];
+    leaf.copy_from_slice(leaf_s);
+    root.copy_from_slice(root_s);
+    let mut nodes = [[0u8; 32]; aetheris_rt_core::http_ws_and_merkle_tcb::MAX_MERKLE_PROOF_DEPTH];
+    if proof_node_count > 0 {
+        // SAFETY: Non-null and bounded `proof_node_count <= 64` checked above.
+        let flat = unsafe { core::slice::from_raw_parts(proof_ptr, proof_node_count * 32) };
+        for i in 0..proof_node_count {
+            nodes[i].copy_from_slice(&flat[i * 32..(i + 1) * 32]);
+        }
+    }
+    if aetheris_rt_core::http_ws_and_merkle_tcb::verify_rfc6962_inclusion_root32(
+        &leaf,
+        leaf_index,
+        tree_size,
+        &nodes[..proof_node_count],
+        &root,
+    ) {
+        1
+    } else {
+        0
+    }
+}
+
+/// Constant-time OAuth 2.1 callback invariant gate (`0` allowed, `1..=5` reject, `-1` null).
+///
+/// # Safety
+/// `state_exp16_ptr`/`state_got16_ptr` must each point to 16 readable bytes;
+/// `iss_exp32_ptr`/`iss_got32_ptr` must each point to 32 readable bytes.
+#[no_mangle]
+#[allow(clippy::too_many_arguments)]
+pub unsafe extern "C" fn aetheris_rt_verify_oauth21_callback_invariants(
+    is_s256: i32,
+    already_consumed: i32,
+    state_exp16_ptr: *const u8,
+    state_got16_ptr: *const u8,
+    iss_exp32_ptr: *const u8,
+    iss_got32_ptr: *const u8,
+    issued_at_s: u64,
+    now_s: u64,
+    max_ttl_s: u64,
+) -> i32 {
+    if state_exp16_ptr.is_null()
+        || state_got16_ptr.is_null()
+        || iss_exp32_ptr.is_null()
+        || iss_got32_ptr.is_null()
+    {
+        return -1;
+    }
+    // SAFETY: Null checks passed above; caller guarantees 16 readable bytes per state pointer.
+    let se_s = unsafe { core::slice::from_raw_parts(state_exp16_ptr, 16) };
+    // SAFETY: Null checks passed above; caller guarantees 16 readable bytes per state pointer.
+    let sg_s = unsafe { core::slice::from_raw_parts(state_got16_ptr, 16) };
+    // SAFETY: Null checks passed above; caller guarantees 32 readable bytes per issuer digest pointer.
+    let ie_s = unsafe { core::slice::from_raw_parts(iss_exp32_ptr, 32) };
+    // SAFETY: Null checks passed above; caller guarantees 32 readable bytes per issuer digest pointer.
+    let ig_s = unsafe { core::slice::from_raw_parts(iss_got32_ptr, 32) };
+    let mut se = [0u8; 16];
+    let mut sg = [0u8; 16];
+    let mut ie = [0u8; 32];
+    let mut ig = [0u8; 32];
+    se.copy_from_slice(se_s);
+    sg.copy_from_slice(sg_s);
+    ie.copy_from_slice(ie_s);
+    ig.copy_from_slice(ig_s);
+    aetheris_rt_core::http_ws_and_merkle_tcb::verify_oauth21_callback_invariants(
+        is_s256 != 0,
+        already_consumed != 0,
+        &se,
+        &sg,
+        &ie,
+        &ig,
+        issued_at_s,
+        now_s,
+        max_ttl_s,
+    ) as i32
 }
 
 /// Zero-heap C-ABI ISO/TS 15066 Speed & Separation Monitoring max safe speed (m/s).

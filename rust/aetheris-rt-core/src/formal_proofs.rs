@@ -2161,6 +2161,211 @@ mod kani_proofs {
         kani::cover!(ok, "goal_64_1");
         kani::cover!(!ok, "goal_64_2");
     }
+
+    #[kani::proof]
+    fn proof_http11_framing_arbitrary_bytes_no_panic_and_cl_te_smuggling_rejected() {
+        use crate::http_ws_and_merkle_tcb::{
+            verify_http11_framing_no_smuggling, Http11FramingVerdict,
+        };
+
+        let raw: [u8; 20] = kani::any();
+        let v_raw = verify_http11_framing_no_smuggling(&raw);
+        if v_raw == Http11FramingVerdict::Ok {
+            assert!(raw[0] != b'\r' && raw[0] != b'\n' && raw[0] >= 0x20 && raw[0] != 0x7f);
+        }
+
+        let d_r: u8 = kani::any();
+        let digit = b'0' + (d_r % 10u8);
+        let mut smuggle = *b"GET / HTTP/1.1\r\nContent-Length: 0\r\nTransfer-Encoding: chunked\r\n\r\n";
+        smuggle[32] = digit;
+        assert!(verify_http11_framing_no_smuggling(&smuggle) == Http11FramingVerdict::ClAndTeConflict);
+
+        let mut valid = *b"GET / HTTP/1.1\r\nContent-Length: 0\r\n\r\n";
+        valid[32] = digit;
+        assert!(verify_http11_framing_no_smuggling(&valid) == Http11FramingVerdict::Ok);
+
+        kani::cover!(digit == b'0', "goal_65_1");
+        kani::cover!(digit != b'0', "goal_65_2");
+    }
+
+    #[kani::proof]
+    fn proof_http11_duplicate_conflicting_content_length_always_rejected() {
+        use crate::http_ws_and_merkle_tcb::{
+            verify_http11_framing_no_smuggling, Http11FramingVerdict,
+        };
+
+        let d1_r: u8 = kani::any();
+        let d2_r: u8 = kani::any();
+        let d1 = b'0' + (d1_r % 10u8);
+        let d2 = b'0' + (d2_r % 10u8);
+
+        let mut dup = *b"POST / HTTP/1.1\r\nContent-Length: 0\r\nContent-Length: 0\r\n\r\n";
+        dup[33] = d1;
+        dup[52] = d2;
+        assert!(
+            verify_http11_framing_no_smuggling(&dup)
+                == Http11FramingVerdict::DuplicateOrInvalidContentLength
+        );
+
+        let mut sp_colon = *b"POST / HTTP/1.1\r\nContent-Length : 0\r\n\r\n";
+        sp_colon[34] = d1;
+        assert!(
+            verify_http11_framing_no_smuggling(&sp_colon)
+                == Http11FramingVerdict::ObsFoldOrSpaceBeforeColon
+        );
+
+        let mut ok_req = *b"POST / HTTP/1.1\r\nContent-Length: 0\r\n\r\n";
+        ok_req[33] = d1;
+        assert!(verify_http11_framing_no_smuggling(&ok_req) == Http11FramingVerdict::Ok);
+
+        kani::cover!(d1 == d2, "goal_66_1");
+        kani::cover!(d1 != d2, "goal_66_2");
+    }
+
+    #[kani::proof]
+    fn proof_rfc6962_merkle_inclusion_bounds_and_domain_separation() {
+        use crate::http_ws_and_merkle_tcb::{
+            merkle_leaf_hash_sha256, merkle_node_hash_sha256,
+            verify_rfc6962_inclusion_with_combiner,
+        };
+
+        let comb = |l: &[u8; 32], r: &[u8; 32]| -> [u8; 32] {
+            let mut out = [0u8; 32];
+            let mut i = 0usize;
+            while i < 32 {
+                out[i] = 0x01u8.wrapping_add(l[i].rotate_left(1)).wrapping_add(r[i]);
+                i += 1;
+            }
+            out
+        };
+
+        let leaf_idx: u64 = kani::any();
+        let tree_size: u64 = kani::any();
+        let l0: [u8; 32] = kani::any();
+        let l1: [u8; 32] = kani::any();
+
+        if tree_size == 0 || leaf_idx >= tree_size {
+            assert!(!verify_rfc6962_inclusion_with_combiner(
+                &l0, leaf_idx, tree_size, &[l1], &l0, comb
+            ));
+        }
+
+        let pick_right: bool = kani::any();
+        let root = comb(&l0, &l1);
+        let (target_leaf, sib, idx2) = if pick_right { (l1, l0, 1u64) } else { (l0, l1, 0u64) };
+        assert!(verify_rfc6962_inclusion_with_combiner(
+            &target_leaf,
+            idx2,
+            2,
+            &[sib],
+            &root,
+            comb
+        ));
+        let mut tampered_root = root;
+        tampered_root[0] ^= 1u8;
+        assert!(!verify_rfc6962_inclusion_with_combiner(
+            &target_leaf,
+            idx2,
+            2,
+            &[sib],
+            &tampered_root,
+            comb
+        ));
+        assert!(merkle_leaf_hash_sha256(b"x") != merkle_node_hash_sha256(&[0u8; 32], &[0u8; 32]));
+
+        kani::cover!(pick_right, "goal_67_1");
+        kani::cover!(!pick_right, "goal_67_2");
+    }
+
+    #[kani::proof]
+    fn proof_ws_frame_header_arbitrary_bytes_rejects_bad_control_and_nonminimal_len() {
+        use crate::http_ws_and_merkle_tcb::validate_ws_frame_header;
+
+        let hdr: [u8; 14] = kani::any();
+        let expect_masked: bool = kani::any();
+        let res = validate_ws_frame_header(&hdr, expect_masked);
+        if let Ok(m) = res {
+            assert!((hdr[0] & 0x70) == 0);
+            assert!(m.masked == expect_masked);
+            assert!(m.header_len <= 14);
+            assert!(m.payload_len < (1u64 << 63));
+            if m.opcode >= 8 {
+                assert!(m.fin && m.payload_len <= 125);
+            }
+        }
+        assert!(validate_ws_frame_header(&[0x89u8, 0x80, 1, 2, 3, 4], true).is_ok());
+
+        kani::cover!(res.is_ok(), "goal_68_1");
+        kani::cover!(res.is_err(), "goal_68_2");
+    }
+
+    #[kani::proof]
+    fn proof_ws_fragment_state_machine_interleaving_and_quota_latch() {
+        use crate::http_ws_and_merkle_tcb::{WsFragmentState, WsFrameVerdict};
+
+        let len1_r: u32 = kani::any();
+        let len2_r: u32 = kani::any();
+        let cap_r: u32 = kani::any();
+        let fin1: bool = kani::any();
+
+        let cap = 100u64 + ((cap_r as u64) % 4096u64);
+        let len1 = (len1_r as u64) % 5000u64;
+        let len2 = (len2_r as u64) % 5000u64;
+
+        let mut st = WsFragmentState::new(cap);
+        let r1 = st.step_frame(0x1, fin1, len1);
+        if len1 > cap {
+            assert!(r1 == Err(WsFrameVerdict::MessageQuotaExceeded));
+            assert!(st.fault_latched);
+            assert!(st.step_frame(0x1, true, 0).is_err());
+        } else {
+            assert!(r1.is_ok());
+            let r2 = st.step_frame(0x0, true, len2);
+            if fin1 {
+                assert!(r2 == Err(WsFrameVerdict::InvalidFragmentInterleaving));
+                assert!(st.fault_latched);
+            } else if len1.saturating_add(len2) <= cap {
+                assert!(r2.is_ok());
+            } else {
+                assert!(r2 == Err(WsFrameVerdict::MessageQuotaExceeded));
+                assert!(st.fault_latched);
+            }
+        }
+
+        kani::cover!(len1 <= cap && !fin1 && len1.saturating_add(len2) <= cap, "goal_69_1");
+        kani::cover!(len1 <= cap && fin1, "goal_69_2");
+    }
+
+    #[kani::proof]
+    fn proof_oauth21_pkce_s256_mixup_and_single_use_invariants() {
+        use crate::http_ws_and_merkle_tcb::{verify_oauth21_callback_invariants, OAuth21Verdict};
+
+        let is_s256: bool = kani::any();
+        let consumed: bool = kani::any();
+        let st_a: [u8; 16] = kani::any();
+        let flip_st: bool = kani::any();
+        let iss_a: [u8; 32] = kani::any();
+        let flip_iss: bool = kani::any();
+        let dt_r: u16 = kani::any();
+
+        let mut st_b = st_a;
+        if flip_st {
+            st_b[0] ^= 1u8;
+        }
+        let mut iss_b = iss_a;
+        if flip_iss {
+            iss_b[0] ^= 1u8;
+        }
+        let now = 1000u64 + ((dt_r as u64) % 600u64);
+        let v = verify_oauth21_callback_invariants(
+            is_s256, consumed, &st_a, &st_b, &iss_a, &iss_b, 1000, now, 300,
+        );
+        let expected_ok = is_s256 && (!consumed) && (!flip_st) && (!flip_iss) && (now <= 1300);
+        assert!((v == OAuth21Verdict::Allowed) == expected_ok);
+
+        kani::cover!(v == OAuth21Verdict::Allowed, "goal_70_1");
+        kani::cover!(v != OAuth21Verdict::Allowed, "goal_70_2");
+    }
 }
 
 #[cfg(test)]

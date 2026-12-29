@@ -57,7 +57,7 @@ int32_t aetheris_rt_motor_pd_step(
     int32_t *out_brownout_intervened
 );
 
-/** Returns the packed v0.40.0 C-ABI version (`0x00280001u`). */
+/** Returns the packed v0.41.0 C-ABI version (`0x00290001u`). */
 uint32_t aetheris_rt_abi_version(void);
 
 /** Evaluate quintic minimum-jerk blend kernel alpha(s), alpha'(s), alpha''(s) on s in [0, 1]. */
@@ -161,6 +161,46 @@ int32_t aetheris_rt_verify_http_sig_window_and_digest32(
     uint64_t now_s,
     uint64_t max_ttl_s,
     uint64_t skew_s
+);
+
+/** Verify raw HTTP/1.1 header framing against CL/TE smuggling (0 ok, 1..=6 reject, -1 null/oversize). */
+int32_t aetheris_rt_verify_http11_framing(
+    const uint8_t *hdr_ptr,
+    uintptr_t hdr_len
+);
+
+/** Validate RFC 6455 WebSocket frame header (0 ok, 1..=6 reject, -1 null/oversize). */
+int32_t aetheris_rt_validate_ws_frame_header(
+    const uint8_t *hdr_ptr,
+    uintptr_t hdr_len,
+    int32_t expect_masked,
+    uint8_t *out_fin,
+    uint8_t *out_opcode,
+    uintptr_t *out_header_len,
+    uint64_t *out_payload_len
+);
+
+/** Verify RFC 6962 / RFC 9162 SHA-256 Merkle inclusion proof (1 valid, 0 invalid, -1 null/oversize). */
+int32_t aetheris_rt_verify_rfc6962_inclusion_root32(
+    const uint8_t *leaf32_ptr,
+    uint64_t leaf_index,
+    uint64_t tree_size,
+    const uint8_t *proof_ptr,
+    uintptr_t proof_node_count,
+    const uint8_t *expected_root32_ptr
+);
+
+/** Verify OAuth 2.1 callback S256 PKCE, replay, state, issuer mix-up, and TTL (0 allowed, 1..=5 reject, -1 null). */
+int32_t aetheris_rt_verify_oauth21_callback_invariants(
+    int32_t is_s256,
+    int32_t already_consumed,
+    const uint8_t *state_exp16_ptr,
+    const uint8_t *state_got16_ptr,
+    const uint8_t *iss_exp32_ptr,
+    const uint8_t *iss_got32_ptr,
+    uint64_t issued_at_s,
+    uint64_t now_s,
+    uint64_t max_ttl_s
 );
 
 #ifdef __cplusplus
