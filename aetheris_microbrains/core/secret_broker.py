@@ -580,7 +580,11 @@ class ZeroTrustEgressBroker:
         timeout_sec: float = 15.0,
         allow_loopback_upstream: bool = False,
         transport: Optional[Callable[[urllib.request.Request], Tuple[int, str]]] = None,
+        auth_token: Optional[str] = None,
+        require_auth: Optional[bool] = None,
     ) -> None:
+        from .localhost_daemon_shield import is_loopback_bind_host
+
         self.allowed_domains = {
             str(d).strip().lower().lstrip(".")
             for d in allowed_domains
@@ -592,6 +596,23 @@ class ZeroTrustEgressBroker:
         self.timeout_sec = max(0.5, float(timeout_sec))
         self.allow_loopback_upstream = bool(allow_loopback_upstream)
         self._transport = transport
+        eff_req_auth = (
+            bool(require_auth)
+            if require_auth is not None
+            else (
+                (not is_loopback_bind_host(self.host))
+                or (os.getenv("AETHERIS_PROFILE", "").strip().lower() in ("strict", "prod", "embodied"))
+            )
+        )
+        tok = str(auth_token or "").strip()
+        if tok:
+            self.auth_token: Optional[str] = tok
+        elif eff_req_auth:
+            self.auth_token = secrets.token_hex(24)
+        else:
+            self.auth_token = None
+        if not is_loopback_bind_host(self.host) and not self.auth_token:
+            raise ValueError(f"Refusing unauthenticated ZeroTrustEgressBroker bind on non-loopback host {self.host!r}")
         self._server: Optional[ThreadingHTTPServer] = None
         self._thread: Optional[threading.Thread] = None
         self._lock = threading.Lock()
@@ -706,8 +727,20 @@ class ZeroTrustEgressBroker:
 
         class _Handler(BaseHTTPRequestHandler):
             def do_POST(self) -> None:  # noqa: N802
+                from .localhost_daemon_shield import apply_zero_trust_response_headers, enforce_localhost_http_request_shield
+
+                def _send_err(code: int, reason: str) -> None:
+                    encoded = json.dumps({"allowed": False, "reason": reason}).encode("utf-8")
+                    self.send_response(code)
+                    self.send_header("Content-Type", "application/json")
+                    self.send_header("Content-Length", str(len(encoded)))
+                    apply_zero_trust_response_headers(self)
+                    self.end_headers()
+                    self.wfile.write(encoded)
+
                 if self.path != "/egress":
                     self.send_response(404)
+                    apply_zero_trust_response_headers(self)
                     self.end_headers()
                     return
                 try:
@@ -715,20 +748,33 @@ class ZeroTrustEgressBroker:
                 except ValueError:
                     length = -1
                 if length < 0:
-                    encoded = json.dumps({"allowed": False, "reason": "invalid_content_length"}).encode("utf-8")
-                    self.send_response(400)
-                    self.send_header("Content-Type", "application/json")
-                    self.send_header("Content-Length", str(len(encoded)))
-                    self.end_headers()
-                    self.wfile.write(encoded)
+                    _send_err(400, "invalid_content_length")
                     return
                 if length > 1024 * 1024:
-                    encoded = json.dumps({"allowed": False, "reason": "payload_too_large"}).encode("utf-8")
-                    self.send_response(413)
-                    self.send_header("Content-Type", "application/json")
-                    self.send_header("Content-Length", str(len(encoded)))
-                    self.end_headers()
-                    self.wfile.write(encoded)
+                    _send_err(413, "payload_too_large")
+                    return
+                raw_auth = str(self.headers.get("Authorization") or "").strip()
+                auth_ok = True
+                if broker.auth_token is not None:
+                    scheme, sep, supplied = raw_auth.partition(" ")
+                    auth_ok = (
+                        sep == " "
+                        and scheme.lower() == "bearer"
+                        and hmac.compare_digest(supplied.strip(), broker.auth_token)
+                    )
+                shield = enforce_localhost_http_request_shield(
+                    "POST",
+                    dict(self.headers.items()),
+                    bind_host=broker.host,
+                    require_json_post=True,
+                    content_length=max(length, 1),
+                    has_valid_auth=bool(broker.auth_token is not None and auth_ok),
+                )
+                if not shield["allowed"]:
+                    _send_err(shield["status"], shield["reason"])
+                    return
+                if not auth_ok:
+                    _send_err(401, "unauthorized_broker_token")
                     return
                 raw = self.rfile.read(length)
                 try:
@@ -740,6 +786,7 @@ class ZeroTrustEgressBroker:
                 self.send_response(code)
                 self.send_header("Content-Type", "application/json")
                 self.send_header("Content-Length", str(len(encoded)))
+                apply_zero_trust_response_headers(self)
                 self.end_headers()
                 self.wfile.write(encoded)
 

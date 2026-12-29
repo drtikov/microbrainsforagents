@@ -2196,10 +2196,13 @@ class MetaRoutingProxyServer:
                 )
 
             def _send_json(self, code: int, payload: Mapping[str, Any], extra_headers: Optional[Mapping[str, str]] = None) -> None:
+                from .localhost_daemon_shield import apply_zero_trust_response_headers
+
                 raw = json.dumps(dict(payload), ensure_ascii=False).encode("utf-8")
                 self.send_response(code)
                 self.send_header("Content-Type", "application/json; charset=utf-8")
                 self.send_header("Content-Length", str(len(raw)))
+                apply_zero_trust_response_headers(self)
                 if code >= 400:
                     self.send_header("Connection", "close")
                     self.close_connection = True
@@ -2232,6 +2235,18 @@ class MetaRoutingProxyServer:
                 return body
 
             def do_GET(self) -> None:  # noqa: N802
+                from .localhost_daemon_shield import enforce_localhost_http_request_shield
+
+                shield = enforce_localhost_http_request_shield(
+                    "GET",
+                    dict(self.headers.items()),
+                    bind_host=parent.config.host,
+                    require_json_post=False,
+                    has_valid_auth=bool(parent.auth_token) and self._is_authorized(),
+                )
+                if not shield["allowed"]:
+                    self._send_json(shield["status"], {"error": shield["reason"]})
+                    return
                 if self.path.split("?", 1)[0] == "/health":
                     if self._is_authorized():
                         self._send_json(HTTPStatus.OK, parent.health_payload())
@@ -2241,6 +2256,24 @@ class MetaRoutingProxyServer:
                     self._send_json(HTTPStatus.NOT_FOUND, {"error": "not_found"})
 
             def do_POST(self) -> None:  # noqa: N802
+                from .localhost_daemon_shield import enforce_localhost_http_request_shield
+
+                try:
+                    _cl_s = int(self.headers.get("Content-Length") or "0")
+                except ValueError:
+                    _cl_s = 0
+                shield = enforce_localhost_http_request_shield(
+                    "POST",
+                    dict(self.headers.items()),
+                    bind_host=parent.config.host,
+                    require_json_post=True,
+                    content_length=max(0, _cl_s),
+                    has_valid_auth=bool(parent.auth_token) and self._is_authorized(),
+                )
+                if not shield["allowed"]:
+                    self._drain_body()
+                    self._send_json(shield["status"], {"error": shield["reason"]})
+                    return
                 if not self._is_authorized():
                     self._drain_body()
                     self._send_json(

@@ -594,6 +594,8 @@ class ContentAddressedAssetResolver:
         *,
         expected_sha256: str,
         timeout_s: float = 10.0,
+        pinned_spki_sha256: Optional[Sequence[str] | str] = None,
+        minimum_tls_version: str = "1.2",
     ) -> bytes:
         want = self._validate_digest_format(expected_sha256)
         parsed = urlparse(str(url or "").strip())
@@ -613,10 +615,16 @@ class ContentAddressedAssetResolver:
         if "\r" in target_path or "\n" in target_path or "\r" in host or "\n" in host:
             raise PermissionError("CRLF injection blocked in HTTPS asset request")
 
-        ctx = ssl.create_default_context()
+        from .tls_spki_and_http_sig import build_hardened_tls_context, verify_peer_spki_pin
+
+        ctx = build_hardened_tls_context(minimum_tls_version=minimum_tls_version)
         raw_sock = socket.create_connection((pinned_ip, port), timeout=float(timeout_s))
         try:
             with ctx.wrap_socket(raw_sock, server_hostname=host) as tls_sock:
+                if pinned_spki_sha256 is not None:
+                    pin_ok, pin_info = verify_peer_spki_pin(tls_sock, pinned_spki_sha256)
+                    if not pin_ok:
+                        raise PermissionError(f"TLS SPKI pin mismatch ({pin_info})")
                 req = (
                     f"GET {target_path} HTTP/1.1\r\n"
                     f"Host: {host}\r\n"

@@ -925,6 +925,10 @@ def safe_urlopen(
     allow_loopback: bool = True,
     allow_private: Optional[bool] = None,
     allowed_private_hosts: Optional[Sequence[str]] = None,
+    pinned_spki_sha256: Optional[Sequence[str] | str] = None,
+    minimum_tls_version: str = "1.2",
+    client_certfile: Optional[str] = None,
+    client_keyfile: Optional[str] = None,
 ) -> Any:
     """Open an HTTP(S) URL with per-hop redirect SSRF validation and DNS-pinned socket connections."""
     import http.client
@@ -1005,7 +1009,7 @@ def safe_urlopen(
 
     class _PinnedHTTPSConnection(http.client.HTTPSConnection):
         def connect(self) -> None:
-            import ssl
+            from .tls_spki_and_http_sig import build_hardened_tls_context, verify_peer_spki_pin
 
             raw_sock = _connect_pinned(self.host, self.port, self.timeout, self.source_address)
             self.sock = raw_sock
@@ -1014,8 +1018,21 @@ def safe_urlopen(
                 server_hostname = self._tunnel_host
             else:
                 server_hostname = self.host
-            ssl_ctx = getattr(self, "_context", None) or ssl.create_default_context()
-            self.sock = ssl_ctx.wrap_socket(self.sock, server_hostname=server_hostname)
+            ssl_ctx = getattr(self, "_context", None) or build_hardened_tls_context(
+                minimum_tls_version=minimum_tls_version,
+                client_certfile=client_certfile,
+                client_keyfile=client_keyfile,
+            )
+            wrapped = ssl_ctx.wrap_socket(self.sock, server_hostname=server_hostname)
+            self.sock = wrapped
+            if pinned_spki_sha256 is not None:
+                pin_ok, pin_info = verify_peer_spki_pin(wrapped, pinned_spki_sha256)
+                if not pin_ok:
+                    try:
+                        wrapped.close()
+                    except OSError:
+                        pass
+                    raise urllib.error.URLError(f"TLS SPKI pin mismatch ({pin_info})")
 
     class _PinnedHTTPHandler(urllib.request.HTTPHandler):
         def http_open(self, req: urllib.request.Request) -> Any:

@@ -10,6 +10,7 @@ import hmac
 import html
 import json
 import logging
+import os
 import secrets
 import threading
 import time
@@ -488,7 +489,10 @@ class AuditUIServer:
         directives_path: Optional[str | Path] = None,
         state_dir: Optional[str | Path] = None,
         sse_interval_sec: float = 2.0,
+        require_read_token: Optional[bool] = None,
     ) -> None:
+        from .localhost_daemon_shield import is_loopback_bind_host
+
         self.host = str(host or "127.0.0.1")
         self.requested_port = int(port)
         self.journal_path = journal_path
@@ -499,6 +503,15 @@ class AuditUIServer:
         self.state_dir = state_dir
         self.sse_interval_sec = max(0.1, float(sse_interval_sec))
         self.api_token = secrets.token_hex(16)
+        eff_profile = str(os.getenv("AETHERIS_PROFILE") or "").strip().lower()
+        if require_read_token is None:
+            self.require_read_token = (not is_loopback_bind_host(self.host)) or (
+                eff_profile in ("strict", "prod", "embodied")
+            )
+        else:
+            self.require_read_token = bool(require_read_token)
+        if not is_loopback_bind_host(self.host) and not self.require_read_token:
+            raise ValueError("Refusing unauthenticated AuditUIServer bind on non-loopback host")
         self._httpd: Optional[ThreadingHTTPServer] = None
         self._thread: Optional[threading.Thread] = None
         self._stop_event = threading.Event()
@@ -533,22 +546,50 @@ class AuditUIServer:
                 return
 
             def _send(self, code: int, ctype: str, body: bytes) -> None:
+                from .localhost_daemon_shield import apply_zero_trust_response_headers
+
                 self.send_response(code)
                 self.send_header("Content-Type", ctype)
                 self.send_header("Content-Length", str(len(body)))
                 self.send_header("Cache-Control", "no-store")
+                apply_zero_trust_response_headers(self, include_csp=("text/html" in ctype))
                 self.end_headers()
                 self.wfile.write(body)
 
             def _send_json(self, code: int, obj: Any) -> None:
                 self._send(code, "application/json; charset=utf-8", json.dumps(obj, ensure_ascii=False).encode("utf-8"))
 
+            def _has_valid_token(self) -> bool:
+                tok = str(self.headers.get("X-Aetheris-Token") or "").strip()
+                if tok and hmac.compare_digest(tok, parent.api_token):
+                    return True
+                auth = str(self.headers.get("Authorization") or "").strip()
+                if auth.lower().startswith("bearer "):
+                    return hmac.compare_digest(auth[7:].strip(), parent.api_token)
+                return False
+
             def do_GET(self) -> None:
+                from .localhost_daemon_shield import enforce_localhost_http_request_shield
+
+                shield = enforce_localhost_http_request_shield(
+                    "GET",
+                    dict(self.headers.items()),
+                    bind_host=parent.host,
+                    require_json_post=False,
+                    has_valid_auth=self._has_valid_token(),
+                )
+                if not shield["allowed"]:
+                    self._send_json(shield["status"], {"error": shield["reason"]})
+                    return
                 parsed = urlsplit(self.path)
                 route = parsed.path
                 if route in {"/", "/index.html"}:
                     self._send(200, "text/html; charset=utf-8", render_dashboard_html(parent.api_token).encode("utf-8"))
                     return
+                if parent.require_read_token and route in {"/api/snapshot", "/api/otlp", "/events"}:
+                    if not self._has_valid_token():
+                        self._send_json(401, {"error": "unauthorized_read_token_required"})
+                        return
                 if route == "/api/snapshot":
                     self._send_json(200, parent._snapshot())
                     return
@@ -559,11 +600,14 @@ class AuditUIServer:
                     self._send_json(200, build_otlp_trace_payload(entries))
                     return
                 if route == "/events":
+                    from .localhost_daemon_shield import apply_zero_trust_response_headers
+
                     qs = parse_qs(parsed.query)
                     once = qs.get("once", ["0"])[0] == "1"
                     self.send_response(200)
                     self.send_header("Content-Type", "text/event-stream")
                     self.send_header("Cache-Control", "no-cache")
+                    apply_zero_trust_response_headers(self)
                     self.end_headers()
                     try:
                         while not parent._stop_event.is_set():
@@ -579,14 +623,26 @@ class AuditUIServer:
                 self._send_json(404, {"error": "not_found"})
 
             def do_POST(self) -> None:
+                from .localhost_daemon_shield import enforce_localhost_http_request_shield
+
                 route = urlsplit(self.path).path
                 length = int(self.headers.get("Content-Length") or "0")
                 raw_body = self.rfile.read(min(max(0, length), 65536)) if length > 0 else b""
+                shield = enforce_localhost_http_request_shield(
+                    "POST",
+                    dict(self.headers.items()),
+                    bind_host=parent.host,
+                    require_json_post=True,
+                    content_length=max(0, length),
+                    has_valid_auth=self._has_valid_token(),
+                )
+                if not shield["allowed"]:
+                    self._send_json(shield["status"], {"error": shield["reason"]})
+                    return
                 if route not in {"/api/pending-rules/approve", "/api/directives/approve", "/api/directives/reject", "/api/ifc/declassify"}:
                     self._send_json(404, {"error": "not_found"})
                     return
-                tok = str(self.headers.get("X-Aetheris-Token") or "").strip()
-                if not hmac.compare_digest(tok, parent.api_token):
+                if not self._has_valid_token():
                     self._send_json(403, {"error": "invalid_api_token"})
                     return
                 try:

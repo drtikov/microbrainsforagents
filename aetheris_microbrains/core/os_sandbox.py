@@ -105,8 +105,20 @@ def _is_domain_allowlisted(host: str, allowed_domains: Sequence[str]) -> bool:
     return False
 
 
-def _relay_bidirectional(client: socket.socket, upstream: socket.socket, timeout: float = 5.0) -> None:
+def _relay_bidirectional(
+    client: socket.socket,
+    upstream: socket.socket,
+    timeout: float = 5.0,
+    *,
+    max_tx_bytes: Optional[int] = None,
+    max_rx_bytes: Optional[int] = None,
+    initial_tx_bytes: int = 0,
+) -> Optional[str]:
     sockets = [client, upstream]
+    tx_total = int(initial_tx_bytes)
+    rx_total = 0
+    if max_tx_bytes is not None and tx_total > int(max_tx_bytes):
+        return "tx_quota_exceeded"
     try:
         while True:
             readable, _, _ = select.select(sockets, [], [], timeout)
@@ -115,11 +127,40 @@ def _relay_bidirectional(client: socket.socket, upstream: socket.socket, timeout
             for sock in readable:
                 data = sock.recv(16384)
                 if not data:
-                    return
-                peer = upstream if sock is client else client
-                peer.sendall(data)
+                    return None
+                if sock is client:
+                    tx_total += len(data)
+                    if max_tx_bytes is not None and tx_total > int(max_tx_bytes):
+                        return "tx_quota_exceeded"
+                    upstream.sendall(data)
+                else:
+                    rx_total += len(data)
+                    if max_rx_bytes is not None and rx_total > int(max_rx_bytes):
+                        return "rx_quota_exceeded"
+                    client.sendall(data)
     except OSError:
-        return
+        return None
+    return None
+
+
+def _recv_exact(sock: socket.socket, n: int, timeout: float = 5.0) -> bytes:
+    prev_timeout = sock.gettimeout()
+    sock.settimeout(timeout)
+    buf = bytearray()
+    try:
+        while len(buf) < n:
+            chunk = sock.recv(n - len(buf))
+            if not chunk:
+                break
+            buf.extend(chunk)
+    except OSError:
+        pass
+    finally:
+        try:
+            sock.settimeout(prev_timeout)
+        except OSError:
+            pass
+    return bytes(buf)
 
 
 def _extract_host_port(request_line: str, headers: Dict[str, str]) -> Tuple[str, int, str]:
@@ -161,12 +202,22 @@ class _AllowlistProxyServer(socketserver.ThreadingMixIn, socketserver.TCPServer)
         unix_socket_path: str | None = None,
         audit_callback: Callable[[dict[str, Any]], object] | None = None,
         token_id: str | None = None,
+        allowed_connect_ports: Sequence[int] = (443,),
+        verify_tls_sni: bool = True,
+        require_tls_connect_only: bool = False,
+        max_tx_bytes: int = 10 * 1024 * 1024,
+        max_rx_bytes: int = 64 * 1024 * 1024,
     ) -> None:
         self.allowed_domains = tuple(str(d).strip().lower() for d in allowed_domains if str(d).strip())
         self.connect_timeout = float(connect_timeout)
         self.header_injector = header_injector
         self.audit_callback = audit_callback
         self.token_id = str(token_id or "").strip()[:128]
+        self.allowed_connect_ports = tuple(int(p) for p in allowed_connect_ports)
+        self.verify_tls_sni = bool(verify_tls_sni)
+        self.require_tls_connect_only = bool(require_tls_connect_only)
+        self.max_tx_bytes = max(1, int(max_tx_bytes))
+        self.max_rx_bytes = max(1, int(max_rx_bytes))
         unix_path = os.path.abspath(unix_socket_path) if unix_socket_path else None
         self.unix_socket_path = unix_path
         if unix_path is not None:
@@ -250,6 +301,24 @@ class _AllowlistProxyHandler(socketserver.StreamRequestHandler):
                 )
                 return
 
+            if method == "CONNECT" and server.allowed_connect_ports and port not in server.allowed_connect_ports:
+                audit_ok = _record_proxy_decision(server, "deny", "port_not_allowlisted", host, port)
+                respond(
+                    "403 Forbidden" if audit_ok else "503 Service Unavailable",
+                    "port_not_allowlisted" if audit_ok else "audit_unavailable",
+                    "port_not_allowlisted" if audit_ok else "audit_unavailable",
+                )
+                return
+
+            if method != "CONNECT" and server.require_tls_connect_only:
+                audit_ok = _record_proxy_decision(server, "deny", "plain_http_disallowed", host, port)
+                respond(
+                    "403 Forbidden" if audit_ok else "503 Service Unavailable",
+                    "plain_http_disallowed" if audit_ok else "audit_unavailable",
+                    "plain_http_disallowed" if audit_ok else "audit_unavailable",
+                )
+                return
+
             try:
                 pinned_addrs = _resolve_and_pin_public_addrs(host, port)
             except _BlockedResolvedAddressError:
@@ -289,9 +358,36 @@ class _AllowlistProxyHandler(socketserver.StreamRequestHandler):
                 return
 
             with upstream_sock as upstream:
+                initial_tx = 0
                 if method == "CONNECT":
                     self.wfile.write(b"HTTP/1.1 200 Connection Established\r\n\r\n")
                     self.wfile.flush()
+                    if server.verify_tls_sni:
+                        from .tls_spki_and_http_sig import verify_tls_client_hello_sni
+
+                        hdr5 = _recv_exact(self.connection, 5, timeout=server.connect_timeout)
+                        if len(hdr5) < 5 or hdr5[0] != 0x16:
+                            _record_proxy_decision(server, "deny", "non_tls_protocol_on_tls_port", host, port)
+                            return
+                        rec_len = int.from_bytes(hdr5[3:5], "big")
+                        if rec_len < 4 or rec_len > 16384:
+                            _record_proxy_decision(server, "deny", "malformed_tls_client_hello", host, port)
+                            return
+                        body_rec = _recv_exact(self.connection, rec_len, timeout=server.connect_timeout)
+                        client_hello = hdr5 + body_rec
+                        sni_res = verify_tls_client_hello_sni(client_hello, host)
+                        if not sni_res["ok"]:
+                            _record_proxy_decision(
+                                server, "deny", str(sni_res["reason_code"]), host, port
+                            )
+                            return
+                        initial_tx = len(client_hello)
+                        if initial_tx > server.max_tx_bytes:
+                            _record_proxy_decision(
+                                server, "deny", "egress_tunnel_quota_exceeded", host, port
+                            )
+                            return
+                        upstream.sendall(client_hello)
                 else:
                     parts = raw_line.split(" ", 2)
                     req_target = parts[1] if len(parts) > 1 else "/"
@@ -316,8 +412,18 @@ class _AllowlistProxyHandler(socketserver.StreamRequestHandler):
                             ln for ln in header_lines if not ln.lower().startswith("proxy-connection:")
                         ]
                     fwd_head = f"{method} {req_target} {ver}\r\n" + "".join(fwd_headers) + "\r\n"
-                    upstream.sendall(fwd_head.encode("latin-1"))
-                _relay_bidirectional(self.connection, upstream)
+                    fwd_bytes = fwd_head.encode("latin-1")
+                    initial_tx = len(fwd_bytes)
+                    upstream.sendall(fwd_bytes)
+                breach = _relay_bidirectional(
+                    self.connection,
+                    upstream,
+                    max_tx_bytes=server.max_tx_bytes,
+                    max_rx_bytes=server.max_rx_bytes,
+                    initial_tx_bytes=initial_tx,
+                )
+                if breach is not None:
+                    _record_proxy_decision(server, "deny", "egress_tunnel_quota_exceeded", host, port)
         except Exception:
             try:
                 self.wfile.write(b"HTTP/1.1 502 Bad Gateway\r\nContent-Length: 0\r\n\r\n")
@@ -338,6 +444,11 @@ class DomainAllowlistProxy:
         unix_socket_path: str | None = None,
         audit_callback: Callable[[dict[str, Any]], object] | None = None,
         token_id: str | None = None,
+        allowed_connect_ports: Sequence[int] = (443,),
+        verify_tls_sni: bool = True,
+        require_tls_connect_only: bool = False,
+        max_tx_bytes: int = 10 * 1024 * 1024,
+        max_rx_bytes: int = 64 * 1024 * 1024,
     ) -> None:
         self.allowed_domains = tuple(str(d).strip().lower() for d in allowed_domains if str(d).strip())
         self.connect_timeout = float(connect_timeout)
@@ -345,6 +456,11 @@ class DomainAllowlistProxy:
         self._unix_socket_path = str(Path(unix_socket_path).resolve()) if unix_socket_path else None
         self._audit_callback = audit_callback
         self._token_id = str(token_id or "").strip()[:128]
+        self.allowed_connect_ports = tuple(int(p) for p in allowed_connect_ports)
+        self.verify_tls_sni = bool(verify_tls_sni)
+        self.require_tls_connect_only = bool(require_tls_connect_only)
+        self.max_tx_bytes = max(1, int(max_tx_bytes))
+        self.max_rx_bytes = max(1, int(max_rx_bytes))
         self._srv: Optional[_AllowlistProxyServer] = None
         self._thread: Optional[threading.Thread] = None
 
@@ -379,6 +495,11 @@ class DomainAllowlistProxy:
                 unix_socket_path=self._unix_socket_path,
                 audit_callback=self._audit_callback,
                 token_id=self._token_id,
+                allowed_connect_ports=self.allowed_connect_ports,
+                verify_tls_sni=self.verify_tls_sni,
+                require_tls_connect_only=self.require_tls_connect_only,
+                max_tx_bytes=self.max_tx_bytes,
+                max_rx_bytes=self.max_rx_bytes,
             )
             self._thread = threading.Thread(target=self._srv.serve_forever, daemon=True)
             self._thread.start()

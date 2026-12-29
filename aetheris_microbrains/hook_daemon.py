@@ -771,10 +771,13 @@ def serve_http(
             return
 
         def _send_json(self, code: int, body: Dict[str, Any]) -> None:
+            from .core.localhost_daemon_shield import apply_zero_trust_response_headers
+
             raw = json.dumps(body, ensure_ascii=False).encode("utf-8")
             self.send_response(code)
             self.send_header("Content-Type", "application/json; charset=utf-8")
             self.send_header("Content-Length", str(len(raw)))
+            apply_zero_trust_response_headers(self)
             if code >= 400:
                 self.send_header("Connection", "close")
                 self.close_connection = True
@@ -794,6 +797,17 @@ def serve_http(
                     _LOG.debug("Failed draining HTTP request body: %s", exc)
 
         def do_GET(self) -> None:
+            from .core.localhost_daemon_shield import enforce_localhost_http_request_shield
+
+            shield = enforce_localhost_http_request_shield(
+                "GET",
+                dict(self.headers.items()),
+                bind_host=host,
+                require_json_post=False,
+            )
+            if not shield["allowed"]:
+                self._send_json(shield["status"], {"error": shield["reason"]})
+                return
             path = self.path.split("?")[0]
             if path == "/health":
                 self._send_json(200, {"ok": True, "version": DAEMON_VERSION, "mode": "http"})
@@ -820,7 +834,24 @@ def serve_http(
                 self._send_json(404, {"error": "not_found"})
 
         def do_POST(self) -> None:
+            from .core.localhost_daemon_shield import enforce_localhost_http_request_shield
+
             nonlocal served_count
+            try:
+                _cl_d = int(self.headers.get("Content-Length") or "0")
+            except ValueError:
+                _cl_d = 0
+            shield = enforce_localhost_http_request_shield(
+                "POST",
+                dict(self.headers.items()),
+                bind_host=host,
+                require_json_post=True,
+                content_length=max(0, _cl_d),
+            )
+            if not shield["allowed"]:
+                self._drain_body()
+                self._send_json(shield["status"], {"error": shield["reason"]})
+                return
             path = self.path.split("?")[0]
             if path == "/v1/shutdown":
                 auth_hdr = self.headers.get("Authorization", "")

@@ -312,6 +312,18 @@ class _EvalHandler(BaseHTTPRequestHandler):
     # -- routing -----------------------------------------------------------
 
     def do_GET(self) -> None:  # noqa: N802 - http.server's naming convention
+        from ..core.localhost_daemon_shield import enforce_localhost_http_request_shield
+
+        bind_host = str(self.server.server_address[0]) if hasattr(self.server, "server_address") else "127.0.0.1"
+        shield = enforce_localhost_http_request_shield(
+            "GET",
+            dict(self.headers.items()),
+            bind_host=bind_host,
+            require_json_post=False,
+        )
+        if not shield["allowed"]:
+            self._send_json(shield["status"], {"error": shield["reason"]})
+            return
         try:
             self._route()
         except (BrokenPipeError, ConnectionResetError):
