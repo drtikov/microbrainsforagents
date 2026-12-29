@@ -1,6 +1,6 @@
 {
   "name": "@aetheris/openclaw-microbrains",
-  "version": "0.37.0",
+  "version": "0.38.0",
   "description": "Native OpenClaw Plugin SDK guardrail integrating Aetheris Microbrains pre-flight policy checks, IFC session taint, and DLP transcript scrubbing.",
   "type": "module",
   "main": "./index.mjs",

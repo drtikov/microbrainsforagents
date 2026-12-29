@@ -1251,6 +1251,183 @@ pub extern "C" fn aetheris_rt_cbf_watchdog_scale(age_ms: f64, ttl_ms: f64, ramp_
     rt_cbf::watchdog_authority_scale(age_ms, ttl_ms, ramp_ms)
 }
 
+/// Returns the packed v0.38.0 real-time C-ABI version (`0x00260001`).
+#[no_mangle]
+pub extern "C" fn aetheris_rt_abi_version() -> u32 {
+    0x0026_0001
+}
+
+/// Evaluates the C2 quintic minimum-jerk blend kernel `(alpha, dalpha, ddalpha)` on `s in [0, 1]`.
+///
+/// # Safety
+/// `out_alpha`, `out_dalpha`, and `out_ddalpha` must each be valid non-null writable pointers
+/// to a single `f64` (returns `-1` on null pointers or invalid `s`).
+#[no_mangle]
+pub unsafe extern "C" fn aetheris_rt_quintic_blend_c2(
+    s: f64,
+    out_alpha: *mut f64,
+    out_dalpha: *mut f64,
+    out_ddalpha: *mut f64,
+) -> i32 {
+    if out_alpha.is_null() || out_dalpha.is_null() || out_ddalpha.is_null() {
+        return -1;
+    }
+    match aetheris_rt_core::chunk_tail_arbiter::quintic_blend_c2(s) {
+        Some((a, da, dda)) => {
+            // SAFETY: Null checks succeeded above; caller guarantees valid aligned writable outputs.
+            unsafe {
+                *out_alpha = a;
+                *out_dalpha = da;
+                *out_ddalpha = dda;
+            }
+            0
+        }
+        None => -1,
+    }
+}
+
+/// Division-free thermal/friction-derated braking viability check (returns `1` viable, `0` rejected).
+#[no_mangle]
+pub extern "C" fn aetheris_rt_braking_viability_mm(
+    clearance_mm: i64,
+    epistemic_margin_mm: u32,
+    approach_vel_mm_s: i64,
+    latency_ms: u32,
+    a_nominal_mm_s2: u32,
+    thermal_scale_milli: u32,
+    friction_scale_milli: u32,
+) -> i32 {
+    i32::from(
+        aetheris_rt_core::viability_and_capsules::verify_braking_viability_mm(
+            clearance_mm,
+            epistemic_margin_mm,
+            approach_vel_mm_s,
+            latency_ms,
+            a_nominal_mm_s2,
+            thermal_scale_milli,
+            friction_scale_milli,
+        ),
+    )
+}
+
+/// Computes the calibrated point-speed epistemic CBF margin using `#![no_std]` Rust `rt_cbf`.
+///
+/// # Safety
+/// `out_margin_m` and `out_authority_scale` must each be valid non-null writable pointers
+/// to a single `f64` (returns `-1` if either pointer is null, `1` if admitted, `0` if rejected).
+#[no_mangle]
+#[allow(clippy::too_many_arguments)]
+pub unsafe extern "C" fn aetheris_rt_point_speed_margin(
+    point_speed_m_s: f64,
+    calibrated: i32,
+    observation_age_s: f64,
+    max_age_s: f64,
+    registration_error_m: f64,
+    max_registration_error_m: f64,
+    regime_residual_m: f64,
+    regime_tolerance_m: f64,
+    lipschitz_h: f64,
+    scale_preserved: i32,
+    lineage_verified: i32,
+    out_margin_m: *mut f64,
+    out_authority_scale: *mut f64,
+) -> i32 {
+    if out_margin_m.is_null() || out_authority_scale.is_null() {
+        return -1;
+    }
+    let env = aetheris_rt_core::rt_cbf::EpistemicUncertaintyEnvelope {
+        observation_age_s,
+        max_age_s,
+        registration_error_m,
+        max_registration_error_m,
+        regime_residual: regime_residual_m,
+        regime_tolerance: regime_tolerance_m,
+        lipschitz_h,
+        max_velocity_rad_s: 0.0,
+        scale_preserved: scale_preserved != 0,
+        lineage_verified: lineage_verified != 0,
+    };
+    let res = aetheris_rt_core::rt_cbf::point_speed_margin(&env, point_speed_m_s, calibrated != 0);
+    // SAFETY: Null checks succeeded above; caller guarantees valid aligned writable outputs.
+    unsafe {
+        *out_margin_m = res.margin_inflation;
+        *out_authority_scale = res.authority_scale;
+    }
+    i32::from(res.admitted)
+}
+
+/// Exact 3D capsule-to-capsule signed clearance and separating unit normal (`0` ok, `-1` invalid/null).
+///
+/// # Safety
+/// `a0_ptr`, `a1_ptr`, `b0_ptr`, `b1_ptr`, and `out_normal_ptr` must each point to at least 3 valid
+/// `f64` elements; `out_clearance_m` must point to 1 writable `f64`.
+#[no_mangle]
+#[allow(clippy::too_many_arguments)]
+pub unsafe extern "C" fn aetheris_rt_capsule_pair_clearance(
+    a0_ptr: *const f64,
+    a1_ptr: *const f64,
+    ra: f64,
+    b0_ptr: *const f64,
+    b1_ptr: *const f64,
+    rb: f64,
+    out_clearance_m: *mut f64,
+    out_normal_ptr: *mut f64,
+) -> i32 {
+    if a0_ptr.is_null()
+        || a1_ptr.is_null()
+        || b0_ptr.is_null()
+        || b1_ptr.is_null()
+        || out_clearance_m.is_null()
+        || out_normal_ptr.is_null()
+    {
+        return -1;
+    }
+    // SAFETY: All pointers were checked non-null and caller guarantees 3-element slices per contract.
+    let (a0, a1, b0, b1) = unsafe {
+        let sa0 = core::slice::from_raw_parts(a0_ptr, 3);
+        let sa1 = core::slice::from_raw_parts(a1_ptr, 3);
+        let sb0 = core::slice::from_raw_parts(b0_ptr, 3);
+        let sb1 = core::slice::from_raw_parts(b1_ptr, 3);
+        (
+            [sa0[0], sa0[1], sa0[2]],
+            [sa1[0], sa1[1], sa1[2]],
+            [sb0[0], sb0[1], sb0[2]],
+            [sb1[0], sb1[1], sb1[2]],
+        )
+    };
+    match aetheris_rt_core::viability_and_capsules::capsule_pair_clearance_m(a0, a1, ra, b0, b1, rb)
+    {
+        Some((clr, normal)) => {
+            // SAFETY: Output pointers were checked non-null and caller provides 1 and 3 writable f64s.
+            unsafe {
+                *out_clearance_m = clr;
+                let out_n = core::slice::from_raw_parts_mut(out_normal_ptr, 3);
+                out_n[0] = normal[0];
+                out_n[1] = normal[1];
+                out_n[2] = normal[2];
+            }
+            0
+        }
+        None => -1,
+    }
+}
+
+/// Worst-case braking scale in `1..=1000` under upper payload mass & lower friction (`0` on invalid).
+#[no_mangle]
+pub extern "C" fn aetheris_rt_worst_case_braking_scale_milli(
+    robot_base_mass_g: u32,
+    payload_hi_g: u32,
+    nominal_mu_milli: u32,
+    mu_lo_milli: u32,
+) -> u32 {
+    aetheris_rt_core::payload_friction_sysid::compute_worst_case_braking_scale_milli(
+        robot_base_mass_g,
+        payload_hi_g,
+        nominal_mu_milli,
+        mu_lo_milli,
+    )
+}
+
 /// Zero-heap C-ABI ISO/TS 15066 Speed & Separation Monitoring max safe speed (m/s).
 #[no_mangle]
 pub extern "C" fn aetheris_rt_iso15066_ssm_speed(

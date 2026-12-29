@@ -102,6 +102,11 @@ TIER0_STRICT_FIREWALL_MODULES: Set[str] = set(MINIMAL_TCB_MODULES) | {
     "core/verifier_isolation_and_cheat_genealogy",
     "core/autonomous_counterfactual_and_remediation",
     "core/domain_cartridges_v035",
+    "core/native_rt_bridge",
+    "core/vla_chunk_horizon",
+    "core/contact_mode_automaton",
+    "core/online_payload_friction_cbf",
+    "core/closed_loop_robotics_qualification",
 }
 
 FORBIDDEN_TIER0_PREFIXES = (

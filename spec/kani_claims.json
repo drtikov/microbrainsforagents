@@ -459,6 +459,66 @@
         "goal_46_1",
         "goal_46_2"
       ]
+    },
+    {
+      "harness": "formal_proofs::kani_proofs::proof_quintic_blend_c2_endpoints_and_monotonic_bounds",
+      "lane": "nightly",
+      "scope": "Quintic minimum-jerk kernel endpoints (0, 0.5, 1), zero endpoint velocity/accel derivatives, and out-of-range/NaN rejection.",
+      "excluded": "Continuous interior derivative extrema beyond checked points",
+      "required_covers": [
+        "goal_47_1",
+        "goal_47_2"
+      ]
+    },
+    {
+      "harness": "formal_proofs::kani_proofs::proof_chunk_tail_autonomous_takeover_halts_inside_bounds",
+      "lane": "nightly",
+      "scope": "Symbolic 2-step active chunk + 2-step braking tail; rejects nonzero terminal tail velocity and halts inside bounds on planner dropout.",
+      "excluded": "Arbitrary horizon lengths > 16 or actuator tracking error",
+      "required_covers": [
+        "goal_48_1",
+        "goal_48_2"
+      ]
+    },
+    {
+      "harness": "formal_proofs::kani_proofs::proof_gmo_jam_reflex_one_tick_retraction",
+      "lane": "nightly",
+      "scope": "Symbolic normal force and progress in CompliantContact; axial stall triggers JamRetraction (-500) in 1 tick, over-force latches ImpactSafeHold (0).",
+      "excluded": "Multi-DoF inertia coupling and continuous contact compliance dynamics",
+      "required_covers": [
+        "goal_49_1",
+        "goal_49_2"
+      ]
+    },
+    {
+      "harness": "formal_proofs::kani_proofs::proof_gmo_upstream_link_impact_latches_safe_hold",
+      "lane": "nightly",
+      "scope": "Symbolic GMO residual vs wrist F/T projection; divergence above threshold latches ImpactSafeHold and rejects unauthenticated reset.",
+      "excluded": "F/T sensor calibration bias drift beyond threshold",
+      "required_covers": [
+        "goal_50_1",
+        "goal_50_2"
+      ]
+    },
+    {
+      "harness": "formal_proofs::kani_proofs::proof_set_membership_sysid_encloses_noisy_payload_and_slip",
+      "lane": "nightly",
+      "scope": "Symbolic true payload mass in [0, 10kg] under bounded force noise +/-500 mN; proves sound interval enclosure and monotonic slip friction drop.",
+      "excluded": "Unbounded outlier impulses exceeding declared force_noise_mn",
+      "required_covers": [
+        "goal_51_1",
+        "goal_51_2"
+      ]
+    },
+    {
+      "harness": "formal_proofs::kani_proofs::proof_worst_case_braking_scale_monotone_in_payload_and_friction",
+      "lane": "nightly",
+      "scope": "Symbolic paired payload and friction bounds; proves worst-case braking scale is monotonically non-increasing and returns 0 on invalid inputs.",
+      "excluded": "Tire-surface elastic deformation dynamics",
+      "required_covers": [
+        "goal_52_1",
+        "goal_52_2"
+      ]
     }
   ]
 }

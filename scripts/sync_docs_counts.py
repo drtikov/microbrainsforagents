@@ -143,11 +143,11 @@ def main(argv: Optional[List[str]] = None) -> int:
     pkg_tiers = repo / "aetheris_microbrains/core/capability_tiers.json"
     if spec_tiers.is_file():
         spec_text = spec_tiers.read_text(encoding="utf-8")
-        if not pkg_tiers.is_file() or pkg_tiers.read_text(encoding="utf-8") != spec_text:
+        if not pkg_tiers.is_file() or pkg_tiers.read_bytes() != spec_tiers.read_bytes():
             stale = True
             print("capability_tiers.json parity drift between spec/ and aetheris_microbrains/core/")
             if args.write:
-                pkg_tiers.write_text(spec_text, encoding="utf-8")
+                pkg_tiers.write_bytes(spec_tiers.read_bytes())
                 print("  synced aetheris_microbrains/core/capability_tiers.json from spec/capability_tiers.json")
     for name in DOCS:
         path = repo / name

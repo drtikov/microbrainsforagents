@@ -1,0 +1,337 @@
+"""Attested zero-dependency ctypes bridge to `#![no_std]` `aetheris-rt-core` C-ABI (pure stdlib).
+
+Computes the SHA-256 digest of the compiled `aetheris_gate` shared library BEFORE loading,
+verifies `aetheris_rt_abi_version() == 0x00260001`, binds all v0.38.0 real-time safety
+entrypoints, and falls back cleanly when the native library is absent or disabled via
+`AETHERIS_DISABLE_NATIVE_RT=1`.
+"""
+
+from __future__ import annotations
+
+import ctypes
+import hashlib
+import math
+import os
+import threading
+from pathlib import Path
+from typing import Any, Dict, Optional, Sequence, Tuple
+
+from .rust_shim import find_aetheris_gate_cdylib
+
+EXPECTED_RT_ABI_VERSION = 0x00260001
+
+_LOCK = threading.Lock()
+_BRIDGE_CACHE: Dict[str, Optional["NativeRTCoreBridge"]] = {}
+
+
+def _sha256_file(path: Path) -> str:
+    h = hashlib.sha256()
+    with path.open("rb") as fh:
+        while True:
+            chunk = fh.read(65536)
+            if not chunk:
+                break
+            h.update(chunk)
+    return h.hexdigest()
+
+
+class NativeRTCoreBridge:
+    """Bound ctypes handle for `#![no_std]` `aetheris-rt-core` C-ABI entrypoints."""
+
+    def __init__(self, lib_path: Path, lib: ctypes.CDLL, artifact_sha256: str, abi_version: int) -> None:
+        self.lib_path = str(lib_path)
+        self._lib = lib
+        self.artifact_sha256 = artifact_sha256
+        self.abi_version = int(abi_version)
+
+    def quintic_blend_c2(self, s: float) -> Optional[Tuple[float, float, float]]:
+        oa = ctypes.c_double(0.0)
+        oda = ctypes.c_double(0.0)
+        odda = ctypes.c_double(0.0)
+        rc = self._lib.aetheris_rt_quintic_blend_c2(
+            ctypes.c_double(float(s)),
+            ctypes.byref(oa),
+            ctypes.byref(oda),
+            ctypes.byref(odda),
+        )
+        if rc != 0:
+            return None
+        return (float(oa.value), float(oda.value), float(odda.value))
+
+    def braking_viability_mm(
+        self,
+        clearance_mm: int,
+        epistemic_margin_mm: int,
+        approach_vel_mm_s: int,
+        latency_ms: int,
+        a_nominal_mm_s2: int,
+        thermal_scale_milli: int,
+        friction_scale_milli: int,
+    ) -> bool:
+        rc = self._lib.aetheris_rt_braking_viability_mm(
+            ctypes.c_int64(int(clearance_mm)),
+            ctypes.c_uint32(int(epistemic_margin_mm)),
+            ctypes.c_int64(int(approach_vel_mm_s)),
+            ctypes.c_uint32(int(latency_ms)),
+            ctypes.c_uint32(int(a_nominal_mm_s2)),
+            ctypes.c_uint32(int(thermal_scale_milli)),
+            ctypes.c_uint32(int(friction_scale_milli)),
+        )
+        return rc == 1
+
+    def point_speed_margin(
+        self,
+        *,
+        point_speed_m_s: float,
+        calibrated: bool,
+        observation_age_s: float,
+        max_age_s: float,
+        registration_error_m: float,
+        max_registration_error_m: float,
+        regime_residual_m: float,
+        regime_tolerance_m: float,
+        lipschitz_h: float,
+        scale_preserved: bool,
+        lineage_verified: bool,
+    ) -> Tuple[bool, float, float]:
+        out_margin = ctypes.c_double(0.0)
+        out_auth = ctypes.c_double(0.0)
+        rc = self._lib.aetheris_rt_point_speed_margin(
+            ctypes.c_double(float(point_speed_m_s)),
+            ctypes.c_int32(1 if calibrated else 0),
+            ctypes.c_double(float(observation_age_s)),
+            ctypes.c_double(float(max_age_s)),
+            ctypes.c_double(float(registration_error_m)),
+            ctypes.c_double(float(max_registration_error_m)),
+            ctypes.c_double(float(regime_residual_m)),
+            ctypes.c_double(float(regime_tolerance_m)),
+            ctypes.c_double(float(lipschitz_h)),
+            ctypes.c_int32(1 if scale_preserved else 0),
+            ctypes.c_int32(1 if lineage_verified else 0),
+            ctypes.byref(out_margin),
+            ctypes.byref(out_auth),
+        )
+        return (rc == 1, float(out_margin.value), float(out_auth.value))
+
+    def capsule_pair_clearance(
+        self,
+        a0: Sequence[float],
+        a1: Sequence[float],
+        ra: float,
+        b0: Sequence[float],
+        b1: Sequence[float],
+        rb: float,
+    ) -> Optional[Tuple[float, Tuple[float, float, float]]]:
+        if len(a0) != 3 or len(a1) != 3 or len(b0) != 3 or len(b1) != 3:
+            return None
+        vec3 = ctypes.c_double * 3
+        ca0 = vec3(float(a0[0]), float(a0[1]), float(a0[2]))
+        ca1 = vec3(float(a1[0]), float(a1[1]), float(a1[2]))
+        cb0 = vec3(float(b0[0]), float(b0[1]), float(b0[2]))
+        cb1 = vec3(float(b1[0]), float(b1[1]), float(b1[2]))
+        out_clr = ctypes.c_double(0.0)
+        out_nrm = vec3(0.0, 0.0, 0.0)
+        rc = self._lib.aetheris_rt_capsule_pair_clearance(
+            ca0,
+            ca1,
+            ctypes.c_double(float(ra)),
+            cb0,
+            cb1,
+            ctypes.c_double(float(rb)),
+            ctypes.byref(out_clr),
+            out_nrm,
+        )
+        if rc != 0:
+            return None
+        return (float(out_clr.value), (float(out_nrm[0]), float(out_nrm[1]), float(out_nrm[2])))
+
+    def worst_case_braking_scale_milli(
+        self,
+        robot_base_mass_g: int,
+        payload_hi_g: int,
+        nominal_mu_milli: int,
+        mu_lo_milli: int,
+    ) -> int:
+        return int(
+            self._lib.aetheris_rt_worst_case_braking_scale_milli(
+                ctypes.c_uint32(int(robot_base_mass_g)),
+                ctypes.c_uint32(int(payload_hi_g)),
+                ctypes.c_uint32(int(nominal_mu_milli)),
+                ctypes.c_uint32(int(mu_lo_milli)),
+            )
+        )
+
+
+def _bind_symbols(lib: ctypes.CDLL) -> Optional[int]:
+    if not hasattr(lib, "aetheris_rt_abi_version"):
+        return None
+    lib.aetheris_rt_abi_version.argtypes = []
+    lib.aetheris_rt_abi_version.restype = ctypes.c_uint32
+    ver = int(lib.aetheris_rt_abi_version())
+    if ver != EXPECTED_RT_ABI_VERSION:
+        return None
+
+    f64_p = ctypes.POINTER(ctypes.c_double)
+    required = (
+        "aetheris_rt_quintic_blend_c2",
+        "aetheris_rt_braking_viability_mm",
+        "aetheris_rt_point_speed_margin",
+        "aetheris_rt_capsule_pair_clearance",
+        "aetheris_rt_worst_case_braking_scale_milli",
+    )
+    for sym in required:
+        if not hasattr(lib, sym):
+            return None
+
+    lib.aetheris_rt_quintic_blend_c2.argtypes = [ctypes.c_double, f64_p, f64_p, f64_p]
+    lib.aetheris_rt_quintic_blend_c2.restype = ctypes.c_int32
+
+    lib.aetheris_rt_braking_viability_mm.argtypes = [
+        ctypes.c_int64,
+        ctypes.c_uint32,
+        ctypes.c_int64,
+        ctypes.c_uint32,
+        ctypes.c_uint32,
+        ctypes.c_uint32,
+        ctypes.c_uint32,
+    ]
+    lib.aetheris_rt_braking_viability_mm.restype = ctypes.c_int32
+
+    lib.aetheris_rt_point_speed_margin.argtypes = [
+        ctypes.c_double,
+        ctypes.c_int32,
+        ctypes.c_double,
+        ctypes.c_double,
+        ctypes.c_double,
+        ctypes.c_double,
+        ctypes.c_double,
+        ctypes.c_double,
+        ctypes.c_double,
+        ctypes.c_int32,
+        ctypes.c_int32,
+        f64_p,
+        f64_p,
+    ]
+    lib.aetheris_rt_point_speed_margin.restype = ctypes.c_int32
+
+    lib.aetheris_rt_capsule_pair_clearance.argtypes = [
+        f64_p,
+        f64_p,
+        ctypes.c_double,
+        f64_p,
+        f64_p,
+        ctypes.c_double,
+        f64_p,
+        f64_p,
+    ]
+    lib.aetheris_rt_capsule_pair_clearance.restype = ctypes.c_int32
+
+    lib.aetheris_rt_worst_case_braking_scale_milli.argtypes = [
+        ctypes.c_uint32,
+        ctypes.c_uint32,
+        ctypes.c_uint32,
+        ctypes.c_uint32,
+    ]
+    lib.aetheris_rt_worst_case_braking_scale_milli.restype = ctypes.c_uint32
+    return ver
+
+
+def get_native_rt_bridge(repo_root: Optional[Path] = None) -> Optional[NativeRTCoreBridge]:
+    """Return attested `NativeRTCoreBridge` if compiled v0.38.0 C-ABI library is available."""
+    if os.getenv("AETHERIS_DISABLE_NATIVE_RT") == "1":
+        return None
+    raw = find_aetheris_gate_cdylib(repo_root=repo_root)
+    if not raw:
+        return None
+    lib_path = Path(raw)
+    if not lib_path.is_file():
+        return None
+    stat = lib_path.stat()
+    cache_key = f"{lib_path}:{stat.st_mtime_ns}:{stat.st_size}"
+    with _LOCK:
+        if cache_key in _BRIDGE_CACHE:
+            return _BRIDGE_CACHE[cache_key]
+        sha = _sha256_file(lib_path)
+        try:
+            cdll = ctypes.CDLL(str(lib_path))
+            ver = _bind_symbols(cdll)
+        except OSError:
+            _BRIDGE_CACHE[cache_key] = None
+            return None
+        if ver is None:
+            _BRIDGE_CACHE[cache_key] = None
+            return None
+        bridge = NativeRTCoreBridge(lib_path, cdll, sha, ver)
+        _BRIDGE_CACHE[cache_key] = bridge
+        return bridge
+
+
+def verify_native_python_differential_parity(repo_root: Optional[Path] = None) -> Dict[str, Any]:
+    """Check differential parity (`< 1e-9`) between live Rust C-ABI and Python reference math."""
+    from .whole_body_viability_cbf import capsule_pair_clearance_m
+
+    bridge = get_native_rt_bridge(repo_root=repo_root)
+    if bridge is None:
+        return {"native_available": False, "ok": True, "skipped_reason": "native_rt_bridge_unavailable"}
+
+    max_err = 0.0
+    # 1. Quintic blend parity
+    for s in (0.0, 0.25, 0.5, 0.75, 1.0):
+        nat = bridge.quintic_blend_c2(s)
+        s2 = s * s
+        py = (
+            s2 * s * (10.0 + s * (-15.0 + 6.0 * s)),
+            30.0 * s2 * (1.0 - s) * (1.0 - s),
+            60.0 * s * (1.0 - 3.0 * s + 2.0 * s2),
+        )
+        if nat is None:
+            return {"native_available": True, "ok": False, "reason": "quintic_none"}
+        for a, b in zip(nat, py):
+            max_err = max(max_err, abs(a - b))
+
+    # 2. Capsule clearance parity
+    nat_cap = bridge.capsule_pair_clearance((0.0, 0.0, 0.0), (0.0, 0.0, 1.0), 0.1, (1.0, 0.0, 0.0), (1.0, 0.0, 1.0), 0.1)
+    py_cap = capsule_pair_clearance_m((0.0, 0.0, 0.0), (0.0, 0.0, 1.0), 0.1, (1.0, 0.0, 0.0), (1.0, 0.0, 1.0), 0.1)
+    if nat_cap is None or py_cap is None:
+        return {"native_available": True, "ok": False, "reason": "capsule_none"}
+    max_err = max(max_err, abs(nat_cap[0] - float(py_cap["clearance_m"])))
+    for na, pa in zip(nat_cap[1], py_cap["normal"]):
+        max_err = max(max_err, abs(na - float(pa)))
+
+    # 3. Point-speed margin parity
+    nat_psm = bridge.point_speed_margin(
+        point_speed_m_s=1.2,
+        calibrated=True,
+        observation_age_s=0.05,
+        max_age_s=0.5,
+        registration_error_m=0.02,
+        max_registration_error_m=0.2,
+        regime_residual_m=0.0,
+        regime_tolerance_m=0.0,
+        lipschitz_h=1.0,
+        scale_preserved=True,
+        lineage_verified=True,
+    )
+    py_margin = 1.0 * (0.02 + 0.0 + 1.2 * 0.05)
+    max_err = max(max_err, abs(nat_psm[1] - py_margin))
+    if not nat_psm[0]:
+        return {"native_available": True, "ok": False, "reason": "point_speed_margin_rejected"}
+
+    # 4. Braking viability & worst-case scale checks
+    viab_ok = bridge.braking_viability_mm(2000, 100, 800, 50, 4000, 1000, 1000) is True
+    viab_bad = bridge.braking_viability_mm(100, 50, 2000, 50, 2000, 500, 200) is False
+    wc_scale = bridge.worst_case_braking_scale_milli(10000, 5000, 700, 350)
+    ok = (
+        math.isfinite(max_err)
+        and max_err < 1e-9
+        and viab_ok
+        and viab_bad
+        and 1 <= wc_scale <= 1000
+    )
+    return {
+        "native_available": True,
+        "ok": ok,
+        "max_error": max_err,
+        "abi_version": bridge.abi_version,
+        "artifact_sha256": bridge.artifact_sha256,
+    }

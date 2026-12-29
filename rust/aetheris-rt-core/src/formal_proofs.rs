@@ -1518,6 +1518,209 @@ mod kani_proofs {
         kani::cover!(flip == 0, "goal_46_1");
         kani::cover!(flip != 0, "goal_46_2");
     }
+
+    #[kani::proof]
+    fn proof_quintic_blend_c2_endpoints_and_monotonic_bounds() {
+        use crate::chunk_tail_arbiter::quintic_blend_c2;
+
+        let z = quintic_blend_c2(0.0).unwrap();
+        assert!(z.0 == 0.0 && z.1 == 0.0 && z.2 == 0.0);
+        let one = quintic_blend_c2(1.0).unwrap();
+        assert!(one.0 == 1.0 && one.1 == 0.0 && one.2 == 0.0);
+        let mid = quintic_blend_c2(0.5).unwrap();
+        assert!(mid.0 == 0.5 && mid.1 > 0.0 && mid.2 == 0.0);
+
+        let neg: bool = kani::any();
+        let bad_s = if neg { -0.25 } else { 1.25 };
+        assert!(quintic_blend_c2(bad_s).is_none());
+        assert!(quintic_blend_c2(f64::NAN).is_none());
+
+        kani::cover!(neg, "goal_47_1");
+        kani::cover!(!neg, "goal_47_2");
+    }
+
+    #[kani::proof]
+    fn proof_chunk_tail_autonomous_takeover_halts_inside_bounds() {
+        use crate::chunk_tail_arbiter::{ChunkArbiterMode, ChunkTailArbiter1D};
+
+        let q0: i32 = kani::any();
+        let dq_end: i32 = kani::any();
+        kani::assume(q0 >= -500 && q0 <= 500);
+        kani::assume(dq_end >= -10 && dq_end <= 10);
+
+        let mut arb = ChunkTailArbiter1D::new(0);
+        let ok = arb.commit_chunk_with_tail(
+            &[q0, q0 + 10],
+            &[100, 100],
+            &[q0 + 20, q0 + 25],
+            &[50, dq_end],
+            1000,
+            500,
+        );
+        if dq_end != 0 {
+            assert!(!ok);
+        } else {
+            assert!(ok);
+            let (_, _, m1) = arb.step_tick(true);
+            assert!(m1 == ChunkArbiterMode::ActiveChunk);
+            let (_, _, m2) = arb.step_tick(false);
+            assert!(m2 == ChunkArbiterMode::SafeStopTail);
+            let (qf, dqf, m3) = arb.step_tick(false);
+            assert!(m3 == ChunkArbiterMode::SafeStopTail && dqf == 0 && qf == q0 + 25);
+            let (qh, dqh, m4) = arb.step_tick(false);
+            assert!(m4 == ChunkArbiterMode::HaltedSafeHold && dqh == 0 && qh == q0 + 25);
+        }
+
+        kani::cover!(dq_end != 0, "goal_48_1");
+        kani::cover!(dq_end == 0, "goal_48_2");
+    }
+
+    #[kani::proof]
+    fn proof_gmo_jam_reflex_one_tick_retraction() {
+        use crate::momentum_contact_reflex::{
+            ContactAutomatonState, ContactReflexMode, ContactStepParams,
+        };
+
+        let force_milli: i64 = kani::any();
+        let progress_um: i64 = kani::any();
+        kani::assume(force_milli >= 0 && force_milli <= 15_000);
+        kani::assume(progress_um >= 0 && progress_um <= 200);
+
+        let mut st = ContactAutomatonState {
+            mode: ContactReflexMode::CompliantContact,
+            dwell_ticks: 0,
+            retract_ticks: 0,
+        };
+        let p = ContactStepParams {
+            normal_force_milli: force_milli,
+            lateral_wedge_milli: 0,
+            progress_um,
+            depth_error_um: 500,
+            unexpected_force_milli: 2_000,
+            contact_onset_milli: 500,
+            jam_force_milli: 5_000,
+            max_force_milli: 12_000,
+            settled_force_milli: 1_500,
+            stall_progress_um: 50,
+            max_wedge_milli: 3_000,
+            target_tol_um: 100,
+            required_dwell_ticks: 2,
+            contact_intent_authorized: true,
+            passivity_tank_ok: true,
+            upstream_link_impact: false,
+            allow_retry: false,
+        };
+        let (mode, scale) = st.step_contact_automaton(&p);
+        if force_milli > 12_000 {
+            assert!(mode == ContactReflexMode::ImpactSafeHold && scale == 0);
+        } else if force_milli >= 5_000 && progress_um <= 50 {
+            assert!(mode == ContactReflexMode::JamRetraction && scale == -500);
+        } else {
+            assert!(mode == ContactReflexMode::CompliantContact && scale == 1000);
+        }
+
+        kani::cover!(mode == ContactReflexMode::JamRetraction, "goal_49_1");
+        kani::cover!(mode == ContactReflexMode::ImpactSafeHold, "goal_49_2");
+    }
+
+    #[kani::proof]
+    fn proof_gmo_upstream_link_impact_latches_safe_hold() {
+        use crate::momentum_contact_reflex::{
+            detect_upstream_link_impact_milli, ContactAutomatonState, ContactReflexMode,
+            ContactStepParams,
+        };
+
+        let gmo_r: i64 = kani::any();
+        let wrist_ft: i64 = kani::any();
+        kani::assume(gmo_r >= -20_000 && gmo_r <= 20_000);
+        kani::assume(wrist_ft >= -20_000 && wrist_ft <= 20_000);
+
+        let hit = detect_upstream_link_impact_milli(gmo_r, wrist_ft, true, 5_000);
+        let mut st = ContactAutomatonState {
+            mode: ContactReflexMode::CompliantContact,
+            dwell_ticks: 0,
+            retract_ticks: 0,
+        };
+        let p = ContactStepParams {
+            normal_force_milli: 1_000,
+            lateral_wedge_milli: 0,
+            progress_um: 500,
+            depth_error_um: 500,
+            unexpected_force_milli: 2_000,
+            contact_onset_milli: 500,
+            jam_force_milli: 5_000,
+            max_force_milli: 12_000,
+            settled_force_milli: 1_500,
+            stall_progress_um: 50,
+            max_wedge_milli: 3_000,
+            target_tol_um: 100,
+            required_dwell_ticks: 2,
+            contact_intent_authorized: true,
+            passivity_tank_ok: true,
+            upstream_link_impact: hit,
+            allow_retry: true,
+        };
+        let (mode, scale) = st.step_contact_automaton(&p);
+        if hit {
+            assert!(mode == ContactReflexMode::ImpactSafeHold && scale == 0);
+            assert!(!st.reset_authenticated(false));
+            assert!(st.mode == ContactReflexMode::ImpactSafeHold);
+        } else {
+            assert!(mode == ContactReflexMode::CompliantContact && scale == 1000);
+        }
+
+        kani::cover!(hit, "goal_50_1");
+        kani::cover!(!hit, "goal_50_2");
+    }
+
+    #[kani::proof]
+    fn proof_set_membership_sysid_encloses_noisy_payload_and_slip() {
+        use crate::payload_friction_sysid::PayloadFrictionIntervalSysId;
+
+        let m_true_g: u32 = kani::any();
+        let err_mn: i64 = kani::any();
+        let slip_f_tan: u64 = kani::any();
+        kani::assume(m_true_g <= 10_000);
+        kani::assume(err_mn >= -500 && err_mn <= 500);
+        kani::assume(slip_f_tan <= 10_000);
+
+        let mut sys = PayloadFrictionIntervalSysId::new(10_000, 100, 700).unwrap();
+        let f_meas = (m_true_g as i64) * 10 + err_mn;
+        assert!(sys.observe_payload_force_mn(f_meas, 10_000, 500));
+        assert!(sys.m_lo_g <= m_true_g && sys.m_hi_g >= m_true_g);
+
+        let before_mu = sys.mu_lo_milli;
+        sys.observe_contact_slip(slip_f_tan, 10_000, 20, 20);
+        assert!(sys.mu_lo_milli <= before_mu);
+
+        kani::cover!(sys.mu_lo_milli < before_mu, "goal_51_1");
+        kani::cover!(sys.mu_lo_milli == before_mu, "goal_51_2");
+    }
+
+    #[kani::proof]
+    fn proof_worst_case_braking_scale_monotone_in_payload_and_friction() {
+        use crate::payload_friction_sysid::compute_worst_case_braking_scale_milli;
+
+        assert!(compute_worst_case_braking_scale_milli(0, 1000, 700, 500) == 0);
+        assert!(compute_worst_case_braking_scale_milli(10_000, 1000, 0, 500) == 0);
+        assert!(compute_worst_case_braking_scale_milli(10_000, 1000, 700, 0) == 0);
+
+        let p1: u32 = kani::any();
+        let p2: u32 = kani::any();
+        let mu1: u32 = kani::any();
+        let mu2: u32 = kani::any();
+        kani::assume(p1 <= p2 && p2 <= 20_000);
+        kani::assume(mu2 >= 100 && mu2 <= mu1 && mu1 <= 1_000);
+
+        let s_light_dry = compute_worst_case_braking_scale_milli(10_000, p1, 700, mu1);
+        let s_heavy_wet = compute_worst_case_braking_scale_milli(10_000, p2, 700, mu2);
+        assert!(s_light_dry >= 1 && s_light_dry <= 1000);
+        assert!(s_heavy_wet >= 1 && s_heavy_wet <= 1000);
+        assert!(s_heavy_wet <= s_light_dry);
+
+        kani::cover!(s_heavy_wet < s_light_dry, "goal_52_1");
+        kani::cover!(s_heavy_wet == s_light_dry, "goal_52_2");
+    }
 }
 
 #[cfg(test)]

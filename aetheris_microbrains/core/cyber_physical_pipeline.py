@@ -32,6 +32,9 @@ class CyberPhysicalControlPipeline:
         state_dim: int = 3,
         control_dim: int = 2,
         persist_blackbox_path: Optional[Path] = None,
+        chunk_arbiter: Optional[Any] = None,
+        contact_automaton: Optional[Any] = None,
+        sysid_identifier: Optional[Any] = None,
     ) -> None:
         self._session_key = bytes(session_key32)
         self.taint_gate = PerceptualTaintGate()
@@ -46,6 +49,67 @@ class CyberPhysicalControlPipeline:
         self.spoof_det = CrossModalSpoofDetector(freeze_window_ticks=2)
         self.liveness = MicroDitherLivenessChallenger(self._session_key)
         self.killchain = CyberPhysicalKillChain(self._session_key, persist_path=persist_blackbox_path)
+        self.chunk_arbiter = chunk_arbiter
+        self.contact_automaton = contact_automaton
+        self.sysid_identifier = sysid_identifier
+
+    def evaluate_embodied_step(
+        self,
+        *,
+        planner_alive: bool,
+        normal_force_n: float = 0.0,
+        progress_m: float = 0.001,
+        gmo_residual_nm: float = 0.0,
+        wrist_ft_projected_nm: float = 0.0,
+        has_wrist_ft: bool = True,
+        robot_base_mass_kg: float = 10.0,
+        nominal_mu: float = 0.70,
+        clearance_m: float = 2.0,
+        approach_vel_m_s: float = 0.5,
+    ) -> Dict[str, Any]:
+        """Run attached v0.38.0 VLA horizon tail, GMO contact reflex, and SysID viability gates."""
+        from .native_rt_bridge import get_native_rt_bridge
+        from .online_payload_friction_cbf import evaluate_payload_friction_coupled_viability
+
+        bridge = get_native_rt_bridge()
+        chunk_res = self.chunk_arbiter.step_1khz(planner_alive=planner_alive) if self.chunk_arbiter is not None else None
+        contact_res = (
+            self.contact_automaton.step(
+                normal_force_n=normal_force_n,
+                progress_m=progress_m,
+                gmo_residual_nm=gmo_residual_nm,
+                wrist_ft_projected_nm=wrist_ft_projected_nm,
+                has_wrist_ft=has_wrist_ft,
+            )
+            if self.contact_automaton is not None
+            else None
+        )
+        sysid_res = (
+            evaluate_payload_friction_coupled_viability(
+                sysid=self.sysid_identifier,
+                robot_base_mass_kg=robot_base_mass_kg,
+                nominal_mu=nominal_mu,
+                clearance_m=clearance_m,
+                epistemic_margin_m=0.05,
+                approach_vel_m_s=approach_vel_m_s,
+                latency_s=0.02,
+                a_nominal_m_s2=3.0,
+            )
+            if self.sysid_identifier is not None
+            else None
+        )
+        safe_hold = (
+            (contact_res is not None and contact_res["mode"] == "impact_safe_hold")
+            or (sysid_res is not None and not sysid_res["viable"])
+        )
+        return {
+            "safe_hold": safe_hold,
+            "native_rt_invoked": bridge is not None,
+            "native_abi_version": bridge.abi_version if bridge is not None else 0,
+            "chunk_arbiter": chunk_res,
+            "contact_automaton": contact_res,
+            "sysid_viability": sysid_res,
+        }
 
     def close(self) -> None:
         self.bus.close()

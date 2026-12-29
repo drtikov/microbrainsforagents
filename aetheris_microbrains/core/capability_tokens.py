@@ -595,11 +595,15 @@ def _check_capability_revocation_for(
     token: "CapabilityToken",
     policy: Optional[RevocationPolicy],
     now: float,
+    *,
+    allow_2pcec_co_commit_burn: bool = False,
 ) -> Optional[str]:
     """Revocation check honoring the configured freshness policy."""
     ttl = 0.0 if policy is None else policy.cache_ttl_s()
-    if ttl <= 0.0:
-        return _check_capability_revocation(token)
+    if ttl <= 0.0 or allow_2pcec_co_commit_burn:
+        return _check_capability_revocation(
+            token, allow_2pcec_co_commit_burn=allow_2pcec_co_commit_burn
+        )
     cached = _REVOCATION_READ_CACHE.get(token.token_id)
     if cached is not None and 0.0 <= (now - cached[0]) < ttl:
         return cached[1]
@@ -608,7 +612,11 @@ def _check_capability_revocation_for(
     return reason
 
 
-def _check_capability_revocation(token: "CapabilityToken") -> Optional[str]:
+def _check_capability_revocation(
+    token: "CapabilityToken",
+    *,
+    allow_2pcec_co_commit_burn: bool = False,
+) -> Optional[str]:
     path = _revocation_store_path()
     if not path.is_file():
         return None
@@ -623,6 +631,13 @@ def _check_capability_revocation(token: "CapabilityToken") -> Optional[str]:
         return "token_epoch_revoked"
     revoked_ids = data.get("revoked_ids")
     if isinstance(revoked_ids, Mapping) and token.token_id in revoked_ids:
+        entry = revoked_ids.get(token.token_id)
+        if (
+            allow_2pcec_co_commit_burn
+            and isinstance(entry, Mapping)
+            and entry.get("reason") == "2pcec_co_commit"
+        ):
+            return None
         return "token_revoked"
     return None
 
@@ -844,6 +859,7 @@ def verify_capability_and_authorize(
     payee: Optional[str] = None,
     idempotency_key: Optional[str] = None,
     consume_single_use: bool = True,
+    allow_2pcec_co_commit_burn: bool = False,
 ) -> Dict[str, Any]:
     """Verify HMAC chain integrity and authorize a requested action against all caveats.
 
@@ -858,7 +874,12 @@ def verify_capability_and_authorize(
     chain_depth = len(token.caveats)
     current_time = float(time.time() if now is None else now)
 
-    rev_reason = _check_capability_revocation_for(token, revocation_policy, current_time)
+    rev_reason = _check_capability_revocation_for(
+        token,
+        revocation_policy,
+        current_time,
+        allow_2pcec_co_commit_burn=allow_2pcec_co_commit_burn,
+    )
     if rev_reason is not None:
         return _auth_result(False, rev_reason, subject, chain_depth)
 

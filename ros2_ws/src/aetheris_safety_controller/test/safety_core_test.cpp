@@ -32,6 +32,21 @@ int main() {
   }
   for (unsigned i=0;i<22;++i)
     assert(std::abs(blend(i,20)-aetheris_rt_raised_cosine_blend(i,20))<1e-6);
+  const auto alloc_before_cabi = allocations;
+  assert(aetheris_rt_abi_version() == 0x00260001u);
+  double qa = -1.0, qda = -1.0, qdda = -1.0;
+  assert(aetheris_rt_quintic_blend_c2(0.0, &qa, &qda, &qdda) == 0 && qa == 0.0 && qda == 0.0 && qdda == 0.0);
+  assert(aetheris_rt_quintic_blend_c2(1.0, &qa, &qda, &qdda) == 0 && qa == 1.0 && qda == 0.0 && qdda == 0.0);
+  assert(aetheris_rt_quintic_blend_c2(-0.1, &qa, &qda, &qdda) == -1);
+  assert(aetheris_rt_braking_viability_mm(2000, 100, 800, 50, 4000, 1000, 1000) == 1);
+  assert(aetheris_rt_braking_viability_mm(100, 50, 2000, 50, 2000, 500, 200) == 0);
+  const double a0[3]={0,0,0}, a1[3]={0,0,1}, b0[3]={1,0,0}, b1[3]={1,0,1};
+  double clr = 0.0, nrm[3]={0,0,0};
+  assert(aetheris_rt_capsule_pair_clearance(a0, a1, 0.1, b0, b1, 0.1, &clr, nrm) == 0);
+  assert(std::abs(clr - 0.8) < 1e-9 && std::abs(nrm[0] + 1.0) < 1e-9);
+  assert(aetheris_rt_worst_case_braking_scale_milli(10000, 5000, 700, 350) > 0);
+  assert(aetheris_rt_worst_case_braking_scale_milli(0, 5000, 700, 350) == 0);
+  assert(allocations == alloc_before_cabi);
 #endif
   Config cfg{50,20,1.6,.05,.15,5,2,0};
   Controller<2> gate;

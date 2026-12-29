@@ -408,7 +408,8 @@ def test_review_hardening_cas_race_pceb_authority_wheel_tiers_and_native_honesty
     spec_json = pathlib.Path("spec/capability_tiers.json")
     assert pkg_json.is_file() and pkg_json.read_bytes() == spec_json.read_bytes()
 
-    # 2. Native attestation honestly separates artifact detection from execution
+    # 2. Native attestation honestly separates artifact detection from execution (force Python fallback)
+    monkeypatch.setenv("AETHERIS_DISABLE_NATIVE_RT", "1")
     _art = identify_native_artifact(require_artifact=False)
     margin = evaluate_calibrated_point_speed_margin(
         point_speed_m_s=1.0,

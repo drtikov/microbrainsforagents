@@ -189,16 +189,26 @@ def settle(host, c, rows, case, generation=0, reconcile_only=False):
     )
     receiver = Orders(host, key, asset)
     receiver.fence(c.get("intent", key), generation)
-    # Mirror mission identity into the unified 2PCEC outbox ledger for cross-version audit parity.
+    # Execute transactional 2PCEC outbox co-commit & PCEB v2 bundle alongside legacy Orders table.
+    cek = None
+    cek_slot = None
+    cek_intent = None
+    cek_dep = None
+    cek_exe = None
+    cek_tok = None
+    cek_secret = b"aetheris-robot-mission-cek-key32"
     if not getattr(host, "readonly", False):
+        from ..core.capability_tokens import CapabilityCaveat, mint_root_capability
         from ..core.causal_effect_kernel import (
+            AttemptFence,
             CausalEffectOutbox,
             DeploymentDescriptor,
+            EffectSlot,
             ExecutionContext,
             IntentSpec,
         )
         cek = CausalEffectOutbox(host.root / "cek_v36.sqlite")
-        c_intent = IntentSpec(
+        cek_intent = IntentSpec(
             tenant=str(c.get("issuer") or "fixture"),
             site=str(c["profile"]),
             upstream_request_id=str(c.get("intent", key)),
@@ -206,7 +216,7 @@ def settle(host, c, rows, case, generation=0, reconcile_only=False):
             expected_revision=0,
             transition_spec={"tool": "close", "mission": str(key)},
         )
-        c_dep = DeploymentDescriptor(
+        cek_dep = DeploymentDescriptor(
             provider_id=str(c["profile"]),
             build_digest=str(c["deployment"]),
             model_id="inspection",
@@ -214,8 +224,68 @@ def settle(host, c, rows, case, generation=0, reconcile_only=False):
             controller_contract="inspection/2",
             policy_version="v9/1",
         )
-        c_exe = ExecutionContext(c_intent.intent_id(), c_dep.deployment_id(), "default", "v9")
-        cek.register_execution(intent=c_intent, deployment=c_dep, execution=c_exe)
+        cek_exe = ExecutionContext(cek_intent.intent_id(), cek_dep.deployment_id(), "default", "v9")
+        cek_slot = EffectSlot(cek_intent.intent_id(), str(asset), str(key))
+        cek_tok = mint_root_capability(
+            cek_secret,
+            subject=str(c.get("subject") or "observer"),
+            caveat=CapabilityCaveat(
+                allowed_tools=("close",),
+                bound_payee=str(asset),
+                bound_idempotency_key=cek_slot.slot_id(),
+                single_use=True,
+                policy_version="v9/1",
+                expires_at=float(c["expiry"]),
+            ),
+            now=time.time(),
+        )
+        cek.register_execution(intent=cek_intent, deployment=cek_dep, execution=cek_exe)
+        if not reconcile_only and case != "revoked":
+            cek.reserve_and_burn(
+                intent=cek_intent,
+                deployment=cek_dep,
+                execution=cek_exe,
+                attempt=AttemptFence(cek_exe.execution_id(), lease_generation=max(1, int(generation) + 1), attempt_seq=1),
+                slot=cek_slot,
+                token=cek_tok,
+                root_secret=cek_secret,
+                tool_name="close",
+                payload={"mission": str(key), "evidence": digest(rows)},
+                payee=str(asset),
+                now=time.time(),
+            )
+
+    def _record_pceb_v2(outcome_state: str, receipt_obj: object = None) -> None:
+        if cek is None or cek_slot is None or cek_intent is None or cek_dep is None or cek_exe is None:
+            return
+        from ..core.effect_bundle import build_effect_bundle_v2
+        bundle_path = host.root / f"pceb_v2_{key}.json"
+        verified_ok = outcome_state == "verified" and receipt_obj is not None
+        phys_witness = {
+            "observations": [
+                {"modality": "receiver_receipt_readback", "sensor_lineage_id": "orders_db", "satisfied": verified_ok},
+                {"modality": "inspection_view_evidence", "sensor_lineage_id": "inspection_camera", "satisfied": bool(rows)},
+            ]
+        }
+        bundle = build_effect_bundle_v2(
+            intent=cek_intent.to_dict(),
+            deployment=cek_dep.to_dict(),
+            execution=cek_exe.to_dict(),
+            slot_id=cek_slot.slot_id(),
+            target_resource=str(asset),
+            claimed_completed=verified_ok,
+            authority_token=cek_tok,
+            outbox_events=cek.get_events(cek_slot.slot_id()),
+            applied_intervals=[{"seq": 1, "applied": True}] if verified_ok else None,
+            before_snapshot={str(asset): {"status": "open"}},
+            after_snapshot={str(asset): {"status": "closed"}} if verified_ok else {str(asset): {"status": "open"}},
+            commit_feed=[{"seq": 1, "kind": "committed_write", "slot_id": cek_slot.slot_id(), "target": str(asset)}] if verified_ok else [],
+            allowed_targets=[str(asset)],
+            physical_witness=phys_witness,
+            require_physical_witness=True,
+        )
+        bundle_path.write_text(encode(bundle), encoding="utf-8")
+
     # A previous process may have died after commit. Read-back never reissues
     # the effect, even when the original grant has since expired.
     op = digest([key, "result"])
@@ -234,6 +304,7 @@ def settle(host, c, rows, case, generation=0, reconcile_only=False):
         if previous == "settled" or store.transition(
             op, previous, "settled", dict(evidence=digest(receipt))
         ):
+            _record_pceb_v2("verified", receipt)
             return "verified", "receipt_reconciled"
         return "pending", "receipt_pending"
 
@@ -254,8 +325,18 @@ def settle(host, c, rows, case, generation=0, reconcile_only=False):
     except PermissionError:
         return "abstained", "authority_denied"
     if state == "settled":
+        _record_pceb_v2("verified", receiver.lookup(op))
         return "verified", "receipt_verified"
+    _record_pceb_v2("isolated" if state == "isolated" else "pending", None)
     return ("isolated" if state == "isolated" else "pending"), state
+
+
+def export_mission_pceb_v2(host, mission_key):
+    """Return the persisted `effect-bundle/2` with PhysicalEffectWitness for `mission_key`, if present."""
+    path = host.root / f"pceb_v2_{mission_key}.json"
+    if not path.is_file():
+        return None
+    return json.loads(path.read_text(encoding="utf-8"))
 
 
 def mission(

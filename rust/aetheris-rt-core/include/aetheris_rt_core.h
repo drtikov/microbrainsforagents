@@ -57,6 +57,65 @@ int32_t aetheris_rt_motor_pd_step(
     int32_t *out_brownout_intervened
 );
 
+/** Returns the packed v0.38.0 C-ABI version (`0x00260001u`). */
+uint32_t aetheris_rt_abi_version(void);
+
+/** Evaluate quintic minimum-jerk blend kernel alpha(s), alpha'(s), alpha''(s) on s in [0, 1]. */
+int32_t aetheris_rt_quintic_blend_c2(
+    double s,
+    double *out_alpha,
+    double *out_dalpha,
+    double *out_ddalpha
+);
+
+/** Division-free thermal/friction-derated braking viability check (returns 1 viable, 0 rejected). */
+int32_t aetheris_rt_braking_viability_mm(
+    int64_t clearance_mm,
+    uint32_t epistemic_margin_mm,
+    int64_t approach_vel_mm_s,
+    uint32_t latency_ms,
+    uint32_t a_nominal_mm_s2,
+    uint32_t thermal_scale_milli,
+    uint32_t friction_scale_milli
+);
+
+/** Calibrated point-speed epistemic CBF margin (returns 1 admitted, 0 rejected, -1 null pointer). */
+int32_t aetheris_rt_point_speed_margin(
+    double point_speed_m_s,
+    int32_t calibrated,
+    double observation_age_s,
+    double max_age_s,
+    double registration_error_m,
+    double max_registration_error_m,
+    double regime_residual_m,
+    double regime_tolerance_m,
+    double lipschitz_h,
+    int32_t scale_preserved,
+    int32_t lineage_verified,
+    double *out_margin_m,
+    double *out_authority_scale
+);
+
+/** Exact 3D capsule-to-capsule clearance and separating unit normal (0 ok, -1 invalid/null). */
+int32_t aetheris_rt_capsule_pair_clearance(
+    const double *a0_ptr,
+    const double *a1_ptr,
+    double ra,
+    const double *b0_ptr,
+    const double *b1_ptr,
+    double rb,
+    double *out_clearance_m,
+    double *out_normal_ptr
+);
+
+/** Worst-case braking scale in [1..=1000] under upper payload mass & lower friction (0 invalid). */
+uint32_t aetheris_rt_worst_case_braking_scale_milli(
+    uint32_t robot_base_mass_g,
+    uint32_t payload_hi_g,
+    uint32_t nominal_mu_milli,
+    uint32_t mu_lo_milli
+);
+
 #ifdef __cplusplus
 }
 #endif

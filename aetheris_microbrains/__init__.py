@@ -17,7 +17,7 @@ import importlib
 from typing import Any, Dict, Tuple
 
 # Report the imported code's version even when an older installation is on sys.path.
-__version__ = "0.37.0"
+__version__ = "0.38.0"
 
 _LAZY_EXPORTS: Dict[str, Tuple[str, str]] = {
     # Hook
@@ -506,6 +506,19 @@ _LAZY_EXPORTS: Dict[str, Tuple[str, str]] = {
     "AutonomousRemediationAndCorrectionLedger": (".core.autonomous_counterfactual_and_remediation", "AutonomousRemediationAndCorrectionLedger"),
     "CARTRIDGE_DOMAINS_V035": (".core.domain_cartridges_v035", "CARTRIDGE_DOMAINS_V035"),
     "build_v035_domain_specs": (".core.domain_cartridges_v035", "build_v035_domain_specs"),
+    # v0.38 Embodied Contact Dynamics, Native C-ABI, VLA Horizon Tail & Physical Finality
+    "NativeRTCoreBridge": (".core.native_rt_bridge", "NativeRTCoreBridge"),
+    "get_native_rt_bridge": (".core.native_rt_bridge", "get_native_rt_bridge"),
+    "verify_native_python_differential_parity": (".core.native_rt_bridge", "verify_native_python_differential_parity"),
+    "VLAChunkHorizonArbiter": (".core.vla_chunk_horizon", "VLAChunkHorizonArbiter"),
+    "quintic_blend_c2": (".core.vla_chunk_horizon", "quintic_blend_c2"),
+    "synthesize_safe_stop_tail": (".core.vla_chunk_horizon", "synthesize_safe_stop_tail"),
+    "ContactReflexMode": (".core.contact_mode_automaton", "ContactReflexMode"),
+    "GeneralizedMomentumObserver": (".core.contact_mode_automaton", "GeneralizedMomentumObserver"),
+    "HybridContactModeAutomaton": (".core.contact_mode_automaton", "HybridContactModeAutomaton"),
+    "SetMembershipPayloadFrictionIdentifier": (".core.online_payload_friction_cbf", "SetMembershipPayloadFrictionIdentifier"),
+    "evaluate_payload_friction_coupled_viability": (".core.online_payload_friction_cbf", "evaluate_payload_friction_coupled_viability"),
+    "run_closed_loop_robotics_qualification": (".core.closed_loop_robotics_qualification", "run_closed_loop_robotics_qualification"),
 }
 
 __all__ = ["__version__", *list(_LAZY_EXPORTS.keys())]

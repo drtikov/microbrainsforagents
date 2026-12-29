@@ -97,6 +97,36 @@ def _verify_outbox_chain(slot_id: str, events: Sequence[Mapping[str, Any]]) -> b
     return True
 
 
+def evaluate_physical_effect_witness(
+    physical_witness: Optional[Mapping[str, Any]],
+    *,
+    min_distinct_lineages: int = 2,
+) -> Tuple[str, List[str]]:
+    """Verify independent multi-modal physical outcome corroboration (Kleene 3-valued)."""
+    if physical_witness is None:
+        return KleeneVerdict.UNKNOWN, ["missing_physical_witness"]
+    if not isinstance(physical_witness, Mapping):
+        return KleeneVerdict.FAIL, ["malformed_physical_witness"]
+    obs = physical_witness.get("observations")
+    if not isinstance(obs, (list, tuple)) or not obs:
+        return KleeneVerdict.UNKNOWN, ["empty_physical_witness_observations"]
+    satisfied_lineages: set[str] = set()
+    for item in obs:
+        if not isinstance(item, Mapping):
+            return KleeneVerdict.FAIL, ["malformed_physical_observation"]
+        mod = str(item.get("modality", "")).strip()
+        lineage = str(item.get("sensor_lineage_id", "")).strip()
+        sat = item.get("satisfied")
+        if not mod or not lineage or not isinstance(sat, bool):
+            return KleeneVerdict.FAIL, [f"malformed_physical_observation:{mod or 'unknown'}"]
+        if not sat:
+            return KleeneVerdict.FAIL, [f"physical_modality_unsatisfied:{mod}"]
+        satisfied_lineages.add(lineage)
+    if len(satisfied_lineages) < max(1, int(min_distinct_lineages)):
+        return KleeneVerdict.UNKNOWN, ["insufficient_independent_physical_lineages"]
+    return KleeneVerdict.PASS, []
+
+
 def _evaluate_bundle_checks(
     *,
     slot_id: str,
@@ -110,6 +140,8 @@ def _evaluate_bundle_checks(
     commit_feed: Optional[Sequence[Mapping[str, Any]]],
     allowed_targets: Sequence[str],
     precommitted_na: Sequence[str],
+    physical_witness: Optional[Mapping[str, Any]] = None,
+    require_physical_witness: bool = False,
 ) -> Dict[str, str]:
     checks: Dict[str, str] = {}
     checks["authorized_at_dispatch"] = authorized_at_dispatch
@@ -184,6 +216,10 @@ def _evaluate_bundle_checks(
             KleeneVerdict.FAIL if (snap_violated or feed_violated) else KleeneVerdict.PASS
         )
 
+    if physical_witness is not None or require_physical_witness:
+        pw_verdict, _ = evaluate_physical_effect_witness(physical_witness)
+        checks["independent_physical_outcome"] = pw_verdict
+
     return checks
 
 
@@ -205,6 +241,8 @@ def build_effect_bundle_v2(
     allowed_targets: Optional[Sequence[str]] = None,
     precommitted_na: Sequence[str] = (),
     auth_context: Optional[Mapping[str, Any]] = None,
+    physical_witness: Optional[Mapping[str, Any]] = None,
+    require_physical_witness: bool = False,
     signing_seed32: Optional[bytes] = None,
     crypto_policy: Optional[str] = None,
 ) -> Dict[str, Any]:
@@ -226,6 +264,9 @@ def build_effect_bundle_v2(
         json.loads(canonical_encode(list(commit_feed))) if commit_feed is not None else None
     )
 
+    pw_copy = (
+        json.loads(canonical_encode(dict(physical_witness))) if physical_witness is not None else None
+    )
     auth_verdict = KleeneVerdict.PASS if authority_verified else KleeneVerdict.FAIL
     outbox_ok = _verify_outbox_chain(slot_id, outbox_list) if outbox_list else True
     checks = _evaluate_bundle_checks(
@@ -240,6 +281,8 @@ def build_effect_bundle_v2(
         commit_feed=feed_copy,
         allowed_targets=eff_allowed,
         precommitted_na=precommitted_na,
+        physical_witness=pw_copy,
+        require_physical_witness=require_physical_witness,
     )
     outcome, reasons = aggregate_kleene_checks(checks, precommitted_na=precommitted_na)
 
@@ -275,6 +318,8 @@ def build_effect_bundle_v2(
             "before_snapshot": before_copy,
             "after_snapshot": after_copy,
             "commit_feed": feed_copy,
+            **({"physical_witness": pw_copy} if pw_copy is not None else {}),
+            **({"require_physical_witness": True} if require_physical_witness else {}),
         },
         "checks": checks,
         "outcome": outcome,
@@ -295,6 +340,7 @@ def verify_effect_bundle_v2(
     strict_crypto: bool = False,
     require_cryptographic_authority: bool = False,
     require_outbox_chain: bool = False,
+    require_physical_witness: bool = False,
 ) -> Dict[str, Any]:
     """Independently verify a pinned `effect-bundle/2`, separating integrity, authority, and outcome."""
     try:
@@ -353,6 +399,7 @@ def verify_effect_bundle_v2(
                     "reasons": ["strict_crypto_rejected_stdlib_signature"],
                 }
 
+        outbox_ok = _verify_outbox_chain(slot_id, outbox_events) if outbox_events else True
         # Re-verify embedded capability chain at ACTUAL dispatch time with full context
         auth_chain = bundle.get("authority_chain") or {}
         raw_tok = auth_chain.get("capability_token")
@@ -370,6 +417,19 @@ def verify_effect_bundle_v2(
                 auth_state = KleeneVerdict.FAIL
                 extra_reasons.append("dispatch_before_token_issue")
             else:
+                self_burned_in_outbox = bool(
+                    outbox_events
+                    and outbox_ok
+                    and any(
+                        isinstance(ev, Mapping)
+                        and ev.get("kind") == "reserved_and_burned"
+                        and str(ev.get("slot_id", "")) == slot_id
+                        and isinstance(ev.get("body"), Mapping)
+                        and str(ev["body"].get("token_id", "")) == tok.token_id
+                        and ev["body"].get("single_use_burned") is True
+                        for ev in outbox_events
+                    )
+                )
                 res = verify_capability_and_authorize(
                     tok,
                     root_secret,
@@ -386,6 +446,7 @@ def verify_effect_bundle_v2(
                     idempotency_key=slot_id,
                     now=float(disp_raw),
                     consume_single_use=False,
+                    allow_2pcec_co_commit_burn=self_burned_in_outbox,
                 )
                 if res.get("authorized"):
                     auth_state = KleeneVerdict.PASS
@@ -408,9 +469,10 @@ def verify_effect_bundle_v2(
                 outbox_ok = True
                 outbox_verdict_override = None
         else:
-            outbox_ok = _verify_outbox_chain(slot_id, outbox_events)
             outbox_verdict_override = None
 
+        phys_w = witness.get("physical_witness")
+        eff_req_pw = bool(require_physical_witness or witness.get("require_physical_witness"))
         recomputed = _evaluate_bundle_checks(
             slot_id=slot_id,
             target_resource=target,
@@ -423,7 +485,14 @@ def verify_effect_bundle_v2(
             commit_feed=witness.get("commit_feed"),
             allowed_targets=witness.get("allowed_targets", [target]),
             precommitted_na=witness.get("precommitted_na", ()),
+            physical_witness=phys_w,
+            require_physical_witness=eff_req_pw,
         )
+        if phys_w is not None or eff_req_pw:
+            _, pw_reasons = evaluate_physical_effect_witness(phys_w)
+            for pr in pw_reasons:
+                if pr not in extra_reasons:
+                    extra_reasons.append(pr)
         if outbox_verdict_override is not None:
             recomputed["outbox_chain_intact"] = outbox_verdict_override
 
@@ -454,6 +523,16 @@ def verify_effect_bundle_v2(
         else:
             outcome_cat = "independent_witness_verified"
 
+        pw_check = recomputed.get("independent_physical_outcome")
+        if pw_check is None:
+            pw_cat = "not_requested"
+        elif pw_check == KleeneVerdict.PASS:
+            pw_cat = "verified_multi_modal"
+        elif pw_check == KleeneVerdict.FAIL:
+            pw_cat = "violated"
+        else:
+            pw_cat = "unresolved"
+
         return {
             "ok": outcome == BundleOutcome.VERIFIED,
             "outcome": outcome,
@@ -466,6 +545,7 @@ def verify_effect_bundle_v2(
                 "bundle_integrity": "verified",
                 "authority_proof": auth_cat,
                 "outcome_measurement": outcome_cat,
+                "physical_outcome_witness": pw_cat,
             },
         }
     except (KeyError, TypeError, ValueError, AttributeError) as exc:

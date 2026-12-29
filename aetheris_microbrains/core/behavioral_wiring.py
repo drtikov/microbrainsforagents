@@ -257,6 +257,75 @@ def _probe_perceptual_taint_kinetic_clamp() -> Dict[str, Any]:
     }
 
 
+def _probe_vla_safe_stop_tail_dropout_takeover() -> Dict[str, Any]:
+    from .vla_chunk_horizon import ChunkArbiterMode, VLAChunkHorizonArbiter
+
+    arb = VLAChunkHorizonArbiter(
+        q_min=[-2.0], q_max=[2.0], dq_max=[2.0], dt_s=0.05, a_brake_max=4.0, blend_steps=0
+    )
+    adm = arb.admit_chunk(q_steps=[[0.1], [0.2]], dq_steps=[[1.0], [1.0]], chunk_timestamp_s=1.0, now_s=1.0)
+    pos = arb.step_1khz(planner_alive=True)
+    neg = arb.step_1khz(planner_alive=False)
+    ok = bool(adm["admitted"]) and pos["mode"] == ChunkArbiterMode.ACTIVE_CHUNK and neg["mode"] == ChunkArbiterMode.SAFE_STOP_TAIL
+    return {"probe": "vla_safe_stop_tail_dropout_takeover", "ok": ok, "active_mode": pos["mode"], "dropout_mode": neg["mode"]}
+
+
+def _probe_gmo_contact_jam_and_upstream_impact() -> Dict[str, Any]:
+    from .contact_mode_automaton import ContactReflexMode, HybridContactModeAutomaton
+
+    aut = HybridContactModeAutomaton(jam_force_n=5.0, max_contact_force_n=12.0, stall_progress_m=0.0005)
+    aut.step(normal_force_n=0.0, contact_intent_authorized=True)
+    aut.step(normal_force_n=1.0, progress_m=0.002)
+    jam = aut.step(normal_force_n=7.0, progress_m=0.0001)
+    hit = aut.step(normal_force_n=1.0, gmo_residual_nm=8.0, wrist_ft_projected_nm=0.0, has_wrist_ft=True, upstream_impact_threshold_nm=5.0)
+    ok = jam["mode"] == ContactReflexMode.JAM_RETRACTION and hit["mode"] == ContactReflexMode.IMPACT_SAFE_HOLD
+    return {"probe": "gmo_contact_jam_and_upstream_impact", "ok": ok, "jam_mode": jam["mode"], "impact_mode": hit["mode"]}
+
+
+def _probe_set_membership_payload_friction_derating() -> Dict[str, Any]:
+    from .online_payload_friction_cbf import SetMembershipPayloadFrictionIdentifier
+
+    sysid = SetMembershipPayloadFrictionIdentifier(m_cap_kg=10.0, mu_min_floor=0.05, mu_init_hi=0.70)
+    s_before = sysid.worst_case_braking_scale(robot_base_mass_kg=10.0, nominal_mu=0.70)
+    sysid.observe_contact_slip(f_tan_n=2.0, f_norm_n=10.0, slip_speed_m_s=0.05, ratio_margin=0.02)
+    s_after = sysid.worst_case_braking_scale(robot_base_mass_kg=10.0, nominal_mu=0.70)
+    return {"probe": "set_membership_payload_friction_derating", "ok": s_after < s_before, "before": s_before, "after": s_after}
+
+
+def _probe_physical_effect_witness_multi_modal_gate() -> Dict[str, Any]:
+    common = dict(
+        intent={"schema": "intent/1"},
+        deployment={"schema": "deployment/1", "policy_version": "v0.38.0"},
+        execution={"schema": "execution/1", "deployment_id": "bw"},
+        slot_id="bw-pw-1",
+        target_resource="sock-1",
+        claimed_completed=True,
+        applied_intervals=[{"seq": 1, "applied": True}],
+        before_snapshot={"sock-1": {"s": 0}},
+        after_snapshot={"sock-1": {"s": 1}},
+        commit_feed=[{"seq": 1, "kind": "committed_write", "slot_id": "bw-pw-1", "target": "sock-1"}],
+        allowed_targets=["sock-1"],
+        require_physical_witness=True,
+    )
+    b_pos = build_effect_bundle_v2(
+        physical_witness={
+            "observations": [
+                {"modality": "cam", "sensor_lineage_id": "l1", "satisfied": True},
+                {"modality": "gmo", "sensor_lineage_id": "l2", "satisfied": True},
+            ]
+        },
+        **common,
+    )
+    b_neg = build_effect_bundle_v2(
+        physical_witness={"observations": [{"modality": "cam", "sensor_lineage_id": "l1", "satisfied": True}]},
+        **common,
+    )
+    v_pos = verify_effect_bundle_v2(b_pos, canonical_digest(b_pos), require_physical_witness=True)
+    v_neg = verify_effect_bundle_v2(b_neg, canonical_digest(b_neg), require_physical_witness=True)
+    ok = v_pos["outcome"] == BundleOutcome.VERIFIED and v_neg["outcome"] == BundleOutcome.UNRESOLVED_EVIDENCE
+    return {"probe": "physical_effect_witness_multi_modal_gate", "ok": ok, "pos": v_pos["outcome"], "neg": v_neg["outcome"]}
+
+
 def run_behavioral_wiring_probes() -> Dict[str, Any]:
     """Run all counterfactual behavioral wiring probes and return structured report."""
     results: List[Dict[str, Any]] = [
@@ -266,6 +335,10 @@ def run_behavioral_wiring_probes() -> Dict[str, Any]:
         _probe_calibrated_point_speed_margin(),
         _probe_asmb_v2_mac_authentication(),
         _probe_perceptual_taint_kinetic_clamp(),
+        _probe_vla_safe_stop_tail_dropout_takeover(),
+        _probe_gmo_contact_jam_and_upstream_impact(),
+        _probe_set_membership_payload_friction_derating(),
+        _probe_physical_effect_witness_multi_modal_gate(),
     ]
     return {
         "schema": "behavioral-wiring/1",

@@ -35,7 +35,7 @@ KEY = b"aetheris-v037-redteam-key-32byte"
 
 
 def test_version_and_phase1_asmb_v2_auth_replay_epoch_deadline():
-    assert __version__ == "0.37.0"
+    assert __version__ == "0.38.0"
     bus = SharedMemorySensorimotorBus(
         state_dim=3,
         control_dim=2,
@@ -242,7 +242,7 @@ def test_phase5_sensor_spoof_freeze_phantom_and_dither_liveness():
 def test_phase6_ratcheted_blackbox_killchain_wiring_and_cli(tmp_path, monkeypatch):
     # Run counterfactual behavioral wiring probes before epoch revocation bumps AETHERIS_STATE_DIR.
     wiring = run_behavioral_wiring_probes()
-    assert wiring["ok"] is True and wiring["passed"] == wiring["total"] == 6
+    assert wiring["ok"] is True and wiring["passed"] == wiring["total"] and wiring["total"] >= 6
 
     monkeypatch.setenv("AETHERIS_STATE_DIR", str(tmp_path))
     kc = CyberPhysicalKillChain(KEY)

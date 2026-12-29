@@ -1036,6 +1036,12 @@ def main(argv: Optional[List[str]] = None) -> int:
 
     p_cra = sub.add_parser("cyber-robo-audit", help="Run v0.37.0 6-vector cyber-physical robotics self-audit")
     p_cra.add_argument("--json", action="store_true", help="Output audit report as JSON")
+
+    p_vrq = sub.add_parser(
+        "verify-robotics-qualification",
+        help="Run v0.38.0 closed-loop embodied robotics perturbation qualification + native C-ABI parity",
+    )
+    p_vrq.add_argument("--json", action="store_true", help="Output qualification report as JSON")
     p_fv.add_argument("--enclave-dir", default=None, help="Optional SROS2 enclave directory to validate")
     p_fv.add_argument("--command-topic", action="append", default=None, help="Command topic required to be publish-allowed/encrypted in the enclave")
     p_fv.add_argument("--attestation", default=None, help="Optional node attestation evidence JSON")
@@ -1686,6 +1692,13 @@ def main(argv: Optional[List[str]] = None) -> int:
             print(json.dumps(rep, indent=2))
         else:
             print(f"ok={rep['ok']} outcome={rep.get('outcome')} reasons={rep.get('reasons', [])}")
+        return 0 if rep["ok"] else 1
+
+    if known.command == "verify-robotics-qualification":
+        from .core.closed_loop_robotics_qualification import run_closed_loop_robotics_qualification
+
+        rep = run_closed_loop_robotics_qualification()
+        print(json.dumps(rep, indent=2))
         return 0 if rep["ok"] else 1
 
     if known.command == "cyber-robo-audit":

@@ -9,8 +9,11 @@ from __future__ import annotations
 
 import hashlib
 import math
+import os
 from pathlib import Path
 from typing import Any, Dict, Optional
+
+from .native_rt_bridge import get_native_rt_bridge
 
 
 def _sha256_file(path: Path) -> str:
@@ -26,8 +29,24 @@ def _sha256_file(path: Path) -> str:
 
 def identify_native_artifact(*, require_artifact: bool = False) -> Dict[str, Any]:
     """Identify compiled Rust artifact presence and SHA-256 WITHOUT claiming native execution."""
+    if os.getenv("AETHERIS_DISABLE_NATIVE_RT") == "1":
+        if require_artifact:
+            raise PermissionError("native_artifact_unavailable")
+        return {
+            "artifact_detected": False,
+            "native_available": False,
+            "enforcement_backend": "python-reference-compat",
+            "artifact_path": "",
+            "artifact_sha256": "",
+        }
     repo_root = Path(__file__).resolve().parents[2]
     candidates = [
+        repo_root / "rust" / "aetheris-gate" / "target" / "release" / "libaetheris_gate.so",
+        repo_root / "rust" / "aetheris-gate" / "target" / "release" / "aetheris_gate.dll",
+        repo_root / "rust" / "aetheris-gate" / "target" / "release" / "libaetheris_gate.dylib",
+        repo_root / "aetheris_microbrains" / "_bin" / "libaetheris_gate.so",
+        repo_root / "aetheris_microbrains" / "_bin" / "aetheris_gate.dll",
+        repo_root / "aetheris_microbrains" / "_bin" / "libaetheris_gate.dylib",
         repo_root / "rust" / "target" / "release" / "libaetheris_rt_core.so",
         repo_root / "rust" / "target" / "release" / "aetheris_rt_core.dll",
         repo_root / "rust" / "target" / "release" / "libaetheris_rt_core.dylib",
@@ -87,15 +106,18 @@ def evaluate_calibrated_point_speed_margin(
     lipschitz_h: float = 1.0,
     scale_preserved: bool = True,
     lineage_verified: bool = True,
+    prefer_native: bool = True,
     require_native: bool = False,
 ) -> Dict[str, Any]:
-    """Fail-closed calibrated point-speed epistemic CBF margin (honestly reports Python execution)."""
+    """Fail-closed calibrated point-speed epistemic CBF margin (uses native Rust C-ABI when built)."""
     att = identify_native_artifact(require_artifact=False)
-    if require_native:
-        # Pure-Python formula is executed here; refuse to misrepresent artifact presence as native call.
+    bridge = get_native_rt_bridge() if prefer_native else None
+    if require_native and bridge is None:
         raise PermissionError("native_execution_not_invoked")
 
-    def _reject(reason: str) -> Dict[str, Any]:
+    def _reject(reason: str, *, native_called: bool = False) -> Dict[str, Any]:
+        backend = "rust-no-std-c-abi-executed" if native_called else "python-reference-executed"
+        sha = bridge.artifact_sha256 if (native_called and bridge is not None) else att["artifact_sha256"]
         return {
             "admitted": False,
             "margin_inflation_m": 0.0,
@@ -104,11 +126,12 @@ def evaluate_calibrated_point_speed_margin(
             "reason": reason,
             "frame_id": str(frame_id or ""),
             "calibration_digest": str(calibration_digest or ""),
-            "execution_backend": "python-reference-executed",
-            "enforcement_backend": "python-reference-executed",
-            "native_invoked": False,
-            "detected_native_artifact_sha256": att["artifact_sha256"],
-            "artifact_sha256": att["artifact_sha256"],
+            "execution_backend": backend,
+            "enforcement_backend": backend,
+            "native_invoked": native_called,
+            "abi_version": bridge.abi_version if (native_called and bridge is not None) else 0,
+            "detected_native_artifact_sha256": sha,
+            "artifact_sha256": sha,
         }
 
     if calibrated is not True:
@@ -142,6 +165,43 @@ def evaluate_calibrated_point_speed_margin(
         or not math.isfinite(float(regime_residual_m))
     ):
         return _reject("nonfinite_or_invalid_units")
+
+    if bridge is not None:
+        admitted, nat_margin, nat_auth = bridge.point_speed_margin(
+            point_speed_m_s=v_ms,
+            calibrated=calibrated,
+            observation_age_s=age,
+            max_age_s=max_age,
+            registration_error_m=reg,
+            max_registration_error_m=max_reg,
+            regime_residual_m=float(regime_residual_m),
+            regime_tolerance_m=tol,
+            lipschitz_h=lip,
+            scale_preserved=scale_preserved,
+            lineage_verified=lineage_verified,
+        )
+        if not admitted:
+            reason = (
+                "observation_age_exceeded"
+                if age > max_age
+                else ("registration_error_exceeded" if reg > max_reg else "native_cbf_rejected")
+            )
+            return _reject(reason, native_called=True)
+        return {
+            "admitted": True,
+            "margin_inflation_m": round(nat_margin, 9),
+            "authority_scale": round(nat_auth, 9),
+            "crossfade_to_damping": False,
+            "reason": "ok",
+            "frame_id": str(frame_id).strip(),
+            "calibration_digest": str(calibration_digest).strip(),
+            "execution_backend": "rust-no-std-c-abi-executed",
+            "enforcement_backend": "rust-no-std-c-abi-executed",
+            "native_invoked": True,
+            "abi_version": bridge.abi_version,
+            "detected_native_artifact_sha256": bridge.artifact_sha256,
+            "artifact_sha256": bridge.artifact_sha256,
+        }
 
     if age > max_age:
         return _reject("observation_age_exceeded")

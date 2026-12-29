@@ -7,6 +7,7 @@ extern crate std;
 
 pub mod authenticated_shm_bus;
 pub mod autonomous_swarm_guard;
+pub mod chunk_tail_arbiter;
 pub mod contact_and_passivity;
 pub mod dds_wire_firewall;
 pub mod episode_hysteresis;
@@ -18,7 +19,9 @@ pub mod math;
 pub mod micro_os;
 pub mod mode_crossfade;
 pub mod momentum_and_fall;
+pub mod momentum_contact_reflex;
 pub mod motor_pd;
+pub mod payload_friction_sysid;
 pub mod perception_3d;
 pub mod power_cbf;
 pub mod ratcheted_blackbox;

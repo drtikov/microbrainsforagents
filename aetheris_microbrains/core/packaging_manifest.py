@@ -267,6 +267,11 @@ CORE_SECURITY_MODULES: Tuple[str, ...] = (
     "core/sensor_spoof_and_liveness",
     "core/cyber_physical_killchain",
     "core/cyber_physical_pipeline",
+    "core/native_rt_bridge",
+    "core/vla_chunk_horizon",
+    "core/contact_mode_automaton",
+    "core/online_payload_friction_cbf",
+    "core/closed_loop_robotics_qualification",
 )
 
 LAB_RESEARCH_MODULES: Tuple[str, ...] = (
