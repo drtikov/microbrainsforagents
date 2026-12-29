@@ -5,8 +5,10 @@
 #[cfg(test)]
 extern crate std;
 
+pub mod authenticated_shm_bus;
 pub mod autonomous_swarm_guard;
 pub mod contact_and_passivity;
+pub mod dds_wire_firewall;
 pub mod episode_hysteresis;
 pub mod epistemic_science;
 pub mod formal_proofs;
@@ -19,6 +21,7 @@ pub mod momentum_and_fall;
 pub mod motor_pd;
 pub mod perception_3d;
 pub mod power_cbf;
+pub mod ratcheted_blackbox;
 pub mod reflex_sentinel;
 pub mod rt_cbf;
 pub mod rt_mppi;
@@ -27,6 +30,7 @@ pub mod seqlock;
 pub mod temporal_obligation;
 pub mod tether_thermal_and_wave;
 pub mod trajectory_and_deception;
+pub mod viability_and_capsules;
 
 #[cfg(any(test, kani))]
 mod assurance;

@@ -15,6 +15,8 @@ from __future__ import annotations
 
 import ctypes
 import gc
+import hashlib
+import hmac
 import math
 import struct
 import time
@@ -26,6 +28,8 @@ from .rust_shim import NativeRTGateLib
 
 _MAGIC = b"ASMB"
 _FORMAT_VERSION = 1
+_FORMAT_VERSION_V2 = 2
+_V2_AUTH_SUFFIX = struct.Struct("<IIQI16s")  # bus_epoch, lease_gen, deadline_mono_ns, taint_mask, tag16
 
 # Header: magic(4s), version(I), state_dim(I), control_dim(I), capacity(I), reserved(I), head_index(Q)
 _HEADER_STRUCT = struct.Struct("<4sIIIIIQ")
@@ -74,12 +78,22 @@ class SharedMemorySensorimotorBus:
         create: bool = True,
         unlink_on_exit: bool = False,
         use_native_atomic: bool = True,
+        auth_key: Optional[bytes] = None,
+        bus_epoch: int = 1,
+        min_lease_generation: int = 1,
     ) -> None:
         self._closed = False
         self._unlinked = False
         self._unlink_on_exit = bool(unlink_on_exit)
         self._created = bool(create)
         self.use_native_atomic = bool(use_native_atomic)
+        if auth_key is not None and len(auth_key) < 16:
+            raise ValueError("auth_key must be at least 16 bytes for ASMB v2")
+        self._auth_key: Optional[bytes] = bytes(auth_key) if auth_key is not None else None
+        self.bus_epoch: int = int(bus_epoch)
+        self._min_lease_generation: int = int(min_lease_generation)
+        self._last_verified_frame_index: int = 0
+        self.format_version: int = _FORMAT_VERSION_V2 if self._auth_key is not None else _FORMAT_VERSION
 
         if create:
             eff_state_dim = 6 if state_dim is None else int(state_dim)
@@ -93,7 +107,8 @@ class SharedMemorySensorimotorBus:
             self._payload_struct = struct.Struct(
                 f"<QQddd{self.state_dim}d{self.control_dim}d{self.control_dim}d"
             )
-            self.slot_size = _SLOT_SEQ_STRUCT.size + self._payload_struct.size
+            extra_auth = _V2_AUTH_SUFFIX.size if self._auth_key is not None else 0
+            self.slot_size = _SLOT_SEQ_STRUCT.size + self._payload_struct.size + extra_auth
             self.total_bytes = _HEADER_SIZE + self.capacity * self.slot_size
 
             self._shm = SharedMemory(name=name, create=True, size=self.total_bytes)
@@ -103,7 +118,7 @@ class SharedMemorySensorimotorBus:
                 buf,
                 0,
                 _MAGIC,
-                _FORMAT_VERSION,
+                self.format_version,
                 self.state_dim,
                 self.control_dim,
                 self.capacity,
@@ -122,9 +137,13 @@ class SharedMemorySensorimotorBus:
             if magic != _MAGIC:
                 self._shm.close()
                 raise ValueError(f"Invalid sensorimotor bus magic: {magic!r}")
-            if ver != _FORMAT_VERSION:
+            if ver not in (_FORMAT_VERSION, _FORMAT_VERSION_V2):
                 self._shm.close()
                 raise ValueError(f"Unsupported sensorimotor bus version: {ver}")
+            if self._auth_key is not None and ver != _FORMAT_VERSION_V2:
+                self._shm.close()
+                raise ValueError("ASMB v2 auth_key requires format version 2 segment")
+            self.format_version = int(ver)
             if state_dim is not None and int(state_dim) != hdr_sdim:
                 self._shm.close()
                 raise ValueError(f"state_dim mismatch: requested {state_dim}, header has {hdr_sdim}")
@@ -137,7 +156,8 @@ class SharedMemorySensorimotorBus:
             self._payload_struct = struct.Struct(
                 f"<QQddd{self.state_dim}d{self.control_dim}d{self.control_dim}d"
             )
-            self.slot_size = _SLOT_SEQ_STRUCT.size + self._payload_struct.size
+            extra_auth_ro = _V2_AUTH_SUFFIX.size if self.format_version == _FORMAT_VERSION_V2 else 0
+            self.slot_size = _SLOT_SEQ_STRUCT.size + self._payload_struct.size + extra_auth_ro
             self.total_bytes = _HEADER_SIZE + self.capacity * self.slot_size
             if len(buf) < self.total_bytes:
                 self._shm.close()
@@ -163,6 +183,29 @@ class SharedMemorySensorimotorBus:
             return native
         return None
 
+    def _compute_v2_tag16(
+        self,
+        *,
+        lease_generation: int,
+        slot_seq: int,
+        frame_index: int,
+        deadline_mono_ns: int,
+        taint_mask: int,
+        payload_bytes: bytes,
+    ) -> bytes:
+        assert self._auth_key is not None
+        p_digest = hashlib.sha256(payload_bytes).digest()
+        meta = struct.pack(
+            "<IIQQQI",
+            self.bus_epoch,
+            int(lease_generation),
+            int(slot_seq),
+            int(frame_index),
+            int(deadline_mono_ns),
+            int(taint_mask),
+        ) + p_digest
+        return hmac.new(self._auth_key, meta, hashlib.sha256).digest()[:16]
+
     def publish_frame(
         self,
         *,
@@ -173,6 +216,9 @@ class SharedMemorySensorimotorBus:
         tank_energy: float = 1.0,
         watchdog_scale: float = 1.0,
         timestamp_ns: Optional[int] = None,
+        lease_generation: int = 1,
+        deadline_mono_ns: Optional[int] = None,
+        taint_mask: int = 0,
     ) -> Dict[str, Any]:
         """Write one sensorimotor frame into the next slot using an even/odd Seqlock."""
         self._ensure_open()
@@ -187,7 +233,7 @@ class SharedMemorySensorimotorBus:
         if ts_ns < 0:
             raise ValueError("timestamp_ns must be non-negative")
 
-        native = self._get_native_atomic_lib()
+        native = self._get_native_atomic_lib() if self._auth_key is None else None
         if native is not None:
             raw_view = (ctypes.c_uint8 * self.total_bytes).from_buffer(self._shm.buf)
             try:
@@ -233,7 +279,7 @@ class SharedMemorySensorimotorBus:
         # 1. Mark slot write-in-progress (odd sequence number)
         _SLOT_SEQ_STRUCT.pack_into(buf, slot_off, odd_seq)
 
-        # 2. Write fixed-width binary payload
+        # 2. Write fixed-width binary payload (+ optional ASMB v2 HMAC-SHA256 tag16)
         self._payload_struct.pack_into(
             buf,
             slot_off + _SLOT_SEQ_STRUCT.size,
@@ -246,6 +292,31 @@ class SharedMemorySensorimotorBus:
             *u_nom_tup,
             *u_filt_tup,
         )
+        eff_deadline = (
+            int(time.monotonic_ns() + 50_000_000)
+            if deadline_mono_ns is None
+            else int(deadline_mono_ns)
+        )
+        if self._auth_key is not None:
+            p_start = slot_off + _SLOT_SEQ_STRUCT.size
+            p_end = p_start + self._payload_struct.size
+            tag16 = self._compute_v2_tag16(
+                lease_generation=lease_generation,
+                slot_seq=even_seq,
+                frame_index=next_head,
+                deadline_mono_ns=eff_deadline,
+                taint_mask=taint_mask,
+                payload_bytes=bytes(buf[p_start:p_end]),
+            )
+            _V2_AUTH_SUFFIX.pack_into(
+                buf,
+                p_end,
+                self.bus_epoch,
+                int(lease_generation),
+                eff_deadline,
+                int(taint_mask),
+                tag16,
+            )
 
         # 3. Publish completed frame (even sequence number), then advance header index
         _SLOT_SEQ_STRUCT.pack_into(buf, slot_off, even_seq)
@@ -270,7 +341,7 @@ class SharedMemorySensorimotorBus:
         if max_retries < 1:
             raise ValueError("max_retries must be >= 1")
 
-        native = self._get_native_atomic_lib()
+        native = self._get_native_atomic_lib() if self._auth_key is None else None
         if native is not None:
             head_before = self._read_head_index()
             if head_before == 0:
@@ -354,6 +425,98 @@ class SharedMemorySensorimotorBus:
             }
 
         raise RuntimeError(f"Seqlock read failed to observe consistent frame after {max_retries} retries")
+
+    def read_latest_authenticated(
+        self,
+        *,
+        now_mono_ns: Optional[int] = None,
+        max_retries: int = 1024,
+    ) -> Dict[str, Any]:
+        """Verify ASMB v2 HMAC-SHA256 tag, epoch, lease generation, replay watermark, and deadline."""
+        self._ensure_open()
+
+        def _safe_hold(reason: str) -> Dict[str, Any]:
+            return {
+                "authenticated": False,
+                "safe_hold_engaged": True,
+                "reject_reason": reason,
+                "u_filtered": [0.0] * self.control_dim,
+                "watchdog_scale": 0.0,
+                "taint_mask": 0,
+            }
+
+        if self._auth_key is None or self.format_version != _FORMAT_VERSION_V2:
+            return _safe_hold("asmb_v2_auth_key_required")
+
+        now_ns = int(time.monotonic_ns() if now_mono_ns is None else now_mono_ns)
+        buf = self._shm.buf
+        sdim = self.state_dim
+        cdim = self.control_dim
+
+        for _ in range(max_retries):
+            head_before = self._read_head_index()
+            if head_before == 0:
+                return _safe_hold("no_frame_published")
+            slot_idx = (head_before - 1) % self.capacity
+            slot_off = self._slot_offset(slot_idx)
+            seq1 = int(_SLOT_SEQ_STRUCT.unpack_from(buf, slot_off)[0])
+            if seq1 == 0 or (seq1 & 1) != 0:
+                continue
+            p_start = slot_off + _SLOT_SEQ_STRUCT.size
+            p_end = p_start + self._payload_struct.size
+            raw_payload_bytes = bytes(buf[p_start:p_end])
+            raw_tuple = self._payload_struct.unpack(raw_payload_bytes)
+            b_epoch, lease_gen, deadline_ns, taint_mask, tag16 = _V2_AUTH_SUFFIX.unpack_from(buf, p_end)
+            seq2 = int(_SLOT_SEQ_STRUCT.unpack_from(buf, slot_off)[0])
+            head_after = self._read_head_index()
+            if seq1 != seq2 or (seq1 & 1) != 0 or head_after != head_before:
+                continue
+
+            frame_index = int(raw_tuple[0])
+            if int(b_epoch) != self.bus_epoch:
+                return _safe_hold("epoch_mismatch")
+            if int(lease_gen) < self._min_lease_generation:
+                return _safe_hold("stale_lease_generation")
+            if frame_index <= self._last_verified_frame_index:
+                return _safe_hold("frame_replay_or_out_of_order")
+            if now_ns > int(deadline_ns):
+                return _safe_hold("deadline_expired")
+            expected = self._compute_v2_tag16(
+                lease_generation=lease_gen,
+                slot_seq=seq1,
+                frame_index=frame_index,
+                deadline_mono_ns=deadline_ns,
+                taint_mask=taint_mask,
+                payload_bytes=raw_payload_bytes,
+            )
+            if not hmac.compare_digest(expected, tag16):
+                return _safe_hold("mac_invalid")
+
+            self._last_verified_frame_index = frame_index
+            self._min_lease_generation = int(lease_gen)
+            pos_end = 5 + sdim
+            unom_end = pos_end + cdim
+            ufilt_end = unom_end + cdim
+            return {
+                "authenticated": True,
+                "safe_hold_engaged": False,
+                "reject_reason": "",
+                "seq": seq1,
+                "frame_index": frame_index,
+                "slot_index": slot_idx,
+                "bus_epoch": int(b_epoch),
+                "lease_generation": int(lease_gen),
+                "deadline_mono_ns": int(deadline_ns),
+                "taint_mask": int(taint_mask),
+                "timestamp_ns": int(raw_tuple[1]),
+                "min_barrier_slack": float(raw_tuple[2]),
+                "tank_energy": float(raw_tuple[3]),
+                "watchdog_scale": float(raw_tuple[4]),
+                "state": [float(v) for v in raw_tuple[5:pos_end]],
+                "u_nominal": [float(v) for v in raw_tuple[pos_end:unom_end]],
+                "u_filtered": [float(v) for v in raw_tuple[unom_end:ufilt_end]],
+            }
+        return _safe_hold("seqlock_contention_exhausted")
 
     def close(self) -> None:
         """Close this handle to the shared-memory segment."""

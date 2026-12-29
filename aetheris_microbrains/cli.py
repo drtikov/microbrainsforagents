@@ -1033,6 +1033,9 @@ def main(argv: Optional[List[str]] = None) -> int:
     p_eb = sub.add_parser("effect-bench", help="Run the 4-cluster multi-family causal effect benchmark")
     p_eb.add_argument("--families-per-cluster", type=int, default=25, help="Independent families per cluster")
     p_eb.add_argument("--json", action="store_true", help="Output benchmark report as JSON")
+
+    p_cra = sub.add_parser("cyber-robo-audit", help="Run v0.37.0 6-vector cyber-physical robotics self-audit")
+    p_cra.add_argument("--json", action="store_true", help="Output audit report as JSON")
     p_fv.add_argument("--enclave-dir", default=None, help="Optional SROS2 enclave directory to validate")
     p_fv.add_argument("--command-topic", action="append", default=None, help="Command topic required to be publish-allowed/encrypted in the enclave")
     p_fv.add_argument("--attestation", default=None, help="Optional node attestation evidence JSON")
@@ -1683,6 +1686,56 @@ def main(argv: Optional[List[str]] = None) -> int:
             print(json.dumps(rep, indent=2))
         else:
             print(f"ok={rep['ok']} outcome={rep.get('outcome')} reasons={rep.get('reasons', [])}")
+        return 0 if rep["ok"] else 1
+
+    if known.command == "cyber-robo-audit":
+        from .core.cyber_physical_killchain import CyberPhysicalKillChain, ForwardSecureRatchetedBlackbox
+        from .core.perceptual_ifc_kinetic_gate import PerceptualTaintGate, TAINT_SCENE_OCR_TEXT
+        from .core.robot_wire_firewall import RobotWireFirewall
+        from .core.sensor_spoof_and_liveness import CrossModalSpoofDetector, MicroDitherLivenessChallenger
+        from .core.shm_sensorimotor_bus import SharedMemorySensorimotorBus
+        from .core.whole_body_viability_cbf import capsule_pair_clearance_m, evaluate_braking_viability
+
+        key = b"aetheris-v037-audit-session-key!"
+        bus = SharedMemorySensorimotorBus(state_dim=3, control_dim=2, capacity=4, auth_key=key, unlink_on_exit=True)
+        try:
+            bus.publish_frame(state=[0.1, 0.2, 0.3], u_nominal=[1.0, 1.0], u_filtered=[0.5, 0.5], lease_generation=1)
+            ok_v2 = bus.read_latest_authenticated()["authenticated"]
+            replay_blocked = bus.read_latest_authenticated()["safe_hold_engaged"]
+        finally:
+            bus.close()
+        gate = PerceptualTaintGate()
+        k_env = gate.evaluate_kinetic_envelope(
+            taint_labels=[TAINT_SCENE_OCR_TEXT],
+            requested_vel_mps=2.0,
+            requested_energy_j=10.0,
+            requested_force_n=50.0,
+        )
+        fw = RobotWireFirewall(enrolled_publisher_id="planner-1")
+        fw_rogue = fw.filter_low_cmd(publisher_id="rogue", lease_generation=1, seq=1, kp_req=[10.0], kd_req=[1.0], pos_err_rad=[0.1])
+        via = evaluate_braking_viability(clearance_m=1.0, epistemic_margin_m=0.05, approach_vel_m_s=1.0, latency_s=0.02, a_nominal_m_s2=2.0, friction_scale=0.2)
+        cap = capsule_pair_clearance_m([0, 0, 0], [0, 0, 1], 0.05, [0.5, 0, 0], [0.5, 0, 1], 0.05)
+        spoof = CrossModalSpoofDetector(freeze_window_ticks=1).observe(fk_delta_norm_m=0.05, perceptual_flow_norm=0.0, frame_sha256="abc")
+        liveness = MicroDitherLivenessChallenger(key)
+        sched = liveness.generate_dither_schedule(100, 16)
+        live_ok = liveness.verify_response(start_tick=100, observed_responses=sched)["live"]
+        kc = CyberPhysicalKillChain(key)
+        breach = kc.handle_cyber_event(event_kind="asmb_v2_mac_failure", source="bus", current_joint_velocities=[1.0, -1.0], revoke_epoch=False)
+        bb_ok = ForwardSecureRatchetedBlackbox.verify_from_boot_seed(key, kc.blackbox.entries)["verified"]
+
+        checks = {
+            "asmb_v2_auth_and_anti_replay": bool(ok_v2 and replay_blocked),
+            "perceptual_taint_non_contact_clamp": bool(k_env["non_contact_standoff"] and k_env["max_contact_force_n"] == 0.0),
+            "dds_wire_firewall_rogue_blocked": bool(not fw_rogue["accepted"]),
+            "braking_viability_and_capsules": bool((not via["viable"]) and cap is not None and not cap["collision"]),
+            "sensor_spoof_and_dither_liveness": bool((not spoof["authentic"]) and live_ok),
+            "killchain_and_ratcheted_blackbox": bool(breach["triggered"] and bb_ok and breach["final_hold_velocity"] == [0.0, 0.0]),
+        }
+        rep = {"schema": "cyber-robo-audit/1", "version": "0.37.0", "ok": all(checks.values()), "checks": checks}
+        if known.json:
+            print(json.dumps(rep, indent=2))
+        else:
+            print(f"ok={rep['ok']} checks={sum(checks.values())}/{len(checks)}")
         return 0 if rep["ok"] else 1
 
     if known.command == "effect-bench":

@@ -261,6 +261,11 @@ CORE_SECURITY_MODULES: Tuple[str, ...] = (
     "core/behavioral_wiring",
     "core/multi_family_effect_bench",
     "core/capability_tiers",
+    "core/perceptual_ifc_kinetic_gate",
+    "core/robot_wire_firewall",
+    "core/whole_body_viability_cbf",
+    "core/sensor_spoof_and_liveness",
+    "core/cyber_physical_killchain",
 )
 
 LAB_RESEARCH_MODULES: Tuple[str, ...] = (

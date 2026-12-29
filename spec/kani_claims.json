@@ -419,6 +419,46 @@
         "goal_42_1",
         "goal_42_2"
       ]
+    },
+    {
+      "harness": "formal_proofs::kani_proofs::proof_asmb_v2_replay_epoch_and_deadline_fail_closed",
+      "lane": "nightly",
+      "scope": "Symbolic seq, epoch, lease, frame index, and deadline against ASMB v2 receiver; enforces fail-closed rejection and immediate replay blocking after acceptance.",
+      "excluded": "HMAC-SHA256 cryptographic collision resistance",
+      "required_covers": [
+        "goal_43_1",
+        "goal_43_2"
+      ]
+    },
+    {
+      "harness": "formal_proofs::kani_proofs::proof_dds_wire_replay_window_gain_slew_and_stance_interlock",
+      "lane": "nightly",
+      "scope": "Symbolic 64-bit sliding replay sequence, bounded kp slew with passivity tank floor, and bilateral stance interlock with safe-damping bypass.",
+      "excluded": "Multi-joint coupled structural resonance dynamics",
+      "required_covers": [
+        "goal_44_1",
+        "goal_44_2"
+      ]
+    },
+    {
+      "harness": "formal_proofs::kani_proofs::proof_braking_viability_derated_clearance_monotonic",
+      "lane": "nightly",
+      "scope": "Division-free integer braking-viability check with symbolic clearance, velocity, and thermal/friction derating scales; dry vs wet floor anchor checks.",
+      "excluded": "Tire-surface slip estimation error outside provided bounds",
+      "required_covers": [
+        "goal_45_1",
+        "goal_45_2"
+      ]
+    },
+    {
+      "harness": "formal_proofs::kani_proofs::proof_ratcheted_blackbox_forward_secrecy_and_tamper_detection",
+      "lane": "nightly",
+      "scope": "Bellare-Yee key ratchet evolves key_0 -> key_1 != key_0, verifies matching frame, rejects tampered payload, and rejects verifying pre-compromise frame under key_1.",
+      "excluded": "Hardware memory remanence / physical side-channels",
+      "required_covers": [
+        "goal_46_1",
+        "goal_46_2"
+      ]
     }
   ]
 }

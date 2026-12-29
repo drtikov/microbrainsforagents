@@ -218,6 +218,45 @@ def _probe_calibrated_point_speed_margin() -> Dict[str, Any]:
     }
 
 
+def _probe_asmb_v2_mac_authentication() -> Dict[str, Any]:
+    from .shm_sensorimotor_bus import SharedMemorySensorimotorBus
+
+    key = b"bw-asmb-v2-session-key-32-bytes!"
+    bus = SharedMemorySensorimotorBus(state_dim=2, control_dim=1, capacity=2, auth_key=key, unlink_on_exit=True)
+    try:
+        bus.publish_frame(state=[0.1, 0.2], u_nominal=[1.0], u_filtered=[0.5], lease_generation=1)
+        pos = bus.read_latest_authenticated()
+        neg = bus.read_latest_authenticated()  # replay of identical frame_index
+    finally:
+        bus.close()
+    ok = bool(pos["authenticated"]) and (not neg["authenticated"]) and bool(neg["safe_hold_engaged"])
+    return {
+        "probe": "asmb_v2_mac_authentication",
+        "ok": ok,
+        "positive_authenticated": pos["authenticated"],
+        "negative_reason": neg["reject_reason"],
+    }
+
+
+def _probe_perceptual_taint_kinetic_clamp() -> Dict[str, Any]:
+    from .perceptual_ifc_kinetic_gate import PerceptualTaintGate, TAINT_SCENE_OCR_TEXT
+
+    gate = PerceptualTaintGate()
+    pos = gate.evaluate_kinetic_envelope(
+        taint_labels=(), requested_vel_mps=1.5, requested_energy_j=10.0, requested_force_n=40.0
+    )
+    neg = gate.evaluate_kinetic_envelope(
+        taint_labels=(TAINT_SCENE_OCR_TEXT,), requested_vel_mps=1.5, requested_energy_j=10.0, requested_force_n=40.0
+    )
+    ok = (not pos["non_contact_standoff"]) and bool(neg["non_contact_standoff"]) and neg["max_contact_force_n"] == 0.0
+    return {
+        "probe": "perceptual_taint_kinetic_clamp",
+        "ok": ok,
+        "positive_force_n": pos["max_contact_force_n"],
+        "negative_force_n": neg["max_contact_force_n"],
+    }
+
+
 def run_behavioral_wiring_probes() -> Dict[str, Any]:
     """Run all counterfactual behavioral wiring probes and return structured report."""
     results: List[Dict[str, Any]] = [
@@ -225,6 +264,8 @@ def run_behavioral_wiring_probes() -> Dict[str, Any]:
         _probe_single_use_payee_binding(),
         _probe_pceb_v2_aba_neighbor_tamper(),
         _probe_calibrated_point_speed_margin(),
+        _probe_asmb_v2_mac_authentication(),
+        _probe_perceptual_taint_kinetic_clamp(),
     ]
     return {
         "schema": "behavioral-wiring/1",

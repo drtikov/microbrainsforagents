@@ -208,6 +208,34 @@ pub const TAINT_UNTRUSTED_MCP: u32 = 1 << 1;
 pub const TAINT_SECRET_READ: u32 = 1 << 2;
 pub const TAINT_PII_READ: u32 = 1 << 3;
 pub const TAINT_EXTERNAL_REPO: u32 = 1 << 4;
+pub const TAINT_SCENE_OCR_TEXT: u32 = 1 << 5;
+pub const TAINT_UNAUTH_DDS_PEER: u32 = 1 << 6;
+pub const TAINT_EXTERNAL_VLA_CHUNK: u32 = 1 << 7;
+pub const TAINT_SENSOR_DISAGREEMENT: u32 = 1 << 8;
+
+pub const EMBODIED_KINETIC_TAINTS: u32 = TAINT_SCENE_OCR_TEXT
+    | TAINT_UNAUTH_DDS_PEER
+    | TAINT_EXTERNAL_VLA_CHUNK
+    | TAINT_SENSOR_DISAGREEMENT;
+
+/// Monotonic kinetic clamp for perceptually tainted embodied plans.
+///
+/// Returns `(max_vel_mm_s, max_energy_mj, max_force_mn, non_contact_standoff)`.
+pub const fn attenuate_kinetic_limits_milli(
+    taint_mask: u32,
+    max_vel_mm_s: u32,
+    max_energy_mj: u32,
+    max_force_mn: u32,
+    two_channel_witness_verified: bool,
+) -> (u32, u32, u32, bool) {
+    if (taint_mask & EMBODIED_KINETIC_TAINTS) != 0 && !two_channel_witness_verified {
+        let v = if max_vel_mm_s > 150 { 150 } else { max_vel_mm_s };
+        let e = if max_energy_mj > 2000 { 2000 } else { max_energy_mj };
+        (v, e, 0, true)
+    } else {
+        (max_vel_mm_s, max_energy_mj, max_force_mn, false)
+    }
+}
 
 /// Zero-heap Information Flow Control (IFC) taint bitmask lattice.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]

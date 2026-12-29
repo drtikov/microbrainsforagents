@@ -1376,6 +1376,148 @@ mod kani_proofs {
         kani::cover!((base ^ far).count_ones() > 4, "goal_42_1");
         kani::cover!((base ^ far).count_ones() <= 4, "goal_42_2");
     }
+
+    #[kani::proof]
+    fn proof_asmb_v2_replay_epoch_and_deadline_fail_closed() {
+        use crate::authenticated_shm_bus::{
+            compute_asmb_v2_tag16, AsmbV2FrameMeta, AsmbV2ReceiverState, AsmbV2RejectReason,
+        };
+
+        let key = [0x42u8; 32];
+        let payload_digest = [0x11u8; 32];
+        let seq: u64 = kani::any();
+        let epoch: u32 = kani::any();
+        let lease: u32 = kani::any();
+        let frame_idx: u64 = kani::any();
+        let deadline: u64 = kani::any();
+        let now: u64 = kani::any();
+
+        let meta = AsmbV2FrameMeta {
+            bus_epoch: epoch,
+            lease_generation: lease,
+            slot_seq: seq,
+            frame_index: frame_idx,
+            deadline_mono_ns: deadline,
+            taint_mask: 0,
+            payload_digest,
+        };
+        let tag = compute_asmb_v2_tag16(&key, &meta);
+        let mut rx = AsmbV2ReceiverState::new(1, 2);
+        let res = rx.verify_and_advance(&key, &meta, &tag, now);
+
+        if seq == 0 || (seq & 1) != 0 {
+            assert_eq!(res, Err(AsmbV2RejectReason::OddOrZeroSeq));
+        } else if epoch != 1 {
+            assert_eq!(res, Err(AsmbV2RejectReason::EpochMismatch));
+        } else if lease < 2 {
+            assert_eq!(res, Err(AsmbV2RejectReason::StaleLeaseGeneration));
+        } else if frame_idx == 0 {
+            assert_eq!(res, Err(AsmbV2RejectReason::FrameReplayOrOutOfOrder));
+        } else if now > deadline {
+            assert_eq!(res, Err(AsmbV2RejectReason::DeadlineExpired));
+        } else {
+            assert_eq!(res, Ok(()));
+            assert_eq!(rx.last_frame_index, frame_idx);
+            // Immediate replay of same frame_index MUST fail closed
+            assert_eq!(
+                rx.verify_and_advance(&key, &meta, &tag, now),
+                Err(AsmbV2RejectReason::FrameReplayOrOutOfOrder)
+            );
+        }
+
+        kani::cover!(res.is_ok(), "goal_43_1");
+        kani::cover!(res.is_err(), "goal_43_2");
+    }
+
+    #[kani::proof]
+    fn proof_dds_wire_replay_window_gain_slew_and_stance_interlock() {
+        use crate::contact_and_passivity::PassivityTankQ16;
+        use crate::dds_wire_firewall::{
+            verify_gain_slew_and_tank_milli, verify_stance_mode_transition, SlidingReplayWindow64,
+        };
+
+        let mut win = SlidingReplayWindow64::new();
+        let seq: u64 = kani::any();
+        let accepted = win.accept(seq);
+        if seq == 0 {
+            assert!(!accepted);
+        } else {
+            assert!(accepted);
+            assert!(!win.accept(seq));
+        }
+
+        let kp_prev: u32 = kani::any();
+        let kp_req: u32 = kani::any();
+        let max_dkp: u32 = kani::any();
+        let mut tank = PassivityTankQ16::new(32_768, 4_096, 65_536).unwrap();
+        let (kp_out, _kd_out, _full) =
+            verify_gain_slew_and_tank_milli(kp_prev, kp_req, max_dkp, 100, 100, 50, 10, &mut tank, 0);
+        let diff = if kp_out >= kp_prev {
+            kp_out - kp_prev
+        } else {
+            kp_prev - kp_out
+        };
+        assert!(diff <= max_dkp);
+        assert!(tank.energy_q16 >= 4_096);
+
+        let left_fz: i32 = kani::any();
+        let right_fz: i32 = kani::any();
+        if left_fz < 40_000 || right_fz < 40_000 {
+            assert!(!verify_stance_mode_transition(1, 2, left_fz, right_fz, 40_000, 0, 500));
+        }
+        assert!(verify_stance_mode_transition(1, 0, left_fz, right_fz, 40_000, 999, 500));
+
+        kani::cover!(accepted, "goal_44_1");
+        kani::cover!(!accepted, "goal_44_2");
+    }
+
+    #[kani::proof]
+    fn proof_braking_viability_derated_clearance_monotonic() {
+        use crate::viability_and_capsules::verify_braking_viability_mm;
+
+        let clr: i64 = kani::any();
+        let v: i64 = kani::any();
+        let t_scale: u32 = kani::any();
+        let f_scale: u32 = kani::any();
+
+        let bad_clr = verify_braking_viability_mm(clr, 50, v, 20, 2000, t_scale, f_scale);
+        if clr <= 0 || t_scale == 0 || t_scale > 1000 || f_scale == 0 || f_scale > 1000 {
+            assert!(!bad_clr);
+        }
+
+        let nom = verify_braking_viability_mm(1000, 50, 1000, 20, 2000, 1000, 1000);
+        assert!(nom);
+        let wet = verify_braking_viability_mm(1000, 50, 1000, 20, 2000, 1000, 200);
+        assert!(!wet);
+
+        kani::cover!(bad_clr, "goal_45_1");
+        kani::cover!(!bad_clr, "goal_45_2");
+    }
+
+    #[kani::proof]
+    fn proof_ratcheted_blackbox_forward_secrecy_and_tamper_detection() {
+        use crate::ratcheted_blackbox::{verify_ratcheted_log_step, RatchetedBlackboxSigner};
+
+        let mut seed = [0x5au8; 32];
+        let flip: u8 = kani::any();
+        seed[0] ^= flip;
+
+        let p0 = [0x01u8; 32];
+        let p1 = [0x02u8; 32];
+        let mut signer = RatchetedBlackboxSigner::new(seed);
+        let (t0, c0, tag0) = signer.seal_frame(&p0);
+        let k1 = signer.current_key_for_test();
+        assert_ne!(k1, seed);
+
+        let verified_k1 = verify_ratcheted_log_step(&seed, &[0u8; 32], t0, &p0, &c0, &tag0);
+        assert_eq!(verified_k1, Some(k1));
+        assert_eq!(verify_ratcheted_log_step(&seed, &[0u8; 32], t0, &p1, &c0, &tag0), None);
+        // Post-compromise key k1 MUST NOT verify pre-compromise step t0
+        assert_eq!(verify_ratcheted_log_step(&k1, &[0u8; 32], t0, &p0, &c0, &tag0), None);
+
+        kani::cover!(flip == 0, "goal_46_1");
+        kani::cover!(flip != 0, "goal_46_2");
+    }
 }
 
 #[cfg(test)]
