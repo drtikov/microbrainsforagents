@@ -99,9 +99,11 @@ def test_revocation_policy_freshness(monkeypatch):
 
     token = mint_root_capability(ROOT_SECRET, subject="agent", now=1000.0)
     calls = {"n": 0}
+    seen_flags: list[bool] = []
 
-    def fake_check(tok):
+    def fake_check(tok, *, allow_2pcec_co_commit_burn=False):
         calls["n"] += 1
+        seen_flags.append(bool(allow_2pcec_co_commit_burn))
         return "token_revoked" if calls["n"] > 1 else None
 
     monkeypatch.setattr(ct, "_check_capability_revocation", fake_check)
@@ -111,15 +113,36 @@ def test_revocation_policy_freshness(monkeypatch):
     assert ct.verify_capability_and_authorize(token, ROOT_SECRET, tool_name="read_file", now=1000.0, revocation_policy=immediate)["authorized"] is True
     assert ct.verify_capability_and_authorize(token, ROOT_SECRET, tool_name="read_file", now=1000.0, revocation_policy=immediate)["authorized"] is False
     assert calls["n"] == 2
+    assert seen_flags == [False, False]
 
     ct._REVOCATION_READ_CACHE.clear()
     calls["n"] = 0
+    seen_flags.clear()
     bounded = ct.RevocationPolicy(mode=ct.RevocationMode.BOUNDED_DELAY, max_delay_s=5.0)
     assert ct.verify_capability_and_authorize(token, ROOT_SECRET, tool_name="read_file", now=1000.0, revocation_policy=bounded)["authorized"] is True
     assert ct.verify_capability_and_authorize(token, ROOT_SECRET, tool_name="read_file", now=1001.0, revocation_policy=bounded)["authorized"] is True
     assert calls["n"] == 1  # cached within the bounded window
     assert ct.verify_capability_and_authorize(token, ROOT_SECRET, tool_name="read_file", now=1100.0, revocation_policy=bounded)["authorized"] is False
     assert calls["n"] == 2  # re-read after the delay
+    assert seen_flags == [False, False]
+
+    # Positive forwarding witness: allow_2pcec_co_commit_burn=True bypasses cache and forwards True verbatim.
+    ct._REVOCATION_READ_CACHE.clear()
+    calls["n"] = 0
+    seen_flags.clear()
+    assert ct.verify_capability_and_authorize(token, ROOT_SECRET, tool_name="read_file", now=1000.0, revocation_policy=bounded)["authorized"] is True
+    assert calls["n"] == 1
+    assert ct.verify_capability_and_authorize(
+        token,
+        ROOT_SECRET,
+        tool_name="read_file",
+        now=1001.0,
+        revocation_policy=bounded,
+        allow_2pcec_co_commit_burn=True,
+    )["authorized"] is False
+    assert calls["n"] == 2  # bypassed cache
+    assert seen_flags == [False, True]
+
     with pytest.raises(ValueError):
         ct.RevocationPolicy(mode=ct.RevocationMode.BOUNDED_DELAY, max_delay_s=0.0)
 

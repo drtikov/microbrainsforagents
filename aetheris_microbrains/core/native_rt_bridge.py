@@ -43,8 +43,12 @@ class NativeRTCoreBridge:
         self._lib = lib
         self.artifact_sha256 = artifact_sha256
         self.abi_version = int(abi_version)
+        self.call_count: int = 0
+        self.last_symbol: str = ""
 
     def quintic_blend_c2(self, s: float) -> Optional[Tuple[float, float, float]]:
+        self.call_count += 1
+        self.last_symbol = "aetheris_rt_quintic_blend_c2"
         oa = ctypes.c_double(0.0)
         oda = ctypes.c_double(0.0)
         odda = ctypes.c_double(0.0)
@@ -68,6 +72,8 @@ class NativeRTCoreBridge:
         thermal_scale_milli: int,
         friction_scale_milli: int,
     ) -> bool:
+        self.call_count += 1
+        self.last_symbol = "aetheris_rt_braking_viability_mm"
         rc = self._lib.aetheris_rt_braking_viability_mm(
             ctypes.c_int64(int(clearance_mm)),
             ctypes.c_uint32(int(epistemic_margin_mm)),
@@ -94,6 +100,8 @@ class NativeRTCoreBridge:
         scale_preserved: bool,
         lineage_verified: bool,
     ) -> Tuple[bool, float, float]:
+        self.call_count += 1
+        self.last_symbol = "aetheris_rt_point_speed_margin"
         out_margin = ctypes.c_double(0.0)
         out_auth = ctypes.c_double(0.0)
         rc = self._lib.aetheris_rt_point_speed_margin(
@@ -124,6 +132,8 @@ class NativeRTCoreBridge:
     ) -> Optional[Tuple[float, Tuple[float, float, float]]]:
         if len(a0) != 3 or len(a1) != 3 or len(b0) != 3 or len(b1) != 3:
             return None
+        self.call_count += 1
+        self.last_symbol = "aetheris_rt_capsule_pair_clearance"
         vec3 = ctypes.c_double * 3
         ca0 = vec3(float(a0[0]), float(a0[1]), float(a0[2]))
         ca1 = vec3(float(a1[0]), float(a1[1]), float(a1[2]))
@@ -152,6 +162,8 @@ class NativeRTCoreBridge:
         nominal_mu_milli: int,
         mu_lo_milli: int,
     ) -> int:
+        self.call_count += 1
+        self.last_symbol = "aetheris_rt_worst_case_braking_scale_milli"
         return int(
             self._lib.aetheris_rt_worst_case_braking_scale_milli(
                 ctypes.c_uint32(int(robot_base_mass_g)),

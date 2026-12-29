@@ -283,3 +283,58 @@ def test_cyber_physical_pipeline_embodied_step_and_qualification():
     bw = run_behavioral_wiring_probes()
     assert bw["ok"] is True
     assert bw["passed"] == bw["total"] == 10
+
+
+def test_native_rt_invoked_tracks_actual_calls_and_step_uses_sysid():
+    # 1. No optional modules attached -> native_rt_calls MUST be 0 even if bridge is loaded.
+    pipe_empty = CyberPhysicalControlPipeline(session_key32=b"v038-empty-pipe-key-32-bytes!!!!")
+    try:
+        res_empty = pipe_empty.evaluate_embodied_step(planner_alive=True)
+        assert res_empty["native_rt_calls"] == 0
+        assert res_empty["native_rt_invoked"] is False
+    finally:
+        pipe_empty.close()
+
+    # 2. Attached sysid_identifier actively tightens friction inside primary step(...) AND counts C-ABI calls.
+    sysid = SetMembershipPayloadFrictionIdentifier(m_cap_kg=10.0, mu_min_floor=0.05, mu_init_hi=0.70)
+    sysid.observe_contact_slip(f_tan_n=1.8, f_norm_n=10.0, slip_speed_m_s=0.05, ratio_margin=0.02)
+    pipe_sys = CyberPhysicalControlPipeline(
+        session_key32=b"v038-sysid-pipe-key-32-bytes!!!!",
+        sysid_identifier=sysid,
+    )
+    try:
+        step_emb = pipe_sys.evaluate_embodied_step(planner_alive=True)
+        bridge = get_native_rt_bridge()
+        if bridge is not None:
+            assert step_emb["native_bridge_loaded"] is True
+            assert step_emb["native_rt_calls"] > 0
+            assert step_emb["native_rt_invoked"] is True
+        else:
+            assert step_emb["native_rt_calls"] == 0
+            assert step_emb["native_rt_invoked"] is False
+
+        out = pipe_sys.step(
+            seq=1,
+            publisher_id="planner-primary",
+            lease_generation=1,
+            state=[0.0, 0.0, 0.0],
+            u_nominal=[1.0, 1.0],
+            scene_text="",
+            requested_vel_mps=1.0,
+            requested_energy_j=1.0,
+            requested_force_n=0.0,
+            clearance_m=0.6,
+            friction_scale=1.0,
+            capsule_pairs=(),
+            fk_delta_norm_m=0.01,
+            perceptual_flow_norm=0.01,
+            frame_sha256="a" * 64,
+        )
+        # SysID slip drop (mu_lo <= 0.16) must tighten braking viability inside step(...)
+        assert out["viability"]["viable"] is False
+        assert out["u_filtered"] == [0.0, 0.0]
+        if bridge is not None:
+            assert out["native_rt_calls"] > 0
+            assert out["native_rt_invoked"] is True
+    finally:
+        pipe_sys.close()

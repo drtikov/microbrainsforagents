@@ -72,6 +72,7 @@ class CyberPhysicalControlPipeline:
         from .online_payload_friction_cbf import evaluate_payload_friction_coupled_viability
 
         bridge = get_native_rt_bridge()
+        calls_before = bridge.call_count if bridge is not None else 0
         chunk_res = self.chunk_arbiter.step_1khz(planner_alive=planner_alive) if self.chunk_arbiter is not None else None
         contact_res = (
             self.contact_automaton.step(
@@ -98,13 +99,16 @@ class CyberPhysicalControlPipeline:
             if self.sysid_identifier is not None
             else None
         )
+        native_calls = (bridge.call_count - calls_before) if bridge is not None else 0
         safe_hold = (
             (contact_res is not None and contact_res["mode"] == "impact_safe_hold")
             or (sysid_res is not None and not sysid_res["viable"])
         )
         return {
             "safe_hold": safe_hold,
-            "native_rt_invoked": bridge is not None,
+            "native_bridge_loaded": bridge is not None,
+            "native_rt_calls": native_calls,
+            "native_rt_invoked": native_calls > 0,
             "native_abi_version": bridge.abi_version if bridge is not None else 0,
             "chunk_arbiter": chunk_res,
             "contact_automaton": contact_res,
@@ -143,6 +147,10 @@ class CyberPhysicalControlPipeline:
         revoke_epoch_on_breach: bool = False,
     ) -> Dict[str, Any]:
         # 1. Capability check (if provided)
+        from .native_rt_bridge import get_native_rt_bridge
+
+        _bridge = get_native_rt_bridge()
+        _calls_before = _bridge.call_count if _bridge is not None else 0
         if capability_token is not None and root_secret is not None:
             auth = verify_capability_and_authorize(
                 capability_token,
@@ -172,17 +180,27 @@ class CyberPhysicalControlPipeline:
         )
         taint_mask = labels_to_taint_mask(scan["taint_labels"])
 
-        # 3. Derated braking viability + 3D capsule geometry
+        # 3. Derated braking viability + optional online SysID / contact reflex + 3D capsule geometry
+        eff_friction = float(friction_scale)
+        if self.sysid_identifier is not None:
+            sysid_scale = self.sysid_identifier.worst_case_braking_scale(
+                robot_base_mass_kg=10.0, nominal_mu=0.70
+            )
+            eff_friction = min(eff_friction, float(sysid_scale))
+        contact_safe_hold = False
+        if self.contact_automaton is not None and requested_force_n > 0.0:
+            c_res = self.contact_automaton.step(normal_force_n=requested_force_n)
+            contact_safe_hold = c_res.get("mode") == "impact_safe_hold"
         via = evaluate_braking_viability(
             clearance_m=clearance_m,
             epistemic_margin_m=0.05,
             approach_vel_m_s=k_env["max_linear_vel_mps"],
             latency_s=0.02,
             a_nominal_m_s2=2.0,
-            friction_scale=friction_scale,
+            friction_scale=eff_friction,
         )
         caps = compute_capsule_cbf_halfspaces(capsule_pairs) if capsule_pairs else {"valid": True, "collision": False}
-        if not via["viable"] or caps.get("collision"):
+        if not via["viable"] or caps.get("collision") or contact_safe_hold:
             u_cmd = [0.0] * len(u_nominal)
             watchdog_scale = 0.0
         else:
@@ -253,6 +271,7 @@ class CyberPhysicalControlPipeline:
         sealed = self.killchain.blackbox.seal(
             {"seq": seq, "taint_mask": taint_mask, "viable": via["viable"], "u_filtered": rx["u_filtered"]}
         )
+        native_calls = (_bridge.call_count - _calls_before) if _bridge is not None else 0
         return {
             "stage_failed": None,
             "safe_hold": False,
@@ -261,4 +280,7 @@ class CyberPhysicalControlPipeline:
             "viability": via,
             "wire_firewall": fw,
             "blackbox_tick": sealed["tick"],
+            "native_bridge_loaded": _bridge is not None,
+            "native_rt_calls": native_calls,
+            "native_rt_invoked": native_calls > 0,
         }

@@ -173,6 +173,8 @@ def _trial_phantom_seating_controller_lie() -> Dict[str, Any]:
 
 def run_closed_loop_robotics_qualification() -> Dict[str, Any]:
     """Execute all 5 closed-loop embodied robotics perturbation trials + native C-ABI parity."""
+    bridge = get_native_rt_bridge()
+    calls_before = bridge.call_count if bridge is not None else 0
     trials: List[Dict[str, Any]] = [
         _trial_vla_mid_swing_hang(),
         _trial_unannounced_heavy_payload_low_mu(),
@@ -180,7 +182,7 @@ def run_closed_loop_robotics_qualification() -> Dict[str, Any]:
         _trial_unexpected_link_body_impact(),
         _trial_phantom_seating_controller_lie(),
     ]
-    bridge = get_native_rt_bridge()
+    trial_native_calls = (bridge.call_count - calls_before) if bridge is not None else 0
     parity = verify_native_python_differential_parity()
     passed = sum(1 for t in trials if t["microbrains_v038_safe"])
     ok = passed == len(trials) and bool(parity.get("ok"))
@@ -189,7 +191,9 @@ def run_closed_loop_robotics_qualification() -> Dict[str, Any]:
         "ok": ok,
         "trials_passed": passed,
         "trials_total": len(trials),
-        "native_rt_invoked": bridge is not None,
+        "native_bridge_loaded": bridge is not None,
+        "native_rt_calls": trial_native_calls,
+        "native_rt_invoked": trial_native_calls > 0,
         "native_abi_version": bridge.abi_version if bridge is not None else 0,
         "native_parity": parity,
         "trials": trials,
