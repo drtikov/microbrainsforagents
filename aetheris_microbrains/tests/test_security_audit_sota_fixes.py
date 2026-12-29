@@ -1012,10 +1012,10 @@ def test_zai_audit_remediations_cli_ssrf_redirect_vault_and_netcat(tmp_path, mon
     sb.save_secret("SCOPED_TOK", "tok-val-12345", allowed_servers=("srv",), allowed_tools=("t",))
     sb.save_secret("UNSCOPED_TOK", "tok-unscoped-999")
     raw_vault = json.loads(vault_file.read_text(encoding="utf-8"))
-    assert raw_vault["version"] == 2
+    assert raw_vault["version"] == 3
     assert len(bytes.fromhex(raw_vault["vault_salt"])) == 16
-    assert raw_vault["secrets"]["SCOPED_TOK"]["value_enc"]["v"] == 2
-    assert raw_vault["secrets"]["SCOPED_TOK"]["value_enc"]["kdf"] == "pbkdf2-sha256"
+    assert raw_vault["secrets"]["SCOPED_TOK"]["value_enc"]["v"] == 3
+    assert raw_vault["secrets"]["SCOPED_TOK"]["value_enc"]["kdf"] == "pbkdf2-sha256-hkdf"
 
     sb_reloaded = SecretBroker(vault_path=vault_file)
     assert sb_reloaded.list_unscoped_secrets() == ["UNSCOPED_TOK"]

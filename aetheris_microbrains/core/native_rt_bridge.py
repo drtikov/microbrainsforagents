@@ -1,7 +1,7 @@
 """Attested zero-dependency ctypes bridge to `#![no_std]` `aetheris-rt-core` C-ABI (pure stdlib).
 
 Computes the SHA-256 digest of the compiled `aetheris_gate` shared library BEFORE loading,
-verifies `aetheris_rt_abi_version() == 0x00260001`, binds all v0.38.0 real-time safety
+verifies `aetheris_rt_abi_version() == 0x00270001`, binds all v0.38.0/v0.39.0 real-time safety
 entrypoints, and falls back cleanly when the native library is absent or disabled via
 `AETHERIS_DISABLE_NATIVE_RT=1`.
 """
@@ -18,7 +18,7 @@ from typing import Any, Dict, Optional, Sequence, Tuple
 
 from .rust_shim import find_aetheris_gate_cdylib
 
-EXPECTED_RT_ABI_VERSION = 0x00260001
+EXPECTED_RT_ABI_VERSION = 0x00270001
 
 _LOCK = threading.Lock()
 _BRIDGE_CACHE: Dict[str, Optional["NativeRTCoreBridge"]] = {}
@@ -173,6 +173,55 @@ class NativeRTCoreBridge:
             )
         )
 
+    def classify_ipv4_egress(
+        self,
+        ip_bytes: bytes,
+        *,
+        allow_loopback: bool = False,
+        allow_private: bool = False,
+    ) -> int:
+        if len(ip_bytes) != 4:
+            return -1
+        self.call_count += 1
+        self.last_symbol = "aetheris_rt_classify_ipv4_egress"
+        buf = (ctypes.c_uint8 * 4)(*ip_bytes)
+        return int(
+            self._lib.aetheris_rt_classify_ipv4_egress(
+                buf,
+                ctypes.c_int32(1 if allow_loopback else 0),
+                ctypes.c_int32(1 if allow_private else 0),
+            )
+        )
+
+    def classify_ipv6_egress(
+        self,
+        ip_bytes: bytes,
+        *,
+        allow_loopback: bool = False,
+        allow_private: bool = False,
+    ) -> int:
+        if len(ip_bytes) != 16:
+            return -1
+        self.call_count += 1
+        self.last_symbol = "aetheris_rt_classify_ipv6_egress"
+        buf = (ctypes.c_uint8 * 16)(*ip_bytes)
+        return int(
+            self._lib.aetheris_rt_classify_ipv6_egress(
+                buf,
+                ctypes.c_int32(1 if allow_loopback else 0),
+                ctypes.c_int32(1 if allow_private else 0),
+            )
+        )
+
+    def inspect_dns_exfil(self, hostname: str) -> int:
+        raw = str(hostname or "").encode("ascii", errors="replace")
+        if not raw or len(raw) > 4096:
+            return 1
+        self.call_count += 1
+        self.last_symbol = "aetheris_rt_inspect_dns_exfil"
+        buf = (ctypes.c_uint8 * len(raw))(*raw)
+        return int(self._lib.aetheris_rt_inspect_dns_exfil(buf, ctypes.c_size_t(len(raw))))
+
 
 def _bind_symbols(lib: ctypes.CDLL) -> Optional[int]:
     if not hasattr(lib, "aetheris_rt_abi_version"):
@@ -184,12 +233,16 @@ def _bind_symbols(lib: ctypes.CDLL) -> Optional[int]:
         return None
 
     f64_p = ctypes.POINTER(ctypes.c_double)
+    u8_p = ctypes.POINTER(ctypes.c_uint8)
     required = (
         "aetheris_rt_quintic_blend_c2",
         "aetheris_rt_braking_viability_mm",
         "aetheris_rt_point_speed_margin",
         "aetheris_rt_capsule_pair_clearance",
         "aetheris_rt_worst_case_braking_scale_milli",
+        "aetheris_rt_classify_ipv4_egress",
+        "aetheris_rt_classify_ipv6_egress",
+        "aetheris_rt_inspect_dns_exfil",
     )
     for sym in required:
         if not hasattr(lib, sym):
@@ -245,11 +298,20 @@ def _bind_symbols(lib: ctypes.CDLL) -> Optional[int]:
         ctypes.c_uint32,
     ]
     lib.aetheris_rt_worst_case_braking_scale_milli.restype = ctypes.c_uint32
+
+    lib.aetheris_rt_classify_ipv4_egress.argtypes = [u8_p, ctypes.c_int32, ctypes.c_int32]
+    lib.aetheris_rt_classify_ipv4_egress.restype = ctypes.c_int32
+
+    lib.aetheris_rt_classify_ipv6_egress.argtypes = [u8_p, ctypes.c_int32, ctypes.c_int32]
+    lib.aetheris_rt_classify_ipv6_egress.restype = ctypes.c_int32
+
+    lib.aetheris_rt_inspect_dns_exfil.argtypes = [u8_p, ctypes.c_size_t]
+    lib.aetheris_rt_inspect_dns_exfil.restype = ctypes.c_int32
     return ver
 
 
 def get_native_rt_bridge(repo_root: Optional[Path] = None) -> Optional[NativeRTCoreBridge]:
-    """Return attested `NativeRTCoreBridge` if compiled v0.38.0 C-ABI library is available."""
+    """Return attested `NativeRTCoreBridge` if compiled v0.39.0 C-ABI library is available."""
     if os.getenv("AETHERIS_DISABLE_NATIVE_RT") == "1":
         return None
     raw = find_aetheris_gate_cdylib(repo_root=repo_root)
@@ -329,16 +391,30 @@ def verify_native_python_differential_parity(repo_root: Optional[Path] = None) -
     if not nat_psm[0]:
         return {"native_available": True, "ok": False, "reason": "point_speed_margin_rejected"}
 
-    # 4. Braking viability & worst-case scale checks
+    # 4. Braking viability, worst-case scale & v0.39.0 internet egress checks
+    import ipaddress
+
     viab_ok = bridge.braking_viability_mm(2000, 100, 800, 50, 4000, 1000, 1000) is True
     viab_bad = bridge.braking_viability_mm(100, 50, 2000, 50, 2000, 500, 200) is False
     wc_scale = bridge.worst_case_braking_scale_milli(10000, 5000, 700, 350)
+    ip4_imds = bridge.classify_ipv4_egress(ipaddress.IPv4Address("169.254.169.254").packed, allow_loopback=True, allow_private=True)
+    ip4_pub = bridge.classify_ipv4_egress(ipaddress.IPv4Address("1.1.1.1").packed)
+    ip6_nat64 = bridge.classify_ipv6_egress(ipaddress.IPv6Address("64:ff9b::169.254.169.254").packed, allow_loopback=True, allow_private=True)
+    ip6_teredo = bridge.classify_ipv6_egress(bytes([0x20, 0x01, 0x00, 0x00, 8, 8, 8, 8, 0, 0, 0, 0, 169 ^ 0xff, 254 ^ 0xff, 169 ^ 0xff, 254 ^ 0xff]), allow_loopback=True, allow_private=True)
+    dns_clean = bridge.inspect_dns_exfil("api.github.com")
+    dns_tun = bridge.inspect_dns_exfil("a1b2c3d4e5f60718293a4b5c6d7e8f90.attacker.tld")
     ok = (
         math.isfinite(max_err)
         and max_err < 1e-9
         and viab_ok
         and viab_bad
         and 1 <= wc_scale <= 1000
+        and ip4_imds == 1
+        and ip4_pub == 0
+        and ip6_nat64 == 1
+        and ip6_teredo == 1
+        and dns_clean == 0
+        and dns_tun == 2
     )
     return {
         "native_available": True,

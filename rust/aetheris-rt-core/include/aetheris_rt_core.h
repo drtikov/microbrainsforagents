@@ -57,7 +57,7 @@ int32_t aetheris_rt_motor_pd_step(
     int32_t *out_brownout_intervened
 );
 
-/** Returns the packed v0.38.0 C-ABI version (`0x00260001u`). */
+/** Returns the packed v0.39.0 C-ABI version (`0x00270001u`). */
 uint32_t aetheris_rt_abi_version(void);
 
 /** Evaluate quintic minimum-jerk blend kernel alpha(s), alpha'(s), alpha''(s) on s in [0, 1]. */
@@ -114,6 +114,26 @@ uint32_t aetheris_rt_worst_case_braking_scale_milli(
     uint32_t payload_hi_g,
     uint32_t nominal_mu_milli,
     uint32_t mu_lo_milli
+);
+
+/** Classify IPv4 egress address (0 allowed, 1 metadata, 2 loopback, 3 private/reserved, -1 null). */
+int32_t aetheris_rt_classify_ipv4_egress(
+    const uint8_t *ip4_ptr,
+    int32_t allow_loopback,
+    int32_t allow_private
+);
+
+/** Classify IPv6 egress address with recursive tunnel unwrapping (-1 null, 0..=3 verdict). */
+int32_t aetheris_rt_classify_ipv6_egress(
+    const uint8_t *ip16_ptr,
+    int32_t allow_loopback,
+    int32_t allow_private
+);
+
+/** Screen DNS hostname bytes for RFC overflow or encoded tunneling (0 clean, 1 invalid, 2 tunnel, -1 null). */
+int32_t aetheris_rt_inspect_dns_exfil(
+    const uint8_t *host_ptr,
+    uintptr_t host_len
 );
 
 #ifdef __cplusplus

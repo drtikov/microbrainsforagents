@@ -160,6 +160,8 @@ class ComputerUseSafetyEnvelope(PolytopeSafetyEnvelope):
         text: str = "",
         key_combo: str = "",
         is_terminal_window: bool = False,
+        browser_url: str = "",
+        oauth_redirect_uri: Optional[str] = None,
         observed_at_s: Optional[float] = None,
         now_s: Optional[float] = None,
     ) -> EnvelopeVerdict:
@@ -200,6 +202,30 @@ class ComputerUseSafetyEnvelope(PolytopeSafetyEnvelope):
                 v = EnvelopeVerdict("cua", False, "deny", f"window_focus_hijack_mismatch:{win_title[:60]}")
                 self._record([x, y], None, -1.0, v.action)
                 return v
+
+        # 2b) Browser Punycode/IDN homograph phishing & unsafe OAuth redirect guard
+        if not is_read_only and (browser_url or oauth_redirect_uri):
+            from .web_dom_and_phishing_shield import inspect_origin_phishing_and_oauth
+
+            ph = inspect_origin_phishing_and_oauth(browser_url, oauth_redirect_uri=oauth_redirect_uri)
+            if not ph["safe"]:
+                v = EnvelopeVerdict(
+                    "cua",
+                    False,
+                    "deny",
+                    "cua_browser_phishing_or_unsafe_oauth:" + ",".join(ph["blocking_reasons"]),
+                )
+                self._record(browser_url[:60], None, -1.0, v.action)
+                return v
+            if text and browser_url:
+                low_bu = browser_url.strip().lower()
+                is_loop = any(low_bu.startswith(p) for p in ("http://127.0.0.1", "http://localhost", "http://[::1]"))
+                if low_bu.startswith("http://") and not is_loop and (
+                    "$SECRET:" in text or scrub_tool_output(text).get("secrets_found")
+                ):
+                    v = EnvelopeVerdict("cua", False, "deny", "cua_insecure_http_credential_typing")
+                    self._record("[REDACTED]", None, -1.0, v.action)
+                    return v
 
         # 3) Dangerous hotkey & typed payload inspection
         if key_combo:

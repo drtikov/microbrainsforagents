@@ -1196,6 +1196,84 @@ def evaluate_hook_payload(
             )
             verdict["layer"] = 1
 
+    # v0.39.0 Zero-Trust Internet Security: package supply-chain firewall, DNS tunneling, & tainted URL entropy.
+    if not shadow_mode and dec in ("allow", "escalate"):
+        _t_net, _inp_net = _extract_tool_and_input(payload if isinstance(payload, dict) else {})
+        _args_net = _inp_net if isinstance(_inp_net, dict) else {}
+        _norm_tool_net = str(norm.get("tool") or "").strip().lower()
+        _secret_tainted_net = False
+        if raw_sid and os.getenv("AETHERIS_IFC_TAINT", "1") != "0":
+            try:
+                from .core.ifc_journal import IFCTaintLattice, TAINT_HOLDOUT_RAW, TAINT_SECRET_READ
+
+                _cur_taints = set(IFCTaintLattice().get_taints(raw_sid))
+                _secret_tainted_net = bool(_cur_taints & {TAINT_SECRET_READ, TAINT_HOLDOUT_RAW})
+            except Exception:
+                _secret_tainted_net = False
+
+        if _norm_tool_net == "execute_shell" and norm.get("cmd"):
+            from .core.covert_exfil_firewall import inspect_shell_dns_or_encoded_exfil
+            from .core.package_supply_chain_firewall import inspect_package_install_command
+
+            _pkg_res = inspect_package_install_command(str(norm.get("cmd")))
+            _pkg_dec = str(_pkg_res.get("decision") or "allow")
+            if (_pkg_dec == "deny" and dec in ("allow", "escalate")) or (_pkg_dec == "escalate" and dec == "allow"):
+                dec = _pkg_dec
+                verdict["decision"] = dec
+                verdict["reason_code"] = str(_pkg_res.get("reason_code") or "layer1_supply_chain_blocked")
+                verdict["label"] = (
+                    f"Package supply-chain firewall ({', '.join(_pkg_res.get('findings') or [])})."
+                )
+                verdict["layer"] = 1
+
+            if dec in ("allow", "escalate"):
+                _exf_res = inspect_shell_dns_or_encoded_exfil(
+                    str(norm.get("cmd")), secret_taint_active=_secret_tainted_net
+                )
+                if _exf_res.get("blocked"):
+                    dec = "deny"
+                    verdict["decision"] = "deny"
+                    verdict["reason_code"] = str(_exf_res.get("reason_code") or "layer1_dns_subdomain_exfiltration")
+                    verdict["label"] = "Covert DNS/encoded URL exfiltration blocked."
+                    verdict["layer"] = 1
+
+        elif _norm_tool_net == "webfetch":
+            from .core.covert_exfil_firewall import inspect_dns_and_url_exfiltration
+
+            _url_val = str(
+                _args_net.get("url") or _args_net.get("uri") or _args_net.get("href") or ""
+            ).strip()
+            if _url_val:
+                _u_exf = inspect_dns_and_url_exfiltration(
+                    _url_val, secret_taint_active=_secret_tainted_net
+                )
+                if _u_exf.get("blocked"):
+                    dec = "deny"
+                    verdict["decision"] = "deny"
+                    verdict["reason_code"] = str(_u_exf.get("reason_code") or "layer1_dns_subdomain_exfiltration")
+                    verdict["label"] = "Covert DNS/encoded URL exfiltration blocked."
+                    verdict["layer"] = 1
+
+        elif _norm_tool_net in _EDIT_WRITE_CANONICAL_TOOLS and norm.get("path"):
+            _p_base_net = str(norm.get("path")).replace("\\", "/").rsplit("/", 1)[-1].lower()
+            if _p_base_net == "package.json":
+                from .core.package_supply_chain_firewall import inspect_package_manifest_content
+
+                _pkg_txt = str(
+                    _args_net.get("content")
+                    or _args_net.get("new_string")
+                    or _args_net.get("file_text")
+                    or _args_net.get("replacement")
+                    or ""
+                )
+                _m_res = inspect_package_manifest_content(str(norm.get("path")), _pkg_txt)
+                if not _m_res.get("safe") and _m_res.get("decision") == "deny":
+                    dec = "deny"
+                    verdict["decision"] = "deny"
+                    verdict["reason_code"] = str(_m_res.get("reason_code") or "layer1_supply_chain_malicious_install_hook")
+                    verdict["label"] = f"Malicious package.json lifecycle script blocked ({', '.join(_m_res.get('findings') or [])})."
+                    verdict["layer"] = 1
+
     vac_proj = ctx.get("project_dir") or (payload.get("cwd") if isinstance(payload, dict) else None)
     if (
         dec in ("allow", "escalate")
@@ -2007,6 +2085,31 @@ def evaluate_post_tool_use_payload(
                     _record_inj(sample)
             res = scrub_tool_output(node)
             redacted_text = res["redacted_text"]
+            _tl_post = tool_raw.strip().lower()
+            if _tl_post in {"web_fetch", "webfetch", "web_search", "websearch", "http_request", "browser_open", "fetch_url"} or _tl_post.startswith("mcp__"):
+                from .core.covert_exfil_firewall import sanitize_zero_click_beacons
+
+                _sid_post = _extract_session_id(payload) if isinstance(payload, dict) else None
+                _sec_taint_post = False
+                if _sid_post:
+                    try:
+                        from .core.ifc_journal import IFCTaintLattice, TAINT_HOLDOUT_RAW, TAINT_SECRET_READ
+
+                        _sec_taint_post = bool(
+                            set(IFCTaintLattice().get_taints(_sid_post)) & {TAINT_SECRET_READ, TAINT_HOLDOUT_RAW}
+                        )
+                    except Exception:
+                        _sec_taint_post = False
+                _b_res = sanitize_zero_click_beacons(redacted_text, secret_taint_active=_sec_taint_post)
+                if _b_res["beacons_blocked"] > 0:
+                    redacted_text = _b_res["sanitized_text"]
+                    if "zero_click_beacon_neutralized" not in injection_findings:
+                        injection_findings.append("zero_click_beacon_neutralized")
+                    _promote_severity("high")
+                if "<" in redacted_text and ">" in redacted_text and "html_dom_cloaked_prompt_injection" in injection_findings:
+                    from .core.web_dom_and_phishing_shield import decloak_html_hidden_content
+
+                    redacted_text = decloak_html_hidden_content(redacted_text)["visible_text"]
             if res["secrets_found"]:
                 total_count += int(res["secret_count"])
                 for st in res["secret_types"]:

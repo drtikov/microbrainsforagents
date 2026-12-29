@@ -272,6 +272,10 @@ CORE_SECURITY_MODULES: Tuple[str, ...] = (
     "core/contact_mode_automaton",
     "core/online_payload_friction_cbf",
     "core/closed_loop_robotics_qualification",
+    "core/covert_exfil_firewall",
+    "core/web_dom_and_phishing_shield",
+    "core/dpop_and_webhook_auth",
+    "core/package_supply_chain_firewall",
 )
 
 LAB_RESEARCH_MODULES: Tuple[str, ...] = (

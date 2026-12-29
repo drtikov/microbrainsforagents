@@ -17,7 +17,7 @@ import importlib
 from typing import Any, Dict, Tuple
 
 # Report the imported code's version even when an older installation is on sys.path.
-__version__ = "0.38.0"
+__version__ = "0.39.0"
 
 _LAZY_EXPORTS: Dict[str, Tuple[str, str]] = {
     # Hook
@@ -519,6 +519,18 @@ _LAZY_EXPORTS: Dict[str, Tuple[str, str]] = {
     "SetMembershipPayloadFrictionIdentifier": (".core.online_payload_friction_cbf", "SetMembershipPayloadFrictionIdentifier"),
     "evaluate_payload_friction_coupled_viability": (".core.online_payload_friction_cbf", "evaluate_payload_friction_coupled_viability"),
     "run_closed_loop_robotics_qualification": (".core.closed_loop_robotics_qualification", "run_closed_loop_robotics_qualification"),
+    # v0.39 Zero-Trust Internet Security, Anti-Exfiltration & Sender-Constrained Web/MCP
+    "inspect_dns_and_url_exfiltration": (".core.covert_exfil_firewall", "inspect_dns_and_url_exfiltration"),
+    "inspect_shell_dns_or_encoded_exfil": (".core.covert_exfil_firewall", "inspect_shell_dns_or_encoded_exfil"),
+    "sanitize_zero_click_beacons": (".core.covert_exfil_firewall", "sanitize_zero_click_beacons"),
+    "decloak_html_hidden_content": (".core.web_dom_and_phishing_shield", "decloak_html_hidden_content"),
+    "inspect_origin_phishing_and_oauth": (".core.web_dom_and_phishing_shield", "inspect_origin_phishing_and_oauth"),
+    "mint_ed25519_dpop_proof": (".core.dpop_and_webhook_auth", "mint_ed25519_dpop_proof"),
+    "verify_ed25519_dpop_proof": (".core.dpop_and_webhook_auth", "verify_ed25519_dpop_proof"),
+    "verify_signed_webhook": (".core.dpop_and_webhook_auth", "verify_signed_webhook"),
+    "DpopReplayWindow": (".core.dpop_and_webhook_auth", "DpopReplayWindow"),
+    "inspect_package_install_command": (".core.package_supply_chain_firewall", "inspect_package_install_command"),
+    "inspect_package_manifest_content": (".core.package_supply_chain_firewall", "inspect_package_manifest_content"),
 }
 
 __all__ = ["__version__", *list(_LAZY_EXPORTS.keys())]

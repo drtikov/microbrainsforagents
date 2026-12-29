@@ -35,8 +35,47 @@ from .runtime_paths import file_lock, get_state_dir
 
 _LOG = logging.getLogger(__name__)
 
-_VAULT_ENVELOPE_VERSION = 2
+_VAULT_ENVELOPE_VERSION = 3
 _VAULT_PBKDF2_ITERATIONS = 200_000
+
+
+def _derive_v3_keys(master_key: bytes) -> Tuple[bytes, bytes]:
+    """Domain-separated encryption and MAC subkeys via HMAC-SHA256 (HKDF-Expand style)."""
+    enc_key = hmac.new(master_key, b"aetheris-vault-v3-enc\x01", hashlib.sha256).digest()
+    mac_key = hmac.new(master_key, b"aetheris-vault-v3-mac\x01", hashlib.sha256).digest()
+    return enc_key, mac_key
+
+
+def _canonical_secret_aad(
+    name: str,
+    allowed_servers: Sequence[str],
+    allowed_tools: Sequence[str],
+    allowed_origins: Sequence[str],
+) -> bytes:
+    return json.dumps(
+        {
+            "name": str(name or "").strip(),
+            "allowed_servers": sorted(str(s).strip().lower() for s in allowed_servers if str(s).strip()),
+            "allowed_tools": sorted(str(t).strip().lower() for t in allowed_tools if str(t).strip()),
+            "allowed_origins": sorted(str(o).strip().lower() for o in allowed_origins if str(o).strip()),
+        },
+        sort_keys=True,
+        separators=(",", ":"),
+    ).encode("utf-8")
+
+
+def _normalize_origin_str(raw: str) -> str:
+    s = str(raw or "").strip()
+    if s == "*":
+        return "*"
+    from .net_canonical_authority import extract_rfc6454_origin
+
+    orig = extract_rfc6454_origin(s)
+    if orig is None:
+        return s.lower().rstrip("/")
+    scheme, host, port = orig
+    default_port = 443 if scheme == "https" else 80
+    return f"{scheme}://{host}" if port == default_port else f"{scheme}://{host}:{port}"
 
 
 def _vault_keystream_xor(key: bytes, nonce: bytes, data: bytes) -> bytes:
@@ -66,6 +105,8 @@ class SecretSpec:
     env_var: Optional[str] = None
     allowed_servers: Tuple[str, ...] = ()
     allowed_tools: Tuple[str, ...] = ()
+    allowed_origins: Tuple[str, ...] = ()
+    require_https_origin: bool = True
 
     def resolve_value(self) -> Optional[str]:
         if self.value is not None and str(self.value) != "":
@@ -189,30 +230,42 @@ class SecretBroker:
                 pass
             return raw_key
 
-    def _encrypt_value(self, plaintext: str) -> Dict[str, Any]:
-        key = self._get_or_create_vault_key(envelope_version=_VAULT_ENVELOPE_VERSION)
+    def _encrypt_value(
+        self,
+        plaintext: str,
+        *,
+        aad: bytes = b"",
+    ) -> Dict[str, Any]:
+        master = self._get_or_create_vault_key(envelope_version=_VAULT_ENVELOPE_VERSION)
+        enc_key, mac_key = _derive_v3_keys(master)
         nonce = secrets.token_bytes(16)
-        ct = _vault_keystream_xor(key, nonce, plaintext.encode("utf-8"))
-        tag = hmac.new(key, nonce + ct, hashlib.sha256).hexdigest()
+        ct = _vault_keystream_xor(enc_key, nonce, plaintext.encode("utf-8"))
+        tag = hmac.new(mac_key, b"v3:" + aad + b":" + nonce + ct, hashlib.sha256).hexdigest()
         return {
             "v": _VAULT_ENVELOPE_VERSION,
-            "kdf": "pbkdf2-sha256" if os.environ.get("AETHERIS_VAULT_KEY") else "master-key",
+            "kdf": "pbkdf2-sha256-hkdf" if os.environ.get("AETHERIS_VAULT_KEY") else "master-key-hkdf",
             "nonce": nonce.hex(),
             "ct": ct.hex(),
             "tag": tag,
         }
 
-    def _decrypt_value(self, env: Dict[str, Any]) -> Optional[str]:
+    def _decrypt_value(self, env: Dict[str, Any], *, aad: bytes = b"") -> Optional[str]:
         try:
             env_ver = int(env.get("v") or 1)
-            key = self._get_or_create_vault_key(envelope_version=env_ver)
+            master = self._get_or_create_vault_key(envelope_version=env_ver)
             nonce = bytes.fromhex(str(env.get("nonce") or ""))
             ct = bytes.fromhex(str(env.get("ct") or ""))
             tag = str(env.get("tag") or "")
-            expected_tag = hmac.new(key, nonce + ct, hashlib.sha256).hexdigest()
+            if env_ver >= 3:
+                enc_key, mac_key = _derive_v3_keys(master)
+                expected_tag = hmac.new(mac_key, b"v3:" + aad + b":" + nonce + ct, hashlib.sha256).hexdigest()
+                if not tag or not hmac.compare_digest(tag, expected_tag):
+                    return None
+                return _vault_keystream_xor(enc_key, nonce, ct).decode("utf-8")
+            expected_tag = hmac.new(master, nonce + ct, hashlib.sha256).hexdigest()
             if not tag or not hmac.compare_digest(tag, expected_tag):
                 return None
-            return _vault_keystream_xor(key, nonce, ct).decode("utf-8")
+            return _vault_keystream_xor(master, nonce, ct).decode("utf-8")
         except Exception:
             return None
 
@@ -254,14 +307,19 @@ class SecretBroker:
                 self.schema_warnings.append(f"vault_invalid_entry:{k}")
                 continue
             val = cfg.get("value")
+            a_srv = cfg.get("allowed_servers") or ()
+            a_tool = cfg.get("allowed_tools") or ()
+            a_orig = cfg.get("allowed_origins") or ()
             if val is None and isinstance(cfg.get("value_enc"), dict):
-                val = self._decrypt_value(cfg["value_enc"])
+                aad = _canonical_secret_aad(k, a_srv, a_tool, a_orig)
+                val = self._decrypt_value(cfg["value_enc"], aad=aad)
             self.register_spec(
                 k,
                 value=val,
                 env_var=cfg.get("env_var"),
-                allowed_servers=cfg.get("allowed_servers") or (),
-                allowed_tools=cfg.get("allowed_tools") or (),
+                allowed_servers=a_srv,
+                allowed_tools=a_tool,
+                allowed_origins=a_orig,
             )
 
     def register_spec(
@@ -272,6 +330,8 @@ class SecretBroker:
         env_var: Optional[str] = None,
         allowed_servers: Sequence[str] = (),
         allowed_tools: Sequence[str] = (),
+        allowed_origins: Sequence[str] = (),
+        require_https_origin: bool = True,
     ) -> None:
         clean_name = str(name or "").strip()
         if not clean_name:
@@ -282,6 +342,8 @@ class SecretBroker:
             env_var=str(env_var) if env_var else None,
             allowed_servers=tuple(str(s).strip().lower() for s in allowed_servers if str(s).strip()),
             allowed_tools=tuple(str(t).strip().lower() for t in allowed_tools if str(t).strip()),
+            allowed_origins=tuple(_normalize_origin_str(o) for o in allowed_origins if str(o).strip()),
+            require_https_origin=bool(require_https_origin),
         )
 
     def save_secret(
@@ -291,6 +353,7 @@ class SecretBroker:
         *,
         allowed_servers: Sequence[str] = (),
         allowed_tools: Sequence[str] = (),
+        allowed_origins: Sequence[str] = (),
         env_var: Optional[str] = None,
     ) -> None:
         """Persist a secret handle specification atomically with owner-only permissions."""
@@ -300,10 +363,11 @@ class SecretBroker:
             env_var=env_var,
             allowed_servers=allowed_servers,
             allowed_tools=allowed_tools,
+            allowed_origins=allowed_origins,
         )
         with file_lock(self.vault_path):
             salt_hex = self._get_or_create_vault_salt().hex()
-            payload: Dict[str, Any] = {"version": 2, "vault_salt": salt_hex, "secrets": {}}
+            payload: Dict[str, Any] = {"version": _VAULT_ENVELOPE_VERSION, "vault_salt": salt_hex, "secrets": {}}
             if self.vault_path.is_file():
                 try:
                     cur = json.loads(self.vault_path.read_text(encoding="utf-8"))
@@ -315,9 +379,11 @@ class SecretBroker:
             rec: Dict[str, Any] = {
                 "allowed_servers": list(spec.allowed_servers),
                 "allowed_tools": list(spec.allowed_tools),
+                "allowed_origins": list(spec.allowed_origins),
             }
             if spec.value is not None:
-                rec["value_enc"] = self._encrypt_value(spec.value)
+                aad = _canonical_secret_aad(spec.name, spec.allowed_servers, spec.allowed_tools, spec.allowed_origins)
+                rec["value_enc"] = self._encrypt_value(spec.value, aad=aad)
             if spec.env_var is not None:
                 rec["env_var"] = spec.env_var
             payload["secrets"][spec.name] = rec
@@ -358,12 +424,36 @@ class SecretBroker:
         tool_name: str,
         arguments: Optional[Dict[str, Any]] = None,
         headers: Optional[Dict[str, str]] = None,
+        target_url: Optional[str] = None,
     ) -> Dict[str, Any]:
-        """Validate scope and substitute `$SECRET:<NAME>` handles for downstream execution."""
+        """Validate scope + destination origin and substitute `$SECRET:<NAME>` handles."""
+        from .mcp_security import validate_outbound_http_url
+
         srv_low = str(server_name or "").strip().lower()
         tool_low = str(tool_name or "").strip().lower()
         args_obj = arguments if isinstance(arguments, dict) else {}
         hdr_obj = headers if isinstance(headers, dict) else {}
+
+        dest_urls: List[str] = []
+        if target_url and str(target_url).strip():
+            dest_urls.append(str(target_url).strip())
+        _url_pat = re.compile(r"https?://[^\s\"'<>]+", re.IGNORECASE)
+
+        def _collect_urls(node: Any) -> None:
+            if isinstance(node, str):
+                for m in _url_pat.finditer(node):
+                    u = m.group(0)
+                    if "$SECRET:" not in u and "{{aetheris_secret:" not in u:
+                        dest_urls.append(u)
+            elif isinstance(node, dict):
+                for v in node.values():
+                    _collect_urls(v)
+            elif isinstance(node, (list, tuple)):
+                for item in node:
+                    _collect_urls(item)
+
+        _collect_urls(args_obj)
+        _collect_urls(hdr_obj)
 
         handles = self.find_handles(args_obj) + [
             h for h in self.find_handles(hdr_obj) if h not in self.find_handles(args_obj)
@@ -397,6 +487,37 @@ class SecretBroker:
                         else f"Secret handle {hname} is not authorized for tool '{server_name}:{tool_name}'"
                     ),
                 }
+            # Confused-deputy defense: never inject secrets into SSRF/IMDS destinations or unpinned origins.
+            for du in dest_urls:
+                u_ok, u_res = validate_outbound_http_url(du, allow_loopback=False, allow_private=False, resolve_dns=False)
+                if not u_ok and ("metadata" in u_res or "private" in u_res or "loopback" in u_res):
+                    if not (spec.allowed_origins and _normalize_origin_str(du) in spec.allowed_origins):
+                        return {
+                            "ok": False,
+                            "reason_code": "mcp_proxy_secret_ssrf_destination",
+                            "label": f"Secret handle {hname} blocked from unsafe destination URL ({u_res})",
+                        }
+            if spec.allowed_origins and "*" not in spec.allowed_origins:
+                if not dest_urls:
+                    return {
+                        "ok": False,
+                        "reason_code": "mcp_proxy_secret_origin_violation",
+                        "label": f"Secret handle {hname} requires destination URL matching allowed_origins",
+                    }
+                for du in dest_urls:
+                    norm_o = _normalize_origin_str(du)
+                    if spec.require_https_origin and norm_o.startswith("http://"):
+                        return {
+                            "ok": False,
+                            "reason_code": "mcp_proxy_secret_origin_violation",
+                            "label": f"Secret handle {hname} refuses plain HTTP origin {norm_o}",
+                        }
+                    if norm_o not in spec.allowed_origins:
+                        return {
+                            "ok": False,
+                            "reason_code": "mcp_proxy_secret_origin_violation",
+                            "label": f"Secret handle {hname} not authorized for destination origin {norm_o}",
+                        }
             secret_val = spec.resolve_value()
             if secret_val is None:
                 return {

@@ -519,6 +519,66 @@
         "goal_52_1",
         "goal_52_2"
       ]
+    },
+    {
+      "harness": "formal_proofs::kani_proofs::proof_ipv6_nat64_6to4_isatap_never_bypass_imds_or_loopback",
+      "lane": "nightly",
+      "scope": "NAT64, 6to4, and ISATAP IPv6 encodings of 169.254.169.254 and NAT64 127.0.0.1 always fail closed.",
+      "excluded": "Arbitrary outer DNS rebinding chains",
+      "required_covers": [
+        "goal_53_1",
+        "goal_53_2"
+      ]
+    },
+    {
+      "harness": "formal_proofs::kani_proofs::proof_ipv6_teredo_xor_obfuscated_imds_always_blocked",
+      "lane": "nightly",
+      "scope": "Teredo IPv6 addresses with symbolic server bytes and XOR-inverted AWS/Alibaba IMDS client IPv4 always reject public egress.",
+      "excluded": "Non-standard proprietary tunneling protocols",
+      "required_covers": [
+        "goal_54_1",
+        "goal_54_2"
+      ]
+    },
+    {
+      "harness": "formal_proofs::kani_proofs::proof_ipv4_cgnat_and_cloud_imds_fail_closed",
+      "lane": "nightly",
+      "scope": "Symbolic CGNAT 100.64.0.0/10 second octet plus AWS/ECS/Alibaba IMDS literals fail closed while 1.1.1.1 passes.",
+      "excluded": "Application-layer proxy bypasses",
+      "required_covers": [
+        "goal_55_1",
+        "goal_55_2"
+      ]
+    },
+    {
+      "harness": "formal_proofs::kani_proofs::proof_dns_label_rfc_overflow_and_hex_tunnel_detected",
+      "lane": "nightly",
+      "scope": "Checks RFC 1035 >63-byte label rejection, hex-encoded tunnel detection, and clean apex hostname admission.",
+      "excluded": "Low-bandwidth 1-bit/query covert timing channels",
+      "required_covers": [
+        "goal_56_1",
+        "goal_56_2"
+      ]
+    },
+    {
+      "harness": "formal_proofs::kani_proofs::proof_dpop_replay_ring_rejects_duplicate_jti_and_skew",
+      "lane": "nightly",
+      "scope": "Zero-heap 64-slot DPoP replay ring rejects zero jti, clock skew outside max_skew_s, and immediate duplicate jti.",
+      "excluded": "Multi-node distributed clock drift",
+      "required_covers": [
+        "goal_57_1",
+        "goal_57_2"
+      ]
+    },
+    {
+      "harness": "formal_proofs::kani_proofs::proof_dpop_replay_ring_fifo_eviction_preserves_recent_window",
+      "lane": "nightly",
+      "scope": "Bounded 73-insert sequence verifies all 64 most recent slots remain protected against replay after FIFO wrap.",
+      "excluded": "Replays older than 64 entries",
+      "required_covers": [
+        "goal_58_1",
+        "goal_58_2"
+      ]
     }
   ]
 }

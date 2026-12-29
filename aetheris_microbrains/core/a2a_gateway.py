@@ -64,7 +64,7 @@ def _validate_agent_url(raw_url: str, *, require_https: bool = True, allow_loopb
         return None
     if require_https and parsed.scheme != "https":
         return "insecure_agent_url_scheme_requires_https"
-    ok, reason = validate_outbound_http_url(url)
+    ok, reason = validate_outbound_http_url(url, resolve_dns=False)
     if not ok:
         return f"unsafe_agent_url:{reason}"
     return None
@@ -228,6 +228,8 @@ def prepare_outbound_a2a_task(
     privacy_ledger: Optional[Any] = None,
     privacy_query: Optional[Mapping[str, Any]] = None,
     now_s: Optional[float] = None,
+    dpop_seed32: Optional[bytes] = None,
+    target_url: Optional[str] = None,
 ) -> Dict[str, Any]:
     """Screen outbound A2A `tasks/send` payload for IFC/provenance taint, privacy budget, DLP leaks, and delegation."""
     role_norm = str(target_agent_role or "").strip().lower()
@@ -317,13 +319,30 @@ def prepare_outbound_a2a_task(
         )
         out["metadata"] = meta
 
-    return {
+    dpop_proof: Optional[str] = None
+    if dpop_seed32 is not None and target_url:
+        from .dpop_and_webhook_auth import mint_ed25519_dpop_proof
+
+        dpop_proof = mint_ed25519_dpop_proof(
+            seed32=dpop_seed32,
+            htm="POST",
+            htu=str(target_url),
+            now_s=now_s,
+        )
+        meta = dict(out.get("metadata") or {})
+        meta["dpop_proof"] = dpop_proof
+        out["metadata"] = meta
+
+    result: Dict[str, Any] = {
         "allowed": True,
         "decision": "allow",
         "reason": "ok",
         "task_id": task_id,
         "forwarded_task": out,
     }
+    if dpop_proof is not None:
+        result["dpop_proof"] = dpop_proof
+    return result
 
 
 def _sanitize_inbound_parts(parts: Any, source_agent_id: str, findings: List[str], secret_types: List[str]) -> Any:

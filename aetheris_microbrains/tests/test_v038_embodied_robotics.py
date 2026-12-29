@@ -282,7 +282,7 @@ def test_cyber_physical_pipeline_embodied_step_and_qualification():
 
     bw = run_behavioral_wiring_probes()
     assert bw["ok"] is True
-    assert bw["passed"] == bw["total"] == 10
+    assert bw["passed"] == bw["total"] and bw["total"] >= 10
 
 
 def test_native_rt_invoked_tracks_actual_calls_and_step_uses_sysid():

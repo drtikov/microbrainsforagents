@@ -547,9 +547,22 @@ class ContentAddressedAssetResolver:
         return resolved
 
     def validate_resolved_ips(self, hostname: str, port: int = 443) -> List[str]:
+        from .net_canonical_authority import (
+            check_ip_egress_canonical,
+            is_metadata_hostname,
+            parse_ip_canonical,
+        )
+
         clean_host = str(hostname or "").strip().strip("[]").rstrip(".")
         if not clean_host:
             raise PermissionError("Empty hostname rejected")
+        if is_metadata_hostname(clean_host):
+            raise PermissionError(f"SSRF metadata host blocked before DNS lookup: {clean_host}")
+        lit_ip = parse_ip_canonical(clean_host)
+        if lit_ip is not None:
+            lit_err = check_ip_egress_canonical(lit_ip, allow_loopback=False, allow_private=False)
+            if lit_err is not None:
+                raise PermissionError(f"SSRF IP literal blocked before DNS lookup ({clean_host}): {lit_err}")
         hit = ArgumentSmugglingDetector._is_forbidden_ssrf_host(clean_host)
         if hit:
             raise PermissionError(f"SSRF host blocked before DNS lookup: {hit}")
@@ -564,14 +577,13 @@ class ContentAddressedAssetResolver:
         for info in infos:
             sockaddr = info[4]
             ip_str = str(sockaddr[0]).split("%", 1)[0]
-            ip_hit = ArgumentSmugglingDetector._is_forbidden_ssrf_host(ip_str)
-            if ip_hit:
-                raise PermissionError(f"DNS rebinding / forbidden resolved IP blocked ({clean_host} -> {ip_str}): {ip_hit}")
             ip_obj = ipaddress.ip_address(ip_str)
-            if isinstance(ip_obj, ipaddress.IPv6Address) and ip_obj.ipv4_mapped is not None:
-                mapped_hit = ArgumentSmugglingDetector._is_forbidden_ssrf_host(str(ip_obj.ipv4_mapped))
-                if mapped_hit:
-                    raise PermissionError(f"Forbidden IPv4-mapped resolved IP blocked: {ip_str}")
+            # Unified canonical verifier unwraps IPv4-mapped, NAT64, 6to4, Teredo XOR, ISATAP, CGNAT & IMDS.
+            canon_err = check_ip_egress_canonical(ip_obj, allow_loopback=False, allow_private=False)
+            if canon_err is not None:
+                raise PermissionError(
+                    f"DNS rebinding / forbidden resolved IP blocked ({clean_host} -> {ip_str}): {canon_err}"
+                )
             if ip_str not in safe_ips:
                 safe_ips.append(ip_str)
         return safe_ips
@@ -598,6 +610,8 @@ class ContentAddressedAssetResolver:
         target_path = parsed.path or "/"
         if parsed.query:
             target_path = f"{target_path}?{parsed.query}"
+        if "\r" in target_path or "\n" in target_path or "\r" in host or "\n" in host:
+            raise PermissionError("CRLF injection blocked in HTTPS asset request")
 
         ctx = ssl.create_default_context()
         raw_sock = socket.create_connection((pinned_ip, port), timeout=float(timeout_s))
@@ -626,7 +640,12 @@ class ContentAddressedAssetResolver:
                         buf.extend(part)
                         header_end = buf.find(b"\r\n\r\n")
                         if header_end >= 0:
+                            from .net_canonical_authority import validate_http11_response_framing
+
                             hdr_blob = bytes(buf[:header_end]).decode("latin-1")
+                            framing_ok, framing_reason = validate_http11_response_framing(hdr_blob)
+                            if not framing_ok:
+                                raise RuntimeError(f"Unsafe HTTP/1.1 framing rejected: {framing_reason}")
                             status_line = hdr_blob.splitlines()[0] if hdr_blob.splitlines() else ""
                             if " 200 " not in status_line:
                                 raise RuntimeError(f"Unexpected HTTPS status for pinned fetch: {status_line}")

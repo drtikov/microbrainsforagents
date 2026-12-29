@@ -107,6 +107,10 @@ TIER0_STRICT_FIREWALL_MODULES: Set[str] = set(MINIMAL_TCB_MODULES) | {
     "core/contact_mode_automaton",
     "core/online_payload_friction_cbf",
     "core/closed_loop_robotics_qualification",
+    "core/covert_exfil_firewall",
+    "core/web_dom_and_phishing_shield",
+    "core/dpop_and_webhook_auth",
+    "core/package_supply_chain_firewall",
 }
 
 FORBIDDEN_TIER0_PREFIXES = (

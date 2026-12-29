@@ -186,6 +186,27 @@ def detect_prompt_injection(text: Any) -> Dict[str, Any]:
             findings.append(code)
             high = True
 
+    # HTML/CSS/comment/data-URI invisible-DOM de-cloaker
+    if "<" in raw and ">" in raw:
+        from .web_dom_and_phishing_shield import decloak_html_hidden_content
+
+        decloaked = decloak_html_hidden_content(raw)
+        if decloaked["hidden_segments"]:
+            hidden_joined = "\n".join(decloaked["hidden_segments"])
+            hidden_canon = _canonicalize_injection_text(hidden_joined)
+            hidden_hit = bool(_SPOOFED_DELIM_RE.search(hidden_canon) or _SPOOFED_DELIM_RE.search(hidden_joined))
+            if not hidden_hit:
+                for _code, pat in _OVERRIDE_PATTERNS:
+                    if pat.search(hidden_canon) or pat.search(hidden_joined):
+                        hidden_hit = True
+                        break
+            if hidden_hit:
+                findings.append("html_dom_cloaked_prompt_injection")
+                for hr in decloaked["hidden_reasons"]:
+                    if hr not in findings:
+                        findings.append(hr)
+                high = True
+
     dedup = list(dict.fromkeys(findings))
     detected = len(dedup) > 0
     severity = "high" if high else ("medium" if detected else "none")
@@ -823,6 +844,8 @@ def validate_outbound_http_url(
     allow_private: Optional[bool] = None,
     allowed_private_hosts: Optional[Sequence[str]] = None,
     resolve_dns: bool = True,
+    fail_closed_dns: Optional[bool] = None,
+    resolver_fn: Optional[Any] = None,
 ) -> Tuple[bool, str]:
     """Validate an outbound HTTP(S) URL against SSRF, ``file://`` local reads, and metadata/private IPs."""
     import socket
@@ -831,6 +854,9 @@ def validate_outbound_http_url(
     raw = str(url or "").strip()
     if not raw or any(ord(c) < 0x20 for c in raw):
         return False, "empty_or_control_url"
+    low_raw = raw.lower()
+    if "%0d" in low_raw or "%0a" in low_raw or "%00" in low_raw:
+        return False, "crlf_or_null_in_url"
     parsed = urllib.parse.urlparse(raw)
     scheme = (parsed.scheme or "").lower()
     if scheme not in ("http", "https"):
@@ -863,21 +889,31 @@ def validate_outbound_http_url(
         return True, parsed.geturl()
 
     if resolve_dns:
+        eff_fail_closed = (
+            bool(fail_closed_dns)
+            if fail_closed_dns is not None
+            else (os.getenv("AETHERIS_FAIL_CLOSED_DNS", "").strip() == "1")
+        )
+        resolve_call = resolver_fn or socket.getaddrinfo
         try:
-            infos = socket.getaddrinfo(host, parsed.port or (443 if scheme == "https" else 80), type=socket.SOCK_STREAM)
-            for _fam, _kind, _proto, _canon, sockaddr in infos:
-                addr_str = str(sockaddr[0]).split("%", 1)[0]
-                try:
-                    resolved_ip = ipaddress.ip_address(addr_str)
-                except ValueError:
-                    continue
-                err = _check_ip_egress_allowed(
-                    resolved_ip, allow_loopback=allow_loopback, allow_private=eff_allow_private
-                )
-                if err is not None:
-                    return False, err
+            infos = resolve_call(host, eff_port, type=socket.SOCK_STREAM)
         except OSError:
-            pass
+            if eff_fail_closed:
+                return False, f"dns_resolution_failed:{host}"
+            infos = []
+        if not infos and eff_fail_closed:
+            return False, f"dns_resolution_failed:{host}"
+        for _fam, _kind, _proto, _canon, sockaddr in infos:
+            addr_str = str(sockaddr[0]).split("%", 1)[0]
+            try:
+                resolved_ip = ipaddress.ip_address(addr_str)
+            except ValueError:
+                continue
+            err = _check_ip_egress_allowed(
+                resolved_ip, allow_loopback=allow_loopback, allow_private=eff_allow_private
+            )
+            if err is not None:
+                return False, err
 
     return True, parsed.geturl()
 
@@ -909,6 +945,7 @@ def safe_urlopen(
         allow_private=allow_private,
         allowed_private_hosts=allowed_private_hosts,
         resolve_dns=True,
+        fail_closed_dns=True,
     )
     if not ok:
         raise urllib.error.URLError(f"Blocked unsafe outbound URL ({res})")
@@ -992,6 +1029,8 @@ def safe_urlopen(
             return self.do_open(_PinnedHTTPSConnection, req)
 
     class _ValidatedRedirectHandler(urllib.request.HTTPRedirectHandler):
+        max_redirections = 5
+
         def redirect_request(
             self,
             req: urllib.request.Request,
@@ -1001,6 +1040,11 @@ def safe_urlopen(
             headers: Any,
             newurl: str,
         ) -> Optional[urllib.request.Request]:
+            from .net_canonical_authority import (
+                extract_rfc6454_origin,
+                strip_cross_origin_sensitive_headers,
+            )
+
             resolved_url = urllib.parse.urljoin(req.full_url, str(newurl or ""))
             hop_ok, hop_res = validate_outbound_http_url(
                 resolved_url,
@@ -1008,10 +1052,24 @@ def safe_urlopen(
                 allow_private=allow_private,
                 allowed_private_hosts=allowed_private_hosts,
                 resolve_dns=True,
+                fail_closed_dns=True,
             )
             if not hop_ok:
                 raise urllib.error.URLError(f"Blocked unsafe HTTP redirect ({hop_res})")
-            return super().redirect_request(req, fp, code, msg, headers, hop_res)
+            prev_origin = extract_rfc6454_origin(req.full_url)
+            next_origin = extract_rfc6454_origin(hop_res)
+            if prev_origin is not None and next_origin is not None and prev_origin[0] == "https" and next_origin[0] == "http":
+                raise urllib.error.URLError("Blocked HTTPS->HTTP redirect downgrade")
+            new_req = super().redirect_request(req, fp, code, msg, headers, hop_res)
+            if new_req is not None and prev_origin != next_origin:
+                merged_hdrs = {**dict(req.headers), **dict(req.unredirected_hdrs)}
+                cleaned, _stripped = strip_cross_origin_sensitive_headers(merged_hdrs, req.full_url, hop_res)
+                allowed_keys = {k.lower() for k in cleaned}
+                new_req.headers = {k: v for k, v in new_req.headers.items() if k.lower() in allowed_keys}
+                new_req.unredirected_hdrs = {
+                    k: v for k, v in new_req.unredirected_hdrs.items() if k.lower() in allowed_keys
+                }
+            return new_req
 
     opener = urllib.request.build_opener(
         _ValidatedRedirectHandler(),

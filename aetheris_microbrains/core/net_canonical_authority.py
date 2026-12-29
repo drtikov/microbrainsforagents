@@ -28,7 +28,7 @@ from __future__ import annotations
 
 import ipaddress
 import socket
-from typing import Any, List, Optional, Tuple
+from typing import Any, Dict, List, Mapping, Optional, Tuple
 from urllib.parse import urlparse
 
 IPAddress = ipaddress.IPv4Address | ipaddress.IPv6Address
@@ -372,3 +372,97 @@ def check_host_or_url_canonical(
             pass
 
     return True, normalized_out
+
+
+SENSITIVE_CROSS_ORIGIN_HEADERS: frozenset[str] = frozenset({
+    "authorization",
+    "proxy-authorization",
+    "cookie",
+    "x-api-key",
+    "x-auth-token",
+    "dpop",
+})
+
+
+def extract_rfc6454_origin(url: str) -> Optional[Tuple[str, str, int]]:
+    """Return canonical RFC 6454 origin tuple `(scheme, host, port)` for HTTP(S) URLs."""
+    raw = str(url or "").strip()
+    if not raw or any(ord(c) < 0x20 for c in raw):
+        return None
+    try:
+        parsed = urlparse(raw)
+    except ValueError:
+        return None
+    scheme = (parsed.scheme or "").lower()
+    if scheme not in ("http", "https"):
+        return None
+    host = _strip_host_framing(parsed.hostname or "")
+    if not host:
+        return None
+    try:
+        port = int(parsed.port) if parsed.port is not None else (443 if scheme == "https" else 80)
+    except ValueError:
+        return None
+    return (scheme, host, port)
+
+
+def strip_cross_origin_sensitive_headers(
+    headers: Mapping[str, str],
+    prev_url: str,
+    next_url: str,
+) -> Tuple[Dict[str, str], List[str]]:
+    """Block HTTPS->HTTP downgrades and strip credential headers on cross-origin redirects."""
+    prev_origin = extract_rfc6454_origin(prev_url)
+    next_origin = extract_rfc6454_origin(next_url)
+    if prev_origin is not None and next_origin is not None:
+        if prev_origin[0] == "https" and next_origin[0] == "http":
+            raise PermissionError("redirect_https_downgrade_blocked")
+    if prev_origin == next_origin and prev_origin is not None:
+        return dict(headers), []
+    cleaned: Dict[str, str] = {}
+    stripped: List[str] = []
+    for k, v in headers.items():
+        kl = str(k).strip().lower()
+        if (
+            kl in SENSITIVE_CROSS_ORIGIN_HEADERS
+            or kl.startswith("x-amz-security-token")
+            or kl.startswith("x-aetheris-secret")
+        ):
+            stripped.append(str(k))
+            continue
+        cleaned[str(k)] = str(v)
+    return cleaned, stripped
+
+
+def validate_http11_response_framing(raw_header_blob: str) -> Tuple[bool, str]:
+    """Reject HTTP/1.1 framing ambiguities (CL.TE/TE.CL desync, obs-fold, NUL, mismatched CL)."""
+    if "\x00" in raw_header_blob:
+        return False, "nul_byte_in_http_headers"
+    lines = raw_header_blob.splitlines()
+    if not lines:
+        return False, "empty_http_status_line"
+    has_te = False
+    cl_values: List[str] = []
+    for line in lines[1:]:
+        if not line:
+            continue
+        if line[0] in (" ", "\t"):
+            return False, "obs_fold_header_rejected"
+        if ":" not in line:
+            return False, "malformed_http_header_line"
+        name, val = line.split(":", 1)
+        if not name or any(ch.isspace() for ch in name):
+            return False, "whitespace_before_header_colon"
+        nlow = name.strip().lower()
+        if nlow == "transfer-encoding":
+            has_te = True
+        elif nlow == "content-length":
+            v = val.strip()
+            if not v.isascii() or not v.isdigit():
+                return False, "invalid_content_length_value"
+            cl_values.append(str(int(v)))
+    if has_te and cl_values:
+        return False, "cl_te_desync_detected"
+    if len(set(cl_values)) > 1:
+        return False, "duplicate_content_length_mismatch"
+    return True, "ok"

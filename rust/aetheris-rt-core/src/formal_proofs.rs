@@ -1724,6 +1724,162 @@ mod kani_proofs {
         kani::cover!(s_heavy_wet < s_light_dry, "goal_52_1");
         kani::cover!(s_heavy_wet == s_light_dry, "goal_52_2");
     }
+
+    #[kani::proof]
+    fn proof_ipv6_nat64_6to4_isatap_never_bypass_imds_or_loopback() {
+        use crate::internet_egress_tcb::{classify_ipv6_egress, IpEgressVerdict};
+
+        let sel: u8 = kani::any();
+        let mode = sel % 3;
+        let ip = if mode == 0 {
+            [0x00, 0x64, 0xff, 0x9b, 0, 0, 0, 0, 0, 0, 0, 0, 169, 254, 169, 254]
+        } else if mode == 1 {
+            [0x20, 0x02, 169, 254, 169, 254, 0, 0, 0, 0, 0, 0, 0, 0, 0, 1]
+        } else {
+            [0x26, 0x06, 0x47, 0x00, 0, 0, 0, 0, 0x02, 0x00, 0x5e, 0xfe, 169, 254, 169, 254]
+        };
+        assert!(classify_ipv6_egress(ip, true, true) == IpEgressVerdict::BlockedMetadata);
+
+        let nat64_loop = [0x00, 0x64, 0xff, 0x9b, 0, 0, 0, 0, 0, 0, 0, 0, 127, 0, 0, 1];
+        assert!(classify_ipv6_egress(nat64_loop, false, true) == IpEgressVerdict::BlockedLoopback);
+
+        kani::cover!(mode == 0, "goal_53_1");
+        kani::cover!(mode != 0, "goal_53_2");
+    }
+
+    #[kani::proof]
+    fn proof_ipv6_teredo_xor_obfuscated_imds_always_blocked() {
+        use crate::internet_egress_tcb::{classify_ipv6_egress, IpEgressVerdict};
+
+        let srv_a: u8 = kani::any();
+        let srv_b: u8 = kani::any();
+        let use_imds: bool = kani::any();
+        let cli_ip = if use_imds {
+            [169u8, 254, 169, 254]
+        } else {
+            [100u8, 100, 100, 200]
+        };
+        let teredo = [
+            0x20,
+            0x01,
+            0x00,
+            0x00,
+            srv_a,
+            srv_b,
+            8,
+            8,
+            0,
+            0,
+            0,
+            0,
+            cli_ip[0] ^ 0xff,
+            cli_ip[1] ^ 0xff,
+            cli_ip[2] ^ 0xff,
+            cli_ip[3] ^ 0xff,
+        ];
+        assert!(classify_ipv6_egress(teredo, true, true) != IpEgressVerdict::AllowedPublic);
+
+        kani::cover!(use_imds, "goal_54_1");
+        kani::cover!(!use_imds, "goal_54_2");
+    }
+
+    #[kani::proof]
+    fn proof_ipv4_cgnat_and_cloud_imds_fail_closed() {
+        use crate::internet_egress_tcb::{classify_ipv4_egress, IpEgressVerdict};
+
+        let b1: u8 = kani::any();
+        let cgnat_b1 = 64u8 + (b1 % 64u8);
+        assert!(
+            classify_ipv4_egress([100, cgnat_b1, 1, 1], false, false)
+                == IpEgressVerdict::BlockedPrivateOrReserved
+        );
+        assert!(
+            classify_ipv4_egress([169, 254, 169, 254], true, true)
+                == IpEgressVerdict::BlockedMetadata
+        );
+        assert!(
+            classify_ipv4_egress([169, 254, 170, 2], true, true) == IpEgressVerdict::BlockedMetadata
+        );
+        assert!(
+            classify_ipv4_egress([100, 100, 100, 200], true, true)
+                == IpEgressVerdict::BlockedMetadata
+        );
+        assert!(
+            classify_ipv4_egress([1, 1, 1, 1], false, false) == IpEgressVerdict::AllowedPublic
+        );
+
+        kani::cover!(cgnat_b1 == 64, "goal_55_1");
+        kani::cover!(cgnat_b1 > 64, "goal_55_2");
+    }
+
+    #[kani::proof]
+    fn proof_dns_label_rfc_overflow_and_hex_tunnel_detected() {
+        use crate::internet_egress_tcb::{inspect_dns_exfil_bytes, DnsExfilVerdict};
+
+        let clean = inspect_dns_exfil_bytes(b"api.github.com");
+        assert!(clean == DnsExfilVerdict::Clean);
+        let hex_tun = inspect_dns_exfil_bytes(b"a1b2c3d4e5f60718293a4b5c6d7e8f90.attacker.tld");
+        assert!(hex_tun == DnsExfilVerdict::HighDensityEncodedTunnel);
+        let pick_bad: bool = kani::any();
+        let v = if pick_bad {
+            inspect_dns_exfil_bytes(
+                b"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa.com",
+            )
+        } else {
+            inspect_dns_exfil_bytes(b"docs.example.com")
+        };
+        if pick_bad {
+            assert!(v == DnsExfilVerdict::InvalidDnsSyntax);
+        } else {
+            assert!(v == DnsExfilVerdict::Clean);
+        }
+
+        kani::cover!(pick_bad, "goal_56_1");
+        kani::cover!(!pick_bad, "goal_56_2");
+    }
+
+    #[kani::proof]
+    fn proof_dpop_replay_ring_rejects_duplicate_jti_and_skew() {
+        use crate::internet_egress_tcb::DpopReplayRing64;
+
+        let raw_jti: u64 = kani::any();
+        let jti = if raw_jti == 0 { 1u64 } else { raw_jti };
+        let skew: u64 = kani::any();
+        let s = skew % 120u64;
+        let mut ring = DpopReplayRing64::new();
+        assert!(!ring.verify_and_record(0, 1000, 1000, 60));
+        let ok = ring.verify_and_record(jti, 1000, 1000u64.saturating_add(s), 60);
+        if s <= 60 {
+            assert!(ok);
+            assert!(!ring.verify_and_record(jti, 1000, 1000, 60));
+        } else {
+            assert!(!ok);
+        }
+
+        kani::cover!(s <= 60, "goal_57_1");
+        kani::cover!(s > 60, "goal_57_2");
+    }
+
+    #[kani::proof]
+    fn proof_dpop_replay_ring_fifo_eviction_preserves_recent_window() {
+        use crate::internet_egress_tcb::DpopReplayRing64;
+
+        let raw_id: u8 = kani::any();
+        let recent = 10u64 + ((raw_id as u64) % 64u64);
+        let mut ring = DpopReplayRing64::new();
+        let mut i = 1u64;
+        while i < 74u64 {
+            assert!(ring.verify_and_record(i, 1000, 1000, 60));
+            i += 1;
+        }
+        // Every entry in the latest 64-slot FIFO window (10..=73) remains rejected on replay.
+        assert!(!ring.verify_and_record(recent, 1000, 1000, 60));
+        // Evicted oldest slot (1) may be admitted only outside the 64-slot window.
+        assert!(ring.cursor == 9 && ring.count == 64);
+
+        kani::cover!(recent == 10, "goal_58_1");
+        kani::cover!(recent > 10, "goal_58_2");
+    }
 }
 
 #[cfg(test)]

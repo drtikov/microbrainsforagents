@@ -1251,10 +1251,10 @@ pub extern "C" fn aetheris_rt_cbf_watchdog_scale(age_ms: f64, ttl_ms: f64, ramp_
     rt_cbf::watchdog_authority_scale(age_ms, ttl_ms, ramp_ms)
 }
 
-/// Returns the packed v0.38.0 real-time C-ABI version (`0x00260001`).
+/// Returns the packed v0.39.0 real-time C-ABI version (`0x00270001`).
 #[no_mangle]
 pub extern "C" fn aetheris_rt_abi_version() -> u32 {
-    0x0026_0001
+    0x0027_0001
 }
 
 /// Evaluates the C2 quintic minimum-jerk blend kernel `(alpha, dalpha, ddalpha)` on `s in [0, 1]`.
@@ -1426,6 +1426,71 @@ pub extern "C" fn aetheris_rt_worst_case_braking_scale_milli(
         nominal_mu_milli,
         mu_lo_milli,
     )
+}
+
+/// Classifies an IPv4 address for outbound egress (`0` allowed, `1` metadata, `2` loopback, `3` private/reserved, `-1` null).
+///
+/// # Safety
+/// `ip4_ptr` must point to 4 readable `u8` bytes.
+#[no_mangle]
+pub unsafe extern "C" fn aetheris_rt_classify_ipv4_egress(
+    ip4_ptr: *const u8,
+    allow_loopback: i32,
+    allow_private: i32,
+) -> i32 {
+    if ip4_ptr.is_null() {
+        return -1;
+    }
+    // SAFETY: Null check passed above; caller guarantees 4 readable bytes per contract.
+    let s = unsafe { core::slice::from_raw_parts(ip4_ptr, 4) };
+    aetheris_rt_core::internet_egress_tcb::classify_ipv4_egress(
+        [s[0], s[1], s[2], s[3]],
+        allow_loopback != 0,
+        allow_private != 0,
+    ) as i32
+}
+
+/// Classifies an IPv6 address with recursive NAT64/6to4/Teredo/ISATAP tunnel unwrapping (`-1` null, `0..=3` verdict).
+///
+/// # Safety
+/// `ip16_ptr` must point to 16 readable `u8` bytes.
+#[no_mangle]
+pub unsafe extern "C" fn aetheris_rt_classify_ipv6_egress(
+    ip16_ptr: *const u8,
+    allow_loopback: i32,
+    allow_private: i32,
+) -> i32 {
+    if ip16_ptr.is_null() {
+        return -1;
+    }
+    // SAFETY: Null check passed above; caller guarantees 16 readable bytes per contract.
+    let s = unsafe { core::slice::from_raw_parts(ip16_ptr, 16) };
+    let ip = [
+        s[0], s[1], s[2], s[3], s[4], s[5], s[6], s[7], s[8], s[9], s[10], s[11], s[12], s[13],
+        s[14], s[15],
+    ];
+    aetheris_rt_core::internet_egress_tcb::classify_ipv6_egress(
+        ip,
+        allow_loopback != 0,
+        allow_private != 0,
+    ) as i32
+}
+
+/// Inspects DNS hostname bytes for RFC 1035 overflow or encoded tunneling (`0` clean, `1` invalid, `2` tunnel, `-1` null).
+///
+/// # Safety
+/// When `host_len > 0`, `host_ptr` must point to `host_len` readable `u8` bytes.
+#[no_mangle]
+pub unsafe extern "C" fn aetheris_rt_inspect_dns_exfil(
+    host_ptr: *const u8,
+    host_len: usize,
+) -> i32 {
+    if host_ptr.is_null() || host_len > 4096 {
+        return -1;
+    }
+    // SAFETY: Null and bounded-length checks passed above; caller guarantees readable slice.
+    let bytes = unsafe { core::slice::from_raw_parts(host_ptr, host_len) };
+    aetheris_rt_core::internet_egress_tcb::inspect_dns_exfil_bytes(bytes) as i32
 }
 
 /// Zero-heap C-ABI ISO/TS 15066 Speed & Separation Monitoring max safe speed (m/s).

@@ -13,6 +13,7 @@ pub mod dds_wire_firewall;
 pub mod episode_hysteresis;
 pub mod epistemic_science;
 pub mod formal_proofs;
+pub mod internet_egress_tcb;
 pub mod iso15066;
 pub mod kinematic_and_topology;
 pub mod math;

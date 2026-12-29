@@ -91,6 +91,11 @@ def validate_mcp_oauth_metadata(
     pinned_issuer: Optional[str] = None,
     expected_resource: Optional[str] = None,
     token_claims: Optional[Mapping[str, Any]] = None,
+    dpop_proof: Optional[str] = None,
+    expected_htm: str = "POST",
+    access_token: Optional[str] = None,
+    dpop_replay_window: Optional[Any] = None,
+    now_s: Optional[float] = None,
 ) -> Dict[str, Any]:
     """Enforce OAuth 2.1 + PKCE S256 + RFC 8707 audience/resource checks for remote MCP servers."""
     findings: List[str] = []
@@ -119,11 +124,36 @@ def validate_mcp_oauth_metadata(
         if target_res and target_res not in aud_list:
             findings.append("rfc8707_audience_mismatch")
 
+    dpop_required = bool(auth_metadata.get("dpop_bound_access_tokens_required"))
+    dpop_jkt: Optional[str] = None
+    if dpop_proof is not None or dpop_required:
+        from .core.dpop_and_webhook_auth import verify_ed25519_dpop_proof
+
+        if not dpop_proof:
+            findings.append("missing_required_dpop_proof")
+        else:
+            cnf = token_claims.get("cnf") if isinstance(token_claims, Mapping) else None
+            exp_jkt = str(cnf.get("jkt") or "").strip() if isinstance(cnf, Mapping) and cnf.get("jkt") else None
+            dpop_res = verify_ed25519_dpop_proof(
+                dpop_proof,
+                expected_htm=expected_htm,
+                expected_htu=server_url,
+                access_token=access_token,
+                expected_jkt=exp_jkt,
+                replay_window=dpop_replay_window,
+                now_s=now_s,
+            )
+            if not dpop_res["valid"]:
+                findings.append(f"dpop_invalid:{dpop_res['reason']}")
+            else:
+                dpop_jkt = dpop_res["jkt"]
+
     valid = len(findings) == 0
     return {
         "valid": valid,
         "decision": "allow" if valid else "deny",
         "issuer": issuer,
+        "dpop_jkt": dpop_jkt,
         "findings": findings,
     }
 
