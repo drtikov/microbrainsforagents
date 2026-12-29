@@ -795,6 +795,8 @@ def main(argv: Optional[List[str]] = None) -> int:
     parser.add_argument("--check-budget", action="store_true", help="Verify markdown file character budget and unreplaced placeholders")
     parser.add_argument("--max-chars", type=int, default=10_000, help="Character ceiling for --check-budget (default: 10000)")
     parser.add_argument("--compliance", action="store_true", help="Print the ISO 10218 / IEC 62443 evidence gap analysis (not a certification)")
+    parser.add_argument("--capabilities", action="store_true", help="Verify and print the 4-tier evidence registry for all 76 domains")
+    parser.add_argument("--verify-wiring", action="store_true", help="Run counterfactual behavioral wiring probes on active modules")
     parser.add_argument("--stop-cert", default=None, metavar="FILE", help="Verify a sealed T0/T1/T2 stop-latency certificate JSON")
     parser.add_argument("--hardware", action="store_true", help="Inspect local accelerator and runtime availability")
     parser.add_argument("--rt", action="store_true", help="Inspect real-time host readiness (PREEMPT_RT, CPU isolation, mlockall)")
@@ -898,6 +900,26 @@ def main(argv: Optional[List[str]] = None) -> int:
             print(f"[{'ok' if ok else 'FAIL'}] stop certificate status={payload.get('status')} seal={seal} "
                   f"samples={payload.get('sample_count')} threshold_ms={payload.get('threshold_ms')}")
         return 0 if ok else 1
+
+    if args.capabilities:
+        from .core.capability_tiers import load_and_verify_capability_tiers
+
+        rep = load_and_verify_capability_tiers()
+        if args.json:
+            print(json.dumps(rep, indent=2))
+        else:
+            print(f"ok={rep['ok']} total={rep['total_registered_domains']} tiers={rep['tier_counts']}")
+        return 0 if rep["ok"] else 1
+
+    if args.verify_wiring:
+        from .core.behavioral_wiring import run_behavioral_wiring_probes
+
+        rep = run_behavioral_wiring_probes()
+        if args.json:
+            print(json.dumps(rep, indent=2))
+        else:
+            print(f"ok={rep['ok']} passed={rep['passed']}/{rep['total']}")
+        return 0 if rep["ok"] else 1
 
     if args.compliance:
         from .core.compliance_evidence import ComplianceAssessor, collect_default_evidence

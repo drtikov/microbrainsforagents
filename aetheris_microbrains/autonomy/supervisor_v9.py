@@ -2,83 +2,27 @@
 
 import json
 import sqlite3
-import time
-from ..hosts.isaac_inspection import CASES, availability, backend
+from ..hosts.isaac_inspection import availability
 from . import inspection_transfer
 from .deliveries import Host
+from .kernel import AutonomyKernel
 from .mission_store import Journal
 from .robot_evidence import trace
-from .robot_missions import mission
-from .supervisor_v7 import claim, release
+
+_KERNEL = AutonomyKernel()
 
 
-def cycle(host, profile, seed, continuous=False, *, drill=None):
-    factory = backend(profile)
-    scope = "v9/" + profile
-    journal = Journal(host)
-    lease = claim(journal, scope, time.time())
-    if not lease:
-        return dict(state="busy", profile=profile)
-    generation, batch = lease
-
-    def renew(db):
-        now = time.time()
-        if not db.execute(
-            "UPDATE v7_jobs SET expires=? WHERE scope=? AND generation=? AND expires>?",
-            (now + 300, scope, generation, now),
-        ).rowcount:
-            raise ValueError("expired inspection lease")
-
-    advance = False
-    try:
-        arm = "C"
-        cases = CASES
-        route_generation = 0
-        if drill:
-            from .security_trials import active
-
-            arm, route_generation = active(journal, drill)
-            if profile != "inspection-replay" or arm not in ("A", "C"):
-                raise ValueError("invalid rollback exercise")
-            cases = ("glare",)
-        index = seed + (batch if continuous else 0) * len(CASES)
-        results = []
-        consistent = True
-        for offset, case in enumerate(cases):
-            report = mission(
-                host,
-                profile,
-                factory,
-                index + offset,
-                case,
-                arm=arm,
-                scope=drill or "pilot",
-                guard=renew,
-                generation=generation,
-            )
-            if report["state"] != "pending":
-                consistent &= trace(host, report["mission"])["consistent"]
-            results.append(report)
-            if not consistent:
-                break
-        advance = (
-            continuous and consistent and all(r["state"] != "pending" for r in results)
-        )
-        return dict(
-            profile=profile,
-            simulation_only=True,
-            arm=arm,
-            route_generation=route_generation,
-            missions=results,
-            consistent=consistent,
-            verified=sum(
-                r["state"] == "verified" and not r.get("prior_execution")
-                for r in results
-            ),
-            seed=index,
-        )
-    finally:
-        release(journal, scope, generation, advance)
+def cycle(host, profile, seed, continuous=False, *, drill=None, mission_kind="pump_inspection", map_generation=1, count_conflict=False):
+    return _KERNEL.run_campaign(
+        host,
+        profile,
+        seed,
+        continuous=continuous,
+        drill=drill,
+        mission_kind=mission_kind,
+        map_generation=map_generation,
+        count_conflict=count_conflict,
+    )
 
 
 def command(args):

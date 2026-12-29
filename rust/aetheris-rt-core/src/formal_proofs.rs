@@ -1261,6 +1261,121 @@ mod kani_proofs {
         kani::cover!((s1 ^ s2).count_ones() <= 4, "goal_29_1");
         kani::cover!((s1 ^ s2).count_ones() > 4, "goal_29_2");
     }
+
+    #[kani::proof]
+    fn proof_point_speed_margin_relational_monotonicity() {
+        use crate::rt_cbf::{point_speed_margin, EpistemicUncertaintyEnvelope};
+
+        let age1_ms: u16 = kani::any();
+        let d_age_ms: u16 = kani::any();
+        let reg1_mm: u16 = kani::any();
+        let d_reg_mm: u16 = kani::any();
+        let speed_mm_s: u16 = kani::any();
+        let calibrated: bool = kani::any();
+
+        let age1 = (age1_ms as f64) * 0.001;
+        let age2 = (age1_ms.saturating_add(d_age_ms) as f64) * 0.001;
+        let reg1 = (reg1_mm as f64) * 0.001;
+        let reg2 = (reg1_mm.saturating_add(d_reg_mm) as f64) * 0.001;
+        let speed = (speed_mm_s as f64) * 0.001;
+
+        let e1 = EpistemicUncertaintyEnvelope {
+            observation_age_s: age1,
+            max_age_s: 1.0,
+            registration_error_m: reg1,
+            max_registration_error_m: 0.5,
+            regime_residual: 0.0,
+            regime_tolerance: 0.0,
+            lipschitz_h: 2.0,
+            max_velocity_rad_s: 0.0,
+            scale_preserved: true,
+            lineage_verified: true,
+        };
+        let e2 = EpistemicUncertaintyEnvelope {
+            observation_age_s: age2,
+            registration_error_m: reg2,
+            ..e1
+        };
+
+        let uncal = point_speed_margin(&e1, speed, false);
+        assert!(!uncal.admitted);
+        assert!(uncal.crossfade_to_damping);
+
+        let r1 = point_speed_margin(&e1, speed, calibrated);
+        let r2 = point_speed_margin(&e2, speed, calibrated);
+        if r1.admitted && r2.admitted {
+            assert!(r2.margin_inflation >= r1.margin_inflation);
+            assert!(r2.authority_scale <= r1.authority_scale);
+        }
+
+        kani::cover!(calibrated && r1.admitted && r2.admitted && d_age_ms > 0, "goal_40_1");
+        kani::cover!(!calibrated && !r1.admitted, "goal_40_2");
+    }
+
+    #[kani::proof]
+    fn proof_delegation_chain_step_invariant_and_posture_latch() {
+        use crate::autonomous_swarm_guard::{KernelInvariantFloorGuard, TIER_KERNEL_SAFE_HOLD};
+
+        let f0: u8 = kani::any();
+        let dl0: u64 = kani::any();
+        let f1: u8 = kani::any();
+        let dl1: u64 = kani::any();
+        let f2: u8 = kani::any();
+        let dl2: u64 = kani::any();
+        let tick: u64 = kani::any();
+
+        let mut g = KernelInvariantFloorGuard::new(f0, dl0);
+        let init_floor = g.min_floor;
+        let ok1 = g.delegate_to_child(f1, dl1);
+        if !ok1 {
+            assert!(g.attenuation_violation_latched);
+            assert_eq!(g.current_posture, TIER_KERNEL_SAFE_HOLD);
+            assert_eq!(g.step_tick(tick), TIER_KERNEL_SAFE_HOLD);
+        } else {
+            assert!(g.min_floor >= init_floor);
+            assert!(g.defer_deadline_tick <= dl0);
+            let mid_floor = g.min_floor;
+            let mid_dl = g.defer_deadline_tick;
+            let ok2 = g.delegate_to_child(f2, dl2);
+            if ok2 {
+                assert!(g.min_floor >= mid_floor);
+                assert!(g.min_floor >= init_floor);
+                assert!(g.defer_deadline_tick <= mid_dl);
+                assert!(g.defer_deadline_tick <= dl0);
+            } else {
+                assert!(g.attenuation_violation_latched);
+                assert_eq!(g.step_tick(tick), TIER_KERNEL_SAFE_HOLD);
+            }
+        }
+
+        kani::cover!(ok1 && g.min_floor >= init_floor, "goal_41_1");
+        kani::cover!(!ok1 && g.step_tick(tick) == TIER_KERNEL_SAFE_HOLD, "goal_41_2");
+    }
+
+    #[kani::proof]
+    #[kani::unwind(10)]
+    fn proof_quarantine_epoch_persistence_and_authenticated_reset() {
+        use crate::autonomous_swarm_guard::LineageResamplingLockoutGuard8;
+
+        let base: u64 = kani::any();
+        let far: u64 = kani::any();
+        let mut lg = LineageResamplingLockoutGuard8::new(2, 4);
+        assert!(lg.record_rejected_probe(base));
+        if (base ^ far).count_ones() > 4 {
+            assert!(lg.record_rejected_probe(far));
+            assert!(!lg.quarantine_latched);
+            assert!(!lg.record_rejected_probe(base ^ 1));
+            assert!(lg.quarantine_latched);
+            assert!(!lg.reset_with_clean_room_receipt(false));
+            assert!(lg.quarantine_latched);
+            assert!(lg.reset_with_clean_room_receipt(true));
+            assert!(!lg.quarantine_latched);
+            assert!(lg.record_rejected_probe(base));
+        }
+
+        kani::cover!((base ^ far).count_ones() > 4, "goal_42_1");
+        kani::cover!((base ^ far).count_ones() <= 4, "goal_42_2");
+    }
 }
 
 #[cfg(test)]

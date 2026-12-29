@@ -254,6 +254,13 @@ CORE_SECURITY_MODULES: Tuple[str, ...] = (
     "core/verifier_isolation_and_cheat_genealogy",
     "core/autonomous_counterfactual_and_remediation",
     "core/domain_cartridges_v035",
+    "core/causal_effect_kernel",
+    "core/crypto_provider",
+    "core/native_attestation",
+    "core/effect_bundle",
+    "core/behavioral_wiring",
+    "core/multi_family_effect_bench",
+    "core/capability_tiers",
 )
 
 LAB_RESEARCH_MODULES: Tuple[str, ...] = (
@@ -492,6 +499,7 @@ EXPERIMENTAL_AND_TOOLS_MODULES: Tuple[str, ...] = (
     "autonomy/machine",
     "autonomy/store",
     "autonomy/verification",
+    "autonomy/kernel",
     "mcp_server",
     "core/microbrain_server",
     "core/microbrain_telemetry",

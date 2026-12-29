@@ -1022,6 +1022,17 @@ def main(argv: Optional[List[str]] = None) -> int:
     p_fv.add_argument("--min-version", type=int, default=0, help="Minimum accepted monotonic bundle version")
     p_fv.add_argument("--journal-path", default="", help="Optional decision_journal.jsonl path for attestation")
     p_fv.add_argument("--json", action="store_true", help="Output verification/attestation report as JSON")
+
+    p_vb = sub.add_parser("verify-bundle", help="Verify a pinned effect-bundle/2 or inspection-receipt/1 offline")
+    p_vb.add_argument("--bundle", required=True, help="Path to bundle JSON")
+    p_vb.add_argument("--pin", required=True, help="Expected SHA-256 bundle pin")
+    p_vb.add_argument("--trust-anchor", default=None, help="Expected Ed25519 public key hex")
+    p_vb.add_argument("--strict-crypto", action="store_true", help="Reject python-stdlib-compat signatures")
+    p_vb.add_argument("--json", action="store_true", help="Output verification result as JSON")
+
+    p_eb = sub.add_parser("effect-bench", help="Run the 4-cluster multi-family causal effect benchmark")
+    p_eb.add_argument("--families-per-cluster", type=int, default=25, help="Independent families per cluster")
+    p_eb.add_argument("--json", action="store_true", help="Output benchmark report as JSON")
     p_fv.add_argument("--enclave-dir", default=None, help="Optional SROS2 enclave directory to validate")
     p_fv.add_argument("--command-topic", action="append", default=None, help="Command topic required to be publish-allowed/encrypted in the enclave")
     p_fv.add_argument("--attestation", default=None, help="Optional node attestation evidence JSON")
@@ -1650,6 +1661,44 @@ def main(argv: Optional[List[str]] = None) -> int:
             print(format_scan_report(rep))
             if known.write_policy:
                 print(f"  Starter policy written to: {known.write_policy}")
+        return 0
+
+    if known.command == "verify-bundle":
+        bundle_data = json.loads(Path(known.bundle).read_text(encoding="utf-8"))
+        if bundle_data.get("schema") == "inspection-receipt/1":
+            from .autonomy.robot_evidence import verify_bundle as _verify_legacy
+
+            ok = bool(_verify_legacy(bundle_data, known.pin))
+            rep = {"ok": ok, "schema": "inspection-receipt/1", "outcome": "verified" if ok else "invalid_bundle"}
+        else:
+            from .core.effect_bundle import verify_effect_bundle_v2
+
+            rep = verify_effect_bundle_v2(
+                bundle_data,
+                known.pin,
+                trusted_pubkey_hex=known.trust_anchor,
+                strict_crypto=bool(known.strict_crypto),
+            )
+        if known.json:
+            print(json.dumps(rep, indent=2))
+        else:
+            print(f"ok={rep['ok']} outcome={rep.get('outcome')} reasons={rep.get('reasons', [])}")
+        return 0 if rep["ok"] else 1
+
+    if known.command == "effect-bench":
+        from .core.multi_family_effect_bench import run_multi_family_effect_benchmark
+
+        rep = run_multi_family_effect_benchmark(families_per_cluster=int(known.families_per_cluster))
+        if known.json:
+            print(json.dumps(rep, indent=2))
+        else:
+            mb = rep["arms"]["microbrains_2pcec"]
+            print(
+                f"families={rep['independent_family_components']} "
+                f"clean_rate={mb['verified_clean_rate']} "
+                f"dup_rate={mb['duplicate_effect_rate']} "
+                f"e_value={rep['e_value_vs_naive']}"
+            )
         return 0
 
     if known.command == "verify-core":

@@ -389,6 +389,36 @@
         "goal_30_1",
         "goal_30_2"
       ]
+    },
+    {
+      "harness": "formal_proofs::kani_proofs::proof_point_speed_margin_relational_monotonicity",
+      "lane": "nightly",
+      "scope": "Paired calibrated point-speed envelopes with fixed valid limits. Monotone margin inflation and non-increasing authority scale; uncalibrated rejected.",
+      "excluded": "Non-fixed Lipschitz constants or hardware sensor calibration truth",
+      "required_covers": [
+        "goal_40_1",
+        "goal_40_2"
+      ]
+    },
+    {
+      "harness": "formal_proofs::kani_proofs::proof_delegation_chain_step_invariant_and_posture_latch",
+      "lane": "nightly",
+      "scope": "Two-hop symbolic delegation narrowing preserves minimum floor and deadline; any violation latches TIER_KERNEL_SAFE_HOLD permanently across step_tick.",
+      "excluded": "Unbounded delegation chains or persistent storage crashes",
+      "required_covers": [
+        "goal_41_1",
+        "goal_41_2"
+      ]
+    },
+    {
+      "harness": "formal_proofs::kani_proofs::proof_quarantine_epoch_persistence_and_authenticated_reset",
+      "lane": "nightly",
+      "scope": "Distant probe does not prematurely latch max_strikes=2; subsequent near-duplicate latches, unauthenticated reset fails, authenticated reset opens a clean epoch.",
+      "excluded": "Cross-worker network reordering or arbitrary probe histories > 8 slots",
+      "required_covers": [
+        "goal_42_1",
+        "goal_42_2"
+      ]
     }
   ]
 }

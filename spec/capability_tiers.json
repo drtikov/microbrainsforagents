@@ -1,0 +1,102 @@
+{
+  "schema": "capability-tiers/1",
+  "version": "0.36.0",
+  "tiers": {
+    "tier_1_fault_and_service_verified": {
+      "label": "Tier 1 — Fault & Service Verified (2PCEC / Receiver Witness / Negative Controls)",
+      "domains": [
+        "autonomous_coding_ci",
+        "finops",
+        "industrial_asset",
+        "humanoid_whole_body",
+        "sci_discovery",
+        "ics_ot_historian_integrity",
+        "autonomous_verifier_integrity",
+        "autonomous_breach_containment"
+      ]
+    },
+    "tier_2_sim_and_replay_verified": {
+      "label": "Tier 2 — Simulation / Replay Verified (MuJoCo / HIL / Paired Benchmarks)",
+      "domains": [
+        "aerial",
+        "mobility",
+        "plc",
+        "process_sis",
+        "rotating_machinery_tribology",
+        "bridge_civil_shm",
+        "discrete_packaging_lineops",
+        "autonomous_checkpoint_and_rl_pipeline",
+        "autonomous_swarm_board_governance",
+        "rehab_exoskeleton",
+        "subsea_rov",
+        "surgical_interventional",
+        "cua",
+        "browser"
+      ]
+    },
+    "tier_3_stateful_contract_verified": {
+      "label": "Tier 3 — Stateful Envelope Contract Verified (Dedicated Freshness & Bounds)",
+      "domains": [
+        "agtech",
+        "bms",
+        "clinical",
+        "coldchain",
+        "energy",
+        "gpu",
+        "medical",
+        "netops",
+        "onchain",
+        "quant",
+        "rf_spectrum",
+        "secops",
+        "space",
+        "sre",
+        "supply_chain",
+        "telecom",
+        "water",
+        "wetlab"
+      ]
+    },
+    "tier_4_declarative_polytope_spec": {
+      "label": "Tier 4 — Declarative Polytope Cartridge (Contract-Only Until Paired with Receiver Witness)",
+      "domains": [
+        "additive_manufacturing",
+        "aquaculture_recirculating_ras",
+        "av_traffic_v2x_corridor",
+        "biomanufacturing_gmp",
+        "construction_heavy_machinery",
+        "database_data_eng",
+        "datacenter_cooling",
+        "district_heating_chp_steam",
+        "earth_climate_geoengineering",
+        "elevator_ropeway_vertical_transit",
+        "emergency_response",
+        "enterprise_commerce_support",
+        "ev_charging_v2g",
+        "food_haccp_pasteurization",
+        "genomics_biosafety_screening",
+        "geothermal_ccs_subsurface",
+        "heritage_archival_conservation",
+        "hydrogen_process_refining",
+        "iam_zero_trust",
+        "legal_contract_compliance",
+        "lng_cryogenic_boiloff_terminal",
+        "maritime_aviation",
+        "materials_battery_synthesis",
+        "metallurgy_foundry_molten",
+        "mining_geotech",
+        "nuclear_fusion",
+        "offshore_wind_hvdc",
+        "paper_textile_web_converting",
+        "pharma_lyophilization_sterile",
+        "precision_optics_astronomy",
+        "quantum_cryo_control",
+        "radiation_oncology_imaging",
+        "rail_signaling",
+        "semiconductor_fab",
+        "smart_building_ashrae_smoke",
+        "water_desalination_ro_membrane"
+      ]
+    }
+  }
+}
