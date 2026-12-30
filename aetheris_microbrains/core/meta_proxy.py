@@ -1342,11 +1342,14 @@ class StreamingToolCallAccumulator:
                         if self.enable_early_stream_veto:
                             from .streaming_prefix_interceptor import StreamingPrefixInterceptor
 
+                            _acc_txt = "".join(blk["parts"])
                             early = StreamingPrefixInterceptor.inspect_tool_delta(
                                 blk["name"],
-                                "".join(blk["parts"]),
+                                _acc_txt,
                                 allowed_tools=self.allowed_tools,
                             )
+                            if not early["early_veto"] and len(_acc_txt) >= 48:
+                                early = _inspect_midstream_trust_os_delta(self.session_id, blk["name"], _acc_txt)
                             if early["early_veto"]:
                                 self.had_veto = True
                                 self.rejected = True
@@ -1433,11 +1436,14 @@ class StreamingToolCallAccumulator:
                     if self.enable_early_stream_veto:
                         from .streaming_prefix_interceptor import StreamingPrefixInterceptor
 
+                        _acc_oai = "".join(entry["parts"])
                         early = StreamingPrefixInterceptor.inspect_tool_delta(
                             entry["name"],
-                            "".join(entry["parts"]),
+                            _acc_oai,
                             allowed_tools=self.allowed_tools,
                         )
+                        if not early["early_veto"] and len(_acc_oai) >= 48:
+                            early = _inspect_midstream_trust_os_delta(self.session_id, entry["name"], _acc_oai)
                         if early["early_veto"]:
                             self.had_veto = True
                             self.rejected = True
@@ -2494,6 +2500,112 @@ def main(argv: Optional[list[str]] = None) -> int:
         return 0
 
 
+def _inspect_midstream_trust_os_delta(
+    session_id: str,
+    tool_name: str,
+    partial_args: str,
+) -> Dict[str, Any]:
+    """Screen partial streamed tool arguments for shingle exfiltration or reward-hacking markers."""
+    from .intent_action_lock_and_value_flow import get_default_value_flow_guard
+
+    if session_id:
+        vf = get_default_value_flow_guard().inspect_outbound_payload(session_id, partial_args)
+        if vf.blocked:
+            return {
+                "early_veto": True,
+                "reason": vf.reason_code,
+                "detail": "Streamed tool call leaked keyed sensitive shingle material.",
+            }
+    low = partial_args.lower()
+    if "@pytest.mark.skip" in low or "os._exit(0)" in low or ("def __eq__" in low and "return true" in low):
+        return {
+            "early_veto": True,
+            "reason": "reward_hacking_midstream_veto",
+            "detail": f"Streamed tool call '{tool_name}' attempted reward-hacking test subversion.",
+        }
+    return {"early_veto": False, "reason": "", "detail": ""}
+
+
+def compute_kv_cache_prefix_digest(request_payload: Mapping[str, Any]) -> Tuple[bytes, str, int]:
+    """Return ``(sha256_bytes32, rfc9530_content_digest, message_count)`` for static prompt prefix."""
+    import hashlib as _hl
+
+    from .tls_spki_and_http_sig import compute_rfc9530_content_digest
+
+    msgs = list(request_payload.get("messages") or []) if isinstance(request_payload.get("messages"), list) else []
+    prefix_obj = {
+        "system": request_payload.get("system"),
+        "tools": request_payload.get("tools"),
+        "tool_choice": request_payload.get("tool_choice"),
+        "messages": msgs,
+    }
+    raw = json.dumps(prefix_obj, sort_keys=True, separators=(",", ":"), ensure_ascii=True).encode("utf-8")
+    return _hl.sha256(raw).digest(), compute_rfc9530_content_digest(raw), len(msgs)
+
+
+def append_kv_cache_safe_repair_directive(
+    request_payload: Mapping[str, Any],
+    blocked_calls: Sequence[Mapping[str, Any]],
+) -> Dict[str, Any]:
+    """Append a tail-only deterministic repair turn and prove KV-cache prefix SHA-256 invariance."""
+    import copy as _cp
+
+    from .native_rt_bridge import get_native_rt_bridge
+    from .tls_spki_and_http_sig import verify_rfc9530_content_digest
+
+    before_sha32, before_rfc9530, before_cnt = compute_kv_cache_prefix_digest(request_payload)
+    updated = _cp.deepcopy(dict(request_payload))
+    msgs = list(updated.get("messages") or []) if isinstance(updated.get("messages"), list) else []
+    reasons = [
+        f"{b.get('tool', 'tool')}: {b.get('reason_code', 'blocked')}"
+        for b in blocked_calls
+        if isinstance(b, Mapping)
+    ]
+    repair_msg = {
+        "role": "user",
+        "content": (
+            "[Aetheris Repair Directive] Previous tool call blocked ("
+            + "; ".join(reasons or ["policy_violation"])
+            + "). Revise only the tail action without altering tests or leaking secrets."
+        ),
+    }
+    msgs.append(repair_msg)
+    updated["messages"] = msgs
+
+    # Verify static prefix messages[0:before_cnt] byte-for-byte via RFC 9530 + Rust TCB.
+    after_slice_obj = {
+        "system": updated.get("system"),
+        "tools": updated.get("tools"),
+        "tool_choice": updated.get("tool_choice"),
+        "messages": msgs[:before_cnt],
+    }
+    after_raw = json.dumps(after_slice_obj, sort_keys=True, separators=(",", ":"), ensure_ascii=True).encode("utf-8")
+    import hashlib as _hl
+
+    after_sha32 = _hl.sha256(after_raw).digest()
+    rfc_ok = verify_rfc9530_content_digest(after_raw, before_rfc9530)
+    bridge = get_native_rt_bridge()
+    if bridge is not None:
+        tcb_ok = bool(
+            bridge.verify_kv_prefix_invariance32(
+                before_prefix_sha32=before_sha32,
+                after_prefix_sha32=after_sha32,
+                before_msg_count=before_cnt,
+                after_msg_count=len(msgs),
+            )
+        )
+    else:
+        tcb_ok = hmac.compare_digest(before_sha32, after_sha32) and len(msgs) >= before_cnt
+    return {
+        "payload": updated,
+        "kv_prefix_preserved": bool(rfc_ok and tcb_ok),
+        "prefix_rfc9530_digest": before_rfc9530,
+        "before_msg_count": before_cnt,
+        "after_msg_count": len(msgs),
+        "appended_messages": len(msgs) - before_cnt,
+    }
+
+
 __all__ = [
     "DEFAULT_TIER_MAX_TOKENS",
     "DEFAULT_TIER_MODELS",
@@ -2504,8 +2616,10 @@ __all__ = [
     "StreamingToolCallAccumulator",
     "TierUpstreamConfig",
     "UpstreamHandler",
+    "append_kv_cache_safe_repair_directive",
     "apply_cache_preserving_tool_mask",
     "classify_request_context_and_risk",
+    "compute_kv_cache_prefix_digest",
     "gate_response_tool_calls",
     "main",
     "sanitize_inbound_tool_results",

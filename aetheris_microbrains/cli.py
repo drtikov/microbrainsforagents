@@ -1062,9 +1062,30 @@ def main(argv: Optional[List[str]] = None) -> int:
 
     p_tos = sub.add_parser(
         "trust-os-audit",
-        help="Run v0.43.0 live 8-stage Aetheris Trust-OS compositional verification and signed GSN bundle",
+        help="Run v0.44.0 live 10-stage Aetheris Trust-OS compositional verification and signed GSN bundle",
     )
     p_tos.add_argument("--json", action="store_true", help="Output Trust-OS audit report as JSON")
+
+    p_as = sub.add_parser(
+        "attest-session",
+        help="Mint Ed25519-signed RFC 6962 + RFC 9530 commit attestation (+ optional CycloneDX SBOM)",
+    )
+    p_as.add_argument("--session-id", required=True, help="Session ID to attest")
+    p_as.add_argument("--workspace", default=".", help="Workspace root directory")
+    p_as.add_argument("--out", default="", help="Optional output path for attestation JSON")
+    p_as.add_argument("--sbom-out", default="", help="Optional output path for CycloneDX 1.5 SBOM JSON")
+    p_as.add_argument("--no-require-validation", action="store_true", help="Allow attestation without post-edit validation")
+    p_as.add_argument("--json", action="store_true", help="Output attestation JSON to stdout")
+
+    p_va = sub.add_parser(
+        "verify-attestation",
+        help="Verify Ed25519 agent commit attestation, RFC 9530 digest, Merkle proofs and disk parity",
+    )
+    p_va.add_argument("--attestation", required=True, help="Path to attestation JSON")
+    p_va.add_argument("--workspace", default=".", help="Workspace root directory")
+    p_va.add_argument("--trust-pubkey", action="append", default=None, help="Trusted Ed25519 pubkey hex")
+    p_va.add_argument("--no-require-validation", action="store_true", help="Skip Mutate->Validate check")
+    p_va.add_argument("--json", action="store_true", help="Output verification JSON to stdout")
     p_fv.add_argument("--enclave-dir", default=None, help="Optional SROS2 enclave directory to validate")
     p_fv.add_argument("--command-topic", action="append", default=None, help="Command topic required to be publish-allowed/encrypted in the enclave")
     p_fv.add_argument("--attestation", default=None, help="Optional node attestation evidence JSON")
@@ -1917,6 +1938,22 @@ def main(argv: Optional[List[str]] = None) -> int:
             "trust_os_compositional_gsn_verified": bool(
                 __import__("aetheris_microbrains.core.assurance_case", fromlist=["verify_trust_os_compositional_assurance"]).verify_trust_os_compositional_assurance(sign_bundle=False)["ok"]
             ),
+            "anti_reward_hacking_ast_calibrated": bool(
+                __import__("aetheris_microbrains.core.anti_reward_hacking_and_test_integrity", fromlist=["evaluate_anti_reward_hacking_calibration"]).evaluate_anti_reward_hacking_calibration()["ok"]
+            ),
+            "slsa_agent_commit_provenance_calibrated": bool(
+                __import__("aetheris_microbrains.core.agent_commit_provenance_and_slsa_ledger", fromlist=["evaluate_agent_provenance_calibration"]).evaluate_agent_provenance_calibration()["ok"]
+            ),
+            "kv_cache_prefix_invariance_verified": bool(
+                __import__("aetheris_microbrains.core.meta_proxy", fromlist=["append_kv_cache_safe_repair_directive"]).append_kv_cache_safe_repair_directive(
+                    {"system": "s", "messages": [{"role": "user", "content": "hi"}]},
+                    [{"tool": "Edit", "reason_code": "test"}],
+                )["kv_prefix_preserved"]
+            ),
+            "fieldbus_cia402_ethercat_wkc_verified": bool(
+                __import__("aetheris_microbrains.core.cyber_physical_killchain", fromlist=["CyberPhysicalKillChain"]).CyberPhysicalKillChain.CRITICAL_BREACH_EVENTS
+                >= {"federated_trust_breach", "fieldbus_wkc_mismatch", "reward_hacking_or_verifier_tamper"}
+            ),
         }
         rep = {
             "schema": "internet-sec-audit/v4",
@@ -1939,6 +1976,34 @@ def main(argv: Optional[List[str]] = None) -> int:
         from .core.assurance_case import verify_trust_os_compositional_assurance
 
         rep = verify_trust_os_compositional_assurance(sign_bundle=True)
+        print(json.dumps(rep, indent=2))
+        return 0 if rep["ok"] else 1
+
+    if known.command == "attest-session":
+        from .core.agent_commit_provenance_and_slsa_ledger import mint_agent_commit_attestation
+        from .core.atomic import atomic_write
+
+        rep = mint_agent_commit_attestation(
+            known.session_id,
+            workspace_root=Path(known.workspace),
+            require_validation=not bool(known.no_require_validation),
+            sbom_out_path=(Path(known.sbom_out) if known.sbom_out else None),
+        )
+        if known.out:
+            atomic_write(Path(known.out), rep)
+        print(json.dumps(rep, indent=2))
+        return 0 if rep["ok"] else 1
+
+    if known.command == "verify-attestation":
+        from .core.agent_commit_provenance_and_slsa_ledger import verify_agent_commit_attestation
+
+        att_doc = json.loads(Path(known.attestation).read_text(encoding="utf-8"))
+        rep = verify_agent_commit_attestation(
+            att_doc,
+            workspace_root=Path(known.workspace),
+            trusted_pubkeys_hex=(known.trust_pubkey if known.trust_pubkey else None),
+            require_validation=not bool(known.no_require_validation),
+        )
         print(json.dumps(rep, indent=2))
         return 0 if rep["ok"] else 1
 
