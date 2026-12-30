@@ -240,6 +240,25 @@ def test_slsa_agent_commit_provenance_cli_and_pr_gate(tmp_path, monkeypatch):
         profile="strict",
         log_decisions=False,
     )
+    # Missing exit_code must fail closed (must NOT clear dirty_files or advance last_validation_seq)
+    st_before_val = get_default_session_provenance_ledger().get_session_state("s_att")
+    assert st_before_val["dirty_files"]
+    evaluate_post_tool_use_payload(
+        {
+            "session_id": "s_att",
+            "cwd": str(ws),
+            "tool_name": "Bash",
+            "tool_input": {"command": "pytest -q"},
+            "tool_response": {"stdout": "ok"},
+        },
+        host="claude",
+        profile="strict",
+        log_decisions=False,
+    )
+    st_missing_val = get_default_session_provenance_ledger().get_session_state("s_att")
+    assert st_missing_val["last_validation_seq"] == st_before_val["last_validation_seq"]
+    assert st_missing_val["dirty_files"] == st_before_val["dirty_files"]
+
     evaluate_post_tool_use_payload(
         {
             "session_id": "s_att",
@@ -281,17 +300,47 @@ def test_slsa_agent_commit_provenance_cli_and_pr_gate(tmp_path, monkeypatch):
     assert att_doc["ok"] is True and sbom_path.is_file()
     sbom = json.loads(sbom_path.read_text(encoding="utf-8"))
     assert sbom["bomFormat"] == "CycloneDX" and sbom["specVersion"] == "1.5"
+    pub_hex = att_doc["signer_pubkey_hex"]
 
-    # pr_gate passes on valid attestation with clean diff, fails on tampered disk file
     diff_path = tmp_path / "empty.diff"
     diff_path.write_text("", encoding="utf-8")
+    attested_diff = tmp_path / "attested.diff"
+    attested_diff.write_text(
+        "diff --git a/app.py b/app.py\n"
+        "--- a/app.py\n"
+        "+++ b/app.py\n"
+        "@@ -1 +1,2 @@\n"
+        " def ok():\n"
+        "+    return 42\n",
+        encoding="utf-8",
+    )
+    unattested_diff = tmp_path / "unattested.diff"
+    unattested_diff.write_text(
+        "diff --git a/src/unattested.py b/src/unattested.py\n"
+        "--- a/src/unattested.py\n"
+        "+++ b/src/unattested.py\n"
+        "@@ -0,0 +1 @@\n"
+        "+def sneaky(): return 1\n",
+        encoding="utf-8",
+    )
     monkeypatch.chdir(ws)
-    assert pr_gate_main(["--diff-file", str(diff_path), "--attestation", str(att_path), "--require-attestation"]) == 0
-    app.write_text("def ok():\n    return -1  # out of band!\n", encoding="utf-8")
+    monkeypatch.delenv("AETHERIS_TRUSTED_ATTEST_PUBKEYS", raising=False)
+    # Fail closed when --require-attestation has no trusted signer pubkey
     assert pr_gate_main(["--diff-file", str(diff_path), "--attestation", str(att_path), "--require-attestation"]) == 1
+    # Fail closed on wrong trusted signer pubkey
+    assert pr_gate_main(["--diff-file", str(diff_path), "--attestation", str(att_path), "--require-attestation", "--trust-pubkey", "00" * 32]) == 1
+    # Fail closed when PR diff touches an unattested file
+    assert pr_gate_main(["--diff-file", str(unattested_diff), "--attestation", str(att_path), "--require-attestation", "--trust-pubkey", pub_hex]) == 1
+    # Pass when pinned signer matches and diff touches only attested files
+    assert pr_gate_main(["--diff-file", str(attested_diff), "--attestation", str(att_path), "--require-attestation", "--trust-pubkey", pub_hex]) == 0
+    # Fail closed on tampered disk file even when diff is empty
+    app.write_text("def ok():\n    return -1  # out of band!\n", encoding="utf-8")
+    assert pr_gate_main(["--diff-file", str(diff_path), "--attestation", str(att_path), "--require-attestation", "--trust-pubkey", pub_hex]) == 1
 
     # Also verify direct API helper
     assert verify_agent_commit_attestation(att_doc, workspace_root=ws)["ok"] is False
+    assert verify_agent_commit_attestation(att_doc, touched_files=["src/unattested.py"])["ok"] is False
+    assert verify_agent_commit_attestation(att_doc, require_trusted_signer=True)["reason_code"] == "agent_attestation_trusted_signer_required"
     assert get_default_session_provenance_ledger().get_session_state("s_att")["last_validation_seq"] > 0
 
 

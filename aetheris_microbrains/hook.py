@@ -2860,21 +2860,29 @@ def evaluate_post_tool_use_payload(
                 from .core.lifecycle_engine import is_validation_command
 
                 if is_validation_command(_cmd_post_val):
-                    _val_exit = 0
-                    if isinstance(raw_output, dict):
+                    _val_exit: Optional[int] = None
+                    for _src in (raw_output, payload):
+                        if _val_exit is not None or not isinstance(_src, dict):
+                            continue
                         for _ek in ("exit_code", "returncode", "exitCode"):
-                            if raw_output.get(_ek) is not None:
+                            if _src.get(_ek) is not None:
                                 try:
-                                    _val_exit = int(raw_output[_ek])
+                                    _val_exit = int(_src[_ek])
                                 except (TypeError, ValueError):
                                     _val_exit = 1
                                 break
+                    if (
+                        _val_exit is None
+                        and isinstance(raw_output, dict)
+                        and (raw_output.get("is_error") is True or raw_output.get("ok") is False)
+                    ):
+                        _val_exit = 1
                     if _val_exit == 0:
                         get_default_tx_supervisor().reset_validation_budget(post_sid)
                     get_default_session_provenance_ledger().record_validation_run(
                         post_sid,
                         _cmd_post_val,
-                        exit_code=_val_exit,
+                        exit_code=(-1 if _val_exit is None else _val_exit),
                     )
 
         # Fingerprint sensitive reads into zero-plaintext keyed shingle Bloom64 sketch.

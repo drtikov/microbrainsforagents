@@ -363,12 +363,18 @@ def _scan_one(
     return findings
 
 
-def _summarize_findings(files_scanned: int, findings: List[Dict[str, Any]]) -> Dict[str, Any]:
+def _summarize_findings(
+    files_scanned: int,
+    findings: List[Dict[str, Any]],
+    *,
+    scanned_files: Sequence[str] = (),
+) -> Dict[str, Any]:
     deny_n = sum(1 for f in findings if f["decision"] == "deny")
     esc_n = sum(1 for f in findings if f["decision"] == "escalate")
     return {
         "passed": deny_n == 0 and esc_n == 0,
         "files_scanned": files_scanned,
+        "scanned_files": list(scanned_files),
         "deny_count": deny_n,
         "escalate_count": esc_n,
         "findings": findings,
@@ -407,7 +413,11 @@ def scan_pr_diff(
                 vaccines=eff_vaccines,
             )
         )
-    return _summarize_findings(len(chunks), all_findings)
+    return _summarize_findings(
+        len(chunks),
+        all_findings,
+        scanned_files=[fpath for fpath, _ in chunks],
+    )
 
 
 def scan_pr_paths(
@@ -433,6 +443,7 @@ def scan_pr_paths(
 
     all_findings: List[Dict[str, Any]] = []
     scanned = 0
+    scanned_files: List[str] = []
     for f in files:
         if f.suffix.lower() in _BINARY_EXTS:
             continue
@@ -444,8 +455,9 @@ def scan_pr_paths(
         except OSError:
             continue
         scanned += 1
+        scanned_files.append(rel)
         all_findings.extend(_scan_one(rel, text, policy=cfg))
-    return _summarize_findings(scanned, all_findings)
+    return _summarize_findings(scanned, all_findings, scanned_files=scanned_files)
 
 
 def to_sarif_report(scan_result: Dict[str, Any]) -> Dict[str, Any]:
@@ -545,8 +557,9 @@ def main(argv: Optional[List[str]] = None) -> int:
     parser.add_argument("--format", choices=["text", "markdown", "json", "sarif"], default="text")
     parser.add_argument("--sarif-out", default="", help="Write SARIF 2.1.0 report to this file path")
     parser.add_argument("--attestation", default="", help="Optional Ed25519 agent commit attestation JSON path")
-    parser.add_argument("--require-attestation", action="store_true", help="Fail closed if --attestation is missing or invalid")
+    parser.add_argument("--require-attestation", action="store_true", help="Fail closed if --attestation is missing, unpinned, or invalid")
     parser.add_argument("--trust-pubkey", action="append", default=None, help="Trusted Ed25519 pubkey hex for attestation verification")
+    parser.add_argument("--allow-unpinned-attestation-signer", action="store_true", help="Allow --require-attestation without pinned trusted signer keys")
     parser.add_argument("--fail-on", choices=["deny", "any"], default="any", help="Exit 1 threshold")
     args = parser.parse_args(argv)
 
@@ -588,6 +601,12 @@ def main(argv: Optional[List[str]] = None) -> int:
     if args.attestation or args.require_attestation:
         from .core.agent_commit_provenance_and_slsa_ledger import verify_agent_commit_attestation
 
+        trusted_keys: List[str] = [str(k).strip() for k in (args.trust_pubkey or ()) if str(k).strip()]
+        env_keys = os.getenv("AETHERIS_TRUSTED_ATTEST_PUBKEYS", "")
+        if env_keys:
+            trusted_keys.extend(k.strip() for k in env_keys.split(",") if k.strip())
+        require_signer = bool(args.require_attestation and not args.allow_unpinned_attestation_signer)
+
         if not args.attestation or not Path(args.attestation).is_file():
             att_finding = {
                 "file": args.attestation or "<missing>",
@@ -600,12 +619,26 @@ def main(argv: Optional[List[str]] = None) -> int:
             res["findings"].append(att_finding)
             res["deny_count"] = int(res.get("deny_count", 0)) + 1
             res["passed"] = False
+        elif require_signer and not trusted_keys:
+            att_finding = {
+                "file": args.attestation,
+                "rule_id": "pr_attestation_trusted_signer_required",
+                "severity": "error",
+                "decision": "deny",
+                "message": "Required trusted Ed25519 signer pubkey is missing (--trust-pubkey or AETHERIS_TRUSTED_ATTEST_PUBKEYS)",
+                "line": 1,
+            }
+            res["findings"].append(att_finding)
+            res["deny_count"] = int(res.get("deny_count", 0)) + 1
+            res["passed"] = False
         else:
             att_doc = json.loads(Path(args.attestation).read_text(encoding="utf-8"))
             att_ver = verify_agent_commit_attestation(
                 att_doc,
                 workspace_root=Path.cwd(),
-                trusted_pubkeys_hex=(args.trust_pubkey if args.trust_pubkey else None),
+                touched_files=(res.get("scanned_files") or None),
+                trusted_pubkeys_hex=(trusted_keys or None),
+                require_trusted_signer=require_signer,
             )
             if not att_ver.get("ok"):
                 att_finding = {

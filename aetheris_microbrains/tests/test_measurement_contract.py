@@ -278,6 +278,7 @@ def test_transfer():
         and r["adjusted_mae"] == 0
         and len(r["conditions"]) == 2
         and r["coverage"] == 1
+        and isinstance(r["coverage"], float)
     )
     rows[-1]["grouped"] = "train"
     with pytest.raises(ValueError):

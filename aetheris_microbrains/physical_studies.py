@@ -241,7 +241,7 @@ def transfer(
             k: summary([s for i, s in scores.items() if i != k]) for k in scores
         },
         width=2 * radius if radius is not None else None,
-        coverage=mean(m["covered"] for m in metrics.values())
+        coverage=mean(1.0 if m["covered"] else 0.0 for m in metrics.values())
         if radius is not None
         else None,
     )

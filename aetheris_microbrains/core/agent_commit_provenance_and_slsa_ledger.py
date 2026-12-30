@@ -397,6 +397,7 @@ def verify_agent_commit_attestation(
     workspace_root: Optional[Path | str] = None,
     touched_files: Optional[Sequence[str]] = None,
     trusted_pubkeys_hex: Optional[Sequence[str]] = None,
+    require_trusted_signer: bool = False,
     require_validation: bool = True,
 ) -> Dict[str, Any]:
     """Verify Ed25519, RFC 9530 Content-Digest, RFC 6962 Merkle proofs, disk parity & LTL invariants."""
@@ -412,8 +413,14 @@ def verify_agent_commit_attestation(
 
     pub_hex = str(attestation.get("signer_pubkey_hex") or "").strip().lower()
     sig_hex = str(attestation.get("ed25519_sig_hex") or "").strip().lower()
+    trusted_set = (
+        {str(k).strip().lower() for k in trusted_pubkeys_hex if str(k).strip()}
+        if trusted_pubkeys_hex is not None
+        else set()
+    )
+    if require_trusted_signer and not trusted_set:
+        return {"ok": False, "reason_code": "agent_attestation_trusted_signer_required"}
     if trusted_pubkeys_hex is not None:
-        trusted_set = {str(k).strip().lower() for k in trusted_pubkeys_hex if str(k).strip()}
         if not pub_hex or pub_hex not in trusted_set:
             return {"ok": False, "reason_code": "agent_attestation_untrusted_signer"}
     try:
@@ -444,21 +451,33 @@ def verify_agent_commit_attestation(
             return {"ok": False, "reason_code": f"agent_attestation_merkle_proof_failed:{rel_p}"}
 
     mismatched_disk = int(payload.get("mismatched_disk_digests", 0))
-    if workspace_root is not None:
-        root_path = Path(workspace_root)
-        check_paths = list(touched_files) if touched_files is not None else list(files_map.keys())
-        for rel_p in check_paths:
+    uncovered_files: List[str] = []
+    root_path = Path(workspace_root) if workspace_root is not None else None
+    seen_disk_checks: set[str] = set()
+    if touched_files is not None:
+        for rel_p in touched_files:
             norm_p = _norm_rel_path(rel_p, workspace_root=root_path)
             if norm_p not in files_map:
+                uncovered_files.append(norm_p)
                 mismatched_disk += 1
                 continue
+            if root_path is not None and norm_p not in seen_disk_checks:
+                seen_disk_checks.add(norm_p)
+                cand = Path(rel_p)
+                if not cand.is_absolute():
+                    cand = root_path / cand
+                if not cand.is_file() or _file_sha256_hex(cand) != str(files_map[norm_p].get("post_sha256") or ""):
+                    mismatched_disk += 1
+    if root_path is not None:
+        for rel_p in files_map.keys():
+            norm_p = _norm_rel_path(rel_p, workspace_root=root_path)
+            if norm_p in seen_disk_checks:
+                continue
+            seen_disk_checks.add(norm_p)
             cand = Path(rel_p)
             if not cand.is_absolute():
                 cand = root_path / cand
-            if not cand.is_file():
-                mismatched_disk += 1
-                continue
-            if _file_sha256_hex(cand) != str(files_map[norm_p].get("post_sha256") or ""):
+            if not cand.is_file() or _file_sha256_hex(cand) != str(files_map[norm_p].get("post_sha256") or ""):
                 mismatched_disk += 1
 
     verdict = _verify_mutate_validate_attested(
@@ -476,6 +495,7 @@ def verify_agent_commit_attestation(
         "verdict_code": verdict,
         "reason_code": _attest_reason_code(verdict),
         "mismatched_disk_digests": mismatched_disk,
+        "uncovered_files": uncovered_files,
         "merkle_root_hex": root_hex,
         "mutated_files_count": int(payload.get("mutated_files_count", 0)),
     }
