@@ -411,6 +411,8 @@ def build_capability_sandbox_command(
     sandbox_mode: str = "auto",
     project_dir: Optional[str] = None,
     gate_bin: Optional[str] = None,
+    profile: str = "strict",
+    require_kernel_sandbox: bool = False,
 ) -> Dict[str, Any]:
     """Compile `token` into an OS sandbox policy and wrap `raw_cmd` via `build_os_sandbox_command`."""
     policy = compile_sandbox_policy_from_token(token)
@@ -448,6 +450,10 @@ def build_capability_sandbox_command(
         deny_net=bool(policy["deny_net"]),
         strip_secrets=bool(policy["strip_secrets"]),
         gate_bin=gate_bin,
+        harden_workspace_carveouts=True,
+        profile=profile,
+        require_kernel_sandbox=require_kernel_sandbox,
+        writable_globs=tuple(policy.get("write_globs") or ()),
     )
     return {
         "allowed": wrapped is not None,

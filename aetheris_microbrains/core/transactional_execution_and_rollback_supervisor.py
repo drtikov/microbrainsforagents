@@ -372,34 +372,24 @@ class TransactionalMutationSupervisor:
         return rec
 
     def _restore_file_atomically(self, target: Path, rec: SnapshotRecord) -> Tuple[bool, str, str]:
+        from .os_capability_boundary_and_toctou_guard import (
+            ConfinedPathError,
+            PinnedDirectoryCapabilityHandle,
+        )
+
         if rec.existed_before:
             raw = self._read_blob(rec.blob_name)
             if raw is None:
                 return False, "restore_blob_missing", ""
             target.parent.mkdir(parents=True, exist_ok=True)
-            fd, tmp_name = tempfile.mkstemp(prefix=f".{target.name}.rbk.", suffix=".tmp", dir=str(target.parent))
             try:
-                try:
-                    os.chmod(tmp_name, 0o600)
-                except OSError:
-                    pass
-                with os.fdopen(fd, "wb") as fh:
-                    fh.write(raw)
-                    fh.flush()
-                    try:
-                        os.fsync(fh.fileno())
-                    except OSError:
-                        pass
-                try:
-                    os.chmod(tmp_name, rec.mode_bits & 0o777)
-                except OSError:
-                    pass
-                atomic_replace(tmp_name, str(target))
-            except OSError:
-                try:
-                    os.unlink(tmp_name)
-                except OSError:
-                    pass
+                handle = PinnedDirectoryCapabilityHandle(target.parent)
+                handle.atomic_write_bytes_pinned(
+                    target.name,
+                    raw,
+                    mode_bits=rec.mode_bits & 0o777,
+                )
+            except (ConfinedPathError, OSError):
                 return False, "restore_write_failed", ""
             return True, "restored_pre_image", _sha256_bytes(raw)
 

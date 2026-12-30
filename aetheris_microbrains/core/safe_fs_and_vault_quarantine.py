@@ -82,11 +82,28 @@ def _reject_duplicate_json_keys(pairs: List[Tuple[str, Any]]) -> Dict[str, Any]:
     return out
 
 
+def read_regular_file_confined(
+    root_dir: str | Path,
+    rel_path: str | Path,
+    *,
+    max_bytes: int = 2_097_152,
+) -> bytes:
+    """Read a workspace-confined file via pinned `dir_fd` walk & symlink/reparse checks (`v0.47.0`)."""
+    from .os_capability_boundary_and_toctou_guard import ConfinedPathError, PinnedDirectoryCapabilityHandle
+
+    try:
+        handle = PinnedDirectoryCapabilityHandle(root_dir)
+        return handle.read_bytes_pinned(rel_path, max_bytes=max_bytes)
+    except ConfinedPathError as exc:
+        raise UnsafeFileReadError(str(exc)) from exc
+
+
 def read_regular_file_bounded(
     path: str | Path,
     *,
     max_bytes: int = 2_097_152,
     chunk_size: int = 65_536,
+    workspace_root: Optional[str | Path] = None,
 ) -> bytes:
     """Open and read a local regular file safely without following symlinks or blocking on FIFOs."""
     if max_bytes <= 0:
@@ -96,6 +113,12 @@ def read_regular_file_bounded(
         raise UnsafeFileReadError(path_err)
 
     p = Path(path)
+    if workspace_root is not None:
+        from .os_capability_boundary_and_toctou_guard import verify_ancestors_no_symlink_or_reparse
+
+        ok_anc, anc_reason = verify_ancestors_no_symlink_or_reparse(workspace_root, p)
+        if not ok_anc:
+            raise UnsafeFileReadError(anc_reason)
     # Pre-check symlink explicitly so platforms without O_NOFOLLOW (e.g. Windows) still reject symlinks
     try:
         lst = os.lstat(p)

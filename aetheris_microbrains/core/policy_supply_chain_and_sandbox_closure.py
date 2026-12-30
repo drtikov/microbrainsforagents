@@ -174,6 +174,8 @@ def compile_capability_sandbox_and_domain_proxy(
     sandbox_mode: str = "auto",
     project_dir: Optional[str] = None,
     connect_timeout: float = 5.0,
+    profile: str = "strict",
+    require_kernel_sandbox: bool = False,
 ) -> Dict[str, Any]:
     """Compile capability token into OS sandbox command wrapper and scoped `DomainAllowlistProxy`."""
     policy = compile_sandbox_policy_from_token(token)
@@ -182,6 +184,8 @@ def compile_capability_sandbox_and_domain_proxy(
         token,
         sandbox_mode=sandbox_mode,
         project_dir=project_dir,
+        profile=profile,
+        require_kernel_sandbox=require_kernel_sandbox,
     )
     proxy = create_capability_domain_proxy(token, connect_timeout=connect_timeout)
     return {

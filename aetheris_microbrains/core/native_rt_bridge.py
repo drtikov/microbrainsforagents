@@ -18,7 +18,7 @@ from typing import Any, Dict, Optional, Sequence, Tuple
 
 from .rust_shim import find_aetheris_gate_cdylib
 
-EXPECTED_RT_ABI_VERSION = 0x002E0001
+EXPECTED_RT_ABI_VERSION = 0x002F0001
 
 _LOCK = threading.Lock()
 _BRIDGE_CACHE: Dict[str, Optional["NativeRTCoreBridge"]] = {}
@@ -1849,6 +1849,252 @@ class NativeRTCoreBridge:
             )
         )
 
+    def verify_confined_path_seal(
+        self,
+        *,
+        is_relative: bool,
+        has_dotdot_or_nul: bool,
+        intermediate_symlink_or_reparse: bool,
+        leaf_symlink_or_nonregular: bool,
+        has_device_or_ads_syntax: bool,
+        expected_dev: int,
+        observed_dev: int,
+        expected_ino: int,
+        observed_ino: int,
+        preimage_hash64_expected: int,
+        preimage_hash64_observed: int,
+        check_preimage: bool,
+    ) -> int:
+        self.call_count += 1
+        self.last_symbol = "aetheris_rt_verify_confined_path_seal"
+        return int(
+            self._lib.aetheris_rt_verify_confined_path_seal(
+                ctypes.c_int32(1 if is_relative else 0),
+                ctypes.c_int32(1 if has_dotdot_or_nul else 0),
+                ctypes.c_int32(1 if intermediate_symlink_or_reparse else 0),
+                ctypes.c_int32(1 if leaf_symlink_or_nonregular else 0),
+                ctypes.c_int32(1 if has_device_or_ads_syntax else 0),
+                ctypes.c_uint64(int(expected_dev) & 0xFFFFFFFFFFFFFFFF),
+                ctypes.c_uint64(int(observed_dev) & 0xFFFFFFFFFFFFFFFF),
+                ctypes.c_uint64(int(expected_ino) & 0xFFFFFFFFFFFFFFFF),
+                ctypes.c_uint64(int(observed_ino) & 0xFFFFFFFFFFFFFFFF),
+                ctypes.c_uint64(int(preimage_hash64_expected) & 0xFFFFFFFFFFFFFFFF),
+                ctypes.c_uint64(int(preimage_hash64_observed) & 0xFFFFFFFFFFFFFFFF),
+                ctypes.c_int32(1 if check_preimage else 0),
+            )
+        )
+
+    def verify_uds_peer_and_carveout(
+        self,
+        *,
+        peer_uid: int,
+        expected_uid: int,
+        dir_mode_0700_ok: bool,
+        socket_not_symlink: bool,
+        writable_mask: int,
+        secret_blackhole_mask: int,
+        control_plane_ro_mask: int,
+        kernel_sandbox_available: bool,
+        strict_profile: bool,
+        require_kernel_sandbox: bool,
+    ) -> Tuple[int, bool]:
+        self.call_count += 1
+        self.last_symbol = "aetheris_rt_verify_uds_peer_and_carveout"
+        out_deg = ctypes.c_int32(0)
+        rc = int(
+            self._lib.aetheris_rt_verify_uds_peer_and_carveout(
+                ctypes.c_uint32(int(peer_uid) & 0xFFFFFFFF),
+                ctypes.c_uint32(int(expected_uid) & 0xFFFFFFFF),
+                ctypes.c_int32(1 if dir_mode_0700_ok else 0),
+                ctypes.c_int32(1 if socket_not_symlink else 0),
+                ctypes.c_uint32(int(writable_mask) & 0xFFFFFFFF),
+                ctypes.c_uint32(int(secret_blackhole_mask) & 0xFFFFFFFF),
+                ctypes.c_uint32(int(control_plane_ro_mask) & 0xFFFFFFFF),
+                ctypes.c_int32(1 if kernel_sandbox_available else 0),
+                ctypes.c_int32(1 if strict_profile else 0),
+                ctypes.c_int32(1 if require_kernel_sandbox else 0),
+                ctypes.byref(out_deg),
+            )
+        )
+        return rc, bool(out_deg.value == 1)
+
+    def verify_physical_cap_thermal_bus(
+        self,
+        *,
+        joint_index: int,
+        allowed_joint_mask: int,
+        lease_remaining_ms: int,
+        e_max_mj: int,
+        f_max_mn: int,
+        inertia_gm2: int,
+        lever_arm_mm: int,
+        hw_tau_max_mnm: int,
+        winding_temp_deci_c: int,
+        current_ma: int,
+        resistance_mohm: int,
+        c_th_mj_per_c: int,
+        r_th_mk_per_w: int,
+        amb_temp_deci_c: int,
+        dt_ms: int,
+        temp_warn_deci_c: int,
+        temp_trip_deci_c: int,
+        bus_voltage_mv: int,
+        bus_warn_mv: int,
+        bus_crit_mv: int,
+        total_power_budget_mw: int,
+        balance_power_req_mw: int,
+        manip_power_req_mw: int,
+        is_balance_joint: bool,
+    ) -> Tuple[int, int, int, int, int, int]:
+        self.call_count += 1
+        self.last_symbol = "aetheris_rt_verify_physical_cap_thermal_bus"
+        out_tau = ctypes.c_uint32(0)
+        out_dq = ctypes.c_uint32(0)
+        out_temp = ctypes.c_int32(0)
+        out_th = ctypes.c_int32(0)
+        out_mb = ctypes.c_int32(0)
+        rc = int(
+            self._lib.aetheris_rt_verify_physical_cap_thermal_bus(
+                ctypes.c_uint8(int(joint_index) & 0xFF),
+                ctypes.c_uint64(int(allowed_joint_mask) & 0xFFFFFFFFFFFFFFFF),
+                ctypes.c_uint32(int(lease_remaining_ms) & 0xFFFFFFFF),
+                ctypes.c_uint32(int(e_max_mj) & 0xFFFFFFFF),
+                ctypes.c_uint32(int(f_max_mn) & 0xFFFFFFFF),
+                ctypes.c_uint32(int(inertia_gm2) & 0xFFFFFFFF),
+                ctypes.c_uint32(int(lever_arm_mm) & 0xFFFFFFFF),
+                ctypes.c_uint32(int(hw_tau_max_mnm) & 0xFFFFFFFF),
+                ctypes.c_int32(int(winding_temp_deci_c)),
+                ctypes.c_uint32(int(current_ma) & 0xFFFFFFFF),
+                ctypes.c_uint32(int(resistance_mohm) & 0xFFFFFFFF),
+                ctypes.c_uint32(int(c_th_mj_per_c) & 0xFFFFFFFF),
+                ctypes.c_uint32(int(r_th_mk_per_w) & 0xFFFFFFFF),
+                ctypes.c_int32(int(amb_temp_deci_c)),
+                ctypes.c_uint32(int(dt_ms) & 0xFFFFFFFF),
+                ctypes.c_int32(int(temp_warn_deci_c)),
+                ctypes.c_int32(int(temp_trip_deci_c)),
+                ctypes.c_uint32(int(bus_voltage_mv) & 0xFFFFFFFF),
+                ctypes.c_uint32(int(bus_warn_mv) & 0xFFFFFFFF),
+                ctypes.c_uint32(int(bus_crit_mv) & 0xFFFFFFFF),
+                ctypes.c_uint32(int(total_power_budget_mw) & 0xFFFFFFFF),
+                ctypes.c_uint32(int(balance_power_req_mw) & 0xFFFFFFFF),
+                ctypes.c_uint32(int(manip_power_req_mw) & 0xFFFFFFFF),
+                ctypes.c_int32(1 if is_balance_joint else 0),
+                ctypes.byref(out_tau),
+                ctypes.byref(out_dq),
+                ctypes.byref(out_temp),
+                ctypes.byref(out_th),
+                ctypes.byref(out_mb),
+            )
+        )
+        return (
+            rc,
+            int(out_tau.value),
+            int(out_dq.value),
+            int(out_temp.value),
+            int(out_th.value),
+            int(out_mb.value),
+        )
+
+    def verify_dexterous_slip_crush(
+        self,
+        *,
+        fn_mn: Sequence[int],
+        ft_mn: Sequence[int],
+        dx_um: Sequence[int],
+        mu_q16: int,
+        slip_warn_q16: int,
+        slip_target_q16: int,
+        f_finger_crush_mn: int,
+        e_deform_max_uj: int,
+    ) -> Tuple[int, Tuple[int, int, int], int, int, int]:
+        self.call_count += 1
+        self.last_symbol = "aetheris_rt_verify_dexterous_slip_crush"
+        out_boost = (ctypes.c_uint32 * 3)(0, 0, 0)
+        out_e = ctypes.c_uint32(0)
+        out_lift = ctypes.c_int32(0)
+        out_slip = ctypes.c_int32(0)
+        rc = int(
+            self._lib.aetheris_rt_verify_dexterous_slip_crush(
+                ctypes.c_uint32(int(fn_mn[0]) & 0xFFFFFFFF),
+                ctypes.c_uint32(int(fn_mn[1]) & 0xFFFFFFFF),
+                ctypes.c_uint32(int(fn_mn[2]) & 0xFFFFFFFF),
+                ctypes.c_uint32(int(ft_mn[0]) & 0xFFFFFFFF),
+                ctypes.c_uint32(int(ft_mn[1]) & 0xFFFFFFFF),
+                ctypes.c_uint32(int(ft_mn[2]) & 0xFFFFFFFF),
+                ctypes.c_uint32(int(dx_um[0]) & 0xFFFFFFFF),
+                ctypes.c_uint32(int(dx_um[1]) & 0xFFFFFFFF),
+                ctypes.c_uint32(int(dx_um[2]) & 0xFFFFFFFF),
+                ctypes.c_int32(int(mu_q16)),
+                ctypes.c_int32(int(slip_warn_q16)),
+                ctypes.c_int32(int(slip_target_q16)),
+                ctypes.c_uint32(int(f_finger_crush_mn) & 0xFFFFFFFF),
+                ctypes.c_uint32(int(e_deform_max_uj) & 0xFFFFFFFF),
+                out_boost,
+                ctypes.byref(out_e),
+                ctypes.byref(out_lift),
+                ctypes.byref(out_slip),
+            )
+        )
+        return (
+            rc,
+            (int(out_boost[0]), int(out_boost[1]), int(out_boost[2])),
+            int(out_e.value),
+            int(out_lift.value),
+            int(out_slip.value),
+        )
+
+    def verify_fleet_takeover_cbf(
+        self,
+        *,
+        ego_id: int,
+        neighbor_id: int,
+        clearance_mm: int,
+        safety_margin_mm: int,
+        closing_speed_mmps: int,
+        cross_speed_mmps: int,
+        max_decel_mmps2: int,
+        peer_telemetry_age_ms: int,
+        max_stale_ms: int,
+        peer_expected_decel_mmps2: int,
+        peer_measured_decel_mmps2: int,
+        max_braking_lag_mmps2: int,
+        nominal_share_q16: int,
+    ) -> Tuple[int, int, int, int, bool]:
+        self.call_count += 1
+        self.last_symbol = "aetheris_rt_verify_fleet_takeover_cbf"
+        out_resp = ctypes.c_int32(0)
+        out_dec = ctypes.c_uint32(0)
+        out_lat = ctypes.c_int32(0)
+        out_ft = ctypes.c_int32(0)
+        rc = int(
+            self._lib.aetheris_rt_verify_fleet_takeover_cbf(
+                ctypes.c_uint32(int(ego_id) & 0xFFFFFFFF),
+                ctypes.c_uint32(int(neighbor_id) & 0xFFFFFFFF),
+                ctypes.c_int32(int(clearance_mm)),
+                ctypes.c_int32(int(safety_margin_mm)),
+                ctypes.c_int32(int(closing_speed_mmps)),
+                ctypes.c_int32(int(cross_speed_mmps)),
+                ctypes.c_uint32(int(max_decel_mmps2) & 0xFFFFFFFF),
+                ctypes.c_uint32(int(peer_telemetry_age_ms) & 0xFFFFFFFF),
+                ctypes.c_uint32(int(max_stale_ms) & 0xFFFFFFFF),
+                ctypes.c_uint32(int(peer_expected_decel_mmps2) & 0xFFFFFFFF),
+                ctypes.c_uint32(int(peer_measured_decel_mmps2) & 0xFFFFFFFF),
+                ctypes.c_uint32(int(max_braking_lag_mmps2) & 0xFFFFFFFF),
+                ctypes.c_int32(int(nominal_share_q16)),
+                ctypes.byref(out_resp),
+                ctypes.byref(out_dec),
+                ctypes.byref(out_lat),
+                ctypes.byref(out_ft),
+            )
+        )
+        return (
+            rc,
+            int(out_resp.value),
+            int(out_dec.value),
+            int(out_lat.value),
+            bool(out_ft.value == 1),
+        )
+
 
 def _bind_symbols(lib: ctypes.CDLL) -> Optional[int]:
     if not hasattr(lib, "aetheris_rt_abi_version"):
@@ -1889,6 +2135,11 @@ def _bind_symbols(lib: ctypes.CDLL) -> Optional[int]:
         "aetheris_rt_verify_mutate_validate_attestation_invariants",
         "aetheris_rt_verify_fieldbus_damping_stop_ack",
         "aetheris_rt_verify_kv_prefix_invariance32",
+        "aetheris_rt_verify_confined_path_seal",
+        "aetheris_rt_verify_uds_peer_and_carveout",
+        "aetheris_rt_verify_physical_cap_thermal_bus",
+        "aetheris_rt_verify_dexterous_slip_crush",
+        "aetheris_rt_verify_fleet_takeover_cbf",
     )
     for sym in required:
         if not hasattr(lib, sym):
@@ -2192,6 +2443,47 @@ def _bind_symbols(lib: ctypes.CDLL) -> Optional[int]:
         ctypes.c_uint8, ctypes.c_uint8, ctypes.c_int32, ctypes.c_int32,
     ]
     lib.aetheris_rt_verify_sealed_posture.restype = ctypes.c_int32
+
+    i32_p = ctypes.POINTER(ctypes.c_int32)
+    u32_p = ctypes.POINTER(ctypes.c_uint32)
+    lib.aetheris_rt_verify_confined_path_seal.argtypes = [
+        ctypes.c_int32, ctypes.c_int32, ctypes.c_int32, ctypes.c_int32, ctypes.c_int32,
+        ctypes.c_uint64, ctypes.c_uint64, ctypes.c_uint64, ctypes.c_uint64,
+        ctypes.c_uint64, ctypes.c_uint64, ctypes.c_int32,
+    ]
+    lib.aetheris_rt_verify_confined_path_seal.restype = ctypes.c_int32
+    lib.aetheris_rt_verify_uds_peer_and_carveout.argtypes = [
+        ctypes.c_uint32, ctypes.c_uint32, ctypes.c_int32, ctypes.c_int32,
+        ctypes.c_uint32, ctypes.c_uint32, ctypes.c_uint32,
+        ctypes.c_int32, ctypes.c_int32, ctypes.c_int32, i32_p,
+    ]
+    lib.aetheris_rt_verify_uds_peer_and_carveout.restype = ctypes.c_int32
+    lib.aetheris_rt_verify_physical_cap_thermal_bus.argtypes = [
+        ctypes.c_uint8, ctypes.c_uint64, ctypes.c_uint32, ctypes.c_uint32,
+        ctypes.c_uint32, ctypes.c_uint32, ctypes.c_uint32, ctypes.c_uint32,
+        ctypes.c_int32, ctypes.c_uint32, ctypes.c_uint32, ctypes.c_uint32,
+        ctypes.c_uint32, ctypes.c_int32, ctypes.c_uint32, ctypes.c_int32,
+        ctypes.c_int32, ctypes.c_uint32, ctypes.c_uint32, ctypes.c_uint32,
+        ctypes.c_uint32, ctypes.c_uint32, ctypes.c_uint32, ctypes.c_int32,
+        u32_p, u32_p, i32_p, i32_p, i32_p,
+    ]
+    lib.aetheris_rt_verify_physical_cap_thermal_bus.restype = ctypes.c_int32
+    lib.aetheris_rt_verify_dexterous_slip_crush.argtypes = [
+        ctypes.c_uint32, ctypes.c_uint32, ctypes.c_uint32,
+        ctypes.c_uint32, ctypes.c_uint32, ctypes.c_uint32,
+        ctypes.c_uint32, ctypes.c_uint32, ctypes.c_uint32,
+        ctypes.c_int32, ctypes.c_int32, ctypes.c_int32,
+        ctypes.c_uint32, ctypes.c_uint32,
+        u32_p, u32_p, i32_p, i32_p,
+    ]
+    lib.aetheris_rt_verify_dexterous_slip_crush.restype = ctypes.c_int32
+    lib.aetheris_rt_verify_fleet_takeover_cbf.argtypes = [
+        ctypes.c_uint32, ctypes.c_uint32, ctypes.c_int32, ctypes.c_int32,
+        ctypes.c_int32, ctypes.c_int32, ctypes.c_uint32, ctypes.c_uint32,
+        ctypes.c_uint32, ctypes.c_uint32, ctypes.c_uint32, ctypes.c_uint32,
+        ctypes.c_int32, i32_p, u32_p, i32_p, i32_p,
+    ]
+    lib.aetheris_rt_verify_fleet_takeover_cbf.restype = ctypes.c_int32
     return ver
 
 
@@ -2607,6 +2899,45 @@ def verify_native_python_differential_parity(repo_root: Optional[Path] = None) -
     sp_ok = bridge.verify_sealed_posture(
         sealed_mask=0x1F, current_mask=0x3F, strict_or_prod_profile=True, seal_mac_valid=True,
     ) == 0
+    cp_ok = bridge.verify_confined_path_seal(
+        is_relative=True, has_dotdot_or_nul=False, intermediate_symlink_or_reparse=False,
+        leaf_symlink_or_nonregular=False, has_device_or_ads_syntax=False,
+        expected_dev=1, observed_dev=1, expected_ino=42, observed_ino=42,
+        preimage_hash64_expected=7, preimage_hash64_observed=7, check_preimage=True,
+    ) == 0
+    cp_sym = bridge.verify_confined_path_seal(
+        is_relative=True, has_dotdot_or_nul=False, intermediate_symlink_or_reparse=True,
+        leaf_symlink_or_nonregular=False, has_device_or_ads_syntax=False,
+        expected_dev=1, observed_dev=1, expected_ino=42, observed_ino=42,
+        preimage_hash64_expected=7, preimage_hash64_observed=7, check_preimage=True,
+    ) == 2
+    uds_d1 = bridge.verify_uds_peer_and_carveout(
+        peer_uid=1000, expected_uid=1000, dir_mode_0700_ok=True, socket_not_symlink=True,
+        writable_mask=0, secret_blackhole_mask=2, control_plane_ro_mask=1,
+        kernel_sandbox_available=False, strict_profile=True, require_kernel_sandbox=True,
+    ) == (5, False)
+    pt_sag = bridge.verify_physical_cap_thermal_bus(
+        joint_index=4, allowed_joint_mask=0xFF, lease_remaining_ms=1000,
+        e_max_mj=5000, f_max_mn=80000, inertia_gm2=500, lever_arm_mm=300,
+        hw_tau_max_mnm=20000, winding_temp_deci_c=400, current_ma=2000,
+        resistance_mohm=500, c_th_mj_per_c=10000, r_th_mk_per_w=2000,
+        amb_temp_deci_c=250, dt_ms=100, temp_warn_deci_c=750, temp_trip_deci_c=950,
+        bus_voltage_mv=39000, bus_warn_mv=42000, bus_crit_mv=36000,
+        total_power_budget_mw=400000, balance_power_req_mw=300000, manip_power_req_mw=200000,
+        is_balance_joint=False,
+    )
+    dx_sl = bridge.verify_dexterous_slip_crush(
+        fn_mn=(10000, 10000, 10000), ft_mn=(6000, 2000, 2000), dx_um=(1000, 1000, 1000),
+        mu_q16=45875, slip_warn_q16=51118, slip_target_q16=42598,
+        f_finger_crush_mn=30000, e_deform_max_uj=80000,
+    )
+    fl_tk = bridge.verify_fleet_takeover_cbf(
+        ego_id=1, neighbor_id=2, clearance_mm=2500, safety_margin_mm=300,
+        closing_speed_mmps=1200, cross_speed_mmps=0, max_decel_mmps2=2500,
+        peer_telemetry_age_ms=250, max_stale_ms=100,
+        peer_expected_decel_mmps2=500, peer_measured_decel_mmps2=100,
+        max_braking_lag_mmps2=100, nominal_share_q16=32768,
+    )
     ok = (
         math.isfinite(max_err)
         and max_err < 1e-9
@@ -2678,6 +3009,12 @@ def verify_native_python_differential_parity(repo_root: Optional[Path] = None) -
         and mcpr_ok
         and sp_bad
         and sp_ok
+        and cp_ok
+        and cp_sym
+        and uds_d1
+        and pt_sag[0] == 4 and pt_sag[5] < 65536
+        and dx_sl[0] == 1 and dx_sl[2] <= 80000
+        and fl_tk[0] == 2 and fl_tk[1] == 65536 and fl_tk[4] is True
     )
     return {
         "native_available": True,

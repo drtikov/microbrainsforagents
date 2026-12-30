@@ -675,6 +675,14 @@ def serve(
             req_id: Any = None
             try:
                 conn.settimeout(_DEFAULT_RECV_TIMEOUT)
+                if use_uds:
+                    from .core.os_capability_boundary_and_toctou_guard import verify_uds_peer_credentials
+
+                    peer_auth = verify_uds_peer_credentials(conn)
+                    if not peer_auth.get("ok"):
+                        served += 1
+                        conn.sendall((json.dumps({"id": None, "error": str(peer_auth.get("reason_code") or "uds_peer_uid_mismatch")}) + "\n").encode("utf-8"))
+                        continue
                 line = _read_line(conn)
                 req = json.loads(line)
                 req_id = req.get("id") if isinstance(req, dict) else None

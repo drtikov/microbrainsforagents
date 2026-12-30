@@ -741,9 +741,26 @@ def build_os_sandbox_command(
     allow_domains: Optional[Sequence[str]] = None,
     proxy_socket_dir: str | None = None,
     unshare: bool = False,
+    harden_workspace_carveouts: bool = False,
+    profile: str = "strict",
+    require_kernel_sandbox: bool = False,
+    writable_globs: Sequence[str] = (),
 ) -> Optional[str]:
     """Wrap an allowed shell command with OS sandboxing (`srt`, `bwrap`, `seatbelt`, `aetheris-gate`)."""
     backend = resolve_sandbox_backend(sandbox_mode, gate_bin=gate_bin)
+    carveouts: Optional[dict[str, Any]] = None
+    if harden_workspace_carveouts:
+        from .os_capability_boundary_and_toctou_guard import compile_capability_kernel_carveouts
+
+        carveouts = compile_capability_kernel_carveouts(
+            str(Path(project_dir or os.getcwd()).resolve()),
+            profile=profile,
+            writable_globs=writable_globs,
+            require_kernel_sandbox=require_kernel_sandbox,
+            resolved_backend=backend,
+        )
+        if not carveouts.get("ok"):
+            return None
     if backend is None:
         return None
     clean_domains = tuple(str(d).strip() for d in (allow_domains or ()) if str(d).strip())
@@ -789,6 +806,7 @@ def build_os_sandbox_command(
             if not prlimit_bin:
                 return None
             argv.extend([prlimit_bin, *limit_flags, "--"])
+        extra_carveout_args = list(carveouts.get("bwrap_extra_args") or ()) if carveouts else []
         argv.extend([
             "bwrap",
             "--ro-bind", "/", "/",
@@ -797,6 +815,7 @@ def build_os_sandbox_command(
             *runtime_socket_flags,
             "--tmpfs", "/tmp",
             "--bind", proj, proj,
+            *extra_carveout_args,
             "--chdir", proj,
             "--unshare-pid",
             "--unshare-ipc",
@@ -815,11 +834,13 @@ def build_os_sandbox_command(
     if backend == "seatbelt":
         sbpl_proj = proj.replace("\\", "\\\\").replace('"', '\\"')
         net_clause = "(deny network*)" if deny_net else ""
+        trailing_carveouts = str(carveouts.get("seatbelt_trailing_rules") or "") if carveouts else ""
         profile = (
             "(version 1)(allow default)"
             f"{net_clause}"
             '(deny file-write* (subpath "/"))'
             f'(allow file-write* (subpath "{sbpl_proj}") (subpath "/tmp") (subpath "/private/tmp") (subpath "/private/var/folders"))'
+            f"{trailing_carveouts}"
         )
         return f"sandbox-exec -p {shlex.quote(profile)} /bin/sh -c {quoted_cmd}"
     if backend == "aetheris-gate":
