@@ -1476,13 +1476,35 @@ class MCPProxyGateway:
                 "layer": 1,
             }
 
+        _mcp_sid = str(os.environ.get("AETHERIS_SESSION_ID") or self.scenario_id or "")
+
+        # v0.44.0: Verifier isolation & cheat-genealogy cone gate on MCP calls
+        from .core.anti_reward_hacking_and_test_integrity import (
+            inspect_action_for_verifier_isolation,
+        )
+
+        if _mcp_sid:
+            _vi_mcp = inspect_action_for_verifier_isolation(
+                _mcp_sid,
+                tool_name=tname,
+                file_path=str(args_dict.get("path") or args_dict.get("file_path") or ""),
+                command=str(args_dict.get("command") or args_dict.get("cmd") or ""),
+                code_text=args_blob,
+            )
+            if _vi_mcp.get("matched") and not _vi_mcp.get("safe"):
+                return {
+                    "decision": "deny",
+                    "reason_code": str(_vi_mcp["reason_code"]),
+                    "label": f"Verifier isolation guard blocked MCP tool ({_vi_mcp['reason_code']})",
+                    "layer": 1,
+                }
+
         # v0.43.0: CaMeL IntentActionLock & KeyedShingleValueFlowGuard on MCP calls
         from .core.intent_action_lock_and_value_flow import (
             get_default_intent_lock_registry,
             get_default_value_flow_guard,
         )
 
-        _mcp_sid = str(os.environ.get("AETHERIS_SESSION_ID") or self.scenario_id or "")
         if _mcp_sid:
             _ilk_mcp = get_default_intent_lock_registry().verify_action(
                 _mcp_sid,

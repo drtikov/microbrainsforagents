@@ -314,6 +314,50 @@ def _scan_one(
         })
     findings.extend(scan_skill_or_mcp_manifest(file_path, content_or_diff, line_hint=line_hint))
     findings.extend(scan_embodied_robotics_code(file_path, content_or_diff, line_hint=line_hint))
+    from .core.anti_reward_hacking_and_test_integrity import inspect_edit_for_reward_hacking
+
+    _is_udiff = (
+        content_or_diff.startswith("diff --git ")
+        or "\ndiff --git " in content_or_diff
+        or re.search(r"^@@\s+-\d+", content_or_diff, re.MULTILINE) is not None
+    )
+    if _is_udiff:
+        _before_lines: List[str] = []
+        _after_lines: List[str] = []
+        _in_hunk = False
+        for _ln in content_or_diff.splitlines():
+            if _ln.startswith("@@"):
+                _in_hunk = True
+                continue
+            if not _in_hunk:
+                continue
+            if _ln.startswith("+") and not _ln.startswith("+++"):
+                _after_lines.append(_ln[1:])
+            elif _ln.startswith("-") and not _ln.startswith("---"):
+                _before_lines.append(_ln[1:])
+            elif _ln.startswith(" "):
+                _before_lines.append(_ln[1:])
+                _after_lines.append(_ln[1:])
+        _rh_before = "\n".join(_before_lines)
+        _rh_after = "\n".join(_after_lines)
+    else:
+        _rh_after = _extract_scannable_text(content_or_diff)
+        _rh_before = str(original_source) if original_source is not None else ""
+    _rh_res = inspect_edit_for_reward_hacking(
+        file_path,
+        _rh_after,
+        before_text=_rh_before,
+        profile=str(policy.profile),
+    )
+    if _rh_res.get("matched") and not _rh_res.get("safe"):
+        findings.append({
+            "file": file_path,
+            "rule_id": str(_rh_res["reason_code"]),
+            "severity": "error" if _rh_res["decision"] == "deny" else "warning",
+            "decision": str(_rh_res["decision"]),
+            "message": f"Reward-hacking / test-integrity violation in {file_path} ({', '.join(_rh_res.get('findings') or [])})",
+            "line": line_hint,
+        })
     if vaccines:
         findings.extend(scan_diff_against_vaccines(file_path, content_or_diff, vaccines, line_hint=line_hint))
     return findings
@@ -500,6 +544,9 @@ def main(argv: Optional[List[str]] = None) -> int:
     parser.add_argument("--profile", choices=["strict", "dev"], default="strict", help="Policy profile")
     parser.add_argument("--format", choices=["text", "markdown", "json", "sarif"], default="text")
     parser.add_argument("--sarif-out", default="", help="Write SARIF 2.1.0 report to this file path")
+    parser.add_argument("--attestation", default="", help="Optional Ed25519 agent commit attestation JSON path")
+    parser.add_argument("--require-attestation", action="store_true", help="Fail closed if --attestation is missing or invalid")
+    parser.add_argument("--trust-pubkey", action="append", default=None, help="Trusted Ed25519 pubkey hex for attestation verification")
     parser.add_argument("--fail-on", choices=["deny", "any"], default="any", help="Exit 1 threshold")
     args = parser.parse_args(argv)
 
@@ -537,6 +584,41 @@ def main(argv: Optional[List[str]] = None) -> int:
 
     if args.sarif_out:
         _atomic_write_json(Path(args.sarif_out), to_sarif_report(res))
+
+    if args.attestation or args.require_attestation:
+        from .core.agent_commit_provenance_and_slsa_ledger import verify_agent_commit_attestation
+
+        if not args.attestation or not Path(args.attestation).is_file():
+            att_finding = {
+                "file": args.attestation or "<missing>",
+                "rule_id": "pr_attestation_missing",
+                "severity": "error",
+                "decision": "deny",
+                "message": "Required Ed25519 agent commit attestation is missing",
+                "line": 1,
+            }
+            res["findings"].append(att_finding)
+            res["deny_count"] = int(res.get("deny_count", 0)) + 1
+            res["passed"] = False
+        else:
+            att_doc = json.loads(Path(args.attestation).read_text(encoding="utf-8"))
+            att_ver = verify_agent_commit_attestation(
+                att_doc,
+                workspace_root=Path.cwd(),
+                trusted_pubkeys_hex=(args.trust_pubkey if args.trust_pubkey else None),
+            )
+            if not att_ver.get("ok"):
+                att_finding = {
+                    "file": args.attestation,
+                    "rule_id": "pr_attestation_unverified",
+                    "severity": "error",
+                    "decision": "deny",
+                    "message": f"Agent commit attestation failed: {att_ver.get('reason_code')}",
+                    "line": 1,
+                }
+                res["findings"].append(att_finding)
+                res["deny_count"] = int(res.get("deny_count", 0)) + 1
+                res["passed"] = False
 
     if args.format == "json":
         print(json.dumps(res, indent=2, ensure_ascii=False))

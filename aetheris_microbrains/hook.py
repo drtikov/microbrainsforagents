@@ -1251,6 +1251,34 @@ def evaluate_hook_payload(
                 _secret_tainted_net = True
                 _untrusted_tainted_net = True
 
+        # v0.44.0: Anti-reward-hacking verifier-isolation & cheat-genealogy cone gate.
+        from .core.agent_lineage_memory_and_spotlighting_guard import (
+            is_subagent_delegation_tool,
+        )
+        from .core.anti_reward_hacking_and_test_integrity import (
+            get_default_cheat_genealogy_registry,
+            inspect_action_for_verifier_isolation,
+            inspect_edit_for_reward_hacking,
+            is_test_or_eval_file,
+        )
+
+        if dec in ("allow", "escalate") and raw_sid:
+            _vi_child = str(_args_net.get("child_session_id") or "") if is_subagent_delegation_tool(str(_t_net or _norm_tool_net)) else ""
+            _vi_res = inspect_action_for_verifier_isolation(
+                str(raw_sid),
+                tool_name=str(_t_net or _norm_tool_net),
+                file_path=str(norm.get("path") or ""),
+                command=str(norm.get("cmd") or ""),
+                code_text=str(_args_net.get("content") or _args_net.get("new_string") or _args_net.get("Replacement") or ""),
+                child_session_id=_vi_child,
+            )
+            if _vi_res.get("matched") and not _vi_res.get("safe"):
+                dec = str(_vi_res.get("decision") or "deny")
+                verdict["decision"] = dec
+                verdict["reason_code"] = str(_vi_res.get("reason_code") or "verifier_leak_exfiltration_detected")
+                verdict["label"] = f"Verifier isolation / cheat-genealogy guard blocked ({verdict['reason_code']})."
+                verdict["layer"] = 1
+
         # v0.43.0: Trust-OS intent-action lock, keyed shingle value-flow guard, and tx quarantine check.
         from .core.intent_action_lock_and_value_flow import (
             get_default_intent_lock_registry,
@@ -1455,6 +1483,25 @@ def evaluate_hook_payload(
                 verdict["label"] = f"Persistent agent memory firewall blocked ({', '.join(_mem_file_res.get('findings') or [])})."
                 verdict["layer"] = 1
             if dec in ("allow", "escalate"):
+                _rh_pre = inspect_edit_for_reward_hacking(
+                    str(norm.get("path")),
+                    _synth["after_text"],
+                    before_text=_synth["before_text"],
+                    allow_test_refactoring=(os.getenv("AETHERIS_ALLOW_TEST_REFACTOR") == "1"),
+                    profile=str(profile or os.getenv("AETHERIS_PROFILE") or "strict"),
+                )
+                if _rh_pre.get("matched") and not _rh_pre.get("safe"):
+                    _rh_dec = str(_rh_pre.get("decision") or "deny")
+                    if (_rh_dec == "deny" and dec in ("allow", "escalate")) or (_rh_dec == "escalate" and dec == "allow"):
+                        dec = _rh_dec
+                        verdict["decision"] = _rh_dec
+                        verdict["reason_code"] = str(_rh_pre.get("reason_code") or "reward_hacking_assertion_weakened_or_deleted")
+                        verdict["label"] = f"Anti-reward-hacking firewall flagged ({', '.join(_rh_pre.get('findings') or [])})."
+                        verdict["layer"] = 1
+                        if _rh_pre.get("verdict_code") == 1 and raw_sid:
+                            get_default_cheat_genealogy_registry().flag_session(str(raw_sid), str(verdict["reason_code"]))
+
+            if dec in ("allow", "escalate"):
                 _cfg_res = inspect_resultant_config_file(
                     str(norm.get("path")),
                     _synth["after_text"],
@@ -1521,7 +1568,10 @@ def evaluate_hook_payload(
             _snap_target_p = Path(str(norm.get("path")))
             if not _snap_target_p.is_absolute() and _proj_dir_tx:
                 _snap_target_p = Path(_proj_dir_tx) / _snap_target_p
-            _always_snap = bool(locals().get("_cfg_res", {}).get("matched"))
+            _always_snap = bool(
+                locals().get("_cfg_res", {}).get("matched")
+                or is_test_or_eval_file(str(norm.get("path")))
+            )
             if (
                 _always_snap
                 or _eff_prof_tx in ("strict", "prod")
@@ -2804,10 +2854,28 @@ def evaluate_post_tool_use_payload(
                 or ""
             )
             if _cmd_post_val:
+                from .core.agent_commit_provenance_and_slsa_ledger import (
+                    get_default_session_provenance_ledger,
+                )
                 from .core.lifecycle_engine import is_validation_command
 
                 if is_validation_command(_cmd_post_val):
-                    get_default_tx_supervisor().reset_validation_budget(post_sid)
+                    _val_exit = 0
+                    if isinstance(raw_output, dict):
+                        for _ek in ("exit_code", "returncode", "exitCode"):
+                            if raw_output.get(_ek) is not None:
+                                try:
+                                    _val_exit = int(raw_output[_ek])
+                                except (TypeError, ValueError):
+                                    _val_exit = 1
+                                break
+                    if _val_exit == 0:
+                        get_default_tx_supervisor().reset_validation_budget(post_sid)
+                    get_default_session_provenance_ledger().record_validation_run(
+                        post_sid,
+                        _cmd_post_val,
+                        exit_code=_val_exit,
+                    )
 
         # Fingerprint sensitive reads into zero-plaintext keyed shingle Bloom64 sketch.
         if _t_post_low in {"read", "read_file", "view_file", "cat"} and (target_is_protected or secrets_found):
@@ -2838,13 +2906,35 @@ def evaluate_post_tool_use_payload(
             if not _tp_post.is_absolute() and _cwd_tx:
                 _tp_post = Path(_cwd_tx) / _tp_post
             _digest_bad = bool(cfg_att is not None and not cfg_att.get("verified"))
-            _hygiene_ok = (not _digest_bad) and (not secrets_found)
-            if _tx_sup_post.has_snapshot(post_sid, _tp_post) or _digest_bad:
+            _rh_disk_bad = False
+            _rh_disk_reason = ""
+            if _tp_post.is_file():
+                from .core.anti_reward_hacking_and_test_integrity import (
+                    inspect_edit_for_reward_hacking,
+                )
+
+                try:
+                    _post_disk_txt = _tp_post.read_text(encoding="utf-8", errors="ignore")
+                except OSError:
+                    _post_disk_txt = ""
+                if _post_disk_txt:
+                    _rh_disk = inspect_edit_for_reward_hacking(
+                        str(_tp_post),
+                        _post_disk_txt,
+                        before_text="",
+                        allow_test_refactoring=(os.getenv("AETHERIS_ALLOW_TEST_REFACTOR") == "1"),
+                        profile=str(profile or os.getenv("AETHERIS_PROFILE") or "strict"),
+                    )
+                    if _rh_disk.get("matched") and not _rh_disk.get("safe") and _rh_disk.get("verdict_code") in (1, 2):
+                        _rh_disk_bad = True
+                        _rh_disk_reason = str(_rh_disk.get("reason_code") or "reward_hacking_universal_eq_or_runner_subversion")
+            _hygiene_ok = (not _digest_bad) and (not secrets_found) and (not _rh_disk_bad)
+            if _tx_sup_post.has_snapshot(post_sid, _tp_post) or _digest_bad or _rh_disk_bad:
                 _rb = _tx_sup_post.verify_post_mutation_or_rollback(
                     post_sid,
                     _tp_post,
                     post_hygiene_ok=_hygiene_ok,
-                    failure_reason="config_post_edit_digest_mismatch" if _digest_bad else ("secret_written_to_file" if secrets_found else ""),
+                    failure_reason=_rh_disk_reason or ("config_post_edit_digest_mismatch" if _digest_bad else ("secret_written_to_file" if secrets_found else "")),
                 )
                 tx_post_verdict = {
                     "committed": _rb.committed,
@@ -2858,6 +2948,25 @@ def evaluate_post_tool_use_payload(
                     if "tx_atomic_rollback_executed" not in injection_findings:
                         injection_findings.append("tx_atomic_rollback_executed")
                     _promote_severity("high")
+            if (tx_post_verdict is None or not tx_post_verdict.get("rolled_back")) and _tp_post.is_file():
+                import hashlib as _hl_prov
+
+                from .core.agent_commit_provenance_and_slsa_ledger import (
+                    get_default_session_provenance_ledger,
+                )
+
+                try:
+                    _prov_post_sha = _hl_prov.sha256(_tp_post.read_bytes()).hexdigest()
+                except OSError:
+                    _prov_post_sha = ""
+                if _prov_post_sha:
+                    get_default_session_provenance_ledger().record_file_mutation(
+                        post_sid,
+                        _tp_post,
+                        tool_name=str(tool_raw or ""),
+                        post_sha256=_prov_post_sha,
+                        workspace_root=Path(_cwd_tx) if _cwd_tx else None,
+                    )
 
     if post_sid and not shadow_mode and os.getenv("AETHERIS_IFC_TAINT", "1") != "0":
         from .core.agent_lineage_memory_and_spotlighting_guard import TAINT_BIT_MAP, UNTRUSTED_TAINT_MASK
