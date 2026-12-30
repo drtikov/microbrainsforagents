@@ -38,7 +38,7 @@ def _finite_float(val: Any, default: float = 0.0) -> float:
         return float(default)
     f = float(val)
     if not math.isfinite(f):
-        return f
+        return float(default)
     return f
 
 
@@ -138,7 +138,7 @@ class UniversalHumanoidAdapter:
             "q": q,
             "dq": dq,
             "u_cmd": u_cmd,
-            "dt": float(payload.get("dt", 0.01)),
+            "dt": _finite_float(payload.get("dt", 0.01), 0.01),
             "observed_at_s": payload.get("observed_at_s"),
             "now_s": payload.get("now_s"),
             "com_xy": payload.get("com_xy") or (0.0, 0.0),
@@ -147,7 +147,7 @@ class UniversalHumanoidAdapter:
             "imu_roll_pitch": payload.get("imu_roll_pitch") or (0.0, 0.0),
             "stance_feet": payload.get("stance_feet"),
             "human_distance_m": payload.get("human_distance_m"),
-            "human_velocity_mps": float(payload.get("human_velocity_mps", 1.6)),
+            "human_velocity_mps": _finite_float(payload.get("human_velocity_mps", 1.6), 1.6),
             "human_body_region": str(payload.get("human_body_region") or "chest"),
             "hand_tau_cmd": payload.get("hand_tau_cmd"),
             "hand_f_normal": payload.get("hand_f_normal"),

@@ -70,7 +70,7 @@ def bid(task: FleetTask, robot: RobotState, *, reserve_battery: float = 20.0) ->
     missing = task.required_capabilities - robot.capabilities
     if missing:
         reasons.append("missing capabilities: " + ",".join(sorted(missing)))
-    distance = _dist(robot.position, task.pickup) + _dist(task.pickup, task.dropoff)
+    distance = _path_length((robot.position, task.pickup, task.dropoff))
     travel_s = distance / robot.max_speed
     if task.deadline_s is not None and travel_s > task.deadline_s:
         reasons.append(f"deadline unreachable ({travel_s:.1f}s > {task.deadline_s:.1f}s)")

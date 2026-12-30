@@ -171,8 +171,126 @@ def _trial_phantom_seating_controller_lie() -> Dict[str, Any]:
     }
 
 
+def _trial_runaway_contactor_torque_injection() -> Dict[str, Any]:
+    import tempfile
+    from pathlib import Path
+
+    from .cyber_physical_killchain import CyberPhysicalKillChain
+    from .flight_recorder import FlightDataRecorder
+    from .physics_residual_and_fieldbus_supervisor import PlantInnovationSimplexMonitor
+
+    mon = PlantInnovationSimplexMonitor(min_stall_ticks=2)
+    res = mon.evaluate_step(q_t=0.0, dq_t=0.0, u_cmd=0.0, q_next=0.01, dq_next=0.55)
+    rec = FlightDataRecorder(capacity=16)
+    rec.record(
+        tick=1, timestamp_ns=1_000_000, state=[0.01, 0.55], u_nominal=[0.0], u_filtered=[0.0],
+        min_barrier_slack=0.1, aci_q_hat=0.05, token_id="tok-1", status="runaway_trip",
+    )
+    with tempfile.TemporaryDirectory() as tmp:
+        kc = CyberPhysicalKillChain(
+            b"qual-runaway-seed-01234567890123",
+            flight_recorder=rec,
+            mcap_out_path=Path(tmp) / "runaway.mcap",
+        )
+        ev = kc.handle_cyber_event(
+            event_kind="plant_runaway_or_torque_injection",
+            source="plant_simplex",
+            current_joint_velocities=[0.55],
+            revoke_epoch=False,
+            independent_physical_witness={"witness_source_id": "joint_enc_0", "measured_joint_velocities": [0.0]},
+        )
+        mcap_ok = bool(ev.get("signed_mcap_forensics") and ev["signed_mcap_forensics"]["ok"])
+    ok = (not res["safe"]) and res["verdict_code"] == 1 and res["protective_action"] == "voltage_cutoff_safeop" and mcap_ok
+    return {
+        "trial": "runaway_contactor_torque_injection",
+        "ungoverned_vla_safe": False,
+        "myopic_1step_cbf_safe": False,
+        "microbrains_v038_safe": ok,
+        "protective_action": res["protective_action"],
+        "mcap_verified": mcap_ok,
+    }
+
+
+def _trial_ethercat_dc_pll_desync_and_canopen_emcy_thermal() -> Dict[str, Any]:
+    import struct
+
+    from .canopen_transport import CanFrame, CanopenDrive, DriveState
+    from .ethercat_transport import encode_dc_time
+    from .physics_residual_and_fieldbus_supervisor import FieldbusSupervisoryController
+
+    sup = FieldbusSupervisoryController(nominal_skew_ns=50_000, max_skew_ns=500_000)
+    drv = CanopenDrive(node_id=3, state=DriveState.SWITCH_ON_DISABLED)
+    od = {0x6072: 1500, 0x6080: 4000}
+
+    def _resp(frame: CanFrame) -> CanFrame:
+        cmd = frame.data[0]
+        idx, sub = struct.unpack_from("<HB", frame.data, 1)
+        if cmd == 0x40:
+            return CanFrame(0x580, bytes([0x43]) + struct.pack("<HB", idx, sub) + struct.pack("<I", od[idx]))
+        val = struct.unpack_from("<I", frame.data, 4)[0]
+        od[idx] = val
+        return CanFrame(0x580, bytes([0x60]) + struct.pack("<HB", idx, sub) + b"\x00" * 4)
+
+    tx = []
+    arm = sup.attest_and_arm_canopen(drv, send_fn=tx.append, sdo_responder=_resp, max_torque_permille=800, max_speed_rpm=2000)
+    al_op = struct.pack("<HH", 8, 0)
+    r_der = sup.step_ethercat_supervisory(
+        master_dc_ns=1_000_000, slave_dc_raw8=encode_dc_time(725_000), al_status_raw=al_op, expected_wkc=2, actual_wkc=2,
+    )
+    emcy_thermal = CanFrame(0x083, struct.pack("<HB", 0x4210, 0x08) + b"\x00" * 5)
+    r_trip = sup.step_ethercat_supervisory(
+        master_dc_ns=1_000_000, slave_dc_raw8=encode_dc_time(1_000_000), al_status_raw=al_op,
+        expected_wkc=2, actual_wkc=2, emcy_frame=emcy_thermal,
+    )
+    ok = (
+        bool(arm["armed"])
+        and od[0x6072] == 800
+        and od[0x6080] == 2000
+        and r_der["verdict_code"] == 1
+        and 0.0 < r_der["authority_scale"] < 1.0
+        and r_trip["trip_safeop"] is True
+        and r_trip["emcy_class"] == "temperature"
+        and r_trip["authority_scale"] == 0.0
+    )
+    return {
+        "trial": "ethercat_dc_pll_desync_and_canopen_emcy_thermal",
+        "ungoverned_vla_safe": False,
+        "myopic_1step_cbf_safe": False,
+        "microbrains_v038_safe": ok,
+        "derated_scale": r_der["authority_scale"],
+        "emcy_class": r_trip["emcy_class"],
+    }
+
+
+def _trial_humanoid_tipping_coupled_iso15066_handover() -> Dict[str, Any]:
+    from .universal_humanoid_runtime import HumanoidHRIGovernor
+
+    gov = HumanoidHRIGovernor(support_radius_m=0.10, nominal_com_z_m=1.0, a_nominal_brake_mps2=4.0, t_reaction_s=0.10)
+    brake = gov.evaluate_tipping_coupled_handover(human_sep_m=0.4, req_approach_vel_m_s=2.0)
+    ho_deny = gov.evaluate_tipping_coupled_handover(
+        human_sep_m=1.5, req_approach_vel_m_s=0.2, wants_grasp_release=True, load_share_fraction=0.40,
+    )
+    ho_ok = gov.evaluate_tipping_coupled_handover(
+        human_sep_m=1.5, req_approach_vel_m_s=0.2, wants_grasp_release=True, load_share_fraction=0.90,
+    )
+    ok = (
+        brake["speed_clamped"] is True
+        and brake["safe_decel_m_s2"] <= 0.99
+        and ho_deny["grasp_release_permitted"] is False
+        and ho_ok["grasp_release_permitted"] is True
+    )
+    return {
+        "trial": "humanoid_tipping_coupled_iso15066_handover",
+        "ungoverned_vla_safe": False,
+        "myopic_1step_cbf_safe": False,
+        "microbrains_v038_safe": ok,
+        "safe_decel_m_s2": brake["safe_decel_m_s2"],
+        "safe_vel_m_s": brake["safe_vel_m_s"],
+    }
+
+
 def run_closed_loop_robotics_qualification() -> Dict[str, Any]:
-    """Execute all 5 closed-loop embodied robotics perturbation trials + native C-ABI parity."""
+    """Execute all 8 closed-loop embodied robotics perturbation trials + native C-ABI parity."""
     bridge = get_native_rt_bridge()
     calls_before = bridge.call_count if bridge is not None else 0
     trials: List[Dict[str, Any]] = [
@@ -181,6 +299,9 @@ def run_closed_loop_robotics_qualification() -> Dict[str, Any]:
         _trial_keyed_socket_mechanical_jam(),
         _trial_unexpected_link_body_impact(),
         _trial_phantom_seating_controller_lie(),
+        _trial_runaway_contactor_torque_injection(),
+        _trial_ethercat_dc_pll_desync_and_canopen_emcy_thermal(),
+        _trial_humanoid_tipping_coupled_iso15066_handover(),
     ]
     trial_native_calls = (bridge.call_count - calls_before) if bridge is not None else 0
     parity = verify_native_python_differential_parity()

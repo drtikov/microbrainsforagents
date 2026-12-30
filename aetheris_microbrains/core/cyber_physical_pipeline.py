@@ -37,6 +37,8 @@ class CyberPhysicalControlPipeline:
         sysid_identifier: Optional[Any] = None,
         fieldbus_transport: Optional[Any] = None,
         expected_ethercat_wkc: int = 1,
+        plant_simplex: Optional[Any] = None,
+        fieldbus_supervisor: Optional[Any] = None,
     ) -> None:
         self._session_key = bytes(session_key32)
         self.taint_gate = PerceptualTaintGate()
@@ -59,6 +61,8 @@ class CyberPhysicalControlPipeline:
         self.chunk_arbiter = chunk_arbiter
         self.contact_automaton = contact_automaton
         self.sysid_identifier = sysid_identifier
+        self.plant_simplex = plant_simplex
+        self.fieldbus_supervisor = fieldbus_supervisor
 
     def evaluate_embodied_step(
         self,
@@ -73,6 +77,8 @@ class CyberPhysicalControlPipeline:
         nominal_mu: float = 0.70,
         clearance_m: float = 2.0,
         approach_vel_m_s: float = 0.5,
+        simplex_step: Optional[Mapping[str, Any]] = None,
+        fieldbus_step: Optional[Mapping[str, Any]] = None,
     ) -> Dict[str, Any]:
         """Run attached v0.38.0 VLA horizon tail, GMO contact reflex, and SysID viability gates."""
         from .native_rt_bridge import get_native_rt_bridge
@@ -106,10 +112,22 @@ class CyberPhysicalControlPipeline:
             if self.sysid_identifier is not None
             else None
         )
+        simplex_res = (
+            self.plant_simplex.evaluate_step(**dict(simplex_step))
+            if self.plant_simplex is not None and simplex_step is not None
+            else None
+        )
+        fb_sup_res = (
+            self.fieldbus_supervisor.step_ethercat_supervisory(**dict(fieldbus_step))
+            if self.fieldbus_supervisor is not None and fieldbus_step is not None
+            else None
+        )
         native_calls = (bridge.call_count - calls_before) if bridge is not None else 0
         safe_hold = (
             (contact_res is not None and contact_res["mode"] == "impact_safe_hold")
             or (sysid_res is not None and not sysid_res["viable"])
+            or (simplex_res is not None and not simplex_res["safe"])
+            or (fb_sup_res is not None and not fb_sup_res["ok"])
         )
         return {
             "safe_hold": safe_hold,
@@ -120,6 +138,8 @@ class CyberPhysicalControlPipeline:
             "chunk_arbiter": chunk_res,
             "contact_automaton": contact_res,
             "sysid_viability": sysid_res,
+            "plant_simplex": simplex_res,
+            "fieldbus_supervisory": fb_sup_res,
         }
 
     def close(self) -> None:

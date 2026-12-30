@@ -200,6 +200,9 @@ class CyberPhysicalKillChain:
         "federated_trust_breach",
         "fieldbus_wkc_mismatch",
         "reward_hacking_or_verifier_tamper",
+        "plant_runaway_or_torque_injection",
+        "frozen_encoder_or_replay",
+        "fieldbus_dc_desync_or_emcy",
     })
 
     def __init__(
@@ -209,10 +212,15 @@ class CyberPhysicalKillChain:
         persist_path: Optional[Union[str, Path]] = None,
         fieldbus_transport: Optional[FieldbusTransport] = None,
         expected_ethercat_wkc: int = 1,
+        flight_recorder: Optional[Any] = None,
+        mcap_out_path: Optional[Union[str, Path]] = None,
     ) -> None:
+        self._boot_seed32 = bytes(boot_seed32)
         self.blackbox = ForwardSecureRatchetedBlackbox(boot_seed32, persist_path=persist_path)
         self.fieldbus_transport = fieldbus_transport
         self.expected_ethercat_wkc = max(0, int(expected_ethercat_wkc))
+        self.flight_recorder = flight_recorder
+        self.mcap_out_path = Path(mcap_out_path) if mcap_out_path is not None else None
         self.posture: str = "NOMINAL"
         self.safe_hold_latched: bool = False
         self.network_egress_frozen: bool = False
@@ -360,7 +368,7 @@ class CyberPhysicalKillChain:
         )
         bundle = build_effect_bundle_v2(
             intent={"schema": "intent/1", "event_kind": kind, "source": str(source)},
-            deployment={"schema": "deployment/1", "policy_version": "v0.44.0-killchain"},
+            deployment={"schema": "deployment/1", "policy_version": "v0.45.0-killchain"},
             execution={"schema": "execution/1", "deployment_id": "cyber-physical-killchain"},
             slot_id=f"killchain-{sealed['tick']}",
             target_resource="actuator_bus",
@@ -371,6 +379,16 @@ class CyberPhysicalKillChain:
             commit_feed=commit_feed,
             allowed_targets=["actuator_bus"],
         )
+        mcap_forensics: Optional[Dict[str, Any]] = None
+        if self.flight_recorder is not None and self.mcap_out_path is not None:
+            from .physics_residual_and_fieldbus_supervisor import export_and_verify_signed_mcap_blackbox
+
+            mcap_forensics = export_and_verify_signed_mcap_blackbox(
+                self.flight_recorder,
+                self.mcap_out_path,
+                signing_seed32=self._boot_seed32,
+                event_kind=kind,
+            )
         record = {
             "triggered": True,
             "event_kind": kind,
@@ -385,6 +403,7 @@ class CyberPhysicalKillChain:
             ),
             "physical_confirmation": w_check,
             "fieldbus_damping_stop": fb_status,
+            "signed_mcap_forensics": mcap_forensics,
             "braking_profile": braking_traj,
             "final_hold_velocity": braking_traj[-1],
             "epoch_revocation": revocation,

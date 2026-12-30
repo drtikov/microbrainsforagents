@@ -492,6 +492,37 @@ class HumanoidHRIGovernor:
         a_tipping = _GRAVITY_MPS2 * (self.support_radius_m / z)
         return max(0.2, min(self.a_nominal_brake_mps2, a_friction, a_tipping))
 
+    def evaluate_tipping_coupled_handover(
+        self,
+        *,
+        human_sep_m: float,
+        req_approach_vel_m_s: float,
+        wants_grasp_release: bool = False,
+        load_share_fraction: float = 0.0,
+        min_load_share_fraction: float = 0.85,
+        rel_ee_vel_m_s: float = 0.0,
+        max_handover_vel_m_s: float = 0.10,
+        lease_remaining_s: float = 1.0,
+        com_z_m: Optional[float] = None,
+    ) -> Dict[str, Any]:
+        """Enforce Capture-Point tipping-bounded SSM braking and cooperative load-share release."""
+        from .physics_residual_and_fieldbus_supervisor import evaluate_tipping_coupled_handover as _eval_ho
+
+        return _eval_ho(
+            com_height_m=self.nominal_com_z_m if com_z_m is None else float(com_z_m),
+            support_margin_m=self.support_radius_m,
+            actuator_amax_m_s2=self.a_nominal_brake_mps2,
+            human_sep_m=float(human_sep_m),
+            reaction_s=self.t_reaction_s,
+            req_approach_vel_m_s=float(req_approach_vel_m_s),
+            wants_grasp_release=bool(wants_grasp_release),
+            load_share_fraction=float(load_share_fraction),
+            min_load_share_fraction=float(min_load_share_fraction),
+            rel_ee_vel_m_s=float(rel_ee_vel_m_s),
+            max_handover_vel_m_s=float(max_handover_vel_m_s),
+            lease_remaining_s=float(lease_remaining_s),
+        )
+
     def evaluate(
         self,
         *,
