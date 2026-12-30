@@ -170,7 +170,9 @@ def get_host_adapter(host: Optional[str], default: str = "claude") -> HostAdapte
     if key in {"grok-build", "grokbuild"}:
         key = "grok"
     if key == "auto":
-        key = "devin" if str(os.environ.get("DEVIN_PROJECT_DIR") or "").strip() else default
+        from .devin import detect_devin_env
+
+        key = "devin" if detect_devin_env() else default
     if key in HOST_REGISTRY:
         return HOST_REGISTRY[key]
     return HOST_REGISTRY[default]

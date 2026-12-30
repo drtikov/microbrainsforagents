@@ -490,19 +490,12 @@ def _rewrite_git_force_push_segment(segment: str) -> Optional[str]:
     for tok in tokens[push_idx + 1 :]:
         if tok == "--force-with-lease" or tok.startswith("--force-with-lease="):
             new_tokens.append(tok)
-        elif tok == "--force" or tok.lower().startswith("--force="):
+        elif _is_force_flag(tok):
             has_unsafe_force = True
-            if "--force-with-lease" not in new_tokens:
-                new_tokens.append("--force-with-lease")
-        elif tok == "-f":
-            has_unsafe_force = True
-            if "--force-with-lease" not in new_tokens:
-                new_tokens.append("--force-with-lease")
-        elif tok.startswith("-") and not tok.startswith("--") and "f" in tok[1:]:
-            has_unsafe_force = True
-            remaining = tok[1:].replace("f", "")
-            if remaining:
-                new_tokens.append("-" + remaining)
+            if tok.startswith("-") and not tok.startswith("--") and len(tok) > 2:
+                remaining = tok[1:].replace("f", "")
+                if remaining:
+                    new_tokens.append("-" + remaining)
             if "--force-with-lease" not in new_tokens:
                 new_tokens.append("--force-with-lease")
         else:

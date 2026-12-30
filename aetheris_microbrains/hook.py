@@ -1523,11 +1523,16 @@ def evaluate_hook_payload(
                         project_dir=_proj_dir_syn or None,
                     )
 
-        # v0.43.0: Run IntentActionLock & KeyedShingleValueFlowGuard after point scanners
-        # so specific v0.39-v0.42 reason codes take precedence when both match.
-        if dec in ("allow", "escalate") and raw_sid:
+        # v0.45.0: Run IntentActionLock with synchronous taint auto-freeze & stateless fallback
+        # (mandatory in strict/prod/embodied or when untrusted taint is active).
+        if dec in ("allow", "escalate"):
+            from .core.agent_lineage_memory_and_spotlighting_guard import TAINT_BIT_MAP as _TBM_HOOK
+
+            _cur_taint_mask_ilk = 0
+            for _t_lbl in _cur_taints:
+                _cur_taint_mask_ilk |= int(_TBM_HOOK.get(_t_lbl, 0))
             _ilk_res = get_default_intent_lock_registry().verify_action(
-                str(raw_sid),
+                str(raw_sid or ""),
                 tool_name=str(_t_net or _norm_tool_net),
                 command=str(norm.get("cmd") or ""),
                 path=str(norm.get("path") or ""),
@@ -1535,6 +1540,10 @@ def evaluate_hook_payload(
                     _args_net.get("url") or _args_net.get("uri") or _args_net.get("href") or ""
                 ),
                 is_mutation=(_norm_tool_net in _EDIT_WRITE_CANONICAL_TOOLS),
+                active_taint_mask=_cur_taint_mask_ilk,
+                profile=str(getattr(policy, "profile", "dev") or "dev"),
+                workspace_key=str(ctx.get("project_dir") or ""),
+                require_explicit_lock=(os.getenv("AETHERIS_REQUIRE_INTENT_LOCK") == "1"),
             )
             if not _ilk_res.allowed:
                 dec = "deny"
@@ -1542,6 +1551,17 @@ def evaluate_hook_payload(
                 verdict["reason_code"] = _ilk_res.reason_code
                 verdict["label"] = f"CaMeL IntentActionLock blocked action ({_ilk_res.reason_code})."
                 verdict["layer"] = 1
+        if dec == "allow" and cap_policy is not None and norm.get("cmd") and str(sandbox_wrap or "").lower() in ("auto", "capability"):
+            from .core.capability_enforcer import build_capability_sandbox_command, extract_capability_token
+
+            _ct_sb = extract_capability_token(payload if isinstance(payload, dict) else {})
+            if _ct_sb is not None:
+                verdict["capability_sandbox"] = build_capability_sandbox_command(
+                    str(norm.get("cmd") or ""),
+                    _ct_sb,
+                    sandbox_mode=str(sandbox_wrap or "auto"),
+                    project_dir=ctx.get("project_dir"),
+                )
 
         if dec in ("allow", "escalate") and raw_sid and _norm_tool_net in ("execute_shell", "webfetch"):
             _vf_text = (

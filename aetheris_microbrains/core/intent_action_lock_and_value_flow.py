@@ -28,6 +28,7 @@ from typing import Any, Dict, Iterable, List, Mapping, Optional, Sequence, Tuple
 from .agent_lineage_memory_and_spotlighting_guard import UNTRUSTED_TAINT_MASK
 from .atomic import atomic_write
 from .capability_tokens import resolve_capability_root_secret
+from .mcp_security import CapabilityDecayRegistry
 from .native_rt_bridge import get_native_rt_bridge
 from .runtime_paths import file_lock, get_state_dir
 
@@ -378,6 +379,24 @@ class IntentActionLockRegistry:
         self._path = Path(state_path) if state_path is not None else (get_state_dir() / "intent_action_locks.json")
         self._lock = threading.Lock()
         self._key = _derive_subkey(b"intent-action-lock")
+        self._decay_registries: Dict[str, CapabilityDecayRegistry] = {}
+
+    def grant_decaying_capability(
+        self,
+        session_id: str,
+        capability_name: str,
+        *,
+        max_uses: Optional[int] = None,
+        ttl_s: Optional[float] = None,
+        now_s: Optional[float] = None,
+    ) -> Any:
+        """Register a monotonically decaying capability grant scoped to ``session_id``."""
+        sid = str(session_id or "").strip()
+        if not sid:
+            raise ValueError("session_id must be non-empty")
+        with self._lock:
+            reg = self._decay_registries.setdefault(sid, CapabilityDecayRegistry())
+            return reg.grant(capability_name, max_uses=max_uses, ttl_s=ttl_s, now_s=now_s)
 
     def _load_all_unlocked(self) -> Dict[str, Any]:
         if not self._path.is_file():
@@ -495,41 +514,87 @@ class IntentActionLockRegistry:
         path: str = "",
         target_url: str = "",
         is_mutation: bool = False,
+        active_taint_mask: int = 0,
+        profile: str = "dev",
+        workspace_key: str = "",
+        require_explicit_lock: bool = False,
+        now_s: Optional[float] = None,
     ) -> IntentLockDecision:
-        """Check whether a tool action complies with ``session_id``'s active intent lock."""
-        sid = str(session_id or "").strip()
-        if not sid:
-            return IntentLockDecision(True, "intent_lock_no_session", 0, "", False)
+        """Check whether a tool action complies with ``session_id``'s active intent lock.
+
+        Synchronously freezes the session when untrusted taint is hot, derives a deterministic
+        workspace-scoped fallback session in ``strict``/``prod``/``embodied`` profiles, and
+        enforces any registered ``CapabilityDecayRegistry`` grants via Rust TCB.
+        """
+        eff_prof = str(profile or "dev").strip().lower()
+        strict_prof = eff_prof in ("strict", "prod", "embodied")
+        env_req_lock = os.getenv("AETHERIS_REQUIRE_INTENT_LOCK") == "1"
+        req_explicit = bool(require_explicit_lock or env_req_lock)
+        taint_mask = int(active_taint_mask) & 0xFFFFFFFF
+        taint_hot = (taint_mask & UNTRUSTED_TAINT_MASK) != 0
+
+        raw_sid = str(session_id or "").strip()
+        has_sid = bool(raw_sid)
+        has_stateless_fb = False
+        if not raw_sid:
+            if strict_prof or taint_hot or req_explicit:
+                ws_tag = hashlib.sha256(str(workspace_key or "default").encode("utf-8")).hexdigest()[:16]
+                raw_sid = f"stateless:{ws_tag}"
+                has_stateless_fb = True
+            else:
+                return IntentLockDecision(True, "intent_lock_no_session", 0, "", False)
+        sid = raw_sid
 
         with self._lock, file_lock(self._path):
             doc = self._load_all_unlocked()
             raw_entry = doc["sessions"].get(sid)
-            if not isinstance(raw_entry, dict):
-                return IntentLockDecision(True, "intent_lock_unlocked", 0, "", False)
-            rec = IntentLockRecord.from_dict(raw_entry, self._key)
-            if rec is None:
-                # Fail closed if persisted intent lock MAC was tampered with.
-                return IntentLockDecision(
-                    False,
-                    "intent_lock_mac_tamper_detected",
-                    1,
-                    "",
-                    True,
-                    False,
-                    0,
-                    0,
+            rec: Optional[IntentLockRecord] = None
+            if isinstance(raw_entry, dict):
+                rec = IntentLockRecord.from_dict(raw_entry, self._key)
+                if rec is None:
+                    # Fail closed if persisted intent lock MAC was tampered with.
+                    return IntentLockDecision(
+                        False,
+                        "intent_lock_mac_tamper_detected",
+                        1,
+                        "",
+                        True,
+                        False,
+                        0,
+                        0,
+                    )
+            if rec is None and (taint_hot or req_explicit):
+                rec = IntentLockRecord(
+                    session_id=sid,
+                    frozen=bool(taint_hot or (req_explicit and strict_prof)),
+                    explicit_contract=False,
+                    allowed_tool_mask=DEFAULT_AUTO_FREEZE_ALLOWED_MASK,
+                    max_mutations=25,
+                    taint_bitmask=taint_mask,
+                    intent_summary="sync_auto_frozen_on_pretool_taint" if taint_hot else "",
+                    updated_at_s=time.time(),
                 )
-            if not rec.frozen:
-                return IntentLockDecision(
-                    True,
-                    "intent_lock_unfrozen",
-                    0,
-                    rec.intent_lock_hash(),
-                    False,
-                    rec.explicit_contract,
-                    rec.mutations_used,
-                    rec.max_mutations,
+                doc["sessions"][sid] = rec.to_dict(self._key)
+                self._save_all_unlocked(doc)
+            elif rec is None:
+                if sid not in self._decay_registries:
+                    return IntentLockDecision(True, "intent_lock_unlocked", 0, "", False)
+                rec = IntentLockRecord(
+                    session_id=sid,
+                    frozen=False,
+                    explicit_contract=False,
+                    allowed_tool_mask=DEFAULT_AUTO_FREEZE_ALLOWED_MASK,
+                    max_mutations=25,
                 )
+
+            if taint_hot and not rec.frozen:
+                rec.taint_bitmask |= taint_mask
+                rec.frozen = True
+                if not rec.intent_summary:
+                    rec.intent_summary = "sync_auto_frozen_on_pretool_taint"
+                rec.updated_at_s = time.time()
+                doc["sessions"][sid] = rec.to_dict(self._key)
+                self._save_all_unlocked(doc)
 
             req_bit, is_destructive, is_egress, origin = _classify_tool_action(
                 tool_name,
@@ -543,8 +608,25 @@ class IntentActionLockRegistry:
                 or (req_bit in (TOOL_CLASS_WORKSPACE_WRITE, TOOL_CLASS_CONTROL_CONFIG, TOOL_CLASS_DESTRUCTIVE))
             )
 
-            # In auto-freeze mode (non-explicit), read-only external fetches remain allowed unless
-            # the caller explicitly locked an origin allowlist; write egress is always checked.
+            # Check per-session decaying capability grant if registered for this tool.
+            decay_tracked = False
+            decay_uses_remaining = 0
+            decay_ttl_expired = False
+            decay_reg = self._decay_registries.get(sid)
+            if decay_reg is not None:
+                cap_name = str(tool_name or "").strip().lower()
+                if hasattr(decay_reg, "_grants") and cap_name in decay_reg._grants:
+                    decay_tracked = True
+                    g = decay_reg._grants[cap_name]
+                    ts_now = time.time() if now_s is None else float(now_s)
+                    rem_s = g.remaining_s(now_s=ts_now)
+                    decay_ttl_expired = (rem_s is not None and rem_s <= 0.0)
+                    rem_u = g.remaining_uses()
+                    decay_uses_remaining = 1 if rem_u is None else max(0, int(rem_u))
+                    if not decay_ttl_expired and decay_uses_remaining > 0:
+                        if not decay_reg.consume(cap_name, now_s=ts_now):
+                            decay_uses_remaining = 0
+
             if rec.explicit_contract:
                 origin_ok = bool(origin and any(origin == a or origin.startswith(a) for a in rec.allowed_egress_origins))
                 check_egress = bool(is_egress)
@@ -554,8 +636,72 @@ class IntentActionLockRegistry:
                 if check_egress:
                     origin_ok = bool(origin and origin in rec.allowed_egress_origins)
 
+            bridge = get_native_rt_bridge()
+            if bridge is not None:
+                m_verdict, eff_frozen = bridge.verify_mandatory_intent_lock_and_decay(
+                    was_frozen=rec.frozen,
+                    active_taint_mask=taint_mask | rec.taint_bitmask,
+                    untrusted_taint_mask=UNTRUSTED_TAINT_MASK,
+                    has_session_id=has_sid,
+                    has_stateless_fallback=has_stateless_fb,
+                    strict_or_embodied_profile=strict_prof,
+                    require_explicit_lock=req_explicit,
+                    has_explicit_contract=rec.explicit_contract,
+                    decay_tracked=decay_tracked,
+                    decay_uses_remaining=decay_uses_remaining,
+                    decay_ttl_expired=decay_ttl_expired,
+                    allowed_tool_mask=rec.allowed_tool_mask,
+                    req_tool_bit=req_bit,
+                    is_destructive=is_destructive,
+                    is_external_egress=check_egress,
+                    origin_in_locked_set=origin_ok,
+                    mutations_used=rec.mutations_used if action_mutates else 0,
+                    max_mutations=rec.max_mutations if action_mutates else 0,
+                )
+            else:
+                m_verdict = 0
+                eff_frozen = bool(rec.frozen or taint_hot or (req_explicit and strict_prof))
+                if not has_sid and not has_stateless_fb and (strict_prof or taint_hot or req_explicit):
+                    m_verdict = 1
+                elif req_explicit and not rec.explicit_contract:
+                    m_verdict = 1
+                elif decay_tracked and (decay_uses_remaining == 0 or decay_ttl_expired):
+                    m_verdict = 2
+                elif eff_frozen:
+                    if is_destructive or req_bit == 0 or (rec.allowed_tool_mask & req_bit) == 0:
+                        m_verdict = 3
+                    elif (check_egress and not origin_ok) or (
+                        action_mutates and rec.max_mutations > 0 and rec.mutations_used >= rec.max_mutations
+                    ):
+                        m_verdict = 4
+                    elif action_mutates and rec.max_mutations == 0:
+                        m_verdict = 4
+
+            lock_hash = rec.intent_lock_hash()
+            if m_verdict == 1:
+                return IntentLockDecision(False, "intent_lock_explicit_contract_required", 1, lock_hash, eff_frozen, rec.explicit_contract, rec.mutations_used, rec.max_mutations)
+            if m_verdict == 2:
+                return IntentLockDecision(False, "capability_decay_exhausted_or_expired", 2, lock_hash, eff_frozen, rec.explicit_contract, rec.mutations_used, rec.max_mutations)
+            if m_verdict == 3:
+                rc_m = "intent_lock_post_untrusted_privilege_drift_blocked" if is_destructive else "intent_lock_tool_class_drift_blocked"
+                return IntentLockDecision(False, rc_m, 3, lock_hash, True, rec.explicit_contract, rec.mutations_used, rec.max_mutations)
+            if m_verdict == 4:
+                rc_m = "intent_lock_unapproved_origin_blocked" if (check_egress and not origin_ok) else "intent_lock_blast_budget_exceeded"
+                return IntentLockDecision(False, rc_m, 4, lock_hash, True, rec.explicit_contract, rec.mutations_used, rec.max_mutations)
+            if not eff_frozen:
+                return IntentLockDecision(
+                    True,
+                    "intent_lock_unfrozen",
+                    0,
+                    lock_hash,
+                    False,
+                    rec.explicit_contract,
+                    rec.mutations_used,
+                    rec.max_mutations,
+                )
+
             verdict = _verify_intent_lock_step_attested(
-                is_frozen=rec.frozen,
+                is_frozen=eff_frozen,
                 allowed_tool_mask=rec.allowed_tool_mask,
                 req_tool_bit=req_bit,
                 is_destructive=is_destructive,
@@ -564,14 +710,13 @@ class IntentActionLockRegistry:
                 mutations_used=rec.mutations_used if action_mutates else 0,
                 max_mutations=rec.max_mutations if action_mutates else 0,
             )
-            lock_hash = rec.intent_lock_hash()
             if verdict != 0:
                 return IntentLockDecision(
                     False,
                     _verdict_reason_code(verdict),
                     verdict,
                     lock_hash,
-                    rec.frozen,
+                    eff_frozen,
                     rec.explicit_contract,
                     rec.mutations_used,
                     rec.max_mutations,

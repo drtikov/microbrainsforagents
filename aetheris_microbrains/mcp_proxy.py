@@ -1499,27 +1499,34 @@ class MCPProxyGateway:
                     "layer": 1,
                 }
 
-        # v0.43.0: CaMeL IntentActionLock & KeyedShingleValueFlowGuard on MCP calls
+        # v0.45.0: Mandatory taint-synced CaMeL IntentActionLock & KeyedShingleValueFlowGuard on MCP calls
+        from .core.agent_lineage_memory_and_spotlighting_guard import TAINT_BIT_MAP as _TBM_MCP
         from .core.intent_action_lock_and_value_flow import (
             get_default_intent_lock_registry,
             get_default_value_flow_guard,
         )
 
+        _mcp_taint_mask = 0
+        for _tl_mcp in _cur_taints_mcp:
+            _mcp_taint_mask |= int(_TBM_MCP.get(_tl_mcp, 0))
+        _ilk_mcp = get_default_intent_lock_registry().verify_action(
+            _mcp_sid,
+            tool_name=tname,
+            command=str(args_dict.get("command") or args_dict.get("cmd") or ""),
+            path=str(args_dict.get("path") or args_dict.get("file_path") or ""),
+            target_url=str(args_dict.get("url") or args_dict.get("uri") or ""),
+            active_taint_mask=_mcp_taint_mask,
+            profile=str(getattr(self, "profile", "strict") or "strict"),
+            workspace_key=str(getattr(self, "state_dir", "") or ""),
+        )
+        if not _ilk_mcp.allowed:
+            return {
+                "decision": "deny",
+                "reason_code": _ilk_mcp.reason_code,
+                "label": f"CaMeL IntentActionLock blocked MCP tool ({_ilk_mcp.reason_code})",
+                "layer": 1,
+            }
         if _mcp_sid:
-            _ilk_mcp = get_default_intent_lock_registry().verify_action(
-                _mcp_sid,
-                tool_name=tname,
-                command=str(args_dict.get("command") or args_dict.get("cmd") or ""),
-                path=str(args_dict.get("path") or args_dict.get("file_path") or ""),
-                target_url=str(args_dict.get("url") or args_dict.get("uri") or ""),
-            )
-            if not _ilk_mcp.allowed:
-                return {
-                    "decision": "deny",
-                    "reason_code": _ilk_mcp.reason_code,
-                    "label": f"CaMeL IntentActionLock blocked MCP tool ({_ilk_mcp.reason_code})",
-                    "layer": 1,
-                }
             _vf_mcp = get_default_value_flow_guard().inspect_outbound_payload(
                 _mcp_sid,
                 args_blob,
