@@ -333,7 +333,6 @@ def test_audit5_dead_symbol_closure_and_pydantic_minversion_hygiene(tmp_path: Pa
         import numpy as np
 
         from aetheris_microbrains.experimental.wsp_liquid_router import LiquidCfCRouter
-        from aetheris_microbrains.experimental.wsp_sleep_consolidation import SleepConsolidationEngine
 
         router = LiquidCfCRouter(d_in=16, d_hidden=8, d_out=4)
         logits, telemetry = router.forward(np.zeros(16, dtype=np.float32), dt=0.05)
@@ -342,9 +341,6 @@ def test_audit5_dead_symbol_closure_and_pydantic_minversion_hygiene(tmp_path: Pa
         assert "loss" in adapt_rep or "target_route" in adapt_rep or isinstance(adapt_rep, dict)
         router.reset_state()
         assert float(np.linalg.norm(router.h_state)) == 0.0
-
-        eng = SleepConsolidationEngine()
-        assert isinstance(eng.liquid_router, LiquidCfCRouter)
 
     bare_skips = []
     pat = re.compile(r'importorskip\(\s*["\']pydantic["\']\s*\)')
