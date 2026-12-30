@@ -325,6 +325,88 @@ int32_t aetheris_rt_verify_kv_prefix_invariance32(
     uint32_t after_msg_count
 );
 
+/** Evaluate fixed-point plant-innovation & work-energy passivity simplex (0 nominal, 1 runaway, 2 frozen encoder, 3 impact, 4 invalid). */
+int32_t aetheris_rt_verify_plant_innovation_simplex(
+    int32_t q_t_milli,
+    int32_t dq_t_milli,
+    int32_t u_cmd_milli,
+    int32_t q_next_milli,
+    int32_t dq_next_milli,
+    int32_t inertia_milli,
+    int32_t damping_milli,
+    uint32_t dt_ms,
+    uint32_t runaway_vel_tol_milli,
+    uint32_t impact_energy_tol_milli,
+    uint16_t stall_ticks,
+    uint16_t min_stall_ticks,
+    int32_t drive_reports_load
+);
+
+/** Evaluate EtherCAT DC sync skew, WKC, AL state, and CANopen EMCY fault supervisor (0..=5 verdict, -1 null). */
+int32_t aetheris_rt_verify_fieldbus_dc_sync_and_al_supervisory(
+    uint64_t dc_skew_ns,
+    uint64_t nominal_skew_ns,
+    uint64_t max_skew_ns,
+    uint16_t expected_wkc,
+    uint16_t actual_wkc,
+    uint8_t al_state_code,
+    int32_t al_error_flag,
+    uint16_t emcy_error_code,
+    uint32_t *out_authority_q16
+);
+
+/** Compute tipping-bounded deceleration, ISO/TS 15066 SSM speed, and handover release permit (0..=4 verdict, -1 null). */
+int32_t aetheris_rt_verify_tipping_coupled_handover_envelope(
+    uint32_t com_height_mm,
+    uint32_t support_margin_mm,
+    uint32_t actuator_amax_mm_s2,
+    uint32_t human_sep_mm,
+    uint32_t reaction_ms,
+    uint32_t req_approach_vel_mm_s,
+    int32_t wants_grasp_release,
+    uint32_t load_share_q16,
+    uint32_t min_load_share_q16,
+    uint32_t rel_ee_vel_mm_s,
+    uint32_t max_handover_vel_mm_s,
+    uint32_t lease_remaining_ms,
+    uint32_t *out_safe_decel_mm_s2,
+    uint32_t *out_safe_vel_mm_s,
+    int32_t *out_release_permitted
+);
+
+/** Enforce mandatory taint-synchronized Intent-Action Lock & capability decay (0..=4 verdict, -1 null). */
+int32_t aetheris_rt_verify_mandatory_intent_lock_and_decay(
+    int32_t was_frozen,
+    uint32_t active_taint_mask,
+    uint32_t untrusted_taint_mask,
+    int32_t has_session_id,
+    int32_t has_stateless_fallback,
+    int32_t strict_or_embodied_profile,
+    int32_t require_explicit_lock,
+    int32_t has_explicit_contract,
+    int32_t decay_tracked,
+    uint32_t decay_uses_remaining,
+    int32_t decay_ttl_expired,
+    uint32_t allowed_tool_mask,
+    uint32_t req_tool_bit,
+    int32_t is_destructive,
+    int32_t is_external_egress,
+    int32_t origin_in_locked_set,
+    uint32_t mutations_used,
+    uint32_t max_mutations,
+    int32_t *out_effective_frozen
+);
+
+/** Arbitrate semantic test-oracle adequacy beyond assertion count (0 adequate, 1 tautology, 2 SUT mock hollowing, 3 strong->weak dilution). */
+int32_t aetheris_rt_verify_semantic_oracle_adequacy(
+    int32_t is_test_target,
+    int32_t allow_test_refactor,
+    uint32_t pre_strong_oracles,
+    uint32_t post_strong_oracles,
+    uint16_t added_tautological_asserts,
+    int32_t sut_newly_mocked_in_existing_test
+);
+
 #ifdef __cplusplus
 }
 #endif

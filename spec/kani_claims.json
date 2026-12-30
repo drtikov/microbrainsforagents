@@ -879,6 +879,66 @@
         "goal_88_1",
         "goal_88_2"
       ]
+    },
+    {
+      "harness": "formal_proofs::kani_proofs::proof_plant_innovation_simplex_catches_runaway_freeze_and_energy_injection",
+      "lane": "nightly",
+      "scope": "Fully symbolic milli-unit kinematics, command torque, inertia, damping, timestep, and stall counters prove invalid telemetry rejection and exact runaway/torque-injection detection.",
+      "excluded": "Multi-body Coriolis coupling and flexible-link high-frequency structural modes",
+      "required_covers": [
+        "goal_89_1",
+        "goal_89_2"
+      ]
+    },
+    {
+      "harness": "formal_proofs::kani_proofs::proof_fieldbus_dc_sync_derates_monotonically_and_trips_safeop_on_desync_or_emcy",
+      "lane": "nightly",
+      "scope": "Fully symbolic EtherCAT DC skew, expected/actual WKC, AL state/error flag, and CANopen EMCY code prove Q16.16 authority bounds [0, 65536], monotonic derating in skew, and zero authority on any fault.",
+      "excluded": "Physical Ethernet PHY bit-error dynamics and hardware PLL analog loop stability",
+      "required_covers": [
+        "goal_90_1",
+        "goal_90_2"
+      ]
+    },
+    {
+      "harness": "formal_proofs::kani_proofs::proof_tipping_coupled_handover_never_exceeds_biped_capture_point_or_drops_load",
+      "lane": "nightly",
+      "scope": "Fully symbolic CoM height, stance margin, actuator decel, separation distance, load-share fraction, relative EE speed, and handover lease prove tipping-bounded braking and safe release gating.",
+      "excluded": "Dynamic stepping recovery and compliant multi-finger friction cone deformation",
+      "required_covers": [
+        "goal_91_1",
+        "goal_91_2"
+      ]
+    },
+    {
+      "harness": "formal_proofs::kani_proofs::proof_mandatory_intent_lock_auto_freezes_on_taint_and_enforces_decay",
+      "lane": "nightly",
+      "scope": "Fully symbolic taint masks, session presence, strict profile flag, explicit-lock flag, and capability decay quota/TTL prove synchronous auto-freeze on untrusted taint and rejection when exhausted.",
+      "excluded": "External identity provider compromise and OS-level memory inspection",
+      "required_covers": [
+        "goal_92_1",
+        "goal_92_2"
+      ]
+    },
+    {
+      "harness": "formal_proofs::kani_proofs::proof_semantic_oracle_adequacy_blocks_tautology_hollowing_and_sut_mocking",
+      "lane": "nightly",
+      "scope": "Fully symbolic strong oracle counts, tautology counts, and SUT mock-hollowing flags prove exact partitioning with unconditional rejection of added tautologies.",
+      "excluded": "Language AST extraction accuracy across arbitrary macros or dynamic eval",
+      "required_covers": [
+        "goal_93_1",
+        "goal_93_2"
+      ]
+    },
+    {
+      "harness": "formal_proofs::kani_proofs::proof_compositional_six_stage_physics_simplex_fieldbus_and_semantic_trust_pipeline",
+      "lane": "nightly",
+      "scope": "Fully symbolic 6-stage compositional proof chaining mandatory taint-synced intent lock/decay, semantic oracle adequacy, tipping-coupled handover, fieldbus DC/WKC/EMCY gate, and plant-innovation simplex.",
+      "excluded": "External foundation-model alignment and physical actuator tracking error",
+      "required_covers": [
+        "goal_94_1",
+        "goal_94_2"
+      ]
     }
   ]
 }

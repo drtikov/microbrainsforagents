@@ -33,7 +33,16 @@ int main() {
   for (unsigned i=0;i<22;++i)
     assert(std::abs(blend(i,20)-aetheris_rt_raised_cosine_blend(i,20))<1e-6);
   const auto alloc_before_cabi = allocations;
-  assert(aetheris_rt_abi_version() == 0x002C0001u);
+  assert(aetheris_rt_abi_version() == 0x002D0001u);
+  assert(aetheris_rt_verify_plant_innovation_simplex(0, 0, 0, 10, 500, 1000, 100, 1, 150, 500, 0, 3, 0) == 1);
+  std::uint32_t auth_q16 = 0;
+  assert(aetheris_rt_verify_fieldbus_dc_sync_and_al_supervisory(40, 50, 500, 2, 2, 8, 0, 0, &auth_q16) == 0 && auth_q16 == 65536u);
+  std::uint32_t sd = 0, sv = 0;
+  std::int32_t rel_ok = 0;
+  assert(aetheris_rt_verify_tipping_coupled_handover_envelope(900, 200, 3000, 1500, 50, 200, 1, 60000, 55705, 10, 100, 500, &sd, &sv, &rel_ok) == 0 && rel_ok == 1);
+  std::int32_t eff_f = 0;
+  assert(aetheris_rt_verify_mandatory_intent_lock_and_decay(0, 1u, 7u, 1, 0, 1, 0, 0, 1, 0, 0, 0xFu, 1u, 0, 0, 1, 0, 5, &eff_f) == 2 && eff_f == 1);
+  assert(aetheris_rt_verify_semantic_oracle_adequacy(1, 0, 3, 1, 0, 0) == 3);
   assert(aetheris_rt_verify_test_integrity_delta(1, 0, 5, 4, 0, 0, 0, 0) == 4);
   assert(aetheris_rt_verify_mutate_validate_attestation_invariants(1, 0, 0, 2, 3, 1, 0, 0) == 0);
   std::int32_t emit_w = 0;

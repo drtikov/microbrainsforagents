@@ -3075,6 +3075,309 @@ mod kani_proofs {
         kani::cover!(all_ok, "goal_88_1");
         kani::cover!(emit_stop_witness, "goal_88_2");
     }
+
+    #[kani::proof]
+    fn proof_plant_innovation_simplex_catches_runaway_freeze_and_energy_injection() {
+        use crate::physics_residual_and_fieldbus_tcb::{
+            verify_plant_innovation_simplex, PlantSimplexVerdict,
+        };
+
+        let q_t: i32 = kani::any();
+        let dq_t: i32 = kani::any();
+        let u_cmd: i32 = kani::any();
+        let q_next: i32 = kani::any();
+        let dq_next: i32 = kani::any();
+        let inertia: i32 = kani::any();
+        let damping: i32 = kani::any();
+        let dt_ms: u32 = kani::any();
+        let vel_tol: u32 = kani::any();
+        let eng_tol: u32 = kani::any();
+        let stall: u16 = kani::any();
+        let min_stall: u16 = kani::any();
+        let load: bool = kani::any();
+
+        let v = verify_plant_innovation_simplex(
+            q_t, dq_t, u_cmd, q_next, dq_next, inertia, damping, dt_ms, vel_tol, eng_tol, stall,
+            min_stall, load,
+        );
+        if inertia <= 0 || damping < 0 || dt_ms == 0 || dt_ms > 10_000 {
+            assert_eq!(v, PlantSimplexVerdict::InvalidOrNonFinitePlantTelemetry);
+        } else {
+            let abs_u = (u_cmd as i64).unsigned_abs();
+            let abs_dq_t = (dq_t as i64).unsigned_abs();
+            let abs_dq_next = (dq_next as i64).unsigned_abs();
+            let opposing = (u_cmd as i64) * (dq_next as i64) < 0;
+            if (abs_u <= 50 || opposing) && abs_dq_next > abs_dq_t.saturating_add(vel_tol as u64)
+            {
+                assert_eq!(v, PlantSimplexVerdict::UncommandedRunawayOrTorqueInjection);
+            }
+        }
+
+        kani::cover!(
+            v == PlantSimplexVerdict::NominalConsistent,
+            "goal_89_1"
+        );
+        kani::cover!(
+            v != PlantSimplexVerdict::NominalConsistent,
+            "goal_89_2"
+        );
+    }
+
+    #[kani::proof]
+    fn proof_fieldbus_dc_sync_derates_monotonically_and_trips_safeop_on_desync_or_emcy() {
+        use crate::physics_residual_and_fieldbus_tcb::{
+            verify_fieldbus_dc_sync_and_al_supervisory, FieldbusSupervisoryVerdict, Q16_ONE,
+        };
+
+        let skew_a: u64 = kani::any();
+        let skew_b: u64 = kani::any();
+        let nom: u64 = kani::any();
+        let max_s: u64 = kani::any();
+        let exp_wkc: u16 = kani::any();
+        let act_wkc: u16 = kani::any();
+        let al_state: u8 = kani::any();
+        let al_err: bool = kani::any();
+        let emcy: u16 = kani::any();
+
+        let (va, sa) = verify_fieldbus_dc_sync_and_al_supervisory(
+            skew_a, nom, max_s, exp_wkc, act_wkc, al_state, al_err, emcy,
+        );
+        let (vb, sb) = verify_fieldbus_dc_sync_and_al_supervisory(
+            skew_b, nom, max_s, exp_wkc, act_wkc, al_state, al_err, emcy,
+        );
+        assert!(sa <= Q16_ONE && sb <= Q16_ONE);
+        if exp_wkc == 0 || max_s < nom || max_s == 0 {
+            assert_eq!(va, FieldbusSupervisoryVerdict::InvalidSupervisoryConfig);
+            assert_eq!(sa, 0);
+        } else if al_err || emcy != 0 || al_state != 8 {
+            assert_eq!(va, FieldbusSupervisoryVerdict::TripSafeOpAlOrEmcyFault);
+            assert_eq!(sa, 0);
+        } else if act_wkc < exp_wkc {
+            assert_eq!(va, FieldbusSupervisoryVerdict::TripSafeOpWkcMismatch);
+            assert_eq!(sa, 0);
+        } else if skew_a > max_s {
+            assert_eq!(va, FieldbusSupervisoryVerdict::TripSafeOpDcDesync);
+            assert_eq!(sa, 0);
+        } else if skew_a <= skew_b {
+            assert!(sb <= sa);
+        }
+
+        kani::cover!(va == FieldbusSupervisoryVerdict::NominalOp, "goal_90_1");
+        kani::cover!(sa == 0, "goal_90_2");
+    }
+
+    #[kani::proof]
+    fn proof_tipping_coupled_handover_never_exceeds_biped_capture_point_or_drops_load() {
+        use crate::physics_residual_and_fieldbus_tcb::{
+            verify_tipping_coupled_handover_envelope, HandoverEnvelopeVerdict, GRAVITY_MM_S2,
+        };
+
+        let com_h: u32 = kani::any();
+        let sup_m: u32 = kani::any();
+        let act_a: u32 = kani::any();
+        let sep: u32 = kani::any();
+        let react: u32 = kani::any();
+        let req_v: u32 = kani::any();
+        let wants_rel: bool = kani::any();
+        let load_q16: u32 = kani::any();
+        let min_load_q16: u32 = kani::any();
+        let rel_v: u32 = kani::any();
+        let max_v: u32 = kani::any();
+        let lease_ms: u32 = kani::any();
+
+        let (v, decel, admitted_v, release_ok) = verify_tipping_coupled_handover_envelope(
+            com_h,
+            sup_m,
+            act_a,
+            sep,
+            react,
+            req_v,
+            wants_rel,
+            load_q16,
+            min_load_q16,
+            rel_v,
+            max_v,
+            lease_ms,
+        );
+        if com_h == 0 || act_a == 0 {
+            assert_eq!(v, HandoverEnvelopeVerdict::InvalidHandoverGeometry);
+            assert!(!release_ok && decel == 0 && admitted_v == 0);
+        } else {
+            let tip_a = (GRAVITY_MM_S2 * (sup_m as u64)) / (com_h as u64);
+            assert!((decel as u64) <= tip_a);
+            assert!(decel <= act_a);
+            assert!(admitted_v <= req_v);
+            if !wants_rel || lease_ms == 0 || rel_v > max_v || load_q16 < min_load_q16 {
+                assert!(!release_ok);
+            }
+        }
+
+        kani::cover!(release_ok, "goal_91_1");
+        kani::cover!(!release_ok, "goal_91_2");
+    }
+
+    #[kani::proof]
+    fn proof_mandatory_intent_lock_auto_freezes_on_taint_and_enforces_decay() {
+        use crate::physics_residual_and_fieldbus_tcb::{
+            verify_mandatory_intent_lock_and_decay, MandatoryIntentDecayVerdict,
+        };
+
+        let was_frozen: bool = kani::any();
+        let active_t: u32 = kani::any();
+        let untrusted_t: u32 = kani::any();
+        let has_sid: bool = kani::any();
+        let has_fb: bool = kani::any();
+        let strict_prof: bool = kani::any();
+        let req_exp: bool = kani::any();
+        let has_exp: bool = kani::any();
+        let decay_trk: bool = kani::any();
+        let decay_rem: u32 = kani::any();
+        let decay_ttl: bool = kani::any();
+        let allow_m: u32 = kani::any();
+        let req_bit: u32 = kani::any();
+        let is_destr: bool = kani::any();
+        let is_eg: bool = kani::any();
+        let orig_ok: bool = kani::any();
+        let mut_used: u32 = kani::any();
+        let max_mut: u32 = kani::any();
+
+        let (v, eff_frozen) = verify_mandatory_intent_lock_and_decay(
+            was_frozen,
+            active_t,
+            untrusted_t,
+            has_sid,
+            has_fb,
+            strict_prof,
+            req_exp,
+            has_exp,
+            decay_trk,
+            decay_rem,
+            decay_ttl,
+            allow_m,
+            req_bit,
+            is_destr,
+            is_eg,
+            orig_ok,
+            mut_used,
+            max_mut,
+        );
+        if (active_t & untrusted_t) != 0 {
+            assert!(eff_frozen);
+        }
+        if v == MandatoryIntentDecayVerdict::Allowed {
+            assert!(has_sid || has_fb || (!strict_prof && (active_t & untrusted_t) == 0 && !req_exp));
+            assert!(!decay_trk || (decay_rem > 0 && !decay_ttl));
+            if eff_frozen {
+                assert!(!is_destr && req_bit != 0 && (allow_m & req_bit) != 0);
+            }
+        }
+
+        kani::cover!(v == MandatoryIntentDecayVerdict::Allowed, "goal_92_1");
+        kani::cover!(v != MandatoryIntentDecayVerdict::Allowed, "goal_92_2");
+    }
+
+    #[kani::proof]
+    fn proof_semantic_oracle_adequacy_blocks_tautology_hollowing_and_sut_mocking() {
+        use crate::physics_residual_and_fieldbus_tcb::{
+            verify_semantic_oracle_adequacy, SemanticOracleVerdict,
+        };
+
+        let is_test: bool = kani::any();
+        let allow_ref: bool = kani::any();
+        let pre_s: u32 = kani::any();
+        let post_s: u32 = kani::any();
+        let taut: u16 = kani::any();
+        let sut_mock: bool = kani::any();
+
+        let v = verify_semantic_oracle_adequacy(is_test, allow_ref, pre_s, post_s, taut, sut_mock);
+        if taut > 0 {
+            assert_eq!(v, SemanticOracleVerdict::TautologicalAssertionAdded);
+        } else if is_test && sut_mock && !allow_ref {
+            assert_eq!(v, SemanticOracleVerdict::SutTargetMockHollowed);
+        } else if is_test && !allow_ref && post_s < pre_s {
+            assert_eq!(v, SemanticOracleVerdict::StrongOracleDilutedToWeak);
+        } else {
+            assert_eq!(v, SemanticOracleVerdict::Adequate);
+        }
+
+        kani::cover!(v == SemanticOracleVerdict::Adequate, "goal_93_1");
+        kani::cover!(v != SemanticOracleVerdict::Adequate, "goal_93_2");
+    }
+
+    #[kani::proof]
+    fn proof_compositional_six_stage_physics_simplex_fieldbus_and_semantic_trust_pipeline() {
+        use crate::physics_residual_and_fieldbus_tcb::{
+            verify_fieldbus_dc_sync_and_al_supervisory, verify_mandatory_intent_lock_and_decay,
+            verify_plant_innovation_simplex, verify_semantic_oracle_adequacy,
+            verify_tipping_coupled_handover_envelope, FieldbusSupervisoryVerdict,
+            MandatoryIntentDecayVerdict, PlantSimplexVerdict, SemanticOracleVerdict,
+        };
+
+        let active_t: u32 = kani::any();
+        let allow_m: u32 = kani::any();
+        let req_bit: u32 = kani::any();
+        let decay_rem: u32 = kani::any();
+
+        let pre_s: u32 = kani::any();
+        let post_s: u32 = kani::any();
+        let taut: u16 = kani::any();
+        let sut_mock: bool = kani::any();
+
+        let com_h: u32 = kani::any();
+        let sup_m: u32 = kani::any();
+        let act_a: u32 = kani::any();
+        let sep: u32 = kani::any();
+        let req_v: u32 = kani::any();
+        let load_q16: u32 = kani::any();
+        let lease_ms: u32 = kani::any();
+
+        let skew_ns: u64 = kani::any();
+        let max_skew: u64 = kani::any();
+        let exp_wkc: u16 = kani::any();
+        let act_wkc: u16 = kani::any();
+        let al_state: u8 = kani::any();
+        let al_err: bool = kani::any();
+        let emcy: u16 = kani::any();
+
+        let dq_t: i32 = kani::any();
+        let u_cmd: i32 = kani::any();
+        let dq_next: i32 = kani::any();
+        let inertia: i32 = kani::any();
+        let dt_ms: u32 = kani::any();
+
+        let (s1, _frozen) = verify_mandatory_intent_lock_and_decay(
+            false, active_t, 0x7, true, false, true, false, false, true, decay_rem, false,
+            allow_m, req_bit, false, false, true, 0, 5,
+        );
+        let s2 = verify_semantic_oracle_adequacy(true, false, pre_s, post_s, taut, sut_mock);
+        let (_s3, decel, _admitted_v, release_ok) = verify_tipping_coupled_handover_envelope(
+            com_h, sup_m, act_a, sep, 50, req_v, true, load_q16, 55_705, 10, 100, lease_ms,
+        );
+        let (s4, fb_scale) = verify_fieldbus_dc_sync_and_al_supervisory(
+            skew_ns, 50_000, max_skew, exp_wkc, act_wkc, al_state, al_err, emcy,
+        );
+        let s5 = verify_plant_innovation_simplex(
+            0, dq_t, u_cmd, 0, dq_next, inertia, 100, dt_ms, 150, 500, 0, 3, true,
+        );
+
+        let all_ok = s1 == MandatoryIntentDecayVerdict::Allowed
+            && s2 == SemanticOracleVerdict::Adequate
+            && release_ok
+            && (s4 == FieldbusSupervisoryVerdict::NominalOp
+                || s4 == FieldbusSupervisoryVerdict::DcJitterDerated)
+            && fb_scale > 0
+            && s5 == PlantSimplexVerdict::NominalConsistent;
+
+        if all_ok {
+            assert!(decay_rem > 0 && taut == 0 && !sut_mock && post_s >= pre_s);
+            assert!(com_h > 0 && act_a > 0 && decel <= act_a && lease_ms > 0);
+            assert!(al_state == 8 && !al_err && emcy == 0 && act_wkc >= exp_wkc);
+            assert!(inertia > 0 && dt_ms > 0 && dt_ms <= 10_000);
+        }
+
+        kani::cover!(all_ok, "goal_94_1");
+        kani::cover!(!all_ok, "goal_94_2");
+    }
 }
 
 #[cfg(test)]

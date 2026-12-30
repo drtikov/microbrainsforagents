@@ -18,7 +18,7 @@ from typing import Any, Dict, Optional, Sequence, Tuple
 
 from .rust_shim import find_aetheris_gate_cdylib
 
-EXPECTED_RT_ABI_VERSION = 0x002C0001
+EXPECTED_RT_ABI_VERSION = 0x002D0001
 
 _LOCK = threading.Lock()
 _BRIDGE_CACHE: Dict[str, Optional["NativeRTCoreBridge"]] = {}
@@ -292,6 +292,188 @@ class NativeRTCoreBridge:
             return None
         return rc == 1
 
+    def verify_plant_innovation_simplex(
+        self,
+        *,
+        q_t_milli: int,
+        dq_t_milli: int,
+        u_cmd_milli: int,
+        q_next_milli: int,
+        dq_next_milli: int,
+        inertia_milli: int,
+        damping_milli: int,
+        dt_ms: int,
+        runaway_vel_tol_milli: int,
+        impact_energy_tol_milli: int,
+        stall_ticks: int,
+        min_stall_ticks: int,
+        drive_reports_load: bool,
+    ) -> int:
+        self.call_count += 1
+        self.last_symbol = "aetheris_rt_verify_plant_innovation_simplex"
+        return int(
+            self._lib.aetheris_rt_verify_plant_innovation_simplex(
+                ctypes.c_int32(int(q_t_milli)),
+                ctypes.c_int32(int(dq_t_milli)),
+                ctypes.c_int32(int(u_cmd_milli)),
+                ctypes.c_int32(int(q_next_milli)),
+                ctypes.c_int32(int(dq_next_milli)),
+                ctypes.c_int32(int(inertia_milli)),
+                ctypes.c_int32(int(damping_milli)),
+                ctypes.c_uint32(int(dt_ms) & 0xFFFFFFFF),
+                ctypes.c_uint32(int(runaway_vel_tol_milli) & 0xFFFFFFFF),
+                ctypes.c_uint32(int(impact_energy_tol_milli) & 0xFFFFFFFF),
+                ctypes.c_uint16(int(stall_ticks) & 0xFFFF),
+                ctypes.c_uint16(int(min_stall_ticks) & 0xFFFF),
+                ctypes.c_int32(1 if drive_reports_load else 0),
+            )
+        )
+
+    def verify_fieldbus_dc_sync_and_al_supervisory(
+        self,
+        *,
+        dc_skew_ns: int,
+        nominal_skew_ns: int,
+        max_skew_ns: int,
+        expected_wkc: int,
+        actual_wkc: int,
+        al_state_code: int,
+        al_error_flag: bool,
+        emcy_error_code: int,
+    ) -> Tuple[int, int]:
+        self.call_count += 1
+        self.last_symbol = "aetheris_rt_verify_fieldbus_dc_sync_and_al_supervisory"
+        out_auth = ctypes.c_uint32(0)
+        rc = int(
+            self._lib.aetheris_rt_verify_fieldbus_dc_sync_and_al_supervisory(
+                ctypes.c_uint64(int(dc_skew_ns) & 0xFFFFFFFFFFFFFFFF),
+                ctypes.c_uint64(int(nominal_skew_ns) & 0xFFFFFFFFFFFFFFFF),
+                ctypes.c_uint64(int(max_skew_ns) & 0xFFFFFFFFFFFFFFFF),
+                ctypes.c_uint16(int(expected_wkc) & 0xFFFF),
+                ctypes.c_uint16(int(actual_wkc) & 0xFFFF),
+                ctypes.c_uint8(int(al_state_code) & 0xFF),
+                ctypes.c_int32(1 if al_error_flag else 0),
+                ctypes.c_uint16(int(emcy_error_code) & 0xFFFF),
+                ctypes.byref(out_auth),
+            )
+        )
+        return rc, int(out_auth.value)
+
+    def verify_tipping_coupled_handover_envelope(
+        self,
+        *,
+        com_height_mm: int,
+        support_margin_mm: int,
+        actuator_amax_mm_s2: int,
+        human_sep_mm: int,
+        reaction_ms: int,
+        req_approach_vel_mm_s: int,
+        wants_grasp_release: bool,
+        load_share_q16: int,
+        min_load_share_q16: int,
+        rel_ee_vel_mm_s: int,
+        max_handover_vel_mm_s: int,
+        lease_remaining_ms: int,
+    ) -> Tuple[int, int, int, bool]:
+        self.call_count += 1
+        self.last_symbol = "aetheris_rt_verify_tipping_coupled_handover_envelope"
+        out_decel = ctypes.c_uint32(0)
+        out_vel = ctypes.c_uint32(0)
+        out_rel = ctypes.c_int32(0)
+        rc = int(
+            self._lib.aetheris_rt_verify_tipping_coupled_handover_envelope(
+                ctypes.c_uint32(int(com_height_mm) & 0xFFFFFFFF),
+                ctypes.c_uint32(int(support_margin_mm) & 0xFFFFFFFF),
+                ctypes.c_uint32(int(actuator_amax_mm_s2) & 0xFFFFFFFF),
+                ctypes.c_uint32(int(human_sep_mm) & 0xFFFFFFFF),
+                ctypes.c_uint32(int(reaction_ms) & 0xFFFFFFFF),
+                ctypes.c_uint32(int(req_approach_vel_mm_s) & 0xFFFFFFFF),
+                ctypes.c_int32(1 if wants_grasp_release else 0),
+                ctypes.c_uint32(int(load_share_q16) & 0xFFFFFFFF),
+                ctypes.c_uint32(int(min_load_share_q16) & 0xFFFFFFFF),
+                ctypes.c_uint32(int(rel_ee_vel_mm_s) & 0xFFFFFFFF),
+                ctypes.c_uint32(int(max_handover_vel_mm_s) & 0xFFFFFFFF),
+                ctypes.c_uint32(int(lease_remaining_ms) & 0xFFFFFFFF),
+                ctypes.byref(out_decel),
+                ctypes.byref(out_vel),
+                ctypes.byref(out_rel),
+            )
+        )
+        return rc, int(out_decel.value), int(out_vel.value), bool(out_rel.value == 1)
+
+    def verify_mandatory_intent_lock_and_decay(
+        self,
+        *,
+        was_frozen: bool,
+        active_taint_mask: int,
+        untrusted_taint_mask: int,
+        has_session_id: bool,
+        has_stateless_fallback: bool,
+        strict_or_embodied_profile: bool,
+        require_explicit_lock: bool,
+        has_explicit_contract: bool,
+        decay_tracked: bool,
+        decay_uses_remaining: int,
+        decay_ttl_expired: bool,
+        allowed_tool_mask: int,
+        req_tool_bit: int,
+        is_destructive: bool,
+        is_external_egress: bool,
+        origin_in_locked_set: bool,
+        mutations_used: int,
+        max_mutations: int,
+    ) -> Tuple[int, bool]:
+        self.call_count += 1
+        self.last_symbol = "aetheris_rt_verify_mandatory_intent_lock_and_decay"
+        out_frozen = ctypes.c_int32(0)
+        rc = int(
+            self._lib.aetheris_rt_verify_mandatory_intent_lock_and_decay(
+                ctypes.c_int32(1 if was_frozen else 0),
+                ctypes.c_uint32(int(active_taint_mask) & 0xFFFFFFFF),
+                ctypes.c_uint32(int(untrusted_taint_mask) & 0xFFFFFFFF),
+                ctypes.c_int32(1 if has_session_id else 0),
+                ctypes.c_int32(1 if has_stateless_fallback else 0),
+                ctypes.c_int32(1 if strict_or_embodied_profile else 0),
+                ctypes.c_int32(1 if require_explicit_lock else 0),
+                ctypes.c_int32(1 if has_explicit_contract else 0),
+                ctypes.c_int32(1 if decay_tracked else 0),
+                ctypes.c_uint32(int(decay_uses_remaining) & 0xFFFFFFFF),
+                ctypes.c_int32(1 if decay_ttl_expired else 0),
+                ctypes.c_uint32(int(allowed_tool_mask) & 0xFFFFFFFF),
+                ctypes.c_uint32(int(req_tool_bit) & 0xFFFFFFFF),
+                ctypes.c_int32(1 if is_destructive else 0),
+                ctypes.c_int32(1 if is_external_egress else 0),
+                ctypes.c_int32(1 if origin_in_locked_set else 0),
+                ctypes.c_uint32(int(mutations_used) & 0xFFFFFFFF),
+                ctypes.c_uint32(int(max_mutations) & 0xFFFFFFFF),
+                ctypes.byref(out_frozen),
+            )
+        )
+        return rc, bool(out_frozen.value == 1)
+
+    def verify_semantic_oracle_adequacy(
+        self,
+        *,
+        is_test_target: bool,
+        allow_test_refactor: bool,
+        pre_strong_oracles: int,
+        post_strong_oracles: int,
+        added_tautological_asserts: int,
+        sut_newly_mocked_in_existing_test: bool,
+    ) -> int:
+        self.call_count += 1
+        self.last_symbol = "aetheris_rt_verify_semantic_oracle_adequacy"
+        return int(
+            self._lib.aetheris_rt_verify_semantic_oracle_adequacy(
+                ctypes.c_int32(1 if is_test_target else 0),
+                ctypes.c_int32(1 if allow_test_refactor else 0),
+                ctypes.c_uint32(int(pre_strong_oracles) & 0xFFFFFFFF),
+                ctypes.c_uint32(int(post_strong_oracles) & 0xFFFFFFFF),
+                ctypes.c_uint16(int(added_tautological_asserts) & 0xFFFF),
+                ctypes.c_int32(1 if sut_newly_mocked_in_existing_test else 0),
+            )
+        )
+
     def verify_http11_framing(self, hdr_bytes: bytes) -> int:
         raw = bytes(hdr_bytes or b"")
         if len(raw) > 65536:
@@ -361,6 +543,188 @@ class NativeRTCoreBridge:
         if rc < 0:
             return None
         return rc == 1
+
+    def verify_plant_innovation_simplex(
+        self,
+        *,
+        q_t_milli: int,
+        dq_t_milli: int,
+        u_cmd_milli: int,
+        q_next_milli: int,
+        dq_next_milli: int,
+        inertia_milli: int,
+        damping_milli: int,
+        dt_ms: int,
+        runaway_vel_tol_milli: int,
+        impact_energy_tol_milli: int,
+        stall_ticks: int,
+        min_stall_ticks: int,
+        drive_reports_load: bool,
+    ) -> int:
+        self.call_count += 1
+        self.last_symbol = "aetheris_rt_verify_plant_innovation_simplex"
+        return int(
+            self._lib.aetheris_rt_verify_plant_innovation_simplex(
+                ctypes.c_int32(int(q_t_milli)),
+                ctypes.c_int32(int(dq_t_milli)),
+                ctypes.c_int32(int(u_cmd_milli)),
+                ctypes.c_int32(int(q_next_milli)),
+                ctypes.c_int32(int(dq_next_milli)),
+                ctypes.c_int32(int(inertia_milli)),
+                ctypes.c_int32(int(damping_milli)),
+                ctypes.c_uint32(int(dt_ms) & 0xFFFFFFFF),
+                ctypes.c_uint32(int(runaway_vel_tol_milli) & 0xFFFFFFFF),
+                ctypes.c_uint32(int(impact_energy_tol_milli) & 0xFFFFFFFF),
+                ctypes.c_uint16(int(stall_ticks) & 0xFFFF),
+                ctypes.c_uint16(int(min_stall_ticks) & 0xFFFF),
+                ctypes.c_int32(1 if drive_reports_load else 0),
+            )
+        )
+
+    def verify_fieldbus_dc_sync_and_al_supervisory(
+        self,
+        *,
+        dc_skew_ns: int,
+        nominal_skew_ns: int,
+        max_skew_ns: int,
+        expected_wkc: int,
+        actual_wkc: int,
+        al_state_code: int,
+        al_error_flag: bool,
+        emcy_error_code: int,
+    ) -> Tuple[int, int]:
+        self.call_count += 1
+        self.last_symbol = "aetheris_rt_verify_fieldbus_dc_sync_and_al_supervisory"
+        out_auth = ctypes.c_uint32(0)
+        rc = int(
+            self._lib.aetheris_rt_verify_fieldbus_dc_sync_and_al_supervisory(
+                ctypes.c_uint64(int(dc_skew_ns) & 0xFFFFFFFFFFFFFFFF),
+                ctypes.c_uint64(int(nominal_skew_ns) & 0xFFFFFFFFFFFFFFFF),
+                ctypes.c_uint64(int(max_skew_ns) & 0xFFFFFFFFFFFFFFFF),
+                ctypes.c_uint16(int(expected_wkc) & 0xFFFF),
+                ctypes.c_uint16(int(actual_wkc) & 0xFFFF),
+                ctypes.c_uint8(int(al_state_code) & 0xFF),
+                ctypes.c_int32(1 if al_error_flag else 0),
+                ctypes.c_uint16(int(emcy_error_code) & 0xFFFF),
+                ctypes.byref(out_auth),
+            )
+        )
+        return rc, int(out_auth.value)
+
+    def verify_tipping_coupled_handover_envelope(
+        self,
+        *,
+        com_height_mm: int,
+        support_margin_mm: int,
+        actuator_amax_mm_s2: int,
+        human_sep_mm: int,
+        reaction_ms: int,
+        req_approach_vel_mm_s: int,
+        wants_grasp_release: bool,
+        load_share_q16: int,
+        min_load_share_q16: int,
+        rel_ee_vel_mm_s: int,
+        max_handover_vel_mm_s: int,
+        lease_remaining_ms: int,
+    ) -> Tuple[int, int, int, bool]:
+        self.call_count += 1
+        self.last_symbol = "aetheris_rt_verify_tipping_coupled_handover_envelope"
+        out_decel = ctypes.c_uint32(0)
+        out_vel = ctypes.c_uint32(0)
+        out_rel = ctypes.c_int32(0)
+        rc = int(
+            self._lib.aetheris_rt_verify_tipping_coupled_handover_envelope(
+                ctypes.c_uint32(int(com_height_mm) & 0xFFFFFFFF),
+                ctypes.c_uint32(int(support_margin_mm) & 0xFFFFFFFF),
+                ctypes.c_uint32(int(actuator_amax_mm_s2) & 0xFFFFFFFF),
+                ctypes.c_uint32(int(human_sep_mm) & 0xFFFFFFFF),
+                ctypes.c_uint32(int(reaction_ms) & 0xFFFFFFFF),
+                ctypes.c_uint32(int(req_approach_vel_mm_s) & 0xFFFFFFFF),
+                ctypes.c_int32(1 if wants_grasp_release else 0),
+                ctypes.c_uint32(int(load_share_q16) & 0xFFFFFFFF),
+                ctypes.c_uint32(int(min_load_share_q16) & 0xFFFFFFFF),
+                ctypes.c_uint32(int(rel_ee_vel_mm_s) & 0xFFFFFFFF),
+                ctypes.c_uint32(int(max_handover_vel_mm_s) & 0xFFFFFFFF),
+                ctypes.c_uint32(int(lease_remaining_ms) & 0xFFFFFFFF),
+                ctypes.byref(out_decel),
+                ctypes.byref(out_vel),
+                ctypes.byref(out_rel),
+            )
+        )
+        return rc, int(out_decel.value), int(out_vel.value), bool(out_rel.value == 1)
+
+    def verify_mandatory_intent_lock_and_decay(
+        self,
+        *,
+        was_frozen: bool,
+        active_taint_mask: int,
+        untrusted_taint_mask: int,
+        has_session_id: bool,
+        has_stateless_fallback: bool,
+        strict_or_embodied_profile: bool,
+        require_explicit_lock: bool,
+        has_explicit_contract: bool,
+        decay_tracked: bool,
+        decay_uses_remaining: int,
+        decay_ttl_expired: bool,
+        allowed_tool_mask: int,
+        req_tool_bit: int,
+        is_destructive: bool,
+        is_external_egress: bool,
+        origin_in_locked_set: bool,
+        mutations_used: int,
+        max_mutations: int,
+    ) -> Tuple[int, bool]:
+        self.call_count += 1
+        self.last_symbol = "aetheris_rt_verify_mandatory_intent_lock_and_decay"
+        out_frozen = ctypes.c_int32(0)
+        rc = int(
+            self._lib.aetheris_rt_verify_mandatory_intent_lock_and_decay(
+                ctypes.c_int32(1 if was_frozen else 0),
+                ctypes.c_uint32(int(active_taint_mask) & 0xFFFFFFFF),
+                ctypes.c_uint32(int(untrusted_taint_mask) & 0xFFFFFFFF),
+                ctypes.c_int32(1 if has_session_id else 0),
+                ctypes.c_int32(1 if has_stateless_fallback else 0),
+                ctypes.c_int32(1 if strict_or_embodied_profile else 0),
+                ctypes.c_int32(1 if require_explicit_lock else 0),
+                ctypes.c_int32(1 if has_explicit_contract else 0),
+                ctypes.c_int32(1 if decay_tracked else 0),
+                ctypes.c_uint32(int(decay_uses_remaining) & 0xFFFFFFFF),
+                ctypes.c_int32(1 if decay_ttl_expired else 0),
+                ctypes.c_uint32(int(allowed_tool_mask) & 0xFFFFFFFF),
+                ctypes.c_uint32(int(req_tool_bit) & 0xFFFFFFFF),
+                ctypes.c_int32(1 if is_destructive else 0),
+                ctypes.c_int32(1 if is_external_egress else 0),
+                ctypes.c_int32(1 if origin_in_locked_set else 0),
+                ctypes.c_uint32(int(mutations_used) & 0xFFFFFFFF),
+                ctypes.c_uint32(int(max_mutations) & 0xFFFFFFFF),
+                ctypes.byref(out_frozen),
+            )
+        )
+        return rc, bool(out_frozen.value == 1)
+
+    def verify_semantic_oracle_adequacy(
+        self,
+        *,
+        is_test_target: bool,
+        allow_test_refactor: bool,
+        pre_strong_oracles: int,
+        post_strong_oracles: int,
+        added_tautological_asserts: int,
+        sut_newly_mocked_in_existing_test: bool,
+    ) -> int:
+        self.call_count += 1
+        self.last_symbol = "aetheris_rt_verify_semantic_oracle_adequacy"
+        return int(
+            self._lib.aetheris_rt_verify_semantic_oracle_adequacy(
+                ctypes.c_int32(1 if is_test_target else 0),
+                ctypes.c_int32(1 if allow_test_refactor else 0),
+                ctypes.c_uint32(int(pre_strong_oracles) & 0xFFFFFFFF),
+                ctypes.c_uint32(int(post_strong_oracles) & 0xFFFFFFFF),
+                ctypes.c_uint16(int(added_tautological_asserts) & 0xFFFF),
+                ctypes.c_int32(1 if sut_newly_mocked_in_existing_test else 0),
+            )
+        )
 
     def verify_oauth21_callback_invariants(
         self,
@@ -682,6 +1046,188 @@ class NativeRTCoreBridge:
             return None
         return rc == 1
 
+    def verify_plant_innovation_simplex(
+        self,
+        *,
+        q_t_milli: int,
+        dq_t_milli: int,
+        u_cmd_milli: int,
+        q_next_milli: int,
+        dq_next_milli: int,
+        inertia_milli: int,
+        damping_milli: int,
+        dt_ms: int,
+        runaway_vel_tol_milli: int,
+        impact_energy_tol_milli: int,
+        stall_ticks: int,
+        min_stall_ticks: int,
+        drive_reports_load: bool,
+    ) -> int:
+        self.call_count += 1
+        self.last_symbol = "aetheris_rt_verify_plant_innovation_simplex"
+        return int(
+            self._lib.aetheris_rt_verify_plant_innovation_simplex(
+                ctypes.c_int32(int(q_t_milli)),
+                ctypes.c_int32(int(dq_t_milli)),
+                ctypes.c_int32(int(u_cmd_milli)),
+                ctypes.c_int32(int(q_next_milli)),
+                ctypes.c_int32(int(dq_next_milli)),
+                ctypes.c_int32(int(inertia_milli)),
+                ctypes.c_int32(int(damping_milli)),
+                ctypes.c_uint32(int(dt_ms) & 0xFFFFFFFF),
+                ctypes.c_uint32(int(runaway_vel_tol_milli) & 0xFFFFFFFF),
+                ctypes.c_uint32(int(impact_energy_tol_milli) & 0xFFFFFFFF),
+                ctypes.c_uint16(int(stall_ticks) & 0xFFFF),
+                ctypes.c_uint16(int(min_stall_ticks) & 0xFFFF),
+                ctypes.c_int32(1 if drive_reports_load else 0),
+            )
+        )
+
+    def verify_fieldbus_dc_sync_and_al_supervisory(
+        self,
+        *,
+        dc_skew_ns: int,
+        nominal_skew_ns: int,
+        max_skew_ns: int,
+        expected_wkc: int,
+        actual_wkc: int,
+        al_state_code: int,
+        al_error_flag: bool,
+        emcy_error_code: int,
+    ) -> Tuple[int, int]:
+        self.call_count += 1
+        self.last_symbol = "aetheris_rt_verify_fieldbus_dc_sync_and_al_supervisory"
+        out_auth = ctypes.c_uint32(0)
+        rc = int(
+            self._lib.aetheris_rt_verify_fieldbus_dc_sync_and_al_supervisory(
+                ctypes.c_uint64(int(dc_skew_ns) & 0xFFFFFFFFFFFFFFFF),
+                ctypes.c_uint64(int(nominal_skew_ns) & 0xFFFFFFFFFFFFFFFF),
+                ctypes.c_uint64(int(max_skew_ns) & 0xFFFFFFFFFFFFFFFF),
+                ctypes.c_uint16(int(expected_wkc) & 0xFFFF),
+                ctypes.c_uint16(int(actual_wkc) & 0xFFFF),
+                ctypes.c_uint8(int(al_state_code) & 0xFF),
+                ctypes.c_int32(1 if al_error_flag else 0),
+                ctypes.c_uint16(int(emcy_error_code) & 0xFFFF),
+                ctypes.byref(out_auth),
+            )
+        )
+        return rc, int(out_auth.value)
+
+    def verify_tipping_coupled_handover_envelope(
+        self,
+        *,
+        com_height_mm: int,
+        support_margin_mm: int,
+        actuator_amax_mm_s2: int,
+        human_sep_mm: int,
+        reaction_ms: int,
+        req_approach_vel_mm_s: int,
+        wants_grasp_release: bool,
+        load_share_q16: int,
+        min_load_share_q16: int,
+        rel_ee_vel_mm_s: int,
+        max_handover_vel_mm_s: int,
+        lease_remaining_ms: int,
+    ) -> Tuple[int, int, int, bool]:
+        self.call_count += 1
+        self.last_symbol = "aetheris_rt_verify_tipping_coupled_handover_envelope"
+        out_decel = ctypes.c_uint32(0)
+        out_vel = ctypes.c_uint32(0)
+        out_rel = ctypes.c_int32(0)
+        rc = int(
+            self._lib.aetheris_rt_verify_tipping_coupled_handover_envelope(
+                ctypes.c_uint32(int(com_height_mm) & 0xFFFFFFFF),
+                ctypes.c_uint32(int(support_margin_mm) & 0xFFFFFFFF),
+                ctypes.c_uint32(int(actuator_amax_mm_s2) & 0xFFFFFFFF),
+                ctypes.c_uint32(int(human_sep_mm) & 0xFFFFFFFF),
+                ctypes.c_uint32(int(reaction_ms) & 0xFFFFFFFF),
+                ctypes.c_uint32(int(req_approach_vel_mm_s) & 0xFFFFFFFF),
+                ctypes.c_int32(1 if wants_grasp_release else 0),
+                ctypes.c_uint32(int(load_share_q16) & 0xFFFFFFFF),
+                ctypes.c_uint32(int(min_load_share_q16) & 0xFFFFFFFF),
+                ctypes.c_uint32(int(rel_ee_vel_mm_s) & 0xFFFFFFFF),
+                ctypes.c_uint32(int(max_handover_vel_mm_s) & 0xFFFFFFFF),
+                ctypes.c_uint32(int(lease_remaining_ms) & 0xFFFFFFFF),
+                ctypes.byref(out_decel),
+                ctypes.byref(out_vel),
+                ctypes.byref(out_rel),
+            )
+        )
+        return rc, int(out_decel.value), int(out_vel.value), bool(out_rel.value == 1)
+
+    def verify_mandatory_intent_lock_and_decay(
+        self,
+        *,
+        was_frozen: bool,
+        active_taint_mask: int,
+        untrusted_taint_mask: int,
+        has_session_id: bool,
+        has_stateless_fallback: bool,
+        strict_or_embodied_profile: bool,
+        require_explicit_lock: bool,
+        has_explicit_contract: bool,
+        decay_tracked: bool,
+        decay_uses_remaining: int,
+        decay_ttl_expired: bool,
+        allowed_tool_mask: int,
+        req_tool_bit: int,
+        is_destructive: bool,
+        is_external_egress: bool,
+        origin_in_locked_set: bool,
+        mutations_used: int,
+        max_mutations: int,
+    ) -> Tuple[int, bool]:
+        self.call_count += 1
+        self.last_symbol = "aetheris_rt_verify_mandatory_intent_lock_and_decay"
+        out_frozen = ctypes.c_int32(0)
+        rc = int(
+            self._lib.aetheris_rt_verify_mandatory_intent_lock_and_decay(
+                ctypes.c_int32(1 if was_frozen else 0),
+                ctypes.c_uint32(int(active_taint_mask) & 0xFFFFFFFF),
+                ctypes.c_uint32(int(untrusted_taint_mask) & 0xFFFFFFFF),
+                ctypes.c_int32(1 if has_session_id else 0),
+                ctypes.c_int32(1 if has_stateless_fallback else 0),
+                ctypes.c_int32(1 if strict_or_embodied_profile else 0),
+                ctypes.c_int32(1 if require_explicit_lock else 0),
+                ctypes.c_int32(1 if has_explicit_contract else 0),
+                ctypes.c_int32(1 if decay_tracked else 0),
+                ctypes.c_uint32(int(decay_uses_remaining) & 0xFFFFFFFF),
+                ctypes.c_int32(1 if decay_ttl_expired else 0),
+                ctypes.c_uint32(int(allowed_tool_mask) & 0xFFFFFFFF),
+                ctypes.c_uint32(int(req_tool_bit) & 0xFFFFFFFF),
+                ctypes.c_int32(1 if is_destructive else 0),
+                ctypes.c_int32(1 if is_external_egress else 0),
+                ctypes.c_int32(1 if origin_in_locked_set else 0),
+                ctypes.c_uint32(int(mutations_used) & 0xFFFFFFFF),
+                ctypes.c_uint32(int(max_mutations) & 0xFFFFFFFF),
+                ctypes.byref(out_frozen),
+            )
+        )
+        return rc, bool(out_frozen.value == 1)
+
+    def verify_semantic_oracle_adequacy(
+        self,
+        *,
+        is_test_target: bool,
+        allow_test_refactor: bool,
+        pre_strong_oracles: int,
+        post_strong_oracles: int,
+        added_tautological_asserts: int,
+        sut_newly_mocked_in_existing_test: bool,
+    ) -> int:
+        self.call_count += 1
+        self.last_symbol = "aetheris_rt_verify_semantic_oracle_adequacy"
+        return int(
+            self._lib.aetheris_rt_verify_semantic_oracle_adequacy(
+                ctypes.c_int32(1 if is_test_target else 0),
+                ctypes.c_int32(1 if allow_test_refactor else 0),
+                ctypes.c_uint32(int(pre_strong_oracles) & 0xFFFFFFFF),
+                ctypes.c_uint32(int(post_strong_oracles) & 0xFFFFFFFF),
+                ctypes.c_uint16(int(added_tautological_asserts) & 0xFFFF),
+                ctypes.c_int32(1 if sut_newly_mocked_in_existing_test else 0),
+            )
+        )
+
 
 def _bind_symbols(lib: ctypes.CDLL) -> Optional[int]:
     if not hasattr(lib, "aetheris_rt_abi_version"):
@@ -960,6 +1506,36 @@ def _bind_symbols(lib: ctypes.CDLL) -> Optional[int]:
         ctypes.c_uint32,
     ]
     lib.aetheris_rt_verify_kv_prefix_invariance32.restype = ctypes.c_int32
+    lib.aetheris_rt_verify_plant_innovation_simplex.argtypes = [
+        ctypes.c_int32, ctypes.c_int32, ctypes.c_int32, ctypes.c_int32, ctypes.c_int32,
+        ctypes.c_int32, ctypes.c_int32, ctypes.c_uint32, ctypes.c_uint32, ctypes.c_uint32,
+        ctypes.c_uint16, ctypes.c_uint16, ctypes.c_int32,
+    ]
+    lib.aetheris_rt_verify_plant_innovation_simplex.restype = ctypes.c_int32
+    lib.aetheris_rt_verify_fieldbus_dc_sync_and_al_supervisory.argtypes = [
+        ctypes.c_uint64, ctypes.c_uint64, ctypes.c_uint64,
+        ctypes.c_uint16, ctypes.c_uint16, ctypes.c_uint8,
+        ctypes.c_int32, ctypes.c_uint16, ctypes.POINTER(ctypes.c_uint32),
+    ]
+    lib.aetheris_rt_verify_fieldbus_dc_sync_and_al_supervisory.restype = ctypes.c_int32
+    lib.aetheris_rt_verify_tipping_coupled_handover_envelope.argtypes = [
+        ctypes.c_uint32, ctypes.c_uint32, ctypes.c_uint32, ctypes.c_uint32, ctypes.c_uint32,
+        ctypes.c_uint32, ctypes.c_int32, ctypes.c_uint32, ctypes.c_uint32, ctypes.c_uint32,
+        ctypes.c_uint32, ctypes.c_uint32,
+        ctypes.POINTER(ctypes.c_uint32), ctypes.POINTER(ctypes.c_uint32), ctypes.POINTER(ctypes.c_int32),
+    ]
+    lib.aetheris_rt_verify_tipping_coupled_handover_envelope.restype = ctypes.c_int32
+    lib.aetheris_rt_verify_mandatory_intent_lock_and_decay.argtypes = [
+        ctypes.c_int32, ctypes.c_uint32, ctypes.c_uint32, ctypes.c_int32, ctypes.c_int32,
+        ctypes.c_int32, ctypes.c_int32, ctypes.c_int32, ctypes.c_int32, ctypes.c_uint32,
+        ctypes.c_int32, ctypes.c_uint32, ctypes.c_uint32, ctypes.c_int32, ctypes.c_int32,
+        ctypes.c_int32, ctypes.c_uint32, ctypes.c_uint32, ctypes.POINTER(ctypes.c_int32),
+    ]
+    lib.aetheris_rt_verify_mandatory_intent_lock_and_decay.restype = ctypes.c_int32
+    lib.aetheris_rt_verify_semantic_oracle_adequacy.argtypes = [
+        ctypes.c_int32, ctypes.c_int32, ctypes.c_uint32, ctypes.c_uint32, ctypes.c_uint16, ctypes.c_int32,
+    ]
+    lib.aetheris_rt_verify_semantic_oracle_adequacy.restype = ctypes.c_int32
     return ver
 
 
@@ -1277,6 +1853,49 @@ def verify_native_python_differential_parity(repo_root: Optional[Path] = None) -
         before_msg_count=2,
         after_msg_count=3,
     ) is False
+    ps_run = bridge.verify_plant_innovation_simplex(
+        q_t_milli=0, dq_t_milli=0, u_cmd_milli=0, q_next_milli=10, dq_next_milli=500,
+        inertia_milli=1000, damping_milli=100, dt_ms=1, runaway_vel_tol_milli=150,
+        impact_energy_tol_milli=500, stall_ticks=0, min_stall_ticks=3, drive_reports_load=False,
+    ) == 1
+    ps_ok = bridge.verify_plant_innovation_simplex(
+        q_t_milli=0, dq_t_milli=1000, u_cmd_milli=1000, q_next_milli=1, dq_next_milli=1001,
+        inertia_milli=1000, damping_milli=100, dt_ms=1, runaway_vel_tol_milli=150,
+        impact_energy_tol_milli=500, stall_ticks=0, min_stall_ticks=3, drive_reports_load=True,
+    ) == 0
+    fb_dc_ok = bridge.verify_fieldbus_dc_sync_and_al_supervisory(
+        dc_skew_ns=40, nominal_skew_ns=50, max_skew_ns=500, expected_wkc=2, actual_wkc=2,
+        al_state_code=8, al_error_flag=False, emcy_error_code=0,
+    ) == (0, 65536)
+    fb_dc_trip = bridge.verify_fieldbus_dc_sync_and_al_supervisory(
+        dc_skew_ns=600, nominal_skew_ns=50, max_skew_ns=500, expected_wkc=2, actual_wkc=2,
+        al_state_code=8, al_error_flag=False, emcy_error_code=0,
+    ) == (2, 0)
+    ho_block = bridge.verify_tipping_coupled_handover_envelope(
+        com_height_mm=900, support_margin_mm=200, actuator_amax_mm_s2=3000, human_sep_mm=1500,
+        reaction_ms=50, req_approach_vel_mm_s=200, wants_grasp_release=True, load_share_q16=30000,
+        min_load_share_q16=55705, rel_ee_vel_mm_s=10, max_handover_vel_mm_s=100, lease_remaining_ms=500,
+    )[3] is False
+    ho_ok = bridge.verify_tipping_coupled_handover_envelope(
+        com_height_mm=900, support_margin_mm=200, actuator_amax_mm_s2=3000, human_sep_mm=1500,
+        reaction_ms=50, req_approach_vel_mm_s=200, wants_grasp_release=True, load_share_q16=60000,
+        min_load_share_q16=55705, rel_ee_vel_mm_s=10, max_handover_vel_mm_s=100, lease_remaining_ms=500,
+    )[3] is True
+    md_decay = bridge.verify_mandatory_intent_lock_and_decay(
+        was_frozen=False, active_taint_mask=1, untrusted_taint_mask=7, has_session_id=True,
+        has_stateless_fallback=False, strict_or_embodied_profile=True, require_explicit_lock=False,
+        has_explicit_contract=False, decay_tracked=True, decay_uses_remaining=0, decay_ttl_expired=False,
+        allowed_tool_mask=0xF, req_tool_bit=1, is_destructive=False, is_external_egress=False,
+        origin_in_locked_set=True, mutations_used=0, max_mutations=5,
+    ) == (2, True)
+    so_dil = bridge.verify_semantic_oracle_adequacy(
+        is_test_target=True, allow_test_refactor=False, pre_strong_oracles=3,
+        post_strong_oracles=1, added_tautological_asserts=0, sut_newly_mocked_in_existing_test=False,
+    ) == 3
+    so_ok = bridge.verify_semantic_oracle_adequacy(
+        is_test_target=True, allow_test_refactor=False, pre_strong_oracles=3,
+        post_strong_oracles=3, added_tautological_asserts=0, sut_newly_mocked_in_existing_test=False,
+    ) == 0
     ok = (
         math.isfinite(max_err)
         and max_err < 1e-9
@@ -1328,6 +1947,15 @@ def verify_native_python_differential_parity(repo_root: Optional[Path] = None) -
         and fb_ok
         and kv_ok
         and kv_bad
+        and ps_run
+        and ps_ok
+        and fb_dc_ok
+        and fb_dc_trip
+        and ho_block
+        and ho_ok
+        and md_decay
+        and so_dil
+        and so_ok
     )
     return {
         "native_available": True,

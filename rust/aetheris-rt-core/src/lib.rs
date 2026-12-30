@@ -26,6 +26,7 @@ pub mod momentum_contact_reflex;
 pub mod motor_pd;
 pub mod payload_friction_sysid;
 pub mod perception_3d;
+pub mod physics_residual_and_fieldbus_tcb;
 pub mod power_cbf;
 pub mod ratcheted_blackbox;
 pub mod reflex_sentinel;

@@ -1273,10 +1273,10 @@ pub extern "C" fn aetheris_rt_cbf_watchdog_scale(age_ms: f64, ttl_ms: f64, ramp_
     rt_cbf::watchdog_authority_scale(age_ms, ttl_ms, ramp_ms)
 }
 
-/// Returns the packed v0.44.0 real-time C-ABI version (`0x002C0001`).
+/// Returns the packed v0.45.0 real-time C-ABI version (`0x002D0001`).
 #[no_mangle]
 pub extern "C" fn aetheris_rt_abi_version() -> u32 {
-    0x002C_0001
+    0x002D_0001
 }
 
 /// Evaluates the C2 quintic minimum-jerk blend kernel `(alpha, dalpha, ddalpha)` on `s in [0, 1]`.
@@ -2076,6 +2076,210 @@ pub unsafe extern "C" fn aetheris_rt_verify_kv_prefix_invariance32(
     } else {
         0
     }
+}
+
+/// Evaluates fixed-point plant-innovation & work-energy passivity simplex (`0` nominal, `1..=4` fault).
+#[no_mangle]
+#[allow(clippy::too_many_arguments)]
+pub extern "C" fn aetheris_rt_verify_plant_innovation_simplex(
+    q_t_milli: i32,
+    dq_t_milli: i32,
+    u_cmd_milli: i32,
+    q_next_milli: i32,
+    dq_next_milli: i32,
+    inertia_milli: i32,
+    damping_milli: i32,
+    dt_ms: u32,
+    runaway_vel_tol_milli: u32,
+    impact_energy_tol_milli: u32,
+    stall_ticks: u16,
+    min_stall_ticks: u16,
+    drive_reports_load: i32,
+) -> i32 {
+    aetheris_rt_core::physics_residual_and_fieldbus_tcb::verify_plant_innovation_simplex(
+        q_t_milli,
+        dq_t_milli,
+        u_cmd_milli,
+        q_next_milli,
+        dq_next_milli,
+        inertia_milli,
+        damping_milli,
+        dt_ms,
+        runaway_vel_tol_milli,
+        impact_energy_tol_milli,
+        stall_ticks,
+        min_stall_ticks,
+        drive_reports_load != 0,
+    ) as i32
+}
+
+/// Evaluates EtherCAT DC sync skew, WKC, AL state, and CANopen EMCY fault supervisor (`0..=5` verdict, `-1` null pointer).
+///
+/// # Safety
+/// `out_authority_q16` must be aligned and writable for one `u32` when non-null.
+#[no_mangle]
+#[allow(clippy::too_many_arguments)]
+pub unsafe extern "C" fn aetheris_rt_verify_fieldbus_dc_sync_and_al_supervisory(
+    dc_skew_ns: u64,
+    nominal_skew_ns: u64,
+    max_skew_ns: u64,
+    expected_wkc: u16,
+    actual_wkc: u16,
+    al_state_code: u8,
+    al_error_flag: i32,
+    emcy_error_code: u16,
+    out_authority_q16: *mut u32,
+) -> i32 {
+    if out_authority_q16.is_null() {
+        return -1;
+    }
+    let (verdict, scale_q16) =
+        aetheris_rt_core::physics_residual_and_fieldbus_tcb::verify_fieldbus_dc_sync_and_al_supervisory(
+            dc_skew_ns,
+            nominal_skew_ns,
+            max_skew_ns,
+            expected_wkc,
+            actual_wkc,
+            al_state_code,
+            al_error_flag != 0,
+            emcy_error_code,
+        );
+    // SAFETY: Non-null check passed above; caller guarantees alignment and writability for one `u32`.
+    unsafe {
+        *out_authority_q16 = scale_q16;
+    }
+    verdict as i32
+}
+
+/// Computes tipping-bounded deceleration, ISO/TS 15066 SSM speed, and handover release permit (`0..=4` verdict, `-1` null pointer).
+///
+/// # Safety
+/// `out_safe_decel_mm_s2`, `out_safe_vel_mm_s`, and `out_release_permitted` must be aligned and writable when non-null.
+#[no_mangle]
+#[allow(clippy::too_many_arguments)]
+pub unsafe extern "C" fn aetheris_rt_verify_tipping_coupled_handover_envelope(
+    com_height_mm: u32,
+    support_margin_mm: u32,
+    actuator_amax_mm_s2: u32,
+    human_sep_mm: u32,
+    reaction_ms: u32,
+    req_approach_vel_mm_s: u32,
+    wants_grasp_release: i32,
+    load_share_q16: u32,
+    min_load_share_q16: u32,
+    rel_ee_vel_mm_s: u32,
+    max_handover_vel_mm_s: u32,
+    lease_remaining_ms: u32,
+    out_safe_decel_mm_s2: *mut u32,
+    out_safe_vel_mm_s: *mut u32,
+    out_release_permitted: *mut i32,
+) -> i32 {
+    if out_safe_decel_mm_s2.is_null()
+        || out_safe_vel_mm_s.is_null()
+        || out_release_permitted.is_null()
+    {
+        return -1;
+    }
+    let (verdict, decel, vel, release_ok) =
+        aetheris_rt_core::physics_residual_and_fieldbus_tcb::verify_tipping_coupled_handover_envelope(
+            com_height_mm,
+            support_margin_mm,
+            actuator_amax_mm_s2,
+            human_sep_mm,
+            reaction_ms,
+            req_approach_vel_mm_s,
+            wants_grasp_release != 0,
+            load_share_q16,
+            min_load_share_q16,
+            rel_ee_vel_mm_s,
+            max_handover_vel_mm_s,
+            lease_remaining_ms,
+        );
+    // SAFETY: All three non-null checks passed above; caller guarantees alignment and writability.
+    unsafe {
+        *out_safe_decel_mm_s2 = decel;
+        *out_safe_vel_mm_s = vel;
+        *out_release_permitted = if release_ok { 1 } else { 0 };
+    }
+    verdict as i32
+}
+
+/// Enforces mandatory taint-synchronized Intent-Action Lock & capability decay (`0..=4` verdict, `-1` null pointer).
+///
+/// # Safety
+/// `out_effective_frozen` must be aligned and writable for one `i32` when non-null.
+#[no_mangle]
+#[allow(clippy::too_many_arguments)]
+pub unsafe extern "C" fn aetheris_rt_verify_mandatory_intent_lock_and_decay(
+    was_frozen: i32,
+    active_taint_mask: u32,
+    untrusted_taint_mask: u32,
+    has_session_id: i32,
+    has_stateless_fallback: i32,
+    strict_or_embodied_profile: i32,
+    require_explicit_lock: i32,
+    has_explicit_contract: i32,
+    decay_tracked: i32,
+    decay_uses_remaining: u32,
+    decay_ttl_expired: i32,
+    allowed_tool_mask: u32,
+    req_tool_bit: u32,
+    is_destructive: i32,
+    is_external_egress: i32,
+    origin_in_locked_set: i32,
+    mutations_used: u32,
+    max_mutations: u32,
+    out_effective_frozen: *mut i32,
+) -> i32 {
+    if out_effective_frozen.is_null() {
+        return -1;
+    }
+    let (verdict, eff_frozen) =
+        aetheris_rt_core::physics_residual_and_fieldbus_tcb::verify_mandatory_intent_lock_and_decay(
+            was_frozen != 0,
+            active_taint_mask,
+            untrusted_taint_mask,
+            has_session_id != 0,
+            has_stateless_fallback != 0,
+            strict_or_embodied_profile != 0,
+            require_explicit_lock != 0,
+            has_explicit_contract != 0,
+            decay_tracked != 0,
+            decay_uses_remaining,
+            decay_ttl_expired != 0,
+            allowed_tool_mask,
+            req_tool_bit,
+            is_destructive != 0,
+            is_external_egress != 0,
+            origin_in_locked_set != 0,
+            mutations_used,
+            max_mutations,
+        );
+    // SAFETY: Non-null check passed above; caller guarantees alignment and writability for one `i32`.
+    unsafe {
+        *out_effective_frozen = if eff_frozen { 1 } else { 0 };
+    }
+    verdict as i32
+}
+
+/// Arbitrates semantic test-oracle adequacy beyond raw assertion counts (`0` adequate, `1..=3` reject).
+#[no_mangle]
+pub extern "C" fn aetheris_rt_verify_semantic_oracle_adequacy(
+    is_test_target: i32,
+    allow_test_refactor: i32,
+    pre_strong_oracles: u32,
+    post_strong_oracles: u32,
+    added_tautological_asserts: u16,
+    sut_newly_mocked_in_existing_test: i32,
+) -> i32 {
+    aetheris_rt_core::physics_residual_and_fieldbus_tcb::verify_semantic_oracle_adequacy(
+        is_test_target != 0,
+        allow_test_refactor != 0,
+        pre_strong_oracles,
+        post_strong_oracles,
+        added_tautological_asserts,
+        sut_newly_mocked_in_existing_test != 0,
+    ) as i32
 }
 
 /// Zero-heap C-ABI ISO/TS 15066 Speed & Separation Monitoring max safe speed (m/s).
