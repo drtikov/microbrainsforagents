@@ -41,6 +41,8 @@ class CyberPhysicalControlPipeline:
         fieldbus_supervisor: Optional[Any] = None,
         bimanual_supervisor: Optional[Any] = None,
         wave_teleop_filter: Optional[Any] = None,
+        physical_cap_thermal_supervisor: Optional[Any] = None,
+        dexterous_tactile_supervisor: Optional[Any] = None,
     ) -> None:
         self._session_key = bytes(session_key32)
         self.taint_gate = PerceptualTaintGate()
@@ -67,6 +69,34 @@ class CyberPhysicalControlPipeline:
         self.fieldbus_supervisor = fieldbus_supervisor
         self.bimanual_supervisor = bimanual_supervisor
         self.wave_teleop_filter = wave_teleop_filter
+        self.physical_cap_thermal_supervisor = physical_cap_thermal_supervisor
+        self.dexterous_tactile_supervisor = dexterous_tactile_supervisor
+
+    def evaluate_physical_capability_and_dexterous_step(
+        self,
+        *,
+        joint_step: Optional[Mapping[str, Any]] = None,
+        dexterous_step: Optional[Mapping[str, Any]] = None,
+    ) -> Dict[str, Any]:
+        """Evaluate optional physical capability/thermal/bus-sag & 3-finger tactile slip/crush gates."""
+        j_res = (
+            self.physical_cap_thermal_supervisor.step_joint(**dict(joint_step))
+            if self.physical_cap_thermal_supervisor is not None and joint_step is not None
+            else None
+        )
+        d_res = (
+            self.dexterous_tactile_supervisor.evaluate_fingers(**dict(dexterous_step))
+            if self.dexterous_tactile_supervisor is not None and dexterous_step is not None
+            else None
+        )
+        safe_hold = (j_res is not None and not j_res["allow_motion"]) or (
+            d_res is not None and not d_res["safe"]
+        )
+        return {
+            "safe_hold": safe_hold,
+            "physical_cap_thermal": j_res,
+            "dexterous_tactile": d_res,
+        }
 
     def evaluate_cooperative_and_teleop_step(
         self,

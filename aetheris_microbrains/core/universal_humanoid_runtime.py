@@ -460,6 +460,24 @@ class DexterousHandSafetyEnvelope:
             "max_thermal_energy_j2s": round(max(self.thermal_energy_j2s), 4),
         }
 
+    def evaluate_tactile_slip_and_crush_work(
+        self,
+        *,
+        fn_n: Sequence[float],
+        ft_n: Sequence[float],
+        indent_m: Sequence[float],
+        e_deform_max_j: float = 0.08,
+    ) -> Dict[str, Any]:
+        """Evaluate 3-finger incipient micro-slip preload boost & elastic crush-work ceiling (`v0.47.0`)."""
+        from .dexterous_thermal_and_fleet_cbf_supervisor import DexterousTactileSlipAndCrushSupervisor
+
+        sup = DexterousTactileSlipAndCrushSupervisor(
+            mu=self.friction_mu,
+            f_finger_crush_n=max(1.0, self.f_fragile_max_n),
+            e_deform_max_j=e_deform_max_j,
+        )
+        return sup.evaluate_fingers(fn_n=fn_n, ft_n=ft_n, indent_m=indent_m)
+
 
 class HumanoidHRIGovernor:
     """Biped tipping-coupled ISO/TS 15066 SSM & PFL human proximity safety clamp."""

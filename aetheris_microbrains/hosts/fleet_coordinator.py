@@ -353,6 +353,39 @@ class DistributedCBFFilter:
             reason="" if feasible else "cbf_infeasible",
         )
 
+    def evaluate_responsibility_sensitive_pair(
+        self,
+        *,
+        ego_id: int,
+        neighbor_id: int,
+        clearance_m: float,
+        closing_speed_mps: float,
+        cross_speed_mps: float = 0.0,
+        peer_telemetry_age_ms: int = 10,
+        peer_expected_decel_mps2: float = 0.5,
+        peer_measured_decel_mps2: float = 0.5,
+        max_decel_mps2: float = 2.5,
+    ) -> Dict[str, Any]:
+        """Evaluate pairwise reciprocal CBF with D3 fault takeover & right-hand deflection (`v0.47.0`)."""
+        from aetheris_microbrains.core.dexterous_thermal_and_fleet_cbf_supervisor import (
+            ResponsibilitySensitiveFleetSupervisor,
+        )
+
+        sup = ResponsibilitySensitiveFleetSupervisor(
+            safety_margin_m=0.30,
+            max_decel_mps2=max_decel_mps2,
+        )
+        return sup.evaluate_pair(
+            ego_id=ego_id,
+            neighbor_id=neighbor_id,
+            clearance_m=clearance_m,
+            closing_speed_mps=closing_speed_mps,
+            cross_speed_mps=cross_speed_mps,
+            peer_telemetry_age_ms=peer_telemetry_age_ms,
+            peer_expected_decel_mps2=peer_expected_decel_mps2,
+            peer_measured_decel_mps2=peer_measured_decel_mps2,
+        )
+
 
 @dataclass
 class FleetRobot:

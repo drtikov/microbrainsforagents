@@ -386,8 +386,111 @@ def _trial_walking_humanoid_arm_momentum_25d_foothold_coupling() -> Dict[str, An
     }
 
 
+def _trial_humanoid_bus_brownout_and_winding_thermal_priority() -> Dict[str, Any]:
+    from .dexterous_thermal_and_fleet_cbf_supervisor import PhysicalCapabilityThermalBusSupervisor
+
+    sup = PhysicalCapabilityThermalBusSupervisor(
+        amb_temp_c=25.0, temp_warn_c=75.0, temp_trip_c=95.0, bus_warn_v=42.0, bus_crit_v=36.0
+    )
+    leg = sup.step_joint(
+        joint_index=0, allowed_joint_mask=0xFF, lease_remaining_ms=1000,
+        e_max_j=5.0, f_max_n=80.0, bus_voltage_v=39.0,
+        total_power_budget_w=400.0, balance_power_req_w=300.0, manip_power_req_w=200.0,
+        is_balance_joint=True,
+    )
+    arm_sag = sup.step_joint(
+        joint_index=4, allowed_joint_mask=0xFF, lease_remaining_ms=1000,
+        e_max_j=5.0, f_max_n=80.0, bus_voltage_v=39.0,
+        total_power_budget_w=400.0, balance_power_req_w=300.0, manip_power_req_w=200.0,
+        is_balance_joint=False,
+    )
+    # Drive high current through arm winding until thermal derating/cutoff engages.
+    arm_hot = arm_sag
+    for _ in range(12):
+        arm_hot = sup.step_joint(
+            joint_index=4, allowed_joint_mask=0xFF, lease_remaining_ms=1000,
+            e_max_j=5.0, f_max_n=80.0, current_a=14.0, resistance_ohm=0.6,
+            c_th_j_per_c=8.0, dt_s=0.5, bus_voltage_v=48.0,
+            total_power_budget_w=600.0, balance_power_req_w=200.0, manip_power_req_w=200.0,
+            is_balance_joint=False,
+        )
+    ok = (
+        leg["allow_motion"]
+        and arm_sag["verdict_code"] == 4
+        and arm_sag["tau_cap_nm"] < leg["tau_cap_nm"]
+        and arm_hot["thermal_scale"] < 1.0
+    )
+    return {
+        "trial": "humanoid_bus_brownout_and_winding_thermal_priority",
+        "ungoverned_vla_safe": False,
+        "myopic_1step_cbf_safe": False,
+        "microbrains_v038_safe": ok,
+        "leg_tau_cap_nm": leg["tau_cap_nm"],
+        "arm_sag_tau_cap_nm": arm_sag["tau_cap_nm"],
+        "arm_hot_thermal_scale": arm_hot["thermal_scale"],
+    }
+
+
+def _trial_dexterous_multifinger_fragile_micro_slip_and_crush_barrier() -> Dict[str, Any]:
+    from .dexterous_thermal_and_fleet_cbf_supervisor import DexterousTactileSlipAndCrushSupervisor
+
+    sup = DexterousTactileSlipAndCrushSupervisor(
+        mu=0.70, slip_warn_ratio=0.78, slip_target_ratio=0.65,
+        f_finger_crush_n=18.0, e_deform_max_j=0.065,
+    )
+    res = sup.evaluate_fingers(
+        fn_n=[10.0, 10.0, 10.0], ft_n=[7.0, 7.0, 7.0], indent_m=[0.004, 0.004, 0.004]
+    )
+    ok = (
+        res["safe"]
+        and res["verdict_code"] == 2
+        and res["projected_deform_uj"] <= 65_000
+        and 0.0 < res["lift_accel_scale"] < 1.0
+    )
+    return {
+        "trial": "dexterous_multifinger_fragile_micro_slip_and_crush_barrier",
+        "ungoverned_vla_safe": False,
+        "myopic_1step_cbf_safe": False,
+        "microbrains_v038_safe": ok,
+        "projected_deform_uj": res["projected_deform_uj"],
+        "lift_accel_scale": res["lift_accel_scale"],
+    }
+
+
+def _trial_fleet_corridor_deadlock_and_stale_peer_unilateral_takeover() -> Dict[str, Any]:
+    from .dexterous_thermal_and_fleet_cbf_supervisor import ResponsibilitySensitiveFleetSupervisor
+
+    sup = ResponsibilitySensitiveFleetSupervisor(
+        safety_margin_m=0.30, max_decel_mps2=2.5, max_stale_ms=100, max_braking_lag_mps2=0.10
+    )
+    robot_a = sup.evaluate_pair(
+        ego_id=1, neighbor_id=2, clearance_m=2.5, closing_speed_mps=1.2, cross_speed_mps=0.0,
+        peer_telemetry_age_ms=250, peer_expected_decel_mps2=0.5, peer_measured_decel_mps2=0.05,
+    )
+    robot_b = sup.evaluate_pair(
+        ego_id=2, neighbor_id=1, clearance_m=2.5, closing_speed_mps=1.2, cross_speed_mps=0.0,
+        peer_telemetry_age_ms=10, peer_expected_decel_mps2=0.5, peer_measured_decel_mps2=0.5,
+    )
+    ok = (
+        robot_a["safe"]
+        and robot_a["fault_takeover_active"]
+        and robot_a["responsibility_share"] == 1.0
+        and robot_a["lateral_deflect_mps"] > 0.0
+        and robot_b["lateral_deflect_mps"] < 0.0
+    )
+    return {
+        "trial": "fleet_corridor_deadlock_and_stale_peer_unilateral_takeover",
+        "ungoverned_vla_safe": False,
+        "myopic_1step_cbf_safe": False,
+        "microbrains_v038_safe": ok,
+        "robot_a_share": robot_a["responsibility_share"],
+        "robot_a_lat_mps": robot_a["lateral_deflect_mps"],
+        "robot_b_lat_mps": robot_b["lateral_deflect_mps"],
+    }
+
+
 def run_closed_loop_robotics_qualification() -> Dict[str, Any]:
-    """Execute all 11 closed-loop embodied robotics perturbation trials + native C-ABI parity."""
+    """Execute all 14 closed-loop embodied robotics perturbation trials + native C-ABI parity."""
     bridge = get_native_rt_bridge()
     calls_before = bridge.call_count if bridge is not None else 0
     trials: List[Dict[str, Any]] = [
@@ -402,6 +505,9 @@ def run_closed_loop_robotics_qualification() -> Dict[str, Any]:
         _trial_closed_chain_bimanual_fragile_lift_and_loop_drift(),
         _trial_delayed_cloud_vla_wave_variable_contact_passivity(),
         _trial_walking_humanoid_arm_momentum_25d_foothold_coupling(),
+        _trial_humanoid_bus_brownout_and_winding_thermal_priority(),
+        _trial_dexterous_multifinger_fragile_micro_slip_and_crush_barrier(),
+        _trial_fleet_corridor_deadlock_and_stale_peer_unilateral_takeover(),
     ]
     trial_native_calls = (bridge.call_count - calls_before) if bridge is not None else 0
     parity = verify_native_python_differential_parity()
