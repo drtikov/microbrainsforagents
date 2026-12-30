@@ -55,6 +55,8 @@ class HardenedRoboticsStack:
     conformal_filter: Optional[Any] = None
     flight_recorder: Optional[Any] = None
     transport_adapter: Optional[Any] = None
+    slip_monitor: Optional[Any] = None
+    dual_guard_mppi: Optional[Any] = None
     extensions: Dict[str, Any] = field(default_factory=dict)
     notes: Dict[str, str] = field(default_factory=dict)
     contracts: Dict[str, Any] = field(default_factory=dict)
@@ -83,6 +85,8 @@ class HardenedRoboticsStack:
             "conformal_filter_installed": self.conformal_filter is not None,
             "flight_recorder_installed": self.flight_recorder is not None,
             "transport_adapter_installed": self.transport_adapter is not None,
+            "slip_monitor_installed": self.slip_monitor is not None,
+            "dual_guard_mppi_installed": self.dual_guard_mppi is not None,
             "extensions": sorted(self.extensions),
             "contracts_ok": bool(self.contracts.get("ok", False)),
             "notes": dict(self.notes),
@@ -308,6 +312,18 @@ class HardenedRoboticsStack:
         plan.update(u=list(candidate), tau=list(candidate), obs=list(obs),
                     control_mode=mode, frame="joint", joint_order=list(order))
         stages.append("pipeline")
+        if self.slip_monitor is not None and isinstance(pipeline_kwargs, Mapping):
+            f_vel = pipeline_kwargs.get("foot_velocities")
+            c_mask = pipeline_kwargs.get("contact_mask")
+            if f_vel is not None and c_mask is not None:
+                stages.append("slip_monitor")
+                slip_rep = self.slip_monitor.update(
+                    f_vel,
+                    c_mask,
+                    surface_normals=pipeline_kwargs.get("surface_normals"),
+                )
+                if slip_rep.get("slipping_feet"):
+                    changes.append("slip_monitor")
         assessed = _digest(candidate)
         try:
             raw = self.pipeline.step(
@@ -503,6 +519,9 @@ ROBOTICS_EXTENSION_NAMES: tuple[str, ...] = (
     "kan_neural_cbf_verifier",
     "loco_manipulation_foothold_cbf",
     "neural_cbf_verification",
+    "relu_network_barrier",
+    "dual_guard_mppi",
+    "adaptive_friction_slip",
     "se3_belief_occlusion_cbf",
     "compliant_yield_and_momentum",
     "safety_protocols",
@@ -546,6 +565,18 @@ def resolve_robotics_extension(name: str) -> Any:
         from .neural_cbf_verification import BranchAndBoundVerifier
 
         return BranchAndBoundVerifier
+    if key == "relu_network_barrier":
+        from .neural_cbf_verification import ReLUNetworkBarrier
+
+        return ReLUNetworkBarrier
+    if key == "dual_guard_mppi":
+        from .mpc_cbf import DualGuardMPPIFilter
+
+        return DualGuardMPPIFilter
+    if key == "adaptive_friction_slip":
+        from .legged_centroidal_cbf import AdaptiveFrictionSlipMonitor
+
+        return AdaptiveFrictionSlipMonitor
     if key == "se3_belief_occlusion_cbf":
         from .se3_belief_occlusion_cbf import RightInvariantSE3Filter
 
@@ -577,6 +608,9 @@ def build_hardened_stack(
     enable_rta_simplex: bool = False,
     enable_conformal_margin: bool = False,
     enable_flight_recorder: bool = True,
+    enable_slip_monitor: bool = False,
+    enable_dual_guard_mppi: bool = False,
+    calibration_transitions: Optional[tuple[Any, Any, Any]] = None,
     transport: Optional[str] = None,
     execution_profile: Optional[str] = None,
     fixture_id: str = "",
@@ -648,12 +682,21 @@ def build_hardened_stack(
     vla_gate = VLActionGate(reachability_critic=reachability)
 
     reviewer = None
+    calibrated_quantile: Optional[float] = None
     if predictive_model is not None and predictive_constraints:
         reviewer = PredictivePlanReviewer(predictive_model, list(predictive_constraints))
         pipeline.ril.predictive_reviewer = reviewer
         notes["predictive_reviewer"] = "attached to RIL with a calibrated world model"
     else:
         notes["predictive_reviewer"] = "not installed: supply predictive_model and predictive_constraints"
+    if predictive_model is not None and calibration_transitions is not None:
+        from .predictive_ril import calibrate_residual_margin
+
+        tr_states, tr_actions, tr_next = calibration_transitions
+        calibrated_quantile, _conf_res = calibrate_residual_margin(
+            predictive_model, tr_states, tr_actions, tr_next
+        )
+        notes["calibrated_residual_margin"] = f"split-conformal quantile={float(calibrated_quantile):.6f}"
 
     power_cbf = None
     if enable_power_cbf:
@@ -705,6 +748,37 @@ def build_hardened_stack(
 
         flight_recorder = FlightDataRecorder(capacity=2048)
         notes["flight_recorder"] = "enabled (2048-frame SHA-256 MCAP ring buffer)"
+
+    slip_monitor = None
+    if enable_slip_monitor:
+        from .legged_centroidal_cbf import AdaptiveFrictionSlipMonitor
+
+        n_feet = 4 if key == "quadruped" else 2
+        slip_monitor = AdaptiveFrictionSlipMonitor(n_feet=n_feet)
+        notes["slip_monitor"] = f"enabled (AdaptiveFrictionSlipMonitor, {n_feet} feet)"
+
+    dual_guard_mppi = None
+    if enable_dual_guard_mppi and reachability is not None:
+        import numpy as _np
+        from .mpc_cbf import DualGuardMPPIFilter
+        from .state_cbf_filter import HalfPlaneBarrier, LinearDynamics
+
+        _dyn_2d = LinearDynamics(
+            A=_np.array([[0.0, 1.0], [0.0, 0.0]], dtype=_np.float64),
+            B=_np.array([[0.0], [1.0]], dtype=_np.float64),
+        )
+        _barriers_2d = [
+            HalfPlaneBarrier([1.0, 0.0], -2.0, relative_degree=2),
+            HalfPlaneBarrier([-1.0, 0.0], -2.0, relative_degree=2),
+        ]
+        dual_guard_mppi = DualGuardMPPIFilter(
+            _dyn_2d,
+            _barriers_2d,
+            u_min=[-1.0],
+            u_max=[1.0],
+            safety_critic=reachability,
+        )
+        notes["dual_guard_mppi"] = "enabled (DualGuardMPPIFilter paired with HJReachability1D)"
 
     transport_adapter = None
     if transport is not None:
@@ -789,7 +863,11 @@ def build_hardened_stack(
         max_state_age_ms=max_state_age_ms, require_power=enable_power_cbf,
         configuration=dict(mpc=enable_mpc, reachability=enable_reachability,
                            obstacle_centers=list(reachability_obstacle_centers),
-                           obstacle_radius=reachability_obstacle_radius, extensions=list(extensions)),
+                           obstacle_radius=reachability_obstacle_radius,
+                           slip_monitor=enable_slip_monitor,
+                           dual_guard_mppi=dual_guard_mppi is not None,
+                           calibrated_residual_quantile=float(calibrated_quantile) if calibrated_quantile is not None else None,
+                           extensions=list(extensions)),
         pipeline=pipeline,
         vla_gate=vla_gate,
         reachability=reachability,
@@ -799,6 +877,8 @@ def build_hardened_stack(
         conformal_filter=conformal_filter,
         flight_recorder=flight_recorder,
         transport_adapter=transport_adapter,
+        slip_monitor=slip_monitor,
+        dual_guard_mppi=dual_guard_mppi,
         extensions=extensions_map,
         notes=notes,
         contracts=book.to_dict(),

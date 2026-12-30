@@ -454,6 +454,10 @@ def _connect_daemon_socket(
         sock_path = str(info.get("socket_path") or "").strip()
         if not sock_path:
             return None
+        from .core.cua_visual_and_mcp_sampling_firewall import verify_secure_uds_connect_path
+
+        if not verify_secure_uds_connect_path(sock_path).get("ok"):
+            return None
         conn = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
         conn.settimeout(connect_timeout)
         conn.connect(sock_path)
@@ -605,15 +609,18 @@ def serve(
     socket_path: Optional[Path] = None,
 ) -> int:
     """Run the daemon accept loop (TCP or Unix domain socket) with optional idle timeout."""
+    from .core.cua_visual_and_mcp_sampling_firewall import (
+        prepare_secure_uds_bind_path,
+        seal_boot_enforcement_posture,
+    )
+
+    seal_boot_enforcement_posture(str((flags or {}).get("profile") or "strict"))
     use_uds = bool(socket_path is not None and hasattr(socket, "AF_UNIX"))
     sock_target = Path(socket_path) if use_uds and socket_path is not None else None
     if use_uds and sock_target is not None:
-        sock_target.parent.mkdir(parents=True, exist_ok=True)
-        try:
-            if sock_target.exists():
-                sock_target.unlink()
-        except OSError:
-            pass
+        prep = prepare_secure_uds_bind_path(sock_target)
+        if not prep.get("ok"):
+            raise RuntimeError(f"insecure_uds_bind_path:{prep.get('reason_code')}")
         srv = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
         srv.bind(str(sock_target))
         try:

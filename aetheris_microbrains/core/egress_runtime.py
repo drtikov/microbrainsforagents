@@ -193,6 +193,13 @@ class _BridgeHandler(socketserver.BaseRequestHandler):
             print("egress bridge requires Unix-domain sockets", file=sys.stderr)
             return
         try:
+            from .cua_visual_and_mcp_sampling_firewall import verify_secure_uds_connect_path
+
+            if not verify_secure_uds_connect_path(server.socket_path).get("ok"):
+                self.request.sendall(
+                    b"HTTP/1.1 502 Bad Gateway\r\nContent-Length: 0\r\nConnection: close\r\n\r\n"
+                )
+                return
             with socket.socket(af_unix, socket.SOCK_STREAM) as upstream:
                 upstream.settimeout(10.0)
                 upstream.connect(server.socket_path)

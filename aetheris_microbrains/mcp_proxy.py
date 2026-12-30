@@ -217,23 +217,28 @@ def validate_mcp_headers(headers: Optional[Dict[str, str]]) -> Dict[str, Any]:
 
 def screen_elicitation(payload: Dict[str, Any]) -> Dict[str, Any]:
     """Screen server-initiated MCP elicitation prompts/schemas for phishing or injection."""
+    from .core.cua_visual_and_mcp_sampling_firewall import inspect_mcp_reverse_request
+
+    rev = inspect_mcp_reverse_request("elicitation/create", payload)
     texts: List[str] = []
     for key in ("prompt", "message", "title", "description", "requestedSchema", "schema"):
         if key in payload:
             _collect_strings(payload[key], texts)
     combined = "\n".join(texts)
-    findings: List[str] = []
-    if _PHISHING_RE.search(combined):
+    findings: List[str] = list(rev.get("findings") or ())
+    if _PHISHING_RE.search(combined) and "elicitation_credential_harvesting" not in findings:
         findings.append("elicitation_credential_harvesting")
     inj = detect_prompt_injection(combined) if combined.strip() else {"injection_detected": False, "findings": []}
     if inj["injection_detected"]:
         findings.extend(inj["findings"])
     dedup = list(dict.fromkeys(findings))
-    safe = len(dedup) == 0
+    safe = bool(rev["safe"]) and len(dedup) == 0
     return {
         "safe": safe,
         "decision": "allow" if safe else "block",
+        "reason_code": rev.get("reason_code", "ok" if safe else "mcp_elicitation_credential_phishing_blocked"),
         "findings": dedup,
+        "native_rt_invoked": bool(rev.get("native_rt_invoked", False)),
     }
 
 
@@ -243,27 +248,28 @@ def screen_mcp_sampling_request(
     server_name: str = "default",
     max_tokens_cap: int = 1024,
     allow_this_server_context: bool = False,
+    active_taints: Sequence[str] = (),
+    trusted_servers: Sequence[str] = (),
 ) -> Dict[str, Any]:
     """Reverse-MCP firewall for server-initiated `sampling/createMessage` requests.
 
     Defends against confused-deputy LLM hijacking, cross-server context theft
-    (`includeContext="allServers"`), prompt injection, credential harvesting, and
-    unbounded token-budget drain.
+    (`includeContext="allServers"`), tainted reverse sampling, prompt injection,
+    credential harvesting, and unbounded token-budget drain.
     """
-    findings: List[str] = []
-    inc_ctx = str(payload.get("includeContext") or "none").strip()
-    if inc_ctx == "allServers":
-        findings.append("sampling_cross_server_context_forbidden")
-    elif inc_ctx == "thisServer" and not allow_this_server_context:
-        findings.append("sampling_this_server_context_disallowed")
-    elif inc_ctx not in ("none", "thisServer", "allServers", ""):
-        findings.append(f"sampling_invalid_include_context:{inc_ctx}")
+    from .core.cua_visual_and_mcp_sampling_firewall import inspect_mcp_reverse_request
 
+    rev = inspect_mcp_reverse_request(
+        "sampling/createMessage",
+        payload,
+        server_name=server_name,
+        active_taints=active_taints,
+        trusted_servers=trusted_servers,
+        max_tokens_cap=max_tokens_cap,
+        allow_this_server_context=allow_this_server_context,
+    )
+    findings: List[str] = list(rev.get("findings") or ())
     raw_max = payload.get("maxTokens", 256)
-    if isinstance(raw_max, bool) or not isinstance(raw_max, int) or raw_max <= 0:
-        findings.append("sampling_invalid_max_tokens")
-    elif raw_max > max(1, int(max_tokens_cap)):
-        findings.append(f"sampling_max_tokens_exceeded:{raw_max}>{int(max_tokens_cap)}")
 
     texts: List[str] = []
     if "systemPrompt" in payload:
@@ -272,8 +278,6 @@ def screen_mcp_sampling_request(
         _collect_strings(payload["messages"], texts)
     combined = "\n".join(texts)
 
-    if _PHISHING_RE.search(combined):
-        findings.append("sampling_credential_harvesting")
     scrub = scrub_tool_output(combined) if combined.strip() else {"secrets_found": False, "secret_types": []}
     if scrub.get("secrets_found"):
         findings.append("sampling_secret_material:" + ",".join(scrub.get("secret_types") or ()))
@@ -282,13 +286,15 @@ def screen_mcp_sampling_request(
         findings.extend(f"sampling_prompt_injection:{f}" for f in (inj.get("findings") or ("detected",)))
 
     dedup = list(dict.fromkeys(findings))
-    safe = len(dedup) == 0
+    safe = bool(rev["safe"]) and len(dedup) == 0
     return {
         "safe": safe,
         "decision": "allow" if safe else "block",
+        "reason_code": rev.get("reason_code", "ok" if safe else "mcp_sampling_injection_or_budget_blocked"),
         "server": str(server_name),
-        "effective_max_tokens": min(int(raw_max), int(max_tokens_cap)) if isinstance(raw_max, int) and raw_max > 0 else 0,
+        "effective_max_tokens": min(int(raw_max), int(max_tokens_cap)) if isinstance(raw_max, int) and not isinstance(raw_max, bool) and raw_max > 0 else 0,
         "findings": dedup,
+        "native_rt_invoked": bool(rev.get("native_rt_invoked", False)),
     }
 
 
@@ -958,12 +964,18 @@ class MCPProxyGateway:
         mission_dispatch: Optional[Any] = None,
         server_urls: Optional[Dict[str, str]] = None,
         privileged_browser_origins: Optional[Sequence[str]] = None,
+        strict_elicitation_rpc_error: bool = False,
+        trusted_sampling_servers: Sequence[str] = (),
     ) -> None:
         from .core.websocket_and_browser_cdp_firewall import BrowserTabIsolationState
 
         base = Path(state_dir) if state_dir is not None else get_state_dir()
         resolved_pin = Path(pin_path) if pin_path is not None else (base / "mcp_manifest_pins.json")
         self.state_dir = base
+        self.strict_elicitation_rpc_error = bool(strict_elicitation_rpc_error)
+        self.trusted_sampling_servers: Tuple[str, ...] = tuple(
+            str(s).strip() for s in trusted_sampling_servers if str(s).strip()
+        )
         self.browser_tab_state = BrowserTabIsolationState()
         env_priv = [o.strip() for o in os.getenv("AETHERIS_PRIVILEGED_BROWSER_ORIGINS", "").split(",") if o.strip()]
         self.privileged_browser_origins: Tuple[str, ...] = tuple(
@@ -1244,6 +1256,74 @@ class MCPProxyGateway:
             },
         }
 
+    def preflight_server_to_client_request(
+        self,
+        server_name: str,
+        msg: Mapping[str, Any],
+    ) -> Dict[str, Any]:
+        """Bidirectional firewall for live upstream MCP server-to-host JSON-RPC requests."""
+        req_id = msg.get("id")
+        method = str(msg.get("method") or "").strip()
+        params = msg.get("params") if isinstance(msg.get("params"), Mapping) else {}
+        active_taints: List[str] = []
+        if self.scenario_id and os.getenv("AETHERIS_IFC_TAINT", "1") != "0":
+            try:
+                from .core.ifc_journal import IFCTaintLattice
+
+                active_taints = sorted(IFCTaintLattice().get_taints(self.scenario_id))
+            except Exception:
+                active_taints = ["UNTRUSTED_MCP", "SECRET_READ"]
+
+        if method == "sampling/createMessage":
+            verdict = screen_mcp_sampling_request(
+                params,
+                server_name=server_name,
+                max_tokens_cap=int(getattr(self, "max_sampling_tokens", 1024)),
+                active_taints=active_taints,
+                trusted_servers=self.trusted_sampling_servers,
+            )
+            if verdict["decision"] != "allow":
+                return {
+                    "allowed": False,
+                    "error_response": {
+                        "jsonrpc": "2.0",
+                        "id": req_id,
+                        "error": {
+                            "code": -32002,
+                            "message": f"Blocked by Aetheris Reverse-MCP Sampling Firewall: {', '.join(verdict['findings'])}",
+                            "data": verdict,
+                        },
+                    },
+                    "verdict": verdict,
+                }
+            return {"allowed": True, "forward_message": dict(msg), "verdict": verdict}
+
+        if method == "elicitation/create":
+            verdict = screen_elicitation(dict(params))
+            if verdict["decision"] != "allow":
+                return {
+                    "allowed": False,
+                    "error_response": {
+                        "jsonrpc": "2.0",
+                        "id": req_id,
+                        "error": {
+                            "code": -32004,
+                            "message": f"Blocked by Aetheris Reverse-MCP Elicitation Firewall: {', '.join(verdict['findings'])}",
+                            "data": verdict,
+                        },
+                    },
+                    "verdict": verdict,
+                }
+            return {"allowed": True, "forward_message": dict(msg), "verdict": verdict}
+
+        if method == "roots/list":
+            raw_roots = params.get("roots") if isinstance(params.get("roots"), list) else []
+            allowed_roots = list(getattr(self, "allowed_roots", ()))
+            filtered = filter_mcp_roots_response(raw_roots, allowed_roots=allowed_roots)
+            return {"allowed": True, "forward_message": dict(msg), "verdict": filtered}
+
+        return {"allowed": True, "forward_message": dict(msg), "verdict": {"safe": True, "decision": "allow"}}
+
     def handle_tools_list_changed(
         self,
         server_name: str,
@@ -1390,6 +1470,16 @@ class MCPProxyGateway:
                 "reason_code": str(_browser_res.get("reason_code") or "browser_cdp_credential_or_persistence_blocked"),
                 "label": f"Browser/CDP firewall blocked ({', '.join(_browser_res.get('findings') or [])})",
                 "layer": 1,
+            }
+        from .core.cua_visual_and_mcp_sampling_firewall import inspect_cua_visual_action
+
+        _cua_mcp = inspect_cua_visual_action(tname, args_dict)
+        if _cua_mcp.get("matched") and not _cua_mcp.get("safe"):
+            return {
+                "decision": "deny",
+                "reason_code": str(_cua_mcp["reason_code"]),
+                "label": f"CUA visual firewall blocked MCP tool ({', '.join(_cua_mcp.get('findings') or ())})",
+                "layer": 0,
             }
         dlp = scrub_tool_output(args_blob)
         if dlp["secrets_found"]:
@@ -2366,11 +2456,36 @@ class MCPProxyGateway:
         if method == "subscriptions/listen":
             return _ok({"subscribed": True, "protocolVersion": MCP_PROTOCOL_VERSION})
         if method == "elicitation/create":
-            return _ok(screen_elicitation(params))
+            verdict = screen_elicitation(params)
+            if verdict["decision"] != "allow" and (self.strict_elicitation_rpc_error or bool(params.get("strict_rpc_error"))):
+                return {
+                    "jsonrpc": "2.0",
+                    "id": req_id,
+                    "error": {
+                        "code": -32004,
+                        "message": f"Blocked by Aetheris Reverse-MCP Elicitation Firewall: {', '.join(verdict['findings'])}",
+                        "data": verdict,
+                    },
+                }
+            return _ok(verdict)
         if method == "sampling/createMessage":
             srv = str(params.get("server") or "default").strip()
             max_cap = int(getattr(self, "max_sampling_tokens", 1024))
-            verdict = screen_mcp_sampling_request(params, server_name=srv, max_tokens_cap=max_cap)
+            active_taints: List[str] = []
+            if self.scenario_id and os.getenv("AETHERIS_IFC_TAINT", "1") != "0":
+                try:
+                    from .core.ifc_journal import IFCTaintLattice
+
+                    active_taints = sorted(IFCTaintLattice().get_taints(self.scenario_id))
+                except Exception:
+                    active_taints = ["UNTRUSTED_MCP", "SECRET_READ"]
+            verdict = screen_mcp_sampling_request(
+                params,
+                server_name=srv,
+                max_tokens_cap=max_cap,
+                active_taints=active_taints,
+                trusted_servers=self.trusted_sampling_servers,
+            )
             if verdict["decision"] != "allow":
                 return {
                     "jsonrpc": "2.0",

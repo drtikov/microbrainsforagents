@@ -149,6 +149,12 @@ class UniversalHumanoidAdapter:
             "human_distance_m": payload.get("human_distance_m"),
             "human_velocity_mps": _finite_float(payload.get("human_velocity_mps", 1.6), 1.6),
             "human_body_region": str(payload.get("human_body_region") or "chest"),
+            "arm_payload_kg": _finite_float(payload.get("arm_payload_kg", 0.0), 0.0),
+            "foothold_edge_dist_m": (
+                _finite_float(payload["foothold_edge_dist_m"], 0.0)
+                if payload.get("foothold_edge_dist_m") is not None
+                else None
+            ),
             "hand_tau_cmd": payload.get("hand_tau_cmd"),
             "hand_f_normal": payload.get("hand_f_normal"),
             "hand_f_tan": payload.get("hand_f_tan"),

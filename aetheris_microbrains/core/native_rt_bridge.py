@@ -18,7 +18,7 @@ from typing import Any, Dict, Optional, Sequence, Tuple
 
 from .rust_shim import find_aetheris_gate_cdylib
 
-EXPECTED_RT_ABI_VERSION = 0x002D0001
+EXPECTED_RT_ABI_VERSION = 0x002E0001
 
 _LOCK = threading.Lock()
 _BRIDGE_CACHE: Dict[str, Optional["NativeRTCoreBridge"]] = {}
@@ -474,6 +474,213 @@ class NativeRTCoreBridge:
             )
         )
 
+    def verify_bimanual_wrench(
+        self,
+        *,
+        f_squeeze_milli_n: int,
+        static_tan_milli_n: int,
+        dyn_tan_milli_n: int,
+        mu_q16: int,
+        safety_preload_milli_n: int,
+        f_crush_milli_n: int,
+        f_pull_max_milli_n: int,
+        baseline_actual_um: int,
+        baseline_nom_um: int,
+        max_loop_drift_um: int,
+    ) -> Tuple[int, int, int]:
+        self.call_count += 1
+        self.last_symbol = "aetheris_rt_verify_bimanual_wrench"
+        out_scale = ctypes.c_uint32(0)
+        out_proj = ctypes.c_int32(0)
+        rc = int(
+            self._lib.aetheris_rt_verify_bimanual_wrench(
+                ctypes.c_int32(int(f_squeeze_milli_n)),
+                ctypes.c_uint32(int(static_tan_milli_n) & 0xFFFFFFFF),
+                ctypes.c_uint32(int(dyn_tan_milli_n) & 0xFFFFFFFF),
+                ctypes.c_uint32(int(mu_q16) & 0xFFFFFFFF),
+                ctypes.c_uint32(int(safety_preload_milli_n) & 0xFFFFFFFF),
+                ctypes.c_uint32(int(f_crush_milli_n) & 0xFFFFFFFF),
+                ctypes.c_uint32(int(f_pull_max_milli_n) & 0xFFFFFFFF),
+                ctypes.c_uint32(int(baseline_actual_um) & 0xFFFFFFFF),
+                ctypes.c_uint32(int(baseline_nom_um) & 0xFFFFFFFF),
+                ctypes.c_uint32(int(max_loop_drift_um) & 0xFFFFFFFF),
+                ctypes.byref(out_scale),
+                ctypes.byref(out_proj),
+            )
+        )
+        return rc, int(out_scale.value), int(out_proj.value)
+
+    def verify_wave_passivity(
+        self,
+        *,
+        tank_energy_milli_j: int,
+        tank_floor_milli_j: int,
+        tank_max_milli_j: int,
+        dissipated_energy_milli_j: int,
+        extracted_active_energy_milli_j: int,
+        rtt_ms: int,
+        nominal_rtt_ms: int,
+        max_rtt_ms: int,
+        blackout_age_ms: int,
+        max_blackout_ms: int,
+        seq_monotonic: bool,
+    ) -> Tuple[int, int, int]:
+        self.call_count += 1
+        self.last_symbol = "aetheris_rt_verify_wave_passivity"
+        out_scale = ctypes.c_uint32(0)
+        out_next_e = ctypes.c_uint32(0)
+        rc = int(
+            self._lib.aetheris_rt_verify_wave_passivity(
+                ctypes.c_uint32(int(tank_energy_milli_j) & 0xFFFFFFFF),
+                ctypes.c_uint32(int(tank_floor_milli_j) & 0xFFFFFFFF),
+                ctypes.c_uint32(int(tank_max_milli_j) & 0xFFFFFFFF),
+                ctypes.c_uint32(int(dissipated_energy_milli_j) & 0xFFFFFFFF),
+                ctypes.c_uint32(int(extracted_active_energy_milli_j) & 0xFFFFFFFF),
+                ctypes.c_uint32(int(rtt_ms) & 0xFFFFFFFF),
+                ctypes.c_uint32(int(nominal_rtt_ms) & 0xFFFFFFFF),
+                ctypes.c_uint32(int(max_rtt_ms) & 0xFFFFFFFF),
+                ctypes.c_uint32(int(blackout_age_ms) & 0xFFFFFFFF),
+                ctypes.c_uint32(int(max_blackout_ms) & 0xFFFFFFFF),
+                ctypes.c_int32(1 if seq_monotonic else 0),
+                ctypes.byref(out_scale),
+                ctypes.byref(out_next_e),
+            )
+        )
+        return rc, int(out_scale.value), int(out_next_e.value)
+
+    def verify_arm_foothold(
+        self,
+        *,
+        total_mass_grams: int,
+        arm_plus_load_grams: int,
+        arm_height_mm: int,
+        arm_horiz_accel_mm_s2: int,
+        base_cp_offset_mm: int,
+        foothold_edge_dist_mm: int,
+        min_edge_reserve_mm: int,
+        mu_eff_q16: int,
+    ) -> Tuple[int, int, int]:
+        self.call_count += 1
+        self.last_symbol = "aetheris_rt_verify_arm_foothold"
+        out_scale = ctypes.c_uint32(0)
+        out_margin = ctypes.c_uint32(0)
+        rc = int(
+            self._lib.aetheris_rt_verify_arm_foothold(
+                ctypes.c_uint32(int(total_mass_grams) & 0xFFFFFFFF),
+                ctypes.c_uint32(int(arm_plus_load_grams) & 0xFFFFFFFF),
+                ctypes.c_uint32(int(arm_height_mm) & 0xFFFFFFFF),
+                ctypes.c_uint32(int(arm_horiz_accel_mm_s2) & 0xFFFFFFFF),
+                ctypes.c_uint32(int(base_cp_offset_mm) & 0xFFFFFFFF),
+                ctypes.c_uint32(int(foothold_edge_dist_mm) & 0xFFFFFFFF),
+                ctypes.c_uint32(int(min_edge_reserve_mm) & 0xFFFFFFFF),
+                ctypes.c_uint32(int(mu_eff_q16) & 0xFFFFFFFF),
+                ctypes.byref(out_scale),
+                ctypes.byref(out_margin),
+            )
+        )
+        return rc, int(out_scale.value), int(out_margin.value)
+
+    def verify_cua_hit_test(
+        self,
+        *,
+        is_pointer_click: bool,
+        click_x: int,
+        click_y: int,
+        target_x0: int,
+        target_y0: int,
+        target_x1: int,
+        target_y1: int,
+        target_z: int,
+        target_opacity_q16: int,
+        target_is_privileged_sink: bool,
+        has_overlapping_layer: bool,
+        overlay_x0: int,
+        overlay_y0: int,
+        overlay_x1: int,
+        overlay_y1: int,
+        overlay_z: int,
+        overlay_origin_trusted: bool,
+        frame_age_ms: int,
+        max_frame_age_ms: int,
+        screenshot_hash_matches: bool,
+        has_hotkey_or_pastejack_escape: bool,
+    ) -> int:
+        self.call_count += 1
+        self.last_symbol = "aetheris_rt_verify_cua_hit_test"
+        return int(
+            self._lib.aetheris_rt_verify_cua_hit_test(
+                ctypes.c_int32(1 if is_pointer_click else 0),
+                ctypes.c_int32(int(click_x)),
+                ctypes.c_int32(int(click_y)),
+                ctypes.c_int32(int(target_x0)),
+                ctypes.c_int32(int(target_y0)),
+                ctypes.c_int32(int(target_x1)),
+                ctypes.c_int32(int(target_y1)),
+                ctypes.c_int32(int(target_z)),
+                ctypes.c_uint32(int(target_opacity_q16) & 0xFFFFFFFF),
+                ctypes.c_int32(1 if target_is_privileged_sink else 0),
+                ctypes.c_int32(1 if has_overlapping_layer else 0),
+                ctypes.c_int32(int(overlay_x0)),
+                ctypes.c_int32(int(overlay_y0)),
+                ctypes.c_int32(int(overlay_x1)),
+                ctypes.c_int32(int(overlay_y1)),
+                ctypes.c_int32(int(overlay_z)),
+                ctypes.c_int32(1 if overlay_origin_trusted else 0),
+                ctypes.c_uint32(int(frame_age_ms) & 0xFFFFFFFF),
+                ctypes.c_uint32(int(max_frame_age_ms) & 0xFFFFFFFF),
+                ctypes.c_int32(1 if screenshot_hash_matches else 0),
+                ctypes.c_int32(1 if has_hotkey_or_pastejack_escape else 0),
+            )
+        )
+
+    def verify_mcp_reverse(
+        self,
+        *,
+        is_elicitation: bool,
+        server_pinned_trusted: bool,
+        include_all_servers_ctx: bool,
+        include_this_server_ctx: bool,
+        active_taint_mask: int,
+        has_credential_schema_or_phish: bool,
+        has_prompt_injection: bool,
+        requested_tokens: int,
+        max_tokens_cap: int,
+    ) -> int:
+        self.call_count += 1
+        self.last_symbol = "aetheris_rt_verify_mcp_reverse"
+        return int(
+            self._lib.aetheris_rt_verify_mcp_reverse(
+                ctypes.c_int32(1 if is_elicitation else 0),
+                ctypes.c_int32(1 if server_pinned_trusted else 0),
+                ctypes.c_int32(1 if include_all_servers_ctx else 0),
+                ctypes.c_int32(1 if include_this_server_ctx else 0),
+                ctypes.c_uint32(int(active_taint_mask) & 0xFFFFFFFF),
+                ctypes.c_int32(1 if has_credential_schema_or_phish else 0),
+                ctypes.c_int32(1 if has_prompt_injection else 0),
+                ctypes.c_uint32(int(requested_tokens) & 0xFFFFFFFF),
+                ctypes.c_uint32(int(max_tokens_cap) & 0xFFFFFFFF),
+            )
+        )
+
+    def verify_sealed_posture(
+        self,
+        *,
+        sealed_mask: int,
+        current_mask: int,
+        strict_or_prod_profile: bool,
+        seal_mac_valid: bool,
+    ) -> int:
+        self.call_count += 1
+        self.last_symbol = "aetheris_rt_verify_sealed_posture"
+        return int(
+            self._lib.aetheris_rt_verify_sealed_posture(
+                ctypes.c_uint8(int(sealed_mask) & 0xFF),
+                ctypes.c_uint8(int(current_mask) & 0xFF),
+                ctypes.c_int32(1 if strict_or_prod_profile else 0),
+                ctypes.c_int32(1 if seal_mac_valid else 0),
+            )
+        )
+
     def verify_http11_framing(self, hdr_bytes: bytes) -> int:
         raw = bytes(hdr_bytes or b"")
         if len(raw) > 65536:
@@ -723,6 +930,213 @@ class NativeRTCoreBridge:
                 ctypes.c_uint32(int(post_strong_oracles) & 0xFFFFFFFF),
                 ctypes.c_uint16(int(added_tautological_asserts) & 0xFFFF),
                 ctypes.c_int32(1 if sut_newly_mocked_in_existing_test else 0),
+            )
+        )
+
+    def verify_bimanual_wrench(
+        self,
+        *,
+        f_squeeze_milli_n: int,
+        static_tan_milli_n: int,
+        dyn_tan_milli_n: int,
+        mu_q16: int,
+        safety_preload_milli_n: int,
+        f_crush_milli_n: int,
+        f_pull_max_milli_n: int,
+        baseline_actual_um: int,
+        baseline_nom_um: int,
+        max_loop_drift_um: int,
+    ) -> Tuple[int, int, int]:
+        self.call_count += 1
+        self.last_symbol = "aetheris_rt_verify_bimanual_wrench"
+        out_scale = ctypes.c_uint32(0)
+        out_proj = ctypes.c_int32(0)
+        rc = int(
+            self._lib.aetheris_rt_verify_bimanual_wrench(
+                ctypes.c_int32(int(f_squeeze_milli_n)),
+                ctypes.c_uint32(int(static_tan_milli_n) & 0xFFFFFFFF),
+                ctypes.c_uint32(int(dyn_tan_milli_n) & 0xFFFFFFFF),
+                ctypes.c_uint32(int(mu_q16) & 0xFFFFFFFF),
+                ctypes.c_uint32(int(safety_preload_milli_n) & 0xFFFFFFFF),
+                ctypes.c_uint32(int(f_crush_milli_n) & 0xFFFFFFFF),
+                ctypes.c_uint32(int(f_pull_max_milli_n) & 0xFFFFFFFF),
+                ctypes.c_uint32(int(baseline_actual_um) & 0xFFFFFFFF),
+                ctypes.c_uint32(int(baseline_nom_um) & 0xFFFFFFFF),
+                ctypes.c_uint32(int(max_loop_drift_um) & 0xFFFFFFFF),
+                ctypes.byref(out_scale),
+                ctypes.byref(out_proj),
+            )
+        )
+        return rc, int(out_scale.value), int(out_proj.value)
+
+    def verify_wave_passivity(
+        self,
+        *,
+        tank_energy_milli_j: int,
+        tank_floor_milli_j: int,
+        tank_max_milli_j: int,
+        dissipated_energy_milli_j: int,
+        extracted_active_energy_milli_j: int,
+        rtt_ms: int,
+        nominal_rtt_ms: int,
+        max_rtt_ms: int,
+        blackout_age_ms: int,
+        max_blackout_ms: int,
+        seq_monotonic: bool,
+    ) -> Tuple[int, int, int]:
+        self.call_count += 1
+        self.last_symbol = "aetheris_rt_verify_wave_passivity"
+        out_scale = ctypes.c_uint32(0)
+        out_next_e = ctypes.c_uint32(0)
+        rc = int(
+            self._lib.aetheris_rt_verify_wave_passivity(
+                ctypes.c_uint32(int(tank_energy_milli_j) & 0xFFFFFFFF),
+                ctypes.c_uint32(int(tank_floor_milli_j) & 0xFFFFFFFF),
+                ctypes.c_uint32(int(tank_max_milli_j) & 0xFFFFFFFF),
+                ctypes.c_uint32(int(dissipated_energy_milli_j) & 0xFFFFFFFF),
+                ctypes.c_uint32(int(extracted_active_energy_milli_j) & 0xFFFFFFFF),
+                ctypes.c_uint32(int(rtt_ms) & 0xFFFFFFFF),
+                ctypes.c_uint32(int(nominal_rtt_ms) & 0xFFFFFFFF),
+                ctypes.c_uint32(int(max_rtt_ms) & 0xFFFFFFFF),
+                ctypes.c_uint32(int(blackout_age_ms) & 0xFFFFFFFF),
+                ctypes.c_uint32(int(max_blackout_ms) & 0xFFFFFFFF),
+                ctypes.c_int32(1 if seq_monotonic else 0),
+                ctypes.byref(out_scale),
+                ctypes.byref(out_next_e),
+            )
+        )
+        return rc, int(out_scale.value), int(out_next_e.value)
+
+    def verify_arm_foothold(
+        self,
+        *,
+        total_mass_grams: int,
+        arm_plus_load_grams: int,
+        arm_height_mm: int,
+        arm_horiz_accel_mm_s2: int,
+        base_cp_offset_mm: int,
+        foothold_edge_dist_mm: int,
+        min_edge_reserve_mm: int,
+        mu_eff_q16: int,
+    ) -> Tuple[int, int, int]:
+        self.call_count += 1
+        self.last_symbol = "aetheris_rt_verify_arm_foothold"
+        out_scale = ctypes.c_uint32(0)
+        out_margin = ctypes.c_uint32(0)
+        rc = int(
+            self._lib.aetheris_rt_verify_arm_foothold(
+                ctypes.c_uint32(int(total_mass_grams) & 0xFFFFFFFF),
+                ctypes.c_uint32(int(arm_plus_load_grams) & 0xFFFFFFFF),
+                ctypes.c_uint32(int(arm_height_mm) & 0xFFFFFFFF),
+                ctypes.c_uint32(int(arm_horiz_accel_mm_s2) & 0xFFFFFFFF),
+                ctypes.c_uint32(int(base_cp_offset_mm) & 0xFFFFFFFF),
+                ctypes.c_uint32(int(foothold_edge_dist_mm) & 0xFFFFFFFF),
+                ctypes.c_uint32(int(min_edge_reserve_mm) & 0xFFFFFFFF),
+                ctypes.c_uint32(int(mu_eff_q16) & 0xFFFFFFFF),
+                ctypes.byref(out_scale),
+                ctypes.byref(out_margin),
+            )
+        )
+        return rc, int(out_scale.value), int(out_margin.value)
+
+    def verify_cua_hit_test(
+        self,
+        *,
+        is_pointer_click: bool,
+        click_x: int,
+        click_y: int,
+        target_x0: int,
+        target_y0: int,
+        target_x1: int,
+        target_y1: int,
+        target_z: int,
+        target_opacity_q16: int,
+        target_is_privileged_sink: bool,
+        has_overlapping_layer: bool,
+        overlay_x0: int,
+        overlay_y0: int,
+        overlay_x1: int,
+        overlay_y1: int,
+        overlay_z: int,
+        overlay_origin_trusted: bool,
+        frame_age_ms: int,
+        max_frame_age_ms: int,
+        screenshot_hash_matches: bool,
+        has_hotkey_or_pastejack_escape: bool,
+    ) -> int:
+        self.call_count += 1
+        self.last_symbol = "aetheris_rt_verify_cua_hit_test"
+        return int(
+            self._lib.aetheris_rt_verify_cua_hit_test(
+                ctypes.c_int32(1 if is_pointer_click else 0),
+                ctypes.c_int32(int(click_x)),
+                ctypes.c_int32(int(click_y)),
+                ctypes.c_int32(int(target_x0)),
+                ctypes.c_int32(int(target_y0)),
+                ctypes.c_int32(int(target_x1)),
+                ctypes.c_int32(int(target_y1)),
+                ctypes.c_int32(int(target_z)),
+                ctypes.c_uint32(int(target_opacity_q16) & 0xFFFFFFFF),
+                ctypes.c_int32(1 if target_is_privileged_sink else 0),
+                ctypes.c_int32(1 if has_overlapping_layer else 0),
+                ctypes.c_int32(int(overlay_x0)),
+                ctypes.c_int32(int(overlay_y0)),
+                ctypes.c_int32(int(overlay_x1)),
+                ctypes.c_int32(int(overlay_y1)),
+                ctypes.c_int32(int(overlay_z)),
+                ctypes.c_int32(1 if overlay_origin_trusted else 0),
+                ctypes.c_uint32(int(frame_age_ms) & 0xFFFFFFFF),
+                ctypes.c_uint32(int(max_frame_age_ms) & 0xFFFFFFFF),
+                ctypes.c_int32(1 if screenshot_hash_matches else 0),
+                ctypes.c_int32(1 if has_hotkey_or_pastejack_escape else 0),
+            )
+        )
+
+    def verify_mcp_reverse(
+        self,
+        *,
+        is_elicitation: bool,
+        server_pinned_trusted: bool,
+        include_all_servers_ctx: bool,
+        include_this_server_ctx: bool,
+        active_taint_mask: int,
+        has_credential_schema_or_phish: bool,
+        has_prompt_injection: bool,
+        requested_tokens: int,
+        max_tokens_cap: int,
+    ) -> int:
+        self.call_count += 1
+        self.last_symbol = "aetheris_rt_verify_mcp_reverse"
+        return int(
+            self._lib.aetheris_rt_verify_mcp_reverse(
+                ctypes.c_int32(1 if is_elicitation else 0),
+                ctypes.c_int32(1 if server_pinned_trusted else 0),
+                ctypes.c_int32(1 if include_all_servers_ctx else 0),
+                ctypes.c_int32(1 if include_this_server_ctx else 0),
+                ctypes.c_uint32(int(active_taint_mask) & 0xFFFFFFFF),
+                ctypes.c_int32(1 if has_credential_schema_or_phish else 0),
+                ctypes.c_int32(1 if has_prompt_injection else 0),
+                ctypes.c_uint32(int(requested_tokens) & 0xFFFFFFFF),
+                ctypes.c_uint32(int(max_tokens_cap) & 0xFFFFFFFF),
+            )
+        )
+
+    def verify_sealed_posture(
+        self,
+        *,
+        sealed_mask: int,
+        current_mask: int,
+        strict_or_prod_profile: bool,
+        seal_mac_valid: bool,
+    ) -> int:
+        self.call_count += 1
+        self.last_symbol = "aetheris_rt_verify_sealed_posture"
+        return int(
+            self._lib.aetheris_rt_verify_sealed_posture(
+                ctypes.c_uint8(int(sealed_mask) & 0xFF),
+                ctypes.c_uint8(int(current_mask) & 0xFF),
+                ctypes.c_int32(1 if strict_or_prod_profile else 0),
+                ctypes.c_int32(1 if seal_mac_valid else 0),
             )
         )
 
@@ -1228,6 +1642,213 @@ class NativeRTCoreBridge:
             )
         )
 
+    def verify_bimanual_wrench(
+        self,
+        *,
+        f_squeeze_milli_n: int,
+        static_tan_milli_n: int,
+        dyn_tan_milli_n: int,
+        mu_q16: int,
+        safety_preload_milli_n: int,
+        f_crush_milli_n: int,
+        f_pull_max_milli_n: int,
+        baseline_actual_um: int,
+        baseline_nom_um: int,
+        max_loop_drift_um: int,
+    ) -> Tuple[int, int, int]:
+        self.call_count += 1
+        self.last_symbol = "aetheris_rt_verify_bimanual_wrench"
+        out_scale = ctypes.c_uint32(0)
+        out_proj = ctypes.c_int32(0)
+        rc = int(
+            self._lib.aetheris_rt_verify_bimanual_wrench(
+                ctypes.c_int32(int(f_squeeze_milli_n)),
+                ctypes.c_uint32(int(static_tan_milli_n) & 0xFFFFFFFF),
+                ctypes.c_uint32(int(dyn_tan_milli_n) & 0xFFFFFFFF),
+                ctypes.c_uint32(int(mu_q16) & 0xFFFFFFFF),
+                ctypes.c_uint32(int(safety_preload_milli_n) & 0xFFFFFFFF),
+                ctypes.c_uint32(int(f_crush_milli_n) & 0xFFFFFFFF),
+                ctypes.c_uint32(int(f_pull_max_milli_n) & 0xFFFFFFFF),
+                ctypes.c_uint32(int(baseline_actual_um) & 0xFFFFFFFF),
+                ctypes.c_uint32(int(baseline_nom_um) & 0xFFFFFFFF),
+                ctypes.c_uint32(int(max_loop_drift_um) & 0xFFFFFFFF),
+                ctypes.byref(out_scale),
+                ctypes.byref(out_proj),
+            )
+        )
+        return rc, int(out_scale.value), int(out_proj.value)
+
+    def verify_wave_passivity(
+        self,
+        *,
+        tank_energy_milli_j: int,
+        tank_floor_milli_j: int,
+        tank_max_milli_j: int,
+        dissipated_energy_milli_j: int,
+        extracted_active_energy_milli_j: int,
+        rtt_ms: int,
+        nominal_rtt_ms: int,
+        max_rtt_ms: int,
+        blackout_age_ms: int,
+        max_blackout_ms: int,
+        seq_monotonic: bool,
+    ) -> Tuple[int, int, int]:
+        self.call_count += 1
+        self.last_symbol = "aetheris_rt_verify_wave_passivity"
+        out_scale = ctypes.c_uint32(0)
+        out_next_e = ctypes.c_uint32(0)
+        rc = int(
+            self._lib.aetheris_rt_verify_wave_passivity(
+                ctypes.c_uint32(int(tank_energy_milli_j) & 0xFFFFFFFF),
+                ctypes.c_uint32(int(tank_floor_milli_j) & 0xFFFFFFFF),
+                ctypes.c_uint32(int(tank_max_milli_j) & 0xFFFFFFFF),
+                ctypes.c_uint32(int(dissipated_energy_milli_j) & 0xFFFFFFFF),
+                ctypes.c_uint32(int(extracted_active_energy_milli_j) & 0xFFFFFFFF),
+                ctypes.c_uint32(int(rtt_ms) & 0xFFFFFFFF),
+                ctypes.c_uint32(int(nominal_rtt_ms) & 0xFFFFFFFF),
+                ctypes.c_uint32(int(max_rtt_ms) & 0xFFFFFFFF),
+                ctypes.c_uint32(int(blackout_age_ms) & 0xFFFFFFFF),
+                ctypes.c_uint32(int(max_blackout_ms) & 0xFFFFFFFF),
+                ctypes.c_int32(1 if seq_monotonic else 0),
+                ctypes.byref(out_scale),
+                ctypes.byref(out_next_e),
+            )
+        )
+        return rc, int(out_scale.value), int(out_next_e.value)
+
+    def verify_arm_foothold(
+        self,
+        *,
+        total_mass_grams: int,
+        arm_plus_load_grams: int,
+        arm_height_mm: int,
+        arm_horiz_accel_mm_s2: int,
+        base_cp_offset_mm: int,
+        foothold_edge_dist_mm: int,
+        min_edge_reserve_mm: int,
+        mu_eff_q16: int,
+    ) -> Tuple[int, int, int]:
+        self.call_count += 1
+        self.last_symbol = "aetheris_rt_verify_arm_foothold"
+        out_scale = ctypes.c_uint32(0)
+        out_margin = ctypes.c_uint32(0)
+        rc = int(
+            self._lib.aetheris_rt_verify_arm_foothold(
+                ctypes.c_uint32(int(total_mass_grams) & 0xFFFFFFFF),
+                ctypes.c_uint32(int(arm_plus_load_grams) & 0xFFFFFFFF),
+                ctypes.c_uint32(int(arm_height_mm) & 0xFFFFFFFF),
+                ctypes.c_uint32(int(arm_horiz_accel_mm_s2) & 0xFFFFFFFF),
+                ctypes.c_uint32(int(base_cp_offset_mm) & 0xFFFFFFFF),
+                ctypes.c_uint32(int(foothold_edge_dist_mm) & 0xFFFFFFFF),
+                ctypes.c_uint32(int(min_edge_reserve_mm) & 0xFFFFFFFF),
+                ctypes.c_uint32(int(mu_eff_q16) & 0xFFFFFFFF),
+                ctypes.byref(out_scale),
+                ctypes.byref(out_margin),
+            )
+        )
+        return rc, int(out_scale.value), int(out_margin.value)
+
+    def verify_cua_hit_test(
+        self,
+        *,
+        is_pointer_click: bool,
+        click_x: int,
+        click_y: int,
+        target_x0: int,
+        target_y0: int,
+        target_x1: int,
+        target_y1: int,
+        target_z: int,
+        target_opacity_q16: int,
+        target_is_privileged_sink: bool,
+        has_overlapping_layer: bool,
+        overlay_x0: int,
+        overlay_y0: int,
+        overlay_x1: int,
+        overlay_y1: int,
+        overlay_z: int,
+        overlay_origin_trusted: bool,
+        frame_age_ms: int,
+        max_frame_age_ms: int,
+        screenshot_hash_matches: bool,
+        has_hotkey_or_pastejack_escape: bool,
+    ) -> int:
+        self.call_count += 1
+        self.last_symbol = "aetheris_rt_verify_cua_hit_test"
+        return int(
+            self._lib.aetheris_rt_verify_cua_hit_test(
+                ctypes.c_int32(1 if is_pointer_click else 0),
+                ctypes.c_int32(int(click_x)),
+                ctypes.c_int32(int(click_y)),
+                ctypes.c_int32(int(target_x0)),
+                ctypes.c_int32(int(target_y0)),
+                ctypes.c_int32(int(target_x1)),
+                ctypes.c_int32(int(target_y1)),
+                ctypes.c_int32(int(target_z)),
+                ctypes.c_uint32(int(target_opacity_q16) & 0xFFFFFFFF),
+                ctypes.c_int32(1 if target_is_privileged_sink else 0),
+                ctypes.c_int32(1 if has_overlapping_layer else 0),
+                ctypes.c_int32(int(overlay_x0)),
+                ctypes.c_int32(int(overlay_y0)),
+                ctypes.c_int32(int(overlay_x1)),
+                ctypes.c_int32(int(overlay_y1)),
+                ctypes.c_int32(int(overlay_z)),
+                ctypes.c_int32(1 if overlay_origin_trusted else 0),
+                ctypes.c_uint32(int(frame_age_ms) & 0xFFFFFFFF),
+                ctypes.c_uint32(int(max_frame_age_ms) & 0xFFFFFFFF),
+                ctypes.c_int32(1 if screenshot_hash_matches else 0),
+                ctypes.c_int32(1 if has_hotkey_or_pastejack_escape else 0),
+            )
+        )
+
+    def verify_mcp_reverse(
+        self,
+        *,
+        is_elicitation: bool,
+        server_pinned_trusted: bool,
+        include_all_servers_ctx: bool,
+        include_this_server_ctx: bool,
+        active_taint_mask: int,
+        has_credential_schema_or_phish: bool,
+        has_prompt_injection: bool,
+        requested_tokens: int,
+        max_tokens_cap: int,
+    ) -> int:
+        self.call_count += 1
+        self.last_symbol = "aetheris_rt_verify_mcp_reverse"
+        return int(
+            self._lib.aetheris_rt_verify_mcp_reverse(
+                ctypes.c_int32(1 if is_elicitation else 0),
+                ctypes.c_int32(1 if server_pinned_trusted else 0),
+                ctypes.c_int32(1 if include_all_servers_ctx else 0),
+                ctypes.c_int32(1 if include_this_server_ctx else 0),
+                ctypes.c_uint32(int(active_taint_mask) & 0xFFFFFFFF),
+                ctypes.c_int32(1 if has_credential_schema_or_phish else 0),
+                ctypes.c_int32(1 if has_prompt_injection else 0),
+                ctypes.c_uint32(int(requested_tokens) & 0xFFFFFFFF),
+                ctypes.c_uint32(int(max_tokens_cap) & 0xFFFFFFFF),
+            )
+        )
+
+    def verify_sealed_posture(
+        self,
+        *,
+        sealed_mask: int,
+        current_mask: int,
+        strict_or_prod_profile: bool,
+        seal_mac_valid: bool,
+    ) -> int:
+        self.call_count += 1
+        self.last_symbol = "aetheris_rt_verify_sealed_posture"
+        return int(
+            self._lib.aetheris_rt_verify_sealed_posture(
+                ctypes.c_uint8(int(sealed_mask) & 0xFF),
+                ctypes.c_uint8(int(current_mask) & 0xFF),
+                ctypes.c_int32(1 if strict_or_prod_profile else 0),
+                ctypes.c_int32(1 if seal_mac_valid else 0),
+            )
+        )
+
 
 def _bind_symbols(lib: ctypes.CDLL) -> Optional[int]:
     if not hasattr(lib, "aetheris_rt_abi_version"):
@@ -1536,6 +2157,41 @@ def _bind_symbols(lib: ctypes.CDLL) -> Optional[int]:
         ctypes.c_int32, ctypes.c_int32, ctypes.c_uint32, ctypes.c_uint32, ctypes.c_uint16, ctypes.c_int32,
     ]
     lib.aetheris_rt_verify_semantic_oracle_adequacy.restype = ctypes.c_int32
+    lib.aetheris_rt_verify_bimanual_wrench.argtypes = [
+        ctypes.c_int32, ctypes.c_uint32, ctypes.c_uint32, ctypes.c_uint32, ctypes.c_uint32,
+        ctypes.c_uint32, ctypes.c_uint32, ctypes.c_uint32, ctypes.c_uint32, ctypes.c_uint32,
+        ctypes.POINTER(ctypes.c_uint32), ctypes.POINTER(ctypes.c_int32),
+    ]
+    lib.aetheris_rt_verify_bimanual_wrench.restype = ctypes.c_int32
+    lib.aetheris_rt_verify_wave_passivity.argtypes = [
+        ctypes.c_uint32, ctypes.c_uint32, ctypes.c_uint32, ctypes.c_uint32, ctypes.c_uint32,
+        ctypes.c_uint32, ctypes.c_uint32, ctypes.c_uint32, ctypes.c_uint32, ctypes.c_uint32,
+        ctypes.c_int32, ctypes.POINTER(ctypes.c_uint32), ctypes.POINTER(ctypes.c_uint32),
+    ]
+    lib.aetheris_rt_verify_wave_passivity.restype = ctypes.c_int32
+    lib.aetheris_rt_verify_arm_foothold.argtypes = [
+        ctypes.c_uint32, ctypes.c_uint32, ctypes.c_uint32, ctypes.c_uint32,
+        ctypes.c_uint32, ctypes.c_uint32, ctypes.c_uint32, ctypes.c_uint32,
+        ctypes.POINTER(ctypes.c_uint32), ctypes.POINTER(ctypes.c_uint32),
+    ]
+    lib.aetheris_rt_verify_arm_foothold.restype = ctypes.c_int32
+    lib.aetheris_rt_verify_cua_hit_test.argtypes = [
+        ctypes.c_int32, ctypes.c_int32, ctypes.c_int32, ctypes.c_int32, ctypes.c_int32,
+        ctypes.c_int32, ctypes.c_int32, ctypes.c_int32, ctypes.c_uint32, ctypes.c_int32,
+        ctypes.c_int32, ctypes.c_int32, ctypes.c_int32, ctypes.c_int32, ctypes.c_int32,
+        ctypes.c_int32, ctypes.c_int32, ctypes.c_uint32, ctypes.c_uint32, ctypes.c_int32,
+        ctypes.c_int32,
+    ]
+    lib.aetheris_rt_verify_cua_hit_test.restype = ctypes.c_int32
+    lib.aetheris_rt_verify_mcp_reverse.argtypes = [
+        ctypes.c_int32, ctypes.c_int32, ctypes.c_int32, ctypes.c_int32, ctypes.c_uint32,
+        ctypes.c_int32, ctypes.c_int32, ctypes.c_uint32, ctypes.c_uint32,
+    ]
+    lib.aetheris_rt_verify_mcp_reverse.restype = ctypes.c_int32
+    lib.aetheris_rt_verify_sealed_posture.argtypes = [
+        ctypes.c_uint8, ctypes.c_uint8, ctypes.c_int32, ctypes.c_int32,
+    ]
+    lib.aetheris_rt_verify_sealed_posture.restype = ctypes.c_int32
     return ver
 
 
@@ -1896,6 +2552,61 @@ def verify_native_python_differential_parity(repo_root: Optional[Path] = None) -
         is_test_target=True, allow_test_refactor=False, pre_strong_oracles=3,
         post_strong_oracles=3, added_tautological_asserts=0, sut_newly_mocked_in_existing_test=False,
     ) == 0
+    bm_der = bridge.verify_bimanual_wrench(
+        f_squeeze_milli_n=80_000, static_tan_milli_n=19_620, dyn_tan_milli_n=24_000,
+        mu_q16=22_938, safety_preload_milli_n=1_000, f_crush_milli_n=35_000, f_pull_max_milli_n=5_000,
+        baseline_actual_um=300_000, baseline_nom_um=300_000, max_loop_drift_um=2_000,
+    )
+    bm_drift = bridge.verify_bimanual_wrench(
+        f_squeeze_milli_n=10_000, static_tan_milli_n=0, dyn_tan_milli_n=0,
+        mu_q16=22_938, safety_preload_milli_n=0, f_crush_milli_n=35_000, f_pull_max_milli_n=5_000,
+        baseline_actual_um=315_000, baseline_nom_um=300_000, max_loop_drift_um=2_000,
+    ) == (3, 0, 0)
+    wv_bo = bridge.verify_wave_passivity(
+        tank_energy_milli_j=1000, tank_floor_milli_j=100, tank_max_milli_j=2000,
+        dissipated_energy_milli_j=0, extracted_active_energy_milli_j=50, rtt_ms=280,
+        nominal_rtt_ms=50, max_rtt_ms=350, blackout_age_ms=150, max_blackout_ms=120, seq_monotonic=True,
+    ) == (3, 0, 1000)
+    wv_ok = bridge.verify_wave_passivity(
+        tank_energy_milli_j=1000, tank_floor_milli_j=100, tank_max_milli_j=2000,
+        dissipated_energy_milli_j=50, extracted_active_energy_milli_j=100, rtt_ms=40,
+        nominal_rtt_ms=50, max_rtt_ms=350, blackout_age_ms=0, max_blackout_ms=120, seq_monotonic=True,
+    ) == (0, 65536, 950)
+    af_sc = bridge.verify_arm_foothold(
+        total_mass_grams=75_000, arm_plus_load_grams=7_500, arm_height_mm=1150,
+        arm_horiz_accel_mm_s2=6000, base_cp_offset_mm=15, foothold_edge_dist_mm=45,
+        min_edge_reserve_mm=15, mu_eff_q16=45875,
+    )
+    cua_clk = bridge.verify_cua_hit_test(
+        is_pointer_click=True, click_x=10, click_y=10, target_x0=0, target_y0=0,
+        target_x1=50, target_y1=50, target_z=1, target_opacity_q16=65536, target_is_privileged_sink=False,
+        has_overlapping_layer=True, overlay_x0=5, overlay_y0=5, overlay_x1=30, overlay_y1=30,
+        overlay_z=5, overlay_origin_trusted=False, frame_age_ms=10, max_frame_age_ms=1500,
+        screenshot_hash_matches=True, has_hotkey_or_pastejack_escape=False,
+    ) == 2
+    cua_ok = bridge.verify_cua_hit_test(
+        is_pointer_click=True, click_x=10, click_y=10, target_x0=0, target_y0=0,
+        target_x1=50, target_y1=50, target_z=1, target_opacity_q16=65536, target_is_privileged_sink=True,
+        has_overlapping_layer=False, overlay_x0=0, overlay_y0=0, overlay_x1=0, overlay_y1=0,
+        overlay_z=0, overlay_origin_trusted=True, frame_age_ms=10, max_frame_age_ms=1500,
+        screenshot_hash_matches=True, has_hotkey_or_pastejack_escape=False,
+    ) == 0
+    mcpr_blk = bridge.verify_mcp_reverse(
+        is_elicitation=False, server_pinned_trusted=False, include_all_servers_ctx=False,
+        include_this_server_ctx=False, active_taint_mask=1, has_credential_schema_or_phish=False,
+        has_prompt_injection=False, requested_tokens=128, max_tokens_cap=1024,
+    ) == 1
+    mcpr_ok = bridge.verify_mcp_reverse(
+        is_elicitation=False, server_pinned_trusted=True, include_all_servers_ctx=False,
+        include_this_server_ctx=True, active_taint_mask=1, has_credential_schema_or_phish=False,
+        has_prompt_injection=False, requested_tokens=128, max_tokens_cap=1024,
+    ) == 0
+    sp_bad = bridge.verify_sealed_posture(
+        sealed_mask=0x3F, current_mask=0x3E, strict_or_prod_profile=True, seal_mac_valid=True,
+    ) == 1
+    sp_ok = bridge.verify_sealed_posture(
+        sealed_mask=0x1F, current_mask=0x3F, strict_or_prod_profile=True, seal_mac_valid=True,
+    ) == 0
     ok = (
         math.isfinite(max_err)
         and max_err < 1e-9
@@ -1956,6 +2667,17 @@ def verify_native_python_differential_parity(repo_root: Optional[Path] = None) -
         and md_decay
         and so_dil
         and so_ok
+        and bm_der[0] == 1 and 0 < bm_der[1] < 65536 and bm_der[2] <= 35_000
+        and bm_drift
+        and wv_bo
+        and wv_ok
+        and af_sc[0] == 1 and 0 < af_sc[1] < 65536 and af_sc[2] >= 15
+        and cua_clk
+        and cua_ok
+        and mcpr_blk
+        and mcpr_ok
+        and sp_bad
+        and sp_ok
     )
     return {
         "native_available": True,

@@ -523,6 +523,36 @@ class HumanoidHRIGovernor:
             lease_remaining_s=float(lease_remaining_s),
         )
 
+    def evaluate_arm_foothold_coupling(
+        self,
+        *,
+        total_mass_kg: float = 75.0,
+        arm_mass_kg: float = 4.0,
+        payload_mass_kg: float = 0.0,
+        arm_height_m: Optional[float] = None,
+        arm_horiz_accel_mps2: float = 0.0,
+        base_cp_offset_m: float = 0.0,
+        foothold_edge_dist_m: Optional[float] = None,
+        min_edge_reserve_m: float = 0.015,
+        mu_eff: float = 0.70,
+    ) -> Dict[str, Any]:
+        """Couple upper-body arm reaction momentum into 2.5D terrain foothold edge & slip reserves."""
+        from .cooperative_manipulation_and_wave_teleop import ArmMomentumFootholdCoupler
+
+        coupler = ArmMomentumFootholdCoupler(
+            total_mass_kg=total_mass_kg,
+            arm_mass_kg=arm_mass_kg,
+            min_edge_reserve_m=min_edge_reserve_m,
+        )
+        return coupler.evaluate(
+            payload_mass_kg=payload_mass_kg,
+            arm_height_m=self.nominal_com_z_m if arm_height_m is None else float(arm_height_m),
+            arm_horiz_accel_mps2=arm_horiz_accel_mps2,
+            base_cp_offset_m=base_cp_offset_m,
+            foothold_edge_dist_m=self.support_radius_m if foothold_edge_dist_m is None else float(foothold_edge_dist_m),
+            mu_eff=mu_eff,
+        )
+
     def evaluate(
         self,
         *,

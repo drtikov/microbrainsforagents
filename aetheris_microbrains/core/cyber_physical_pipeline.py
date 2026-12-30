@@ -39,6 +39,8 @@ class CyberPhysicalControlPipeline:
         expected_ethercat_wkc: int = 1,
         plant_simplex: Optional[Any] = None,
         fieldbus_supervisor: Optional[Any] = None,
+        bimanual_supervisor: Optional[Any] = None,
+        wave_teleop_filter: Optional[Any] = None,
     ) -> None:
         self._session_key = bytes(session_key32)
         self.taint_gate = PerceptualTaintGate()
@@ -63,6 +65,34 @@ class CyberPhysicalControlPipeline:
         self.sysid_identifier = sysid_identifier
         self.plant_simplex = plant_simplex
         self.fieldbus_supervisor = fieldbus_supervisor
+        self.bimanual_supervisor = bimanual_supervisor
+        self.wave_teleop_filter = wave_teleop_filter
+
+    def evaluate_cooperative_and_teleop_step(
+        self,
+        *,
+        bimanual_state: Optional[Mapping[str, Any]] = None,
+        teleop_wave_state: Optional[Mapping[str, Any]] = None,
+    ) -> Dict[str, Any]:
+        """Evaluate optional closed-chain bimanual wrench simplex & wave-variable passivity filter."""
+        bm_res = (
+            self.bimanual_supervisor.evaluate_step(**dict(bimanual_state))
+            if self.bimanual_supervisor is not None and bimanual_state is not None
+            else None
+        )
+        wv_res = (
+            self.wave_teleop_filter.step(**dict(teleop_wave_state))
+            if self.wave_teleop_filter is not None and teleop_wave_state is not None
+            else None
+        )
+        safe_hold = (bm_res is not None and not bm_res["safe"]) or (
+            wv_res is not None and bool(wv_res["passive_damping_only"])
+        )
+        return {
+            "safe_hold": safe_hold,
+            "bimanual_simplex": bm_res,
+            "wave_teleop": wv_res,
+        }
 
     def evaluate_embodied_step(
         self,

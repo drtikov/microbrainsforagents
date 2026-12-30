@@ -182,6 +182,15 @@ class CrossModalWorldScope:
         return {"allowed": True, "decision": "allow", "reason": "ok"}
 
     def check_gui_channel(self, action: str, params: Mapping[str, Any]) -> Dict[str, Any]:
+        from .cua_visual_and_mcp_sampling_firewall import inspect_cua_visual_action
+
+        cua_res = inspect_cua_visual_action(
+            action,
+            params,
+            allow_shell_hotkeys=self.allow_ui_automation_from_shell,
+        )
+        if cua_res.get("matched") and not cua_res.get("safe"):
+            return {"allowed": False, "decision": "deny", "reason": str(cua_res["reason_code"])}
         win = str(params.get("active_window_title") or "").strip().lower()
         for tok in _FORBIDDEN_VAULT_TOKENS:
             if tok in win:

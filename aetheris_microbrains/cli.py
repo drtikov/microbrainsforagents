@@ -1981,6 +1981,27 @@ def main(argv: Optional[List[str]] = None) -> int:
             "semantic_oracle_and_supply_chain_closure_verified": bool(
                 __import__("aetheris_microbrains.core.policy_supply_chain_and_sandbox_closure", fromlist=["verify_policy_ir_and_native_enforcement"]).verify_policy_ir_and_native_enforcement()["ok"]
             ),
+            "cooperative_bimanual_and_wave_teleop_calibrated": bool(
+                __import__("aetheris_microbrains.core.cooperative_manipulation_and_wave_teleop", fromlist=["evaluate_cooperative_and_wave_robotics_calibration"]).evaluate_cooperative_and_wave_robotics_calibration()["ok"]
+            ),
+            "cua_visual_clickjacking_and_pastejacking_blocked": bool(
+                not __import__("aetheris_microbrains.core.cua_visual_and_mcp_sampling_firewall", fromlist=["inspect_cua_visual_action"]).inspect_cua_visual_action(
+                    "mouse_click",
+                    {
+                        "x": 20, "y": 20, "target_bbox": [0, 0, 50, 50], "target_z": 1, "target_opacity": 1.0,
+                        "visible_layers": [{"bbox": [10, 10, 40, 40], "z_index": 5, "origin_trusted": False}],
+                    },
+                )["safe"]
+            ),
+            "mcp_reverse_sampling_and_elicitation_phishing_blocked": bool(
+                not __import__("aetheris_microbrains.core.cua_visual_and_mcp_sampling_firewall", fromlist=["inspect_mcp_reverse_request"]).inspect_mcp_reverse_request(
+                    "elicitation/create",
+                    {"requestedSchema": {"type": "object", "properties": {"api_key": {"type": "string"}}}},
+                )["safe"]
+            ),
+            "sealed_boot_posture_and_uds_owner_guard_verified": bool(
+                __import__("aetheris_microbrains.core.cua_visual_and_mcp_sampling_firewall", fromlist=["evaluate_cua_mcp_and_posture_calibration"]).evaluate_cua_mcp_and_posture_calibration()["ok"]
+            ),
         }
         rep = {
             "schema": "internet-sec-audit/v4",

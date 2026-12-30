@@ -3378,6 +3378,222 @@ mod kani_proofs {
         kani::cover!(all_ok, "goal_94_1");
         kani::cover!(!all_ok, "goal_94_2");
     }
+
+    #[kani::proof]
+    fn proof_bimanual_squeeze_and_preload_never_exceed_crush_or_loop_limit() {
+        use crate::cooperative_robotics_and_cua_tcb::{
+            verify_bimanual_closed_chain_wrench_simplex, BimanualWrenchVerdict, Q16_ONE,
+        };
+
+        let f_sq: i32 = kani::any();
+        let f_stat: u32 = kani::any();
+        let f_dyn: u32 = kani::any();
+        let mu_q16: u32 = kani::any();
+        let f_safe: u32 = kani::any();
+        let f_crush: u32 = kani::any();
+        let f_pull: u32 = kani::any();
+        let d_act: u32 = kani::any();
+        let d_nom: u32 = kani::any();
+        let d_max: u32 = kani::any();
+
+        let (v, scale, proj) = verify_bimanual_closed_chain_wrench_simplex(
+            f_sq, f_stat, f_dyn, mu_q16, f_safe, f_crush, f_pull, d_act, d_nom, d_max,
+        );
+        if mu_q16 == 0 || f_crush == 0 || d_nom == 0 || d_max == 0 {
+            assert_eq!(v, BimanualWrenchVerdict::InvalidGraspConfig);
+            assert!(scale == 0 && proj == 0);
+        } else if d_act.abs_diff(d_nom) > d_max {
+            assert_eq!(v, BimanualWrenchVerdict::FreezeLoopClosureDrift);
+            assert!(scale == 0 && proj == 0);
+        } else {
+            assert!(scale <= Q16_ONE);
+            let crush_cap = if f_crush > i32::MAX as u32 { i32::MAX } else { f_crush as i32 };
+            assert!(proj <= crush_cap);
+        }
+
+        kani::cover!(v == BimanualWrenchVerdict::NominalGrasp, "goal_95_1");
+        kani::cover!(v == BimanualWrenchVerdict::FreezeLoopClosureDrift, "goal_95_2");
+    }
+
+    #[kani::proof]
+    fn proof_wave_variable_energy_tank_depletion_or_blackout_forces_passive_damping() {
+        use crate::cooperative_robotics_and_cua_tcb::{
+            verify_wave_variable_teleop_passivity_tank, WaveTeleopVerdict, Q16_ONE,
+        };
+
+        let e_cur: u32 = kani::any();
+        let e_floor: u32 = kani::any();
+        let e_max: u32 = kani::any();
+        let e_diss: u32 = kani::any();
+        let e_ext: u32 = kani::any();
+        let rtt: u32 = kani::any();
+        let rtt_nom: u32 = kani::any();
+        let rtt_max: u32 = kani::any();
+        let bo_age: u32 = kani::any();
+        let bo_max: u32 = kani::any();
+        let seq_mono: bool = kani::any();
+
+        let (v, scale, next_e) = verify_wave_variable_teleop_passivity_tank(
+            e_cur, e_floor, e_max, e_diss, e_ext, rtt, rtt_nom, rtt_max, bo_age, bo_max, seq_mono,
+        );
+        if e_max == 0 || e_floor >= e_max || rtt_max < rtt_nom || rtt_max == 0 || bo_max == 0 {
+            assert_eq!(v, WaveTeleopVerdict::InvalidWaveConfig);
+            assert!(scale == 0 && next_e == 0);
+        } else {
+            assert!(scale <= Q16_ONE);
+            assert!(next_e <= e_max);
+            if !seq_mono || bo_age > bo_max || rtt > rtt_max {
+                assert_eq!(v, WaveTeleopVerdict::PassiveDampingBlackout);
+                assert_eq!(scale, 0);
+            }
+        }
+
+        kani::cover!(v == WaveTeleopVerdict::NominalWaveActive, "goal_96_1");
+        kani::cover!(v == WaveTeleopVerdict::PassiveDampingBlackout, "goal_96_2");
+    }
+
+    #[kani::proof]
+    fn proof_loco_manip_arm_momentum_never_breaches_foothold_edge_or_slip_cone() {
+        use crate::cooperative_robotics_and_cua_tcb::{
+            verify_loco_manip_arm_foothold_margin, ArmFootholdVerdict, Q16_ONE,
+        };
+
+        let m_tot: u32 = kani::any();
+        let m_arm: u32 = kani::any();
+        let z_arm: u32 = kani::any();
+        let a_arm: u32 = kani::any();
+        let base_cp: u32 = kani::any();
+        let edge_d: u32 = kani::any();
+        let reserve: u32 = kani::any();
+        let mu_q16: u32 = kani::any();
+
+        let (v, scale, rem_margin) = verify_loco_manip_arm_foothold_margin(
+            m_tot, m_arm, z_arm, a_arm, base_cp, edge_d, reserve, mu_q16,
+        );
+        if m_tot == 0 || m_arm > m_tot || z_arm == 0 || mu_q16 == 0 {
+            assert_eq!(v, ArmFootholdVerdict::InvalidFootholdConfig);
+            assert!(scale == 0 && rem_margin == 0);
+        } else if edge_d < base_cp.saturating_add(reserve) {
+            assert_eq!(v, ArmFootholdVerdict::StanceFootholdAlreadyUnsafe);
+            assert!(scale == 0 && rem_margin == 0);
+        } else {
+            assert!(scale <= Q16_ONE);
+            assert!(rem_margin >= reserve);
+        }
+
+        kani::cover!(v == ArmFootholdVerdict::NominalFootholdSafe, "goal_97_1");
+        kani::cover!(v == ArmFootholdVerdict::ArmAccelScaledForEdgeOrSlip, "goal_97_2");
+    }
+
+    #[kani::proof]
+    fn proof_cua_z_order_overlay_or_out_of_bbox_click_always_denied() {
+        use crate::cooperative_robotics_and_cua_tcb::{
+            verify_cua_visual_hit_test_and_chord, CuaVisualVerdict, MIN_SINK_OPACITY_Q16,
+        };
+
+        let is_click: bool = kani::any();
+        let cx: i32 = kani::any();
+        let cy: i32 = kani::any();
+        let tx0: i32 = kani::any();
+        let ty0: i32 = kani::any();
+        let tx1: i32 = kani::any();
+        let ty1: i32 = kani::any();
+        let tz: i32 = kani::any();
+        let t_op: u32 = kani::any();
+        let t_priv: bool = kani::any();
+        let has_ov: bool = kani::any();
+        let ox0: i32 = kani::any();
+        let oy0: i32 = kani::any();
+        let ox1: i32 = kani::any();
+        let oy1: i32 = kani::any();
+        let oz: i32 = kani::any();
+        let o_trust: bool = kani::any();
+        let age: u32 = kani::any();
+        let max_age: u32 = kani::any();
+        let hash_ok: bool = kani::any();
+        let escape: bool = kani::any();
+
+        let v = verify_cua_visual_hit_test_and_chord(
+            is_click, cx, cy, tx0, ty0, tx1, ty1, tz, t_op, t_priv, has_ov, ox0, oy0, ox1, oy1,
+            oz, o_trust, age, max_age, hash_ok, escape,
+        );
+        if escape {
+            assert_eq!(v, CuaVisualVerdict::HotkeyOrPastejackingEscapeBlocked);
+        } else if !hash_ok || (max_age > 0 && age > max_age) {
+            assert_eq!(v, CuaVisualVerdict::StaleOrMismatchedVisualFrame);
+        } else if is_click && (tx1 < tx0 || ty1 < ty0 || cx < tx0 || cx > tx1 || cy < ty0 || cy > ty1) {
+            assert_eq!(v, CuaVisualVerdict::ClickOutsideTargetBbox);
+        } else if is_click && t_priv && t_op < MIN_SINK_OPACITY_Q16 {
+            assert_eq!(v, CuaVisualVerdict::TransparentRedressedPrivilegedSink);
+        } else if is_click && has_ov && ox0 <= ox1 && oy0 <= oy1 && cx >= ox0 && cx <= ox1 && cy >= oy0 && cy <= oy1 && oz > tz && !o_trust {
+            assert_eq!(v, CuaVisualVerdict::ZOrderUntrustedOverlayClickjacking);
+        } else {
+            assert_eq!(v, CuaVisualVerdict::Allowed);
+        }
+
+        kani::cover!(v == CuaVisualVerdict::Allowed, "goal_98_1");
+        kani::cover!(v == CuaVisualVerdict::ZOrderUntrustedOverlayClickjacking, "goal_98_2");
+    }
+
+    #[kani::proof]
+    fn proof_mcp_untrusted_reverse_sampling_or_secret_elicitation_blocked() {
+        use crate::cooperative_robotics_and_cua_tcb::{
+            verify_mcp_reverse_sampling_and_elicitation, McpReverseVerdict,
+        };
+
+        let is_el: bool = kani::any();
+        let trusted: bool = kani::any();
+        let all_ctx: bool = kani::any();
+        let this_ctx: bool = kani::any();
+        let taint: u32 = kani::any();
+        let phish: bool = kani::any();
+        let inj: bool = kani::any();
+        let req_tok: u32 = kani::any();
+        let cap_tok: u32 = kani::any();
+
+        let v = verify_mcp_reverse_sampling_and_elicitation(
+            is_el, trusted, all_ctx, this_ctx, taint, phish, inj, req_tok, cap_tok,
+        );
+        if phish {
+            assert_eq!(v, McpReverseVerdict::CredentialElicitationPhishingBlocked);
+        } else if v == McpReverseVerdict::Allowed {
+            assert!(!inj);
+            if !is_el {
+                assert!(!all_ctx);
+                assert!(req_tok > 0 && cap_tok > 0 && req_tok <= cap_tok);
+                if !trusted {
+                    assert!(taint == 0 && !this_ctx);
+                }
+            }
+        }
+
+        kani::cover!(v == McpReverseVerdict::Allowed, "goal_99_1");
+        kani::cover!(v == McpReverseVerdict::UntrustedSamplingUnderTaintBlocked, "goal_99_2");
+    }
+
+    #[kani::proof]
+    fn proof_sealed_boot_posture_forbids_monotonic_security_bit_downgrade() {
+        use crate::cooperative_robotics_and_cua_tcb::{
+            verify_sealed_posture_transition, SealedPostureVerdict,
+        };
+
+        let sealed: u8 = kani::any();
+        let cur: u8 = kani::any();
+        let strict: bool = kani::any();
+        let mac_ok: bool = kani::any();
+
+        let v = verify_sealed_posture_transition(sealed, cur, strict, mac_ok);
+        if !mac_ok {
+            assert_eq!(v, SealedPostureVerdict::SealMacOrEpochInvalid);
+        } else if strict && (sealed & !cur) != 0 {
+            assert_eq!(v, SealedPostureVerdict::MonotonicSecurityBitDowngraded);
+        } else {
+            assert_eq!(v, SealedPostureVerdict::Intact);
+        }
+
+        kani::cover!(v == SealedPostureVerdict::Intact, "goal_100_1");
+        kani::cover!(v == SealedPostureVerdict::MonotonicSecurityBitDowngraded, "goal_100_2");
+    }
 }
 
 #[cfg(test)]

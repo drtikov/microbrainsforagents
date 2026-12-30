@@ -608,6 +608,11 @@ pub fn fast_layer0_veto(payload: &JsonValue, flags: &CliFlags) -> Option<FastVet
         return Some(veto);
     }
 
+    // v0.46.0 Unified TCB Fast-Path: CUA PasteJacking & OS hotkey-escape veto.
+    if let Some(veto) = check_cua_pastejack_and_hotkey_tcb(&raw_low, &tool, inp) {
+        return Some(veto);
+    }
+
     let is_write = matches!(
         tool.as_str(),
         "write_file"
@@ -876,6 +881,80 @@ fn check_memory_and_reward_hack_tcb(
                 layer: 1,
             });
         }
+    }
+    None
+}
+
+fn check_cua_pastejack_and_hotkey_tcb(
+    raw_low: &str,
+    tool: &str,
+    inp: &JsonValue,
+) -> Option<FastVeto> {
+    use aetheris_rt_core::cooperative_robotics_and_cua_tcb::{
+        verify_cua_visual_hit_test_and_chord, CuaVisualVerdict, Q16_ONE,
+    };
+
+    let is_cua = matches!(
+        raw_low,
+        "computer"
+            | "cua"
+            | "gui_action"
+            | "clipboard_write"
+            | "paste"
+            | "type_text"
+            | "key_combo"
+            | "hotkey"
+            | "keypress"
+    ) || matches!(tool, "computer" | "cua" | "gui_action");
+    if !is_cua {
+        return None;
+    }
+
+    let mut has_escape = false;
+    for key in ["text", "content", "clipboard", "value"] {
+        if let Some(s) = inp.get(key).and_then(|v| v.as_str()) {
+            if s.contains("\u{001b}[201~")
+                || s.contains("\u{009b}201~")
+                || s.contains("\u{001b}]52;")
+            {
+                has_escape = true;
+                break;
+            }
+        }
+    }
+    if !has_escape {
+        for key in ["keys", "combo", "hotkey", "chord"] {
+            if let Some(s) = inp.get(key).and_then(|v| v.as_str()) {
+                let norm = s.to_ascii_lowercase().replace(' ', "");
+                if matches!(
+                    norm.as_str(),
+                    "win+r"
+                        | "super+r"
+                        | "cmd+space"
+                        | "alt+f2"
+                        | "ctrl+shift+i"
+                        | "ctrl+shift+j"
+                        | "cmd+opt+j"
+                        | "ctrl+alt+t"
+                ) {
+                    has_escape = true;
+                    break;
+                }
+            }
+        }
+    }
+
+    if has_escape
+        && verify_cua_visual_hit_test_and_chord(
+            false, 0, 0, 0, 0, 0, 0, 0, Q16_ONE, false, false, 0, 0, 0, 0, 0, true, 0, 1500, true,
+            true,
+        ) == CuaVisualVerdict::HotkeyOrPastejackingEscapeBlocked
+    {
+        return Some(FastVeto {
+            reason_code: "cua_hotkey_or_pastejacking_escape_blocked".to_string(),
+            label: "cua_escape_blocked".to_string(),
+            layer: 0,
+        });
     }
     None
 }

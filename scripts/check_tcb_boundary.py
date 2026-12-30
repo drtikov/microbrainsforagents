@@ -127,6 +127,8 @@ TIER0_STRICT_FIREWALL_MODULES: Set[str] = set(MINIMAL_TCB_MODULES) | {
     "core/agent_commit_provenance_and_slsa_ledger",
     "core/physics_residual_and_fieldbus_supervisor",
     "core/policy_supply_chain_and_sandbox_closure",
+    "core/cooperative_manipulation_and_wave_teleop",
+    "core/cua_visual_and_mcp_sampling_firewall",
 }
 
 FORBIDDEN_TIER0_PREFIXES = (

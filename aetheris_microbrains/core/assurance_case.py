@@ -356,8 +356,20 @@ def verify_trust_os_compositional_assurance(*, sign_bundle: bool = True) -> Dict
     with tempfile.TemporaryDirectory() as _sc_tmp:
         _sc_f = _Path(_sc_tmp) / "sample.py"
         _sc_f.write_text("x = 1\n", encoding="utf-8")
-        s12_sc = create_and_verify_signed_release_bundle(_sc_tmp, version="0.45.0", allow_ephemeral_demo_key=True, patterns=("*.py",))
+        s12_sc = create_and_verify_signed_release_bundle(_sc_tmp, version="0.46.0", allow_ephemeral_demo_key=True, patterns=("*.py",))
     s12_ok = bool(s12_ir["ok"] and s12_sc["ok"])
+
+    # Stage 13: Closed-chain bimanual simplex, wave-variable teleop passivity & arm-momentum footholds
+    from .cooperative_manipulation_and_wave_teleop import evaluate_cooperative_and_wave_robotics_calibration
+
+    s13_cal = evaluate_cooperative_and_wave_robotics_calibration()
+    s13_ok = bool(s13_cal["ok"] and s11_qual["trials_total"] >= 11)
+
+    # Stage 14: CUA visual z-order clickjacking, bidirectional MCP reverse gate & sealed boot posture
+    from .cua_visual_and_mcp_sampling_firewall import evaluate_cua_mcp_and_posture_calibration
+
+    s14_cal = evaluate_cua_mcp_and_posture_calibration()
+    s14_ok = bool(s14_cal["ok"])
 
     stages = {
         "1_strict_json_rfc8259": s1_ok,
@@ -372,6 +384,8 @@ def verify_trust_os_compositional_assurance(*, sign_bundle: bool = True) -> Dict
         "10_fieldbus_hardware_ack_and_wasm_gate_parity": s10_ok,
         "11_physics_residual_simplex_fieldbus_dc_and_signed_mcap": s11_ok,
         "12_mandatory_intent_decay_semantic_oracle_and_supply_chain": s12_ok,
+        "13_cooperative_bimanual_wave_teleop_and_arm_foothold_simplex": s13_ok,
+        "14_cua_visual_clickjacking_mcp_reverse_sampling_and_sealed_posture": s14_ok,
     }
 
     report = {
@@ -387,7 +401,7 @@ def verify_trust_os_compositional_assurance(*, sign_bundle: bool = True) -> Dict
     }
     gsn = build_case_from_compliance(
         report,
-        system_name="Aetheris Trust-OS v0.45.0",
+        system_name="Aetheris Trust-OS v0.46.0",
         evidence_levels={f"TRUST-OS-{k.upper()}": "E3" for k in stages},
     )
     bundle: Dict[str, Any] = {

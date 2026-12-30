@@ -890,6 +890,44 @@ def evaluate_hook_payload(
 
         ctx["vitality_ledger"] = RuleVitalityLedger()
     verdict = decide(norm, context=ctx or None, policy=policy)
+    from .core.cua_visual_and_mcp_sampling_firewall import (
+        certify_pure_readonly_shell_command,
+        get_process_boot_posture_latch,
+        inspect_cua_visual_action,
+        verify_runtime_posture_integrity,
+    )
+
+    _posture_check = verify_runtime_posture_integrity(get_process_boot_posture_latch())
+    if not _posture_check.get("intact", True):
+        verdict["decision"] = "deny"
+        verdict["reason_code"] = str(_posture_check.get("reason_code") or "sealed_posture_downgrade_blocked")
+        verdict["label"] = "Sealed boot enforcement posture rejected runtime security-bit downgrade."
+        verdict["layer"] = 0
+
+    _t_cua, _inp_cua = _extract_tool_and_input(payload if isinstance(payload, dict) else {})
+    _cua_res = inspect_cua_visual_action(str(_t_cua or norm.get("tool") or ""), _inp_cua if isinstance(_inp_cua, dict) else {})
+    if _cua_res.get("matched") and not _cua_res.get("safe"):
+        verdict["decision"] = "deny"
+        verdict["reason_code"] = str(_cua_res["reason_code"])
+        verdict["label"] = f"CUA visual firewall blocked ({', '.join(_cua_res.get('findings') or ())})."
+        verdict["layer"] = 0
+
+    _ro_cert: Optional[Dict[str, Any]] = None
+    if norm.get("tool") == "execute_shell" and norm.get("cmd"):
+        _cand_ro = certify_pure_readonly_shell_command(str(norm["cmd"]))
+        if _cand_ro.get("certified"):
+            _ro_cert = _cand_ro
+            _prof_ro = str(getattr(policy, "profile", "strict") or "strict").strip().lower()
+            if (
+                verdict.get("decision") == "escalate"
+                and verdict.get("reason_code") == "layer1_unrecognized_shell_command_escalate"
+                and (_prof_ro in {"dev", "balanced"} or os.getenv("AETHERIS_AUTO_ADMIT_CERTIFIED_READONLY") == "1")
+            ):
+                verdict["decision"] = "allow"
+                verdict["reason_code"] = "certified_pure_readonly_inspection"
+                verdict["label"] = "AST/lexer-certified pure read-only workspace inspection."
+                verdict["layer"] = 1
+
     raw_sid = _extract_session_id(payload)
     rc_str = str(verdict.get("reason_code") or "")
     if raw_sid and rc_str.startswith("layer0_custom_policy_rule:"):
@@ -2143,6 +2181,8 @@ def evaluate_hook_payload(
 
     if "escalation_contract" in verdict:
         out["escalation_contract"] = verdict["escalation_contract"]
+    if _ro_cert is not None:
+        out["readonly_proof_certificate"] = _ro_cert
     if "journal_written" in verdict:
         out["journal_written"] = verdict["journal_written"]
     if "journal_error" in verdict:
@@ -3393,6 +3433,11 @@ def main(argv: Optional[list[str]] = None) -> int:
             help="Automatically approve eligible escalated actions without prompting (maintains hard deny blocks)",
         )
         parser.add_argument(
+            "--auto-allow-readonly",
+            action="store_true",
+            help="Auto-allow AST/lexer-certified pure read-only inspection commands (Decision D1)",
+        )
+        parser.add_argument(
             "--hypervisor",
             action="store_true",
             help="Enable closed-loop AgentHypervisor (capability IAM, sandbox rewrite, edit tx rollback, loop circuit-breaker, meta-router)",
@@ -3415,6 +3460,11 @@ def main(argv: Optional[list[str]] = None) -> int:
         args = parser.parse_args(argv)
         log_decisions = bool(args.log_decisions or os.getenv("AETHERIS_LOG_DECISIONS") == "1")
         auto_allow = bool(args.auto_allow or os.getenv("AETHERIS_HOOK_AUTO_ALLOW") == "1")
+        auto_allow_readonly = bool(
+            getattr(args, "auto_allow_readonly", False)
+            or os.getenv("AETHERIS_AUTO_ADMIT_CERTIFIED_READONLY") == "1"
+            or (args.profile in {"dev", "balanced"})
+        )
         shadow_mode = bool(args.shadow or os.getenv("AETHERIS_HOOK_SHADOW") == "1")
         replace_tool_output = bool(args.replace_tool_output or os.getenv("AETHERIS_POST_REPLACE_OUTPUT") == "1")
         semantic_guard = bool(args.semantic_guard or os.getenv("AETHERIS_SEMANTIC_GUARD") == "1")
@@ -3884,7 +3934,12 @@ def main(argv: Optional[list[str]] = None) -> int:
         if host == "antigravity":
             hso = result.get("hookSpecificOutput")
             has_overwrite = isinstance(hso, dict) and "overwrite" in hso
-            if perm == "allow" and not auto_allow and not has_overwrite:
+            ro_ok = bool(
+                auto_allow_readonly
+                and isinstance(result.get("readonly_proof_certificate"), dict)
+                and result["readonly_proof_certificate"].get("certified")
+            )
+            if perm == "allow" and not auto_allow and not ro_ok and not has_overwrite:
                 print(json.dumps({"decision": "ask"}))
                 return 0
             print(json.dumps(hso if isinstance(hso, dict) else {"decision": "ask"}, ensure_ascii=False))

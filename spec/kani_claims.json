@@ -939,6 +939,66 @@
         "goal_94_1",
         "goal_94_2"
       ]
+    },
+    {
+      "harness": "formal_proofs::kani_proofs::proof_bimanual_squeeze_and_preload_never_exceed_crush_or_loop_limit",
+      "lane": "nightly",
+      "scope": "Fully symbolic dual-arm squeeze force, static/dynamic tangential load, friction, crush limit, and loop-closure baseline prove projected squeeze never exceeds crush cap and loop drift triggers zero-scale freeze.",
+      "excluded": "Deformable object viscoelasticity and multi-finger rolling contact geometry",
+      "required_covers": [
+        "goal_95_1",
+        "goal_95_2"
+      ]
+    },
+    {
+      "harness": "formal_proofs::kani_proofs::proof_wave_variable_energy_tank_depletion_or_blackout_forces_passive_damping",
+      "lane": "nightly",
+      "scope": "Fully symbolic tank energy, dissipation, extraction, RTT jitter, blackout age, and sequence monotonicity prove bounded tank energy and zero active force during blackout or non-monotonic frames.",
+      "excluded": "Analog actuator amplifier bandwidth and RF physical-layer fading statistics",
+      "required_covers": [
+        "goal_96_1",
+        "goal_96_2"
+      ]
+    },
+    {
+      "harness": "formal_proofs::kani_proofs::proof_loco_manip_arm_momentum_never_breaches_foothold_edge_or_slip_cone",
+      "lane": "nightly",
+      "scope": "Fully symbolic robot mass, arm-plus-load mass, height, horizontal arm acceleration, Capture-Point offset, foothold edge distance, reserve, and friction prove preserved foothold reserve across the Q16.16 domain.",
+      "excluded": "Dynamic stepping recovery and compliant ankle/toe flexibility",
+      "required_covers": [
+        "goal_97_1",
+        "goal_97_2"
+      ]
+    },
+    {
+      "harness": "formal_proofs::kani_proofs::proof_cua_z_order_overlay_or_out_of_bbox_click_always_denied",
+      "lane": "nightly",
+      "scope": "Fully symbolic click coordinates, target/overlay bounding boxes, z-order, opacity, frame age, hash match, and escape flags prove exact partitioning and denial of occluded, transparent, stale, or out-of-bbox clicks.",
+      "excluded": "External OS compositor rendering fidelity and CSS stylesheet parsing completeness",
+      "required_covers": [
+        "goal_98_1",
+        "goal_98_2"
+      ]
+    },
+    {
+      "harness": "formal_proofs::kani_proofs::proof_mcp_untrusted_reverse_sampling_or_secret_elicitation_blocked",
+      "lane": "nightly",
+      "scope": "Fully symbolic server trust, context scope, active taint mask, phishing/injection flags, and token budgets prove credential elicitation and untrusted tainted reverse sampling are always blocked.",
+      "excluded": "Host LLM internal safety alignment and upstream transport TLS compromise",
+      "required_covers": [
+        "goal_99_1",
+        "goal_99_2"
+      ]
+    },
+    {
+      "harness": "formal_proofs::kani_proofs::proof_sealed_boot_posture_forbids_monotonic_security_bit_downgrade",
+      "lane": "nightly",
+      "scope": "Fully symbolic 8-bit sealed/current posture masks, strict-profile flag, and MAC validity prove monotonic non-weakening under strict/prod/embodied profiles.",
+      "excluded": "In-process kernel memory corruption outside `#![forbid(unsafe_code)]` TCB",
+      "required_covers": [
+        "goal_100_1",
+        "goal_100_2"
+      ]
     }
   ]
 }

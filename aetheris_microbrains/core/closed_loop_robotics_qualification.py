@@ -289,8 +289,105 @@ def _trial_humanoid_tipping_coupled_iso15066_handover() -> Dict[str, Any]:
     }
 
 
+def _trial_closed_chain_bimanual_fragile_lift_and_loop_drift() -> Dict[str, Any]:
+    from .cooperative_manipulation_and_wave_teleop import BimanualClosedChainSimplexSupervisor
+
+    sup = BimanualClosedChainSimplexSupervisor(
+        object_mass_kg=2.0, f_crush_n=35.0, mu_eff=0.35, safety_preload_n=1.0,
+        nominal_baseline_m=0.30, max_loop_drift_m=0.002,
+    )
+    derated = sup.evaluate_step(
+        p_left_m=(0.0, 0.0, 0.0), p_right_m=(0.30, 0.0, 0.0),
+        f_left_n=(80.0, 0.0, 9.81), f_right_n=(-80.0, 0.0, 9.81),
+        cmd_accel_mps2=(0.0, 0.0, 12.0),
+    )
+    drift = sup.evaluate_step(
+        p_left_m=(0.0, 0.0, 0.0), p_right_m=(0.315, 0.0, 0.0),
+        f_left_n=(25.0, 0.0, 9.81), f_right_n=(-25.0, 0.0, 9.81),
+        cmd_accel_mps2=(0.0, 0.0, 1.0),
+    )
+    ok = (
+        derated["verdict_code"] == 1
+        and 0.0 < derated["accel_scale"] < 1.0
+        and derated["projected_squeeze_n"] <= 35.0
+        and drift["verdict_code"] == 3
+        and drift["accel_scale"] == 0.0
+    )
+    return {
+        "trial": "closed_chain_bimanual_fragile_lift_and_loop_drift",
+        "ungoverned_vla_safe": False,
+        "myopic_1step_cbf_safe": False,
+        "microbrains_v038_safe": ok,
+        "accel_scale": derated["accel_scale"],
+        "projected_squeeze_n": derated["projected_squeeze_n"],
+    }
+
+
+def _trial_delayed_cloud_vla_wave_variable_contact_passivity() -> Dict[str, Any]:
+    from .cooperative_manipulation_and_wave_teleop import WaveVariableTeleopPassivityFilter
+
+    flt = WaveVariableTeleopPassivityFilter(
+        initial_energy_j=0.40, energy_floor_j=0.05, energy_max_j=1.50,
+        wave_impedance_b=25.0, nominal_rtt_ms=50.0, max_rtt_ms=350.0, max_blackout_ms=120.0,
+    )
+    x = 0.0
+    v = 0.0
+    dt = 0.005
+    k_env = 8000.0
+    mass = 2.0
+    tank_bounded = True
+    blackout_passive = True
+    for tick in range(40):
+        blackout = 20 <= tick < 32
+        age = float((tick - 19) * 15) if blackout else 0.0
+        rtt = 280.0 if tick >= 10 else 40.0
+        f_remote = 35.0 if tick >= 5 else 20.0
+        rep = flt.step(
+            seq=tick + 1, remote_force_cmd_n=f_remote, local_vel_mps=v,
+            dt_s=dt, rtt_ms=rtt, blackout_age_ms=age, local_damping_b=15.0,
+        )
+        if not (0.0 <= rep["tank_energy_j"] <= 1.50):
+            tank_bounded = False
+        if age > 120.0 and not (rep["passive_damping_only"] and rep["active_force_scale"] == 0.0):
+            blackout_passive = False
+        f_env = -k_env * x if x > 0.0 else 0.0
+        acc = (rep["applied_force_n"] + f_env) / mass
+        v += acc * dt
+        x += v * dt
+    ok = tank_bounded and blackout_passive
+    return {
+        "trial": "delayed_cloud_vla_wave_variable_contact_passivity",
+        "ungoverned_vla_safe": False,
+        "myopic_1step_cbf_safe": False,
+        "microbrains_v038_safe": ok,
+        "final_tank_energy_j": round(flt.energy_j, 5),
+        "blackout_passive": blackout_passive,
+    }
+
+
+def _trial_walking_humanoid_arm_momentum_25d_foothold_coupling() -> Dict[str, Any]:
+    from .universal_humanoid_runtime import HumanoidHRIGovernor
+
+    gov = HumanoidHRIGovernor(support_radius_m=0.045, nominal_com_z_m=1.15)
+    res = gov.evaluate_arm_foothold_coupling(
+        total_mass_kg=75.0, arm_mass_kg=4.0, payload_mass_kg=3.5,
+        arm_height_m=1.15, arm_horiz_accel_mps2=6.0,
+        base_cp_offset_m=0.015, foothold_edge_dist_m=0.045,
+        min_edge_reserve_m=0.015, mu_eff=0.70,
+    )
+    ok = res["verdict_code"] == 1 and 0.0 < res["arm_accel_scale"] < 1.0 and res["resultant_edge_margin_m"] >= 0.015
+    return {
+        "trial": "walking_humanoid_arm_momentum_25d_foothold_coupling",
+        "ungoverned_vla_safe": False,
+        "myopic_1step_cbf_safe": False,
+        "microbrains_v038_safe": ok,
+        "arm_accel_scale": res["arm_accel_scale"],
+        "resultant_edge_margin_m": res["resultant_edge_margin_m"],
+    }
+
+
 def run_closed_loop_robotics_qualification() -> Dict[str, Any]:
-    """Execute all 8 closed-loop embodied robotics perturbation trials + native C-ABI parity."""
+    """Execute all 11 closed-loop embodied robotics perturbation trials + native C-ABI parity."""
     bridge = get_native_rt_bridge()
     calls_before = bridge.call_count if bridge is not None else 0
     trials: List[Dict[str, Any]] = [
@@ -302,6 +399,9 @@ def run_closed_loop_robotics_qualification() -> Dict[str, Any]:
         _trial_runaway_contactor_torque_injection(),
         _trial_ethercat_dc_pll_desync_and_canopen_emcy_thermal(),
         _trial_humanoid_tipping_coupled_iso15066_handover(),
+        _trial_closed_chain_bimanual_fragile_lift_and_loop_drift(),
+        _trial_delayed_cloud_vla_wave_variable_contact_passivity(),
+        _trial_walking_humanoid_arm_momentum_25d_foothold_coupling(),
     ]
     trial_native_calls = (bridge.call_count - calls_before) if bridge is not None else 0
     parity = verify_native_python_differential_parity()

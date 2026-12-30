@@ -216,6 +216,28 @@ fn roundtrip_stream<S: Read + Write>(stream: &mut S, req_line: &[u8]) -> Option<
     }
 }
 
+#[cfg(unix)]
+fn verify_unix_socket_peer_path(sock_path: &Path) -> bool {
+    use std::os::unix::fs::{FileTypeExt, PermissionsExt};
+
+    let Some(parent) = sock_path.parent() else {
+        return false;
+    };
+    let Ok(parent_meta) = fs::symlink_metadata(parent) else {
+        return false;
+    };
+    if parent_meta.file_type().is_symlink() || !parent_meta.file_type().is_dir() {
+        return false;
+    }
+    if (parent_meta.permissions().mode() & 0o022) != 0 {
+        return false;
+    }
+    let Ok(meta) = fs::symlink_metadata(sock_path) else {
+        return false;
+    };
+    !meta.file_type().is_symlink() && meta.file_type().is_socket()
+}
+
 pub fn query_warm_daemon(payload: &JsonValue, flags: &CliFlags, cwd: &str) -> Option<JsonValue> {
     if env::var("AETHERIS_ALLOW_POLICY_EDIT").as_deref() == Ok("1") {
         return None;
@@ -247,6 +269,9 @@ pub fn query_warm_daemon(payload: &JsonValue, flags: &CliFlags, cwd: &str) -> Op
         {
             use std::os::unix::net::UnixStream;
             let sock_path = info.get("socket_path").and_then(|v| v.as_str())?;
+            if !verify_unix_socket_peer_path(Path::new(sock_path)) {
+                return None;
+            }
             let mut stream = UnixStream::connect(sock_path).ok()?;
             let _ = stream.set_read_timeout(Some(Duration::from_millis(1500)));
             let _ = stream.set_write_timeout(Some(Duration::from_millis(500)));
