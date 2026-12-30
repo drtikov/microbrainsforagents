@@ -235,7 +235,7 @@ def test_factory_resolves_optional_cbf_protocol_and_rl_extensions():
     )
 
     assert list_robotics_extensions() == ROBOTICS_EXTENSION_NAMES
-    assert len(ROBOTICS_EXTENSION_NAMES) == 11
+    assert len(ROBOTICS_EXTENSION_NAMES) == 14
     for ext_name in ROBOTICS_EXTENSION_NAMES:
         cls = resolve_robotics_extension(ext_name)
         assert callable(cls)

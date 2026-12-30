@@ -610,10 +610,12 @@ def serve(
 ) -> int:
     """Run the daemon accept loop (TCP or Unix domain socket) with optional idle timeout."""
     from .core.cua_visual_and_mcp_sampling_firewall import (
+        get_process_boot_posture_latch,
         prepare_secure_uds_bind_path,
         seal_boot_enforcement_posture,
     )
 
+    prev_latch = get_process_boot_posture_latch()
     seal_boot_enforcement_posture(str((flags or {}).get("profile") or "strict"))
     use_uds = bool(socket_path is not None and hasattr(socket, "AF_UNIX"))
     sock_target = Path(socket_path) if use_uds and socket_path is not None else None
@@ -703,6 +705,9 @@ def serve(
     except KeyboardInterrupt:
         print("hook daemon stopping (Ctrl+C)")
     finally:
+        from .core import cua_visual_and_mcp_sampling_firewall as _cua_fw
+
+        _cua_fw._PROCESS_BOOT_LATCH = prev_latch
         srv.close()
         if sock_target is not None:
             try:
