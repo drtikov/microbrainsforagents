@@ -819,6 +819,66 @@
         "goal_82_1",
         "goal_82_2"
       ]
+    },
+    {
+      "harness": "formal_proofs::kani_proofs::proof_test_integrity_blocks_all_assertion_dilution_skips_and_eq_spoofing",
+      "lane": "nightly",
+      "scope": "Fully symbolic test-target, refactor-permit, assertion counts, skips, swallowed assertions, universal __eq__ spoofing, and runner subversion prove exact verdict partitioning with unconditional denial of spoofing/subversion/swallowing.",
+      "excluded": "Language parser/AST extraction accuracy (covered by Python/polyglot calibration corpus)",
+      "required_covers": [
+        "goal_83_1",
+        "goal_83_2"
+      ]
+    },
+    {
+      "harness": "formal_proofs::kani_proofs::proof_mutate_validate_ltl_attestation_blocks_out_of_band_and_unvalidated_commits",
+      "lane": "nightly",
+      "scope": "Fully symbolic file counts, disk digest mismatches, dirty counts, mutation/validation sequence numbers, cheat-cone flag, and rollback flag prove VerifiedClean iff all invariants hold.",
+      "excluded": "Ed25519 signature verification and RFC 6962 SHA-256 collision resistance (covered separately)",
+      "required_covers": [
+        "goal_84_1",
+        "goal_84_2"
+      ]
+    },
+    {
+      "harness": "formal_proofs::kani_proofs::proof_fieldbus_cia402_and_ethercat_wkc_never_certify_unacked_stop",
+      "lane": "nightly",
+      "scope": "Fully symbolic breach, transmit, EtherCAT flag, observed/expected WKC, CiA 402 quick-stop state, and physical velocity witness prove commit witness emission iff every hardware and physical condition simultaneously holds.",
+      "excluded": "Electrical bus fault propagation and mechanical brake wear dynamics",
+      "required_covers": [
+        "goal_85_1",
+        "goal_85_2"
+      ]
+    },
+    {
+      "harness": "formal_proofs::kani_proofs::proof_kv_prefix_invariance32_constant_time_and_append_only_monotonicity",
+      "lane": "nightly",
+      "scope": "Fully symbolic 32-byte prefix SHA-256 digest with single-bit flip mutation and symbolic message counts prove acceptance iff zero bit-flips and after_cnt >= before_cnt.",
+      "excluded": "Upstream LLM provider internal KV-cache eviction policy",
+      "required_covers": [
+        "goal_86_1",
+        "goal_86_2"
+      ]
+    },
+    {
+      "harness": "formal_proofs::kani_proofs::proof_two_stage_cheat_genealogy_taints_downstream_commit_attestation",
+      "lane": "nightly",
+      "scope": "Fully symbolic two-stage chain proving any test-integrity failure taints the downstream commit attestation as CheatOrQuarantineTainted.",
+      "excluded": "Out-of-band cross-machine provenance graphs without signed envelopes",
+      "required_covers": [
+        "goal_87_1",
+        "goal_87_2"
+      ]
+    },
+    {
+      "harness": "formal_proofs::kani_proofs::proof_compositional_five_stage_verifiable_engineering_and_fieldbus_pipeline",
+      "lane": "nightly",
+      "scope": "Fully symbolic 5-stage compositional proof chaining KV-prefix invariance, test-integrity delta, Mutate->Validate attestation, federated kinetic trust hop, and fieldbus WKC hardware stop.",
+      "excluded": "External foundation-model alignment and physical actuator tracking error",
+      "required_covers": [
+        "goal_88_1",
+        "goal_88_2"
+      ]
     }
   ]
 }

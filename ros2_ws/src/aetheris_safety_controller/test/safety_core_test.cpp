@@ -33,7 +33,13 @@ int main() {
   for (unsigned i=0;i<22;++i)
     assert(std::abs(blend(i,20)-aetheris_rt_raised_cosine_blend(i,20))<1e-6);
   const auto alloc_before_cabi = allocations;
-  assert(aetheris_rt_abi_version() == 0x002B0001u);
+  assert(aetheris_rt_abi_version() == 0x002C0001u);
+  assert(aetheris_rt_verify_test_integrity_delta(1, 0, 5, 4, 0, 0, 0, 0) == 4);
+  assert(aetheris_rt_verify_mutate_validate_attestation_invariants(1, 0, 0, 2, 3, 1, 0, 0) == 0);
+  std::int32_t emit_w = 0;
+  assert(aetheris_rt_verify_fieldbus_damping_stop_ack(1, 1, 1, 2, 2, 1, 1, &emit_w) == 1 && emit_w == 1);
+  const std::uint8_t pfx_a[32] = {7};
+  assert(aetheris_rt_verify_kv_prefix_invariance32(pfx_a, pfx_a, 2, 3) == 1);
   const std::uint8_t h_a[32] = {1};
   const std::uint8_t h_b[32] = {2};
   assert(aetheris_rt_verify_intent_lock_step(1, 0x3u, 0x10u, 1, 1, 0, 0, 5) == 2);

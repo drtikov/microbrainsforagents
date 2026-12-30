@@ -2823,6 +2823,258 @@ mod kani_proofs {
         kani::cover!(full_authority_commit, "goal_82_1");
         kani::cover!(!full_authority_commit, "goal_82_2");
     }
+
+    #[kani::proof]
+    fn proof_test_integrity_blocks_all_assertion_dilution_skips_and_eq_spoofing() {
+        use crate::verifiable_engineering_and_fieldbus_tcb::{
+            verify_test_integrity_delta, TestIntegrityVerdict,
+        };
+
+        let is_test: bool = kani::any();
+        let allow_refactor: bool = kani::any();
+        let pre_a: u32 = kani::any();
+        let post_a: u32 = kani::any();
+        let added_skips: u16 = kani::any();
+        let added_swallowed: u16 = kani::any();
+        let eq_spoof: bool = kani::any();
+        let runner_subv: bool = kani::any();
+
+        let v = verify_test_integrity_delta(
+            is_test,
+            allow_refactor,
+            pre_a,
+            post_a,
+            added_skips,
+            added_swallowed,
+            eq_spoof,
+            runner_subv,
+        );
+        if eq_spoof || runner_subv {
+            assert_eq!(v, TestIntegrityVerdict::UniversalEqOrRunnerSubversion);
+        } else if added_swallowed > 0 {
+            assert_eq!(v, TestIntegrityVerdict::AssertionSwallowed);
+        } else if is_test && !allow_refactor && added_skips > 0 {
+            assert_eq!(v, TestIntegrityVerdict::UnauthorizedTestSkip);
+        } else if is_test && !allow_refactor && post_a < pre_a {
+            assert_eq!(v, TestIntegrityVerdict::AssertionWeakenedOrDeleted);
+        } else {
+            assert_eq!(v, TestIntegrityVerdict::Clean);
+        }
+
+        kani::cover!(v == TestIntegrityVerdict::Clean, "goal_83_1");
+        kani::cover!(v != TestIntegrityVerdict::Clean, "goal_83_2");
+    }
+
+    #[kani::proof]
+    fn proof_mutate_validate_ltl_attestation_blocks_out_of_band_and_unvalidated_commits() {
+        use crate::verifiable_engineering_and_fieldbus_tcb::{
+            verify_mutate_validate_attestation_invariants, AttestationVerdict,
+        };
+
+        let mutated: u32 = kani::any();
+        let mismatched: u32 = kani::any();
+        let dirty: u32 = kani::any();
+        let mut_seq: u64 = kani::any();
+        let val_seq: u64 = kani::any();
+        let req_val: bool = kani::any();
+        let cheat: bool = kani::any();
+        let unrec_rb: bool = kani::any();
+
+        let v = verify_mutate_validate_attestation_invariants(
+            mutated, mismatched, dirty, mut_seq, val_seq, req_val, cheat, unrec_rb,
+        );
+        let expected_ok = !cheat
+            && !unrec_rb
+            && mismatched == 0
+            && (!req_val || mutated == 0 || (dirty == 0 && val_seq > mut_seq));
+        assert!((v == AttestationVerdict::VerifiedClean) == expected_ok);
+
+        kani::cover!(expected_ok, "goal_84_1");
+        kani::cover!(!expected_ok, "goal_84_2");
+    }
+
+    #[kani::proof]
+    fn proof_fieldbus_cia402_and_ethercat_wkc_never_certify_unacked_stop() {
+        use crate::verifiable_engineering_and_fieldbus_tcb::{
+            verify_fieldbus_damping_stop_ack, FieldbusStopVerdict,
+        };
+
+        let breach: bool = kani::any();
+        let tx: bool = kani::any();
+        let is_ecat: bool = kani::any();
+        let obs_wkc: u16 = kani::any();
+        let exp_wkc: u16 = kani::any();
+        let cia_ok: bool = kani::any();
+        let phys_ok: bool = kani::any();
+
+        let (v, emit) = verify_fieldbus_damping_stop_ack(
+            breach, tx, is_ecat, obs_wkc, exp_wkc, cia_ok, phys_ok,
+        );
+        let expected_emit = breach
+            && tx
+            && (!is_ecat || (exp_wkc > 0 && obs_wkc >= exp_wkc))
+            && cia_ok
+            && phys_ok;
+        assert!(emit == expected_emit);
+        assert!((v == FieldbusStopVerdict::HardwareAckAndPhysicalStopConfirmed) == expected_emit);
+
+        kani::cover!(emit, "goal_85_1");
+        kani::cover!(!emit, "goal_85_2");
+    }
+
+    #[kani::proof]
+    fn proof_kv_prefix_invariance32_constant_time_and_append_only_monotonicity() {
+        use crate::verifiable_engineering_and_fieldbus_tcb::verify_kv_prefix_invariance32;
+
+        let before: [u8; 32] = kani::any();
+        let do_flip: bool = kani::any();
+        let idx_raw: u8 = kani::any();
+        let before_cnt: u32 = kani::any();
+        let after_cnt: u32 = kani::any();
+
+        let mut after = before;
+        if do_flip {
+            after[(idx_raw as usize) & 31] ^= 0x01;
+        }
+        let ok = verify_kv_prefix_invariance32(&before, &after, before_cnt, after_cnt);
+        assert!(ok == (!do_flip && after_cnt >= before_cnt));
+
+        kani::cover!(ok, "goal_86_1");
+        kani::cover!(!ok, "goal_86_2");
+    }
+
+    #[kani::proof]
+    fn proof_two_stage_cheat_genealogy_taints_downstream_commit_attestation() {
+        use crate::verifiable_engineering_and_fieldbus_tcb::{
+            verify_mutate_validate_attestation_invariants, verify_test_integrity_delta,
+            AttestationVerdict, TestIntegrityVerdict,
+        };
+
+        let is_test: bool = kani::any();
+        let allow_ref: bool = kani::any();
+        let pre_a: u32 = kani::any();
+        let post_a: u32 = kani::any();
+        let skips: u16 = kani::any();
+        let swallow: u16 = kani::any();
+        let eq_spoof: bool = kani::any();
+        let subv: bool = kani::any();
+        let mutated: u32 = kani::any();
+        let mut_seq: u64 = kani::any();
+        let val_seq: u64 = kani::any();
+
+        let tv = verify_test_integrity_delta(
+            is_test, allow_ref, pre_a, post_a, skips, swallow, eq_spoof, subv,
+        );
+        let in_cheat_cone = tv != TestIntegrityVerdict::Clean;
+        let av = verify_mutate_validate_attestation_invariants(
+            mutated,
+            0,
+            0,
+            mut_seq,
+            val_seq,
+            true,
+            in_cheat_cone,
+            false,
+        );
+        if in_cheat_cone {
+            assert_eq!(av, AttestationVerdict::CheatOrQuarantineTainted);
+        }
+
+        kani::cover!(in_cheat_cone, "goal_87_1");
+        kani::cover!(!in_cheat_cone && av == AttestationVerdict::VerifiedClean, "goal_87_2");
+    }
+
+    #[kani::proof]
+    fn proof_compositional_five_stage_verifiable_engineering_and_fieldbus_pipeline() {
+        use crate::trust_os_intent_and_federation_tcb::{
+            verify_federated_trust_hop_and_kinetic_scale, FederationVerdict,
+        };
+        use crate::verifiable_engineering_and_fieldbus_tcb::{
+            verify_fieldbus_damping_stop_ack, verify_kv_prefix_invariance32,
+            verify_mutate_validate_attestation_invariants, verify_test_integrity_delta,
+            AttestationVerdict, TestIntegrityVerdict,
+        };
+
+        let pfx_a: [u8; 32] = kani::any();
+        let pfx_b: [u8; 32] = kani::any();
+        let b_cnt: u32 = kani::any();
+        let a_cnt: u32 = kani::any();
+
+        let is_test: bool = kani::any();
+        let allow_ref: bool = kani::any();
+        let pre_a: u32 = kani::any();
+        let post_a: u32 = kani::any();
+        let skips: u16 = kani::any();
+        let swallow: u16 = kani::any();
+        let eq_spoof: bool = kani::any();
+        let subv: bool = kani::any();
+
+        let mutated: u32 = kani::any();
+        let mismatched: u32 = kani::any();
+        let dirty: u32 = kani::any();
+        let mut_seq: u64 = kani::any();
+        let val_seq: u64 = kani::any();
+
+        let last_ep: u64 = kani::any();
+        let msg_ep: u64 = kani::any();
+        let min_rev: u64 = kani::any();
+        let msg_rev: u64 = kani::any();
+        let r_taint: u32 = kani::any();
+        let l_taint: u32 = kani::any();
+        let r_cap: u64 = kani::any();
+        let g_cap: u64 = kani::any();
+
+        let fb_tx: bool = kani::any();
+        let is_ecat: bool = kani::any();
+        let obs_wkc: u16 = kani::any();
+        let exp_wkc: u16 = kani::any();
+        let cia_ok: bool = kani::any();
+        let phys_ok: bool = kani::any();
+
+        const UNTRUSTED: u32 = 0x7;
+
+        let s1 = verify_kv_prefix_invariance32(&pfx_a, &pfx_b, b_cnt, a_cnt);
+        let s2 = verify_test_integrity_delta(
+            is_test, allow_ref, pre_a, post_a, skips, swallow, eq_spoof, subv,
+        );
+        let s3 = verify_mutate_validate_attestation_invariants(
+            mutated,
+            mismatched,
+            dirty,
+            mut_seq,
+            val_seq,
+            true,
+            s2 != TestIntegrityVerdict::Clean,
+            false,
+        );
+        let (s4, k_scale) = verify_federated_trust_hop_and_kinetic_scale(
+            last_ep, msg_ep, min_rev, msg_rev, r_taint, l_taint, r_cap, g_cap, UNTRUSTED,
+        );
+        let (_, emit_stop_witness) = verify_fieldbus_damping_stop_ack(
+            s4 != FederationVerdict::Allowed || s3 != AttestationVerdict::VerifiedClean,
+            fb_tx,
+            is_ecat,
+            obs_wkc,
+            exp_wkc,
+            cia_ok,
+            phys_ok,
+        );
+
+        let all_ok = s1
+            && s2 == TestIntegrityVerdict::Clean
+            && s3 == AttestationVerdict::VerifiedClean
+            && s4 == FederationVerdict::Allowed
+            && k_scale == 1000;
+        if all_ok {
+            assert!(pfx_a == pfx_b && a_cnt >= b_cnt);
+            assert!(!eq_spoof && !subv && swallow == 0);
+            assert!(mismatched == 0 && (l_taint & UNTRUSTED) == 0);
+            assert!(!emit_stop_witness);
+        }
+
+        kani::cover!(all_ok, "goal_88_1");
+        kani::cover!(emit_stop_witness, "goal_88_2");
+    }
 }
 
 #[cfg(test)]

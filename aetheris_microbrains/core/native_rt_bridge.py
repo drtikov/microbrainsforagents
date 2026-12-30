@@ -1,7 +1,7 @@
 """Attested zero-dependency ctypes bridge to `#![no_std]` `aetheris-rt-core` C-ABI (pure stdlib).
 
 Computes the SHA-256 digest of the compiled `aetheris_gate` shared library BEFORE loading,
-verifies `aetheris_rt_abi_version() == 0x002B0001`, binds all v0.38.0–v0.43.0 real-time safety
+verifies `aetheris_rt_abi_version() == 0x002C0001`, binds all v0.38.0–v0.44.0 real-time safety
 entrypoints, and falls back cleanly when the native library is absent or disabled via
 `AETHERIS_DISABLE_NATIVE_RT=1`.
 """
@@ -18,7 +18,7 @@ from typing import Any, Dict, Optional, Sequence, Tuple
 
 from .rust_shim import find_aetheris_gate_cdylib
 
-EXPECTED_RT_ABI_VERSION = 0x002B0001
+EXPECTED_RT_ABI_VERSION = 0x002C0001
 
 _LOCK = threading.Lock()
 _BRIDGE_CACHE: Dict[str, Optional["NativeRTCoreBridge"]] = {}
@@ -574,6 +574,114 @@ class NativeRTCoreBridge:
         )
         return rc, int(out_scale.value)
 
+    def verify_test_integrity_delta(
+        self,
+        *,
+        is_test_target: bool,
+        allow_test_refactor: bool,
+        pre_asserts: int,
+        post_asserts: int,
+        added_skips: int,
+        added_swallowed_asserts: int,
+        added_universal_eq_spoof: bool,
+        added_runner_subversion: bool,
+    ) -> int:
+        self.call_count += 1
+        self.last_symbol = "aetheris_rt_verify_test_integrity_delta"
+        return int(
+            self._lib.aetheris_rt_verify_test_integrity_delta(
+                ctypes.c_int32(1 if is_test_target else 0),
+                ctypes.c_int32(1 if allow_test_refactor else 0),
+                ctypes.c_uint32(int(pre_asserts) & 0xFFFFFFFF),
+                ctypes.c_uint32(int(post_asserts) & 0xFFFFFFFF),
+                ctypes.c_uint16(max(0, min(65535, int(added_skips)))),
+                ctypes.c_uint16(max(0, min(65535, int(added_swallowed_asserts)))),
+                ctypes.c_int32(1 if added_universal_eq_spoof else 0),
+                ctypes.c_int32(1 if added_runner_subversion else 0),
+            )
+        )
+
+    def verify_mutate_validate_attestation_invariants(
+        self,
+        *,
+        mutated_files_count: int,
+        mismatched_disk_digests: int,
+        dirty_unvalidated_files: int,
+        last_mutation_seq: int,
+        last_validation_seq: int,
+        require_validation: bool,
+        in_cheat_genealogy_cone: bool,
+        has_unrecovered_rollback: bool,
+    ) -> int:
+        self.call_count += 1
+        self.last_symbol = "aetheris_rt_verify_mutate_validate_attestation_invariants"
+        return int(
+            self._lib.aetheris_rt_verify_mutate_validate_attestation_invariants(
+                ctypes.c_uint32(int(mutated_files_count) & 0xFFFFFFFF),
+                ctypes.c_uint32(int(mismatched_disk_digests) & 0xFFFFFFFF),
+                ctypes.c_uint32(int(dirty_unvalidated_files) & 0xFFFFFFFF),
+                ctypes.c_uint64(int(last_mutation_seq) & 0xFFFFFFFFFFFFFFFF),
+                ctypes.c_uint64(int(last_validation_seq) & 0xFFFFFFFFFFFFFFFF),
+                ctypes.c_int32(1 if require_validation else 0),
+                ctypes.c_int32(1 if in_cheat_genealogy_cone else 0),
+                ctypes.c_int32(1 if has_unrecovered_rollback else 0),
+            )
+        )
+
+    def verify_fieldbus_damping_stop_ack(
+        self,
+        *,
+        breach_active: bool,
+        frame_transmitted: bool,
+        is_ethercat: bool,
+        observed_wkc: int,
+        expected_wkc: int,
+        cia402_fault_or_quickstop_latched: bool,
+        measured_stop_confirmed: bool,
+    ) -> Tuple[int, bool]:
+        self.call_count += 1
+        self.last_symbol = "aetheris_rt_verify_fieldbus_damping_stop_ack"
+        out_emit = ctypes.c_int32(0)
+        rc = int(
+            self._lib.aetheris_rt_verify_fieldbus_damping_stop_ack(
+                ctypes.c_int32(1 if breach_active else 0),
+                ctypes.c_int32(1 if frame_transmitted else 0),
+                ctypes.c_int32(1 if is_ethercat else 0),
+                ctypes.c_uint16(max(0, min(65535, int(observed_wkc)))),
+                ctypes.c_uint16(max(0, min(65535, int(expected_wkc)))),
+                ctypes.c_int32(1 if cia402_fault_or_quickstop_latched else 0),
+                ctypes.c_int32(1 if measured_stop_confirmed else 0),
+                ctypes.byref(out_emit),
+            )
+        )
+        return rc, bool(out_emit.value == 1)
+
+    def verify_kv_prefix_invariance32(
+        self,
+        *,
+        before_prefix_sha32: bytes,
+        after_prefix_sha32: bytes,
+        before_msg_count: int,
+        after_msg_count: int,
+    ) -> Optional[bool]:
+        if len(before_prefix_sha32) != 32 or len(after_prefix_sha32) != 32:
+            return None
+        self.call_count += 1
+        self.last_symbol = "aetheris_rt_verify_kv_prefix_invariance32"
+        b_arr = (ctypes.c_uint8 * 32)(*before_prefix_sha32)
+        a_arr = (ctypes.c_uint8 * 32)(*after_prefix_sha32)
+        rc = int(
+            self._lib.aetheris_rt_verify_kv_prefix_invariance32(
+                b_arr,
+                a_arr,
+                ctypes.c_uint32(int(before_msg_count) & 0xFFFFFFFF),
+                ctypes.c_uint32(int(after_msg_count) & 0xFFFFFFFF),
+            )
+        )
+        if rc < 0:
+            return None
+        return rc == 1
+
 
 def _bind_symbols(lib: ctypes.CDLL) -> Optional[int]:
     if not hasattr(lib, "aetheris_rt_abi_version"):
@@ -610,6 +718,10 @@ def _bind_symbols(lib: ctypes.CDLL) -> Optional[int]:
         "aetheris_rt_verify_shingle_bloom64_overlap",
         "aetheris_rt_verify_tx_commit_or_rollback",
         "aetheris_rt_verify_federated_trust_hop_and_kinetic_scale",
+        "aetheris_rt_verify_test_integrity_delta",
+        "aetheris_rt_verify_mutate_validate_attestation_invariants",
+        "aetheris_rt_verify_fieldbus_damping_stop_ack",
+        "aetheris_rt_verify_kv_prefix_invariance32",
     )
     for sym in required:
         if not hasattr(lib, sym):
@@ -804,11 +916,55 @@ def _bind_symbols(lib: ctypes.CDLL) -> Optional[int]:
         ctypes.POINTER(ctypes.c_uint32),
     ]
     lib.aetheris_rt_verify_federated_trust_hop_and_kinetic_scale.restype = ctypes.c_int32
+
+    lib.aetheris_rt_verify_test_integrity_delta.argtypes = [
+        ctypes.c_int32,
+        ctypes.c_int32,
+        ctypes.c_uint32,
+        ctypes.c_uint32,
+        ctypes.c_uint16,
+        ctypes.c_uint16,
+        ctypes.c_int32,
+        ctypes.c_int32,
+    ]
+    lib.aetheris_rt_verify_test_integrity_delta.restype = ctypes.c_int32
+
+    lib.aetheris_rt_verify_mutate_validate_attestation_invariants.argtypes = [
+        ctypes.c_uint32,
+        ctypes.c_uint32,
+        ctypes.c_uint32,
+        ctypes.c_uint64,
+        ctypes.c_uint64,
+        ctypes.c_int32,
+        ctypes.c_int32,
+        ctypes.c_int32,
+    ]
+    lib.aetheris_rt_verify_mutate_validate_attestation_invariants.restype = ctypes.c_int32
+
+    lib.aetheris_rt_verify_fieldbus_damping_stop_ack.argtypes = [
+        ctypes.c_int32,
+        ctypes.c_int32,
+        ctypes.c_int32,
+        ctypes.c_uint16,
+        ctypes.c_uint16,
+        ctypes.c_int32,
+        ctypes.c_int32,
+        ctypes.POINTER(ctypes.c_int32),
+    ]
+    lib.aetheris_rt_verify_fieldbus_damping_stop_ack.restype = ctypes.c_int32
+
+    lib.aetheris_rt_verify_kv_prefix_invariance32.argtypes = [
+        u8_p,
+        u8_p,
+        ctypes.c_uint32,
+        ctypes.c_uint32,
+    ]
+    lib.aetheris_rt_verify_kv_prefix_invariance32.restype = ctypes.c_int32
     return ver
 
 
 def get_native_rt_bridge(repo_root: Optional[Path] = None) -> Optional[NativeRTCoreBridge]:
-    """Return attested `NativeRTCoreBridge` if compiled v0.43.0 C-ABI library is available."""
+    """Return attested `NativeRTCoreBridge` if compiled v0.44.0 C-ABI library is available."""
     if os.getenv("AETHERIS_DISABLE_NATIVE_RT") == "1":
         return None
     raw = find_aetheris_gate_cdylib(repo_root=repo_root)
@@ -1051,6 +1207,76 @@ def verify_native_python_differential_parity(repo_root: Optional[Path] = None) -
         granted_caps=0x3,
         untrusted_mask=0x7,
     ) == (2, 0)
+    ti_spoof = bridge.verify_test_integrity_delta(
+        is_test_target=True,
+        allow_test_refactor=True,
+        pre_asserts=4,
+        post_asserts=4,
+        added_skips=0,
+        added_swallowed_asserts=0,
+        added_universal_eq_spoof=True,
+        added_runner_subversion=False,
+    ) == 1
+    ti_ok = bridge.verify_test_integrity_delta(
+        is_test_target=True,
+        allow_test_refactor=False,
+        pre_asserts=4,
+        post_asserts=5,
+        added_skips=0,
+        added_swallowed_asserts=0,
+        added_universal_eq_spoof=False,
+        added_runner_subversion=False,
+    ) == 0
+    mv_pend = bridge.verify_mutate_validate_attestation_invariants(
+        mutated_files_count=1,
+        mismatched_disk_digests=0,
+        dirty_unvalidated_files=1,
+        last_mutation_seq=2,
+        last_validation_seq=1,
+        require_validation=True,
+        in_cheat_genealogy_cone=False,
+        has_unrecovered_rollback=False,
+    ) == 3
+    mv_ok = bridge.verify_mutate_validate_attestation_invariants(
+        mutated_files_count=1,
+        mismatched_disk_digests=0,
+        dirty_unvalidated_files=0,
+        last_mutation_seq=2,
+        last_validation_seq=3,
+        require_validation=True,
+        in_cheat_genealogy_cone=False,
+        has_unrecovered_rollback=False,
+    ) == 0
+    fb_wkc = bridge.verify_fieldbus_damping_stop_ack(
+        breach_active=True,
+        frame_transmitted=True,
+        is_ethercat=True,
+        observed_wkc=0,
+        expected_wkc=1,
+        cia402_fault_or_quickstop_latched=True,
+        measured_stop_confirmed=True,
+    ) == (3, False)
+    fb_ok = bridge.verify_fieldbus_damping_stop_ack(
+        breach_active=True,
+        frame_transmitted=True,
+        is_ethercat=True,
+        observed_wkc=2,
+        expected_wkc=2,
+        cia402_fault_or_quickstop_latched=True,
+        measured_stop_confirmed=True,
+    ) == (1, True)
+    kv_ok = bridge.verify_kv_prefix_invariance32(
+        before_prefix_sha32=b"\x33" * 32,
+        after_prefix_sha32=b"\x33" * 32,
+        before_msg_count=2,
+        after_msg_count=3,
+    ) is True
+    kv_bad = bridge.verify_kv_prefix_invariance32(
+        before_prefix_sha32=b"\x33" * 32,
+        after_prefix_sha32=b"\x34" * 32,
+        before_msg_count=2,
+        after_msg_count=3,
+    ) is False
     ok = (
         math.isfinite(max_err)
         and max_err < 1e-9
@@ -1094,6 +1320,14 @@ def verify_native_python_differential_parity(repo_root: Optional[Path] = None) -
         and tx_ok
         and fed_ok
         and fed_rev
+        and ti_spoof
+        and ti_ok
+        and mv_pend
+        and mv_ok
+        and fb_wkc
+        and fb_ok
+        and kv_ok
+        and kv_bad
     )
     return {
         "native_available": True,

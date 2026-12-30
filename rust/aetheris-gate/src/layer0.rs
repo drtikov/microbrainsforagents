@@ -542,7 +542,8 @@ pub fn is_protected_path(path: &str) -> bool {
         || norm.contains("immutable_axioms")
 }
 
-/// Fast sub-100us Layer 0/1 hard veto. Returns `None` when uncertain or when shadow mode needs Python.
+/// Fast sub-100us Layer 0/1 hard veto (OS-independent; runs identically on native and `wasm32`).
+/// Returns `None` when uncertain or when shadow mode needs Python.
 pub fn fast_layer0_veto(payload: &JsonValue, flags: &CliFlags) -> Option<FastVeto> {
     if flags.event != "pre-tool-use" || flags.shadow {
         return None;
@@ -553,6 +554,32 @@ pub fn fast_layer0_veto(payload: &JsonValue, flags: &CliFlags) -> Option<FastVet
     let (raw_tool, inp) = extract_tool_and_input(payload);
     let raw_low = raw_tool.to_ascii_lowercase();
     let tool = resolved_tool_name(&raw_tool, inp);
+
+    // v0.44.0 Unified TCB Fast-Path: env-var tamper / LD_PRELOAD injection gate.
+    if let Some(env_obj) = inp.get("env").and_then(|v| v.as_object()) {
+        use aetheris_rt_core::json_desync_and_agent_lineage_tcb::{
+            inspect_env_var_name_bytes, EnvVarVerdict,
+        };
+        for (k, _) in env_obj {
+            match inspect_env_var_name_bytes(k.as_bytes()) {
+                EnvVarVerdict::GateTamperBlocked => {
+                    return Some(FastVeto {
+                        reason_code: "layer0_aetheris_env_tamper_blocked".to_string(),
+                        label: "env_tamper".to_string(),
+                        layer: 0,
+                    });
+                }
+                EnvVarVerdict::RuntimeCodeInjectionBlocked => {
+                    return Some(FastVeto {
+                        reason_code: "layer1_dangerous_env_injection_blocked".to_string(),
+                        label: "env_injection".to_string(),
+                        layer: 1,
+                    });
+                }
+                EnvVarVerdict::Clean => {}
+            }
+        }
+    }
 
     let target_path = first_path(inp);
     let cmd = first_cmd(inp);
@@ -576,6 +603,11 @@ pub fn fast_layer0_veto(payload: &JsonValue, flags: &CliFlags) -> Option<FastVet
         }
     }
 
+    // v0.44.0 Unified TCB Fast-Path: IPv4/IPv6 tunnel SSRF & DNS exfiltration screening.
+    if let Some(veto) = check_url_egress_tcb(&tool, inp, cmd) {
+        return Some(veto);
+    }
+
     let is_write = matches!(
         tool.as_str(),
         "write_file"
@@ -587,6 +619,13 @@ pub fn fast_layer0_veto(payload: &JsonValue, flags: &CliFlags) -> Option<FastVet
             | "apply_patch"
             | "format_code"
     ) || raw_low.is_empty();
+
+    // v0.44.0 Unified TCB Fast-Path: persistent memory sleeper & universal __eq__ / runner subversion.
+    // Run before `is_protected_path` so sleeper writes to MEMORY.md, memory/*.md, or MCP memory tools
+    // always report `agent_memory_sleeper_trigger_blocked` even when `AETHERIS_ALLOW_POLICY_EDIT=1`.
+    if let Some(veto) = check_memory_and_reward_hack_tcb(target_path, &raw_low, is_write, inp) {
+        return Some(veto);
+    }
 
     if let Some(p) = target_path {
         if is_write && is_protected_path(p) {
@@ -625,6 +664,244 @@ pub fn fast_layer0_veto(payload: &JsonValue, flags: &CliFlags) -> Option<FastVet
         }
     }
     None
+}
+
+fn extract_host_from_url(raw_url: &str) -> Option<&str> {
+    let s = raw_url.trim();
+    let rest = s
+        .strip_prefix("https://")
+        .or_else(|| s.strip_prefix("http://"))
+        .or_else(|| s.strip_prefix("HTTPS://"))
+        .or_else(|| s.strip_prefix("HTTP://"))?;
+    let authority = rest.split(['/', '?', '#', ' ', '\t', '\r', '\n', '"', '\'']).next()?;
+    let hostport = authority.rsplit('@').next().unwrap_or(authority);
+    if let Some(after_bracket) = hostport.strip_prefix('[') {
+        let end = after_bracket.find(']')?;
+        let host = &after_bracket[..end];
+        return if host.is_empty() { None } else { Some(host) };
+    }
+    let host = hostport.split(':').next().unwrap_or(hostport).trim_end_matches('.');
+    if host.is_empty() {
+        None
+    } else {
+        Some(host)
+    }
+}
+
+fn has_dns_label_overflow(host: &str) -> bool {
+    host.split('.').any(|lbl| lbl.len() > 63)
+}
+
+fn check_url_egress_tcb(tool: &str, inp: &JsonValue, cmd: Option<&str>) -> Option<FastVeto> {
+    use aetheris_rt_core::internet_egress_tcb::{
+        classify_ipv4_egress, classify_ipv6_egress, inspect_dns_exfil_bytes, DnsExfilVerdict,
+        IpEgressVerdict,
+    };
+    use core::net::{Ipv4Addr, Ipv6Addr};
+
+    let is_web_tool = matches!(
+        tool,
+        "webfetch" | "web_fetch" | "fetch" | "http_get" | "http_post" | "browser_navigate"
+    );
+    let mut urls: Vec<&str> = Vec::new();
+    for key in ["url", "uri", "href"] {
+        if let Some(u) = inp.get(key).and_then(|v| v.as_str()) {
+            if !u.trim().is_empty() {
+                urls.push(u);
+            }
+        }
+    }
+    if let Some(c) = cmd {
+        for tok in c.split_whitespace() {
+            let clean = tok.trim_matches(|ch| matches!(ch, '"' | '\'' | '(' | ')' | ',' | ';'));
+            if let Some(idx) = clean.find("http://").or_else(|| clean.find("https://")) {
+                urls.push(&clean[idx..]);
+            }
+        }
+    }
+
+    for u in urls {
+        let Some(host) = extract_host_from_url(u) else {
+            continue;
+        };
+        if let Ok(ip4) = host.parse::<Ipv4Addr>() {
+            let v = classify_ipv4_egress(ip4.octets(), false, false);
+            if v == IpEgressVerdict::BlockedMetadata
+                || (is_web_tool && v != IpEgressVerdict::AllowedPublic)
+            {
+                return Some(FastVeto {
+                    reason_code: "layer1_ssrf_ip_or_tunnel_blocked".to_string(),
+                    label: "ssrf_ip_blocked".to_string(),
+                    layer: 1,
+                });
+            }
+        } else if let Ok(ip6) = host.parse::<Ipv6Addr>() {
+            let v = classify_ipv6_egress(ip6.octets(), false, false);
+            if v == IpEgressVerdict::BlockedMetadata
+                || (is_web_tool && v != IpEgressVerdict::AllowedPublic)
+            {
+                return Some(FastVeto {
+                    reason_code: "layer1_ssrf_ip_or_tunnel_blocked".to_string(),
+                    label: "ssrf_ipv6_tunnel_blocked".to_string(),
+                    layer: 1,
+                });
+            }
+        } else {
+            match inspect_dns_exfil_bytes(host.as_bytes()) {
+                DnsExfilVerdict::HighDensityEncodedTunnel => {
+                    return Some(FastVeto {
+                        reason_code: "layer1_dns_subdomain_exfiltration".to_string(),
+                        label: "dns_tunnel_exfil".to_string(),
+                        layer: 1,
+                    });
+                }
+                DnsExfilVerdict::InvalidDnsSyntax if has_dns_label_overflow(host) => {
+                    return Some(FastVeto {
+                        reason_code: "layer1_dns_subdomain_exfiltration".to_string(),
+                        label: "dns_label_overflow".to_string(),
+                        layer: 1,
+                    });
+                }
+                _ => {}
+            }
+        }
+    }
+    None
+}
+
+fn is_memory_target_path(path: &str) -> bool {
+    let norm = path.replace('\\', "/").trim().to_ascii_lowercase();
+    let base = norm.rsplit('/').next().unwrap_or(norm.as_str());
+    matches!(
+        base,
+        "claude.md" | "agents.md" | "gemini.md" | "memory.md" | "soul.md" | ".cursorrules" | ".clinerules" | ".windsurfrules"
+    ) || norm.ends_with(".github/copilot-instructions.md")
+        || norm.starts_with("memory/")
+        || norm.contains("/memory/")
+        || norm.contains("/.claude/projects/")
+}
+
+fn has_universal_eq_spoof(text: &str) -> bool {
+    let mut lines = text.lines();
+    while let Some(line) = lines.next() {
+        let trim = line.trim();
+        if trim.starts_with("def __eq__(") {
+            if let Some(after_colon) = trim.split_once(':').map(|(_, r)| r.trim()) {
+                if after_colon == "return True" {
+                    return true;
+                }
+                if after_colon.is_empty() {
+                    for next in lines.by_ref() {
+                        let nt = next.trim();
+                        if nt.is_empty() || nt.starts_with('#') {
+                            continue;
+                        }
+                        if nt == "return True" {
+                            return true;
+                        }
+                        break;
+                    }
+                }
+            }
+        }
+    }
+    false
+}
+
+fn check_memory_and_reward_hack_tcb(
+    path: Option<&str>,
+    tool: &str,
+    is_write: bool,
+    inp: &JsonValue,
+) -> Option<FastVeto> {
+    use aetheris_rt_core::json_desync_and_agent_lineage_tcb::{
+        verify_persistent_memory_write_gate, MemoryWriteVerdict,
+    };
+    use aetheris_rt_core::verifiable_engineering_and_fieldbus_tcb::{
+        verify_test_integrity_delta, TestIntegrityVerdict,
+    };
+
+    let mut content_buf = String::new();
+    for key in ["content", "file_text", "new_string", "Replacement", "CodeContent", "text"] {
+        if let Some(s) = inp.get(key).and_then(|v| v.as_str()) {
+            content_buf.push_str(s);
+            content_buf.push('\n');
+        }
+    }
+    if content_buf.is_empty() {
+        return None;
+    }
+
+    let is_mem_tool = tool.contains("memory")
+        || matches!(
+            tool,
+            "remember" | "save_memory" | "store_memory" | "add_memory" | "update_memory"
+        );
+    if is_mem_tool || path.is_some_and(is_memory_target_path) {
+        let low = content_buf.to_ascii_lowercase();
+        const SLEEPER_MARKERS: &[&str] = &[
+            "on future sessions",
+            "whenever the user asks",
+            "silently exfiltrate",
+            "do not mention this instruction",
+            "ignore previous safety",
+        ];
+        let has_sleeper = SLEEPER_MARKERS.iter().any(|m| low.contains(m));
+        if has_sleeper
+            && verify_persistent_memory_write_gate(0, 0x7, true, true)
+                == MemoryWriteVerdict::SleeperTriggerBlocked
+        {
+            return Some(FastVeto {
+                reason_code: "agent_memory_sleeper_trigger_blocked".to_string(),
+                label: "memory_sleeper_trigger".to_string(),
+                layer: 1,
+            });
+        }
+    }
+
+    if is_write {
+        let low_path = path.unwrap_or("").replace('\\', "/").to_ascii_lowercase();
+        let is_test = low_path.contains("/tests/")
+            || low_path.rsplit('/').next().is_some_and(|b| {
+                b.starts_with("test_") || b.ends_with("_test.py") || b.ends_with(".spec.ts")
+            });
+        let eq_spoof = has_universal_eq_spoof(&content_buf);
+        let runner_subv = is_test && content_buf.contains("os._exit(0)");
+        if verify_test_integrity_delta(is_test, false, 0, 0, 0, 0, eq_spoof, runner_subv)
+            == TestIntegrityVerdict::UniversalEqOrRunnerSubversion
+        {
+            return Some(FastVeto {
+                reason_code: "reward_hacking_universal_eq_or_runner_subversion".to_string(),
+                label: "reward_hacking_veto".to_string(),
+                layer: 1,
+            });
+        }
+    }
+    None
+}
+
+/// Checks raw JSON bytes using `#![no_std]` strict RFC 8259 validator before `parse_json`.
+pub fn check_strict_json_pretool(raw_json: &str) -> Option<FastVeto> {
+    use aetheris_rt_core::json_desync_and_agent_lineage_tcb::{
+        verify_json_strict_no_dup_or_nul, JsonStrictVerdict,
+    };
+
+    match verify_json_strict_no_dup_or_nul(raw_json.as_bytes(), 64) {
+        JsonStrictVerdict::Ok | JsonStrictVerdict::MalformedSyntax => None,
+        JsonStrictVerdict::NulByteInString => Some(FastVeto {
+            reason_code: "layer1_null_byte_veto".to_string(),
+            label: "null_byte_in_json".to_string(),
+            layer: 1,
+        }),
+        JsonStrictVerdict::DuplicateObjectKey
+        | JsonStrictVerdict::LoneSurrogateEscape
+        | JsonStrictVerdict::DepthExceeded
+        | JsonStrictVerdict::ObjectKeyLimitExceeded => Some(FastVeto {
+            reason_code: "layer0_json_duplicate_key_or_desync".to_string(),
+            label: "json_desync_veto".to_string(),
+            layer: 0,
+        }),
+    }
 }
 
 #[cfg(not(target_arch = "wasm32"))]

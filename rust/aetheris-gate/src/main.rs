@@ -85,6 +85,12 @@ fn main() {
         process::exit(fallback_python_hook(&raw_stdin, &raw_args));
     }
 
+    if flags.event == "pre-tool-use" && !flags.shadow {
+        if let Some(veto) = aetheris_gate::layer0::check_strict_json_pretool(trimmed) {
+            process::exit(emit_veto(&veto, &flags));
+        }
+    }
+
     let payload = match parse_json(trimmed) {
         Ok(v) if v.as_object().is_some() => v,
         _ => process::exit(fallback_python_hook(&raw_stdin, &raw_args)),

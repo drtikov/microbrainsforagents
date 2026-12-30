@@ -57,7 +57,7 @@ int32_t aetheris_rt_motor_pd_step(
     int32_t *out_brownout_intervened
 );
 
-/** Returns the packed v0.43.0 C-ABI version (`0x002B0001u`). */
+/** Returns the packed v0.44.0 C-ABI version (`0x002C0001u`). */
 uint32_t aetheris_rt_abi_version(void);
 
 /** Evaluate quintic minimum-jerk blend kernel alpha(s), alpha'(s), alpha''(s) on s in [0, 1]. */
@@ -279,6 +279,50 @@ int32_t aetheris_rt_verify_federated_trust_hop_and_kinetic_scale(
     uint64_t granted_caps,
     uint32_t untrusted_mask,
     uint32_t *out_kinetic_scale_milli
+);
+
+/** Evaluate differential AST anti-reward-hacking delta (0 clean, 1..=4 reject). */
+int32_t aetheris_rt_verify_test_integrity_delta(
+    int32_t is_test_target,
+    int32_t allow_test_refactor,
+    uint32_t pre_asserts,
+    uint32_t post_asserts,
+    uint16_t added_skips,
+    uint16_t added_swallowed_asserts,
+    int32_t added_universal_eq_spoof,
+    int32_t added_runner_subversion
+);
+
+/** Verify temporal Mutate->Validate, mediation, and cheat-cone invariants (0 clean, 1..=3 reject). */
+int32_t aetheris_rt_verify_mutate_validate_attestation_invariants(
+    uint32_t mutated_files_count,
+    uint32_t mismatched_disk_digests,
+    uint32_t dirty_unvalidated_files,
+    uint64_t last_mutation_seq,
+    uint64_t last_validation_seq,
+    int32_t require_validation,
+    int32_t in_cheat_genealogy_cone,
+    int32_t has_unrecovered_rollback
+);
+
+/** Verify hardware CiA 402 / EtherCAT Working-Counter damping-stop acknowledgement (0..=5 verdict, -1 null). */
+int32_t aetheris_rt_verify_fieldbus_damping_stop_ack(
+    int32_t breach_active,
+    int32_t frame_transmitted,
+    int32_t is_ethercat,
+    uint16_t observed_wkc,
+    uint16_t expected_wkc,
+    int32_t cia402_fault_or_quickstop_latched,
+    int32_t measured_stop_confirmed,
+    int32_t *out_emit_commit_witness
+);
+
+/** Constant-time 32-byte KV-cache prefix SHA-256 invariance and append-only message count check (1 valid, 0 invalid, -1 null). */
+int32_t aetheris_rt_verify_kv_prefix_invariance32(
+    const uint8_t *before_prefix_sha32_ptr,
+    const uint8_t *after_prefix_sha32_ptr,
+    uint32_t before_msg_count,
+    uint32_t after_msg_count
 );
 
 #ifdef __cplusplus
