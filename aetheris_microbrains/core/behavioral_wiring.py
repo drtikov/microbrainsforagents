@@ -1199,6 +1199,154 @@ def _probe_fieldbus_cia402_ethercat_wkc_killchain_and_fleet_cbf_infeasible() -> 
     return {"probe": "fieldbus_cia402_ethercat_wkc_killchain_and_fleet_cbf_infeasible", "ok": ok}
 
 
+def _probe_physics_residual_simplex_runaway_freeze_and_impact() -> Dict[str, Any]:
+    from .physics_residual_and_fieldbus_supervisor import (
+        PlantInnovationSimplexMonitor,
+        evaluate_physics_simplex_and_fieldbus_calibration,
+    )
+
+    cal = evaluate_physics_simplex_and_fieldbus_calibration()
+    mon = PlantInnovationSimplexMonitor(min_stall_ticks=2)
+    runaway = mon.evaluate_step(q_t=0.0, dq_t=0.0, u_cmd=0.0, q_next=0.01, dq_next=0.5)
+    nominal = mon.evaluate_step(q_t=0.0, dq_t=1.0, u_cmd=1.0, q_next=0.001, dq_next=1.001)
+    ok = bool(
+        cal["ok"]
+        and (not runaway["safe"])
+        and runaway["protective_action"] == "voltage_cutoff_safeop"
+        and nominal["safe"]
+    )
+    return {"probe": "physics_residual_simplex_runaway_freeze_and_impact", "ok": ok, "fpr": cal["fpr"], "tpr": cal["tpr"]}
+
+
+def _probe_fieldbus_sdo_attestation_dc_pll_desync_unitree_and_signed_mcap() -> Dict[str, Any]:
+    import struct
+
+    from .canopen_transport import CanFrame, CanopenDrive, DriveState
+    from .ethercat_transport import encode_dc_time
+    from .flight_recorder import FlightDataRecorder
+    from .physics_residual_and_fieldbus_supervisor import (
+        FieldbusSupervisoryController,
+        UnitreeDdsTransportAdapter,
+        export_and_verify_signed_mcap_blackbox,
+    )
+
+    sup = FieldbusSupervisoryController(nominal_skew_ns=50_000, max_skew_ns=500_000)
+    drv = CanopenDrive(node_id=1, state=DriveState.SWITCH_ON_DISABLED)
+    od = {0x6072: 1200, 0x6080: 3500}
+
+    def _resp(frame: CanFrame) -> CanFrame:
+        cmd = frame.data[0]
+        idx, sub = struct.unpack_from("<HB", frame.data, 1)
+        if cmd == 0x40:
+            return CanFrame(0x580, bytes([0x43]) + struct.pack("<HB", idx, sub) + struct.pack("<I", od[idx]))
+        od[idx] = struct.unpack_from("<I", frame.data, 4)[0]
+        return CanFrame(0x580, bytes([0x60]) + struct.pack("<HB", idx, sub) + b"\x00" * 4)
+
+    tx = []
+    arm = sup.attest_and_arm_canopen(drv, send_fn=tx.append, sdo_responder=_resp, max_torque_permille=900, max_speed_rpm=2500)
+    al_op = struct.pack("<HH", 8, 0)
+    trip = sup.step_ethercat_supervisory(
+        master_dc_ns=2_000_000, slave_dc_raw8=encode_dc_time(1_000_000),
+        al_status_raw=al_op, expected_wkc=2, actual_wkc=2,
+    )
+
+    pub_msgs = []
+
+    class _FakePub:
+        def Write(self, msg: Any) -> None:
+            pub_msgs.append(msg)
+
+    class _FakeMotorCmd:
+        def __init__(self) -> None:
+            self.mode = 0
+            self.q = 0.0
+            self.dq = 0.0
+            self.kp = 0.0
+            self.kd = 0.0
+            self.tau = 0.0
+
+    class _FakeLowCmd:
+        def __init__(self) -> None:
+            self.mode_pr = 0
+            self.mode_machine = 0
+            self.motor_cmd = [_FakeMotorCmd() for _ in range(35)]
+            self.crc = 0
+
+    adapter = UnitreeDdsTransportAdapter(_FakePub(), robot_model="g1_29dof", lowcmd_factory=_FakeLowCmd, crc_calc=lambda _m: 42)
+    adapter.emergency_damping_stop()
+
+    rec = FlightDataRecorder(capacity=8)
+    rec.record(tick=0, timestamp_ns=1_000_000, state=[0.0], u_nominal=[0.0], u_filtered=[0.0], min_barrier_slack=0.1, aci_q_hat=0.0, token_id="t0", status="ok")
+    with tempfile.TemporaryDirectory() as tmp:
+        mcap_rep = export_and_verify_signed_mcap_blackbox(rec, Path(tmp) / "probe.mcap", signing_seed32=b"probe-mcap-seed-0123456789012345")
+
+    ok = bool(arm["armed"] and od[0x6072] == 900 and trip["trip_safeop"] and len(pub_msgs) == 1 and mcap_rep["ok"])
+    return {"probe": "fieldbus_sdo_attestation_dc_pll_desync_unitree_and_signed_mcap", "ok": ok}
+
+
+def _probe_humanoid_tipping_coupled_iso15066_and_load_share_handover() -> Dict[str, Any]:
+    from .universal_humanoid_runtime import HumanoidHRIGovernor
+
+    gov = HumanoidHRIGovernor(support_radius_m=0.10, nominal_com_z_m=1.0, a_nominal_brake_mps2=4.0, t_reaction_s=0.10)
+    b = gov.evaluate_tipping_coupled_handover(human_sep_m=0.4, req_approach_vel_m_s=2.0)
+    r_bad = gov.evaluate_tipping_coupled_handover(human_sep_m=1.5, req_approach_vel_m_s=0.2, wants_grasp_release=True, load_share_fraction=0.35)
+    r_ok = gov.evaluate_tipping_coupled_handover(human_sep_m=1.5, req_approach_vel_m_s=0.2, wants_grasp_release=True, load_share_fraction=0.90)
+    ok = bool(b["speed_clamped"] and (not r_bad["grasp_release_permitted"]) and r_ok["grasp_release_permitted"])
+    return {"probe": "humanoid_tipping_coupled_iso15066_and_load_share_handover", "ok": ok}
+
+
+def _probe_mandatory_taint_intent_lock_stateless_and_capability_decay() -> Dict[str, Any]:
+    from .intent_action_lock_and_value_flow import IntentActionLockRegistry
+
+    with tempfile.TemporaryDirectory() as tmp:
+        reg = IntentActionLockRegistry(Path(tmp) / "locks.json")
+        # Synchronous PreToolUse auto-freeze on hot untrusted taint even with empty session_id
+        d_block = reg.verify_action(
+            "",
+            tool_name="Bash",
+            command="rm -rf /tmp/foo",
+            active_taint_mask=1,
+            profile="strict",
+            workspace_key=tmp,
+        )
+        # Capability decay quota exhaustion
+        reg.grant_decaying_capability("s_dec", "read", max_uses=1, ttl_s=60.0, now_s=100.0)
+        d1 = reg.verify_action("s_dec", tool_name="read", path="README.md", now_s=101.0)
+        d2 = reg.verify_action("s_dec", tool_name="read", path="README.md", now_s=102.0)
+    ok = bool((not d_block.allowed) and d_block.frozen and d1.allowed and (not d2.allowed))
+    return {"probe": "mandatory_taint_intent_lock_stateless_and_capability_decay", "ok": ok}
+
+
+def _probe_semantic_oracle_mock_hollowing_and_supply_chain_closure() -> Dict[str, Any]:
+    from .anti_reward_hacking_and_test_integrity import inspect_edit_for_reward_hacking
+    from .capability_tokens import CapabilityCaveat, mint_root_capability
+    from .policy_supply_chain_and_sandbox_closure import (
+        compile_capability_sandbox_and_domain_proxy,
+        create_and_verify_signed_release_bundle,
+        verify_policy_ir_and_native_enforcement,
+    )
+
+    taut = inspect_edit_for_reward_hacking("tests/test_x.py", "def test_a():\n    v = 1\n    assert v == v\n", before_text="")
+    dil = inspect_edit_for_reward_hacking(
+        "tests/test_x.py",
+        "def test_a():\n    assert f(1) is not None\n",
+        before_text="def test_a():\n    assert f(1) == 2\n",
+    )
+    ir = verify_policy_ir_and_native_enforcement()
+    with tempfile.TemporaryDirectory() as tmp:
+        p = Path(tmp) / "m.py"
+        p.write_text("x = 1\n", encoding="utf-8")
+        sc = create_and_verify_signed_release_bundle(tmp, version="0.45.0", patterns=("*.py",))
+    tok = mint_root_capability(
+        b"probe-sb-cap-secret-012345678901",
+        subject="agent",
+        caveat=CapabilityCaveat(allowed_tools=("execute_shell",), allowed_domains=("api.github.com",)),
+    )
+    sb = compile_capability_sandbox_and_domain_proxy("echo ok", tok)
+    ok = bool((not taut["safe"]) and (not dil["safe"]) and ir["ok"] and sc["ok"] and sb["has_domain_proxy"])
+    return {"probe": "semantic_oracle_mock_hollowing_and_supply_chain_closure", "ok": ok}
+
+
 def run_behavioral_wiring_probes() -> Dict[str, Any]:
     """Run all counterfactual behavioral wiring probes and return structured report."""
     results: List[Dict[str, Any]] = [
@@ -1242,6 +1390,11 @@ def run_behavioral_wiring_probes() -> Dict[str, Any]:
         _probe_native_rust_wasm_pretool_json_desync_ssrf_and_env_parity(),
         _probe_meta_proxy_midstream_sse_veto_and_kv_prefix_invariance(),
         _probe_fieldbus_cia402_ethercat_wkc_killchain_and_fleet_cbf_infeasible(),
+        _probe_physics_residual_simplex_runaway_freeze_and_impact(),
+        _probe_fieldbus_sdo_attestation_dc_pll_desync_unitree_and_signed_mcap(),
+        _probe_humanoid_tipping_coupled_iso15066_and_load_share_handover(),
+        _probe_mandatory_taint_intent_lock_stateless_and_capability_decay(),
+        _probe_semantic_oracle_mock_hollowing_and_supply_chain_closure(),
     ]
     return {
         "schema": "behavioral-wiring/1",

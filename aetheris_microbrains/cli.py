@@ -1086,6 +1086,19 @@ def main(argv: Optional[List[str]] = None) -> int:
     p_va.add_argument("--trust-pubkey", action="append", default=None, help="Trusted Ed25519 pubkey hex")
     p_va.add_argument("--no-require-validation", action="store_true", help="Skip Mutate->Validate check")
     p_va.add_argument("--json", action="store_true", help="Output verification JSON to stdout")
+
+    p_ra = sub.add_parser("release-attest", help="Collect, sign, and verify release artifacts + boot manifest")
+    p_ra.add_argument("--root", default=".", help="Release artifact root directory")
+    p_ra.add_argument("--version", default="0.45.0", help="Release version string")
+    p_ra.add_argument("--out", default="", help="Optional output path for signed manifest JSON")
+    p_ra.add_argument("--json", action="store_true", help="Output JSON")
+
+    p_vr = sub.add_parser("verify-release", help="Verify signed release manifest JSON against disk artifacts")
+    p_vr.add_argument("--manifest", required=True, help="Path to signed release manifest JSON")
+    p_vr.add_argument("--root", default=".", help="Release artifact root directory")
+    p_vr.add_argument("--trust-pubkey", action="append", default=None, help="Trusted Ed25519 pubkey hex")
+    p_vr.add_argument("--slsa-bundle", default="", help="Optional SLSA v1.0 provenance bundle JSON")
+    p_vr.add_argument("--json", action="store_true", help="Output JSON")
     p_fv.add_argument("--enclave-dir", default=None, help="Optional SROS2 enclave directory to validate")
     p_fv.add_argument("--command-topic", action="append", default=None, help="Command topic required to be publish-allowed/encrypted in the enclave")
     p_fv.add_argument("--attestation", default=None, help="Optional node attestation evidence JSON")
@@ -1954,6 +1967,18 @@ def main(argv: Optional[List[str]] = None) -> int:
                 __import__("aetheris_microbrains.core.cyber_physical_killchain", fromlist=["CyberPhysicalKillChain"]).CyberPhysicalKillChain.CRITICAL_BREACH_EVENTS
                 >= {"federated_trust_breach", "fieldbus_wkc_mismatch", "reward_hacking_or_verifier_tamper"}
             ),
+            "physics_residual_simplex_calibrated": bool(
+                __import__("aetheris_microbrains.core.physics_residual_and_fieldbus_supervisor", fromlist=["evaluate_physics_simplex_and_fieldbus_calibration"]).evaluate_physics_simplex_and_fieldbus_calibration()["ok"]
+            ),
+            "fieldbus_sdo_dc_sync_and_mcap_verified": bool(
+                __import__("aetheris_microbrains.core.closed_loop_robotics_qualification", fromlist=["run_closed_loop_robotics_qualification"]).run_closed_loop_robotics_qualification()["trials_total"] >= 8
+            ),
+            "mandatory_taint_intent_lock_and_decay_verified": bool(
+                __import__("aetheris_microbrains.core.behavioral_wiring", fromlist=["_probe_mandatory_taint_intent_lock_stateless_and_capability_decay"])._probe_mandatory_taint_intent_lock_stateless_and_capability_decay()["ok"]
+            ),
+            "semantic_oracle_and_supply_chain_closure_verified": bool(
+                __import__("aetheris_microbrains.core.policy_supply_chain_and_sandbox_closure", fromlist=["verify_policy_ir_and_native_enforcement"]).verify_policy_ir_and_native_enforcement()["ok"]
+            ),
         }
         rep = {
             "schema": "internet-sec-audit/v4",
@@ -2003,6 +2028,28 @@ def main(argv: Optional[List[str]] = None) -> int:
             workspace_root=Path(known.workspace),
             trusted_pubkeys_hex=(known.trust_pubkey if known.trust_pubkey else None),
             require_validation=not bool(known.no_require_validation),
+        )
+        print(json.dumps(rep, indent=2))
+        return 0 if rep["ok"] else 1
+
+    if known.command == "release-attest":
+        from .core.atomic import atomic_write
+        from .core.policy_supply_chain_and_sandbox_closure import create_and_verify_signed_release_bundle
+
+        rep = create_and_verify_signed_release_bundle(known.root, version=str(known.version))
+        if known.out:
+            atomic_write(Path(known.out), rep["signed_manifest"])
+        print(json.dumps(rep, indent=2))
+        return 0 if rep["ok"] else 1
+
+    if known.command == "verify-release":
+        from .core.policy_supply_chain_and_sandbox_closure import verify_supply_chain_manifest_file
+
+        rep = verify_supply_chain_manifest_file(
+            known.manifest,
+            known.root,
+            trusted_pubkeys_hex=(known.trust_pubkey if known.trust_pubkey else None),
+            slsa_bundle_path=(known.slsa_bundle if known.slsa_bundle else None),
         )
         print(json.dumps(rep, indent=2))
         return 0 if rep["ok"] else 1
@@ -2113,6 +2160,12 @@ def main(argv: Optional[List[str]] = None) -> int:
         from .core.packaging_manifest import verify_core_isolation
 
         rep = verify_core_isolation(strict=bool(getattr(known, "strict", False)))
+        if getattr(known, "strict", False):
+            from .core.policy_supply_chain_and_sandbox_closure import verify_policy_ir_and_native_enforcement
+
+            ir_chk = verify_policy_ir_and_native_enforcement()
+            rep["policy_ir_valid"] = bool(ir_chk.get("ok"))
+            rep["ok"] = bool(rep.get("ok")) and bool(ir_chk.get("ok"))
         if known.json:
             print(json.dumps(rep, indent=2))
         else:

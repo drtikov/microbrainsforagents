@@ -336,6 +336,29 @@ def verify_trust_os_compositional_assurance(*, sign_bundle: bool = True) -> Dict
     )
     s10_ok = bool(kv_rep["kv_prefix_preserved"])
 
+    # Stage 11: Physics-residual simplex, EtherCAT DC/AL/PDO/SDO supervisory loop & signed MCAP v0
+    from .closed_loop_robotics_qualification import run_closed_loop_robotics_qualification
+    from .physics_residual_and_fieldbus_supervisor import evaluate_physics_simplex_and_fieldbus_calibration
+
+    s11_cal = evaluate_physics_simplex_and_fieldbus_calibration()
+    s11_qual = run_closed_loop_robotics_qualification()
+    s11_ok = bool(s11_cal["ok"] and s11_qual["ok"] and s11_qual["trials_total"] >= 8)
+
+    # Stage 12: Policy-IR schema, supply-chain signing closure & native enforcement attestation
+    from .policy_supply_chain_and_sandbox_closure import (
+        create_and_verify_signed_release_bundle,
+        verify_policy_ir_and_native_enforcement,
+    )
+    import tempfile
+    from pathlib import Path as _Path
+
+    s12_ir = verify_policy_ir_and_native_enforcement()
+    with tempfile.TemporaryDirectory() as _sc_tmp:
+        _sc_f = _Path(_sc_tmp) / "sample.py"
+        _sc_f.write_text("x = 1\n", encoding="utf-8")
+        s12_sc = create_and_verify_signed_release_bundle(_sc_tmp, version="0.45.0", patterns=("*.py",))
+    s12_ok = bool(s12_ir["ok"] and s12_sc["ok"])
+
     stages = {
         "1_strict_json_rfc8259": s1_ok,
         "2_fail_closed_policy_equivalence": s2_ok,
@@ -347,6 +370,8 @@ def verify_trust_os_compositional_assurance(*, sign_bundle: bool = True) -> Dict
         "8_cyber_physical_kinetic_authority_clamp": s8_ok,
         "9_anti_reward_hacking_and_slsa_commit_provenance": s9_ok,
         "10_fieldbus_hardware_ack_and_wasm_gate_parity": s10_ok,
+        "11_physics_residual_simplex_fieldbus_dc_and_signed_mcap": s11_ok,
+        "12_mandatory_intent_decay_semantic_oracle_and_supply_chain": s12_ok,
     }
 
     report = {
@@ -362,7 +387,7 @@ def verify_trust_os_compositional_assurance(*, sign_bundle: bool = True) -> Dict
     }
     gsn = build_case_from_compliance(
         report,
-        system_name="Aetheris Trust-OS v0.44.0",
+        system_name="Aetheris Trust-OS v0.45.0",
         evidence_levels={f"TRUST-OS-{k.upper()}": "E3" for k in stages},
     )
     bundle: Dict[str, Any] = {
@@ -374,6 +399,7 @@ def verify_trust_os_compositional_assurance(*, sign_bundle: bool = True) -> Dict
         "native_bridge_loaded": bridge is not None,
         "native_abi_version": bridge.abi_version if bridge is not None else 0,
         "native_artifact_sha256": bridge.artifact_sha256 if bridge is not None else "",
+        "native_enforcement": s12_ir.get("native_enforcement"),
         "policy_equivalence": s2_eq,
         "calibration": {
             "intent_and_value_flow": s34,
@@ -382,6 +408,7 @@ def verify_trust_os_compositional_assurance(*, sign_bundle: bool = True) -> Dict
             "transactional_rollback": s7,
             "anti_reward_hacking": s9_rh,
             "slsa_agent_provenance": s9_prov,
+            "physics_simplex_and_fieldbus": s11_cal,
         },
         "gsn_case": gsn.to_dict(),
         "generated_at_s": round(time.time(), 3),

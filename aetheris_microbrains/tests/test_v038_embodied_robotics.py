@@ -278,7 +278,7 @@ def test_cyber_physical_pipeline_embodied_step_and_qualification():
 
     qual = run_closed_loop_robotics_qualification()
     assert qual["ok"] is True
-    assert qual["trials_passed"] == qual["trials_total"] == 5
+    assert qual["trials_passed"] == qual["trials_total"] and qual["trials_total"] >= 8
 
     bw = run_behavioral_wiring_probes()
     assert bw["ok"] is True

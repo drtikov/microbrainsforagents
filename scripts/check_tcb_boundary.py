@@ -125,6 +125,8 @@ TIER0_STRICT_FIREWALL_MODULES: Set[str] = set(MINIMAL_TCB_MODULES) | {
     "core/distributed_trust_fabric_and_quarantine_gossip",
     "core/anti_reward_hacking_and_test_integrity",
     "core/agent_commit_provenance_and_slsa_ledger",
+    "core/physics_residual_and_fieldbus_supervisor",
+    "core/policy_supply_chain_and_sandbox_closure",
 }
 
 FORBIDDEN_TIER0_PREFIXES = (
