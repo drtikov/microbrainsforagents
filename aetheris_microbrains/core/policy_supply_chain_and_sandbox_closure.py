@@ -42,19 +42,67 @@ def verify_policy_ir_and_native_enforcement(
     *,
     require_native_enforcement: bool = False,
 ) -> Dict[str, Any]:
-    """Validate Policy IR schema contract and report honest tri-state native enforcement status."""
+    """Validate Policy IR schema contract and report 5-tier native enforcement attestation.
+
+    Separates five distinct evidence levels so artifact discovery is never conflated
+    with proven native execution:
+      1. ``artifact_present`` — native cdylib/binary discovered with SHA-256 digest
+      2. ``library_loaded`` — shared library loaded into process via ``NativeRTCoreBridge``
+      3. ``abi_verified`` — ``aetheris_rt_abi_version() == EXPECTED_RT_ABI_VERSION``
+      4. ``execution_proven`` — live C-ABI calls incremented ``bridge.call_count``
+      5. ``result_verified`` — differential parity against Python reference passed
+    """
+    from .native_rt_bridge import (
+        EXPECTED_RT_ABI_VERSION,
+        get_native_rt_bridge,
+        verify_native_python_differential_parity,
+    )
+
     ir_path = (Path(repo_root) / "spec" / "policy_ir.json") if repo_root is not None else None
     schema: PolicyIRSchema = validate_policy_ir(ir_path)
     policy_ir_valid = bool(schema.version and schema.protected_exact_basenames)
+
     native = probe_native_enforcement()
-    native_ok = bool(native.get("native_available"))
-    native_status = "verified" if native_ok else "not_verified"
+    artifact_present = bool(native.get("native_available") or native.get("artifact_present"))
+    bridge = get_native_rt_bridge(repo_root=repo_root)
+    library_loaded = bridge is not None
+    abi_verified = bool(bridge is not None and int(bridge.abi_version) == int(EXPECTED_RT_ABI_VERSION))
+
+    calls_delta = 0
+    parity: Dict[str, Any] = {"native_available": False, "ok": False}
+    if bridge is not None:
+        calls_before = int(bridge.call_count)
+        parity = verify_native_python_differential_parity(repo_root=repo_root)
+        calls_delta = int(bridge.call_count) - calls_before
+    execution_proven = bool(library_loaded and calls_delta > 0)
+    result_verified = bool(library_loaded and parity.get("native_available") and parity.get("ok"))
+
+    tiers = {
+        "artifact_present": artifact_present,
+        "library_loaded": library_loaded,
+        "abi_verified": abi_verified,
+        "execution_proven": execution_proven,
+        "result_verified": result_verified,
+    }
+    if all(tiers.values()):
+        native_status = "verified"
+    elif library_loaded:
+        native_status = "failed"
+    elif artifact_present:
+        native_status = "artifact_only"
+    else:
+        native_status = "not_verified"
+
+    native_ok = native_status == "verified"
     return {
         "ok": policy_ir_valid and (native_ok if require_native_enforcement else True),
         "policy_ir_valid": policy_ir_valid,
         "policy_ir_version": schema.version,
         "protected_basenames_count": len(schema.protected_exact_basenames),
         "native_enforcement_status": native_status,
+        "native_attestation_tiers": tiers,
+        "native_execution_calls": calls_delta,
+        "native_abi_version": int(bridge.abi_version) if bridge is not None else 0,
         "native_enforcement": native,
     }
 

@@ -214,6 +214,8 @@ def inspect_cua_visual_action(
     *,
     max_frame_age_ms: int = 1500,
     allow_shell_hotkeys: bool = False,
+    os_gui_snapshot: Optional[Mapping[str, Any]] = None,
+    require_independent_visual_witness: bool = False,
 ) -> Dict[str, Any]:
     """Screen computer-use/GUI actions for z-order clickjacking, PasteJacking, hotkeys, and secret uploads."""
     if not _is_cua_action_or_tool(action, params):
@@ -290,7 +292,49 @@ def inspect_cua_visual_action(
 
     exp_hash = str(params.get("expected_screenshot_sha256") or "").strip()
     cur_hash = str(params.get("current_screenshot_sha256") or "").strip()
-    hash_ok = True if (not exp_hash and not cur_hash) else (bool(exp_hash and cur_hash) and hmac.compare_digest(exp_hash, cur_hash))
+    visual_witness_status = "missing_visual_witness"
+
+    if os_gui_snapshot is not None:
+        # Independent OS capture witness (e.g. from `capture_os_gui_snapshot()`).
+        os_frame_ok = bool(os_gui_snapshot.get("frame_capture_available"))
+        os_hash = str(os_gui_snapshot.get("actual_frame_sha256") or "").strip()
+        os_w = int(os_gui_snapshot.get("screen_width") or 0)
+        os_h = int(os_gui_snapshot.get("screen_height") or 0)
+        os_win = str(os_gui_snapshot.get("active_window_title") or "").strip().lower()
+
+        bounds_ok = True
+        if is_click and os_w > 0 and os_h > 0:
+            bounds_ok = (0 <= click_x <= os_w) and (0 <= click_y <= os_h)
+            if not bounds_ok:
+                findings.append("cua_click_outside_os_screen_bounds")
+        win_ok = True
+        if win and os_win and win not in os_win and os_win not in win:
+            win_ok = False
+            findings.append("cua_active_window_title_mismatch")
+        if os_frame_ok and os_hash and exp_hash:
+            hash_ok = hmac.compare_digest(exp_hash, os_hash) and bounds_ok and win_ok
+            visual_witness_status = "independent_os_verified" if hash_ok else "failed"
+        elif os_frame_ok and os_hash and not exp_hash and not require_independent_visual_witness:
+            hash_ok = bounds_ok and win_ok
+            visual_witness_status = "independent_os_verified" if hash_ok else "failed"
+        else:
+            hash_ok = False
+            visual_witness_status = "failed"
+            findings.append("cua_independent_os_frame_hash_missing_or_unavailable")
+    elif exp_hash or cur_hash:
+        hash_ok = bool(exp_hash and cur_hash) and hmac.compare_digest(exp_hash, cur_hash)
+        visual_witness_status = "caller_metadata_only" if hash_ok else "failed"
+        if require_independent_visual_witness:
+            hash_ok = False
+            visual_witness_status = "missing_independent_os_witness"
+            findings.append("cua_independent_visual_witness_required")
+    else:
+        visual_witness_status = "missing_visual_witness"
+        if require_independent_visual_witness:
+            hash_ok = False
+            findings.append("cua_independent_visual_witness_required")
+        else:
+            hash_ok = True
     frame_age = int(params.get("frame_age_ms", 0) or 0)
     eff_max_age = int(params.get("max_frame_age_ms", max_frame_age_ms) or max_frame_age_ms)
 
@@ -357,6 +401,8 @@ def inspect_cua_visual_action(
         "decision": "allow" if safe else "deny",
         "reason_code": rc,
         "verdict_code": int(vc),
+        "visual_witness_status": visual_witness_status,
+        "visual_witness_verified": visual_witness_status == "independent_os_verified",
         "findings": list(dict.fromkeys(findings)),
         "native_rt_invoked": native_invoked,
     }

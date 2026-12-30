@@ -292,3 +292,111 @@ def test_v047_qualification_audits_106_kani_and_zero_dark_symbols(
                 if node.name not in combined:
                     dark.append(f"{mod.name}:{node.name}")
     assert dark == [], f"Unwired public symbols in v0.47.0 modules: {dark}"
+
+
+def test_v047_audit_hardening_5tier_native_cua_witness_and_os_toctou_tiers(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from aetheris_microbrains.core.cua_visual_and_mcp_sampling_firewall import inspect_cua_visual_action
+    from aetheris_microbrains.core.policy_supply_chain_and_sandbox_closure import (
+        verify_policy_ir_and_native_enforcement,
+    )
+
+    # 1. Five-tier native enforcement attestation
+    rep = verify_policy_ir_and_native_enforcement()
+    tiers = rep["native_attestation_tiers"]
+    assert set(tiers.keys()) == {
+        "artifact_present",
+        "library_loaded",
+        "abi_verified",
+        "execution_proven",
+        "result_verified",
+    }
+    if tiers["library_loaded"]:
+        assert tiers["abi_verified"] and tiers["execution_proven"] and tiers["result_verified"]
+        assert rep["native_enforcement_status"] == "verified"
+        assert rep["native_execution_calls"] > 0
+
+    monkeypatch.setenv("AETHERIS_DISABLE_NATIVE_RT", "1")
+    rep_off = verify_policy_ir_and_native_enforcement(require_native_enforcement=True)
+    assert rep_off["ok"] is False
+    assert rep_off["native_enforcement_status"] in {"artifact_only", "not_verified"}
+    assert rep_off["native_attestation_tiers"]["execution_proven"] is False
+    monkeypatch.delenv("AETHERIS_DISABLE_NATIVE_RT", raising=False)
+
+    # 2. CUA visual witness status & fail-closed independent OS verification
+    base_click = {
+        "x": 20, "y": 20, "target_bbox": [0, 0, 50, 50],
+        "target_z": 1, "target_opacity": 1.0, "active_window_title": "Editor",
+    }
+    no_wit = inspect_cua_visual_action("mouse_click", base_click)
+    assert no_wit["visual_witness_status"] == "missing_visual_witness"
+    assert no_wit["visual_witness_verified"] is False
+
+    strict_no_wit = inspect_cua_visual_action(
+        "mouse_click", base_click, require_independent_visual_witness=True
+    )
+    assert strict_no_wit["safe"] is False
+    assert strict_no_wit["visual_witness_verified"] is False
+
+    caller_only = {
+        **base_click,
+        "expected_screenshot_sha256": "a" * 64,
+        "current_screenshot_sha256": "a" * 64,
+    }
+    c_meta = inspect_cua_visual_action("mouse_click", caller_only)
+    assert c_meta["visual_witness_status"] == "caller_metadata_only"
+    assert c_meta["visual_witness_verified"] is False
+    c_strict = inspect_cua_visual_action(
+        "mouse_click", caller_only, require_independent_visual_witness=True
+    )
+    assert c_strict["safe"] is False
+    assert c_strict["visual_witness_status"] == "missing_independent_os_witness"
+
+    os_snap_ok = {
+        "frame_capture_available": True,
+        "actual_frame_sha256": "a" * 64,
+        "screen_width": 1920,
+        "screen_height": 1080,
+        "active_window_title": "Editor - main.py",
+    }
+    ind_ok = inspect_cua_visual_action(
+        "mouse_click", caller_only,
+        os_gui_snapshot=os_snap_ok,
+        require_independent_visual_witness=True,
+    )
+    assert ind_ok["safe"] is True
+    assert ind_ok["visual_witness_status"] == "independent_os_verified"
+    assert ind_ok["visual_witness_verified"] is True
+
+    os_snap_bad_hash = {**os_snap_ok, "actual_frame_sha256": "b" * 64}
+    ind_bad = inspect_cua_visual_action(
+        "mouse_click", caller_only,
+        os_gui_snapshot=os_snap_bad_hash,
+        require_independent_visual_witness=True,
+    )
+    assert ind_bad["safe"] is False and ind_bad["visual_witness_status"] == "failed"
+
+    os_snap_oob = {**os_snap_ok, "screen_width": 10, "screen_height": 10}
+    ind_oob = inspect_cua_visual_action(
+        "mouse_click", caller_only,
+        os_gui_snapshot=os_snap_oob,
+        require_independent_visual_witness=True,
+    )
+    assert ind_oob["safe"] is False and ind_oob["visual_witness_status"] == "failed"
+
+    # 3. OS TOCTOU guarantee tiers & Win32 open-handle confinement
+    ws = tmp_path / "toctou_ws"
+    ws.mkdir()
+    handle = PinnedDirectoryCapabilityHandle(ws)
+    meta = handle.atomic_write_bytes_pinned("data.txt", b"confined-ok")
+    st = handle.stat_pinned("data.txt")
+    assert handle.read_bytes_pinned("data.txt") == b"confined-ok"
+    if sys.platform == "win32":
+        assert meta["kernel_dir_fd_active"] is False
+        assert meta["toctou_guarantee_tier"] == "windows_reparse_checked_narrow_toctou_window"
+        assert st["toctou_guarantee_tier"] == "windows_reparse_checked_narrow_toctou_window"
+        with pytest.raises(ConfinedPathError):
+            PinnedDirectoryCapabilityHandle(ws, require_kernel_dir_fd=True)
+    else:
+        assert meta["toctou_guarantee_tier"] == "kernel_dir_fd_pinned"

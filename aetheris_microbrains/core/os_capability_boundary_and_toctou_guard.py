@@ -319,10 +319,61 @@ def verify_ancestors_no_symlink_or_reparse(root_dir: str | Path, target_path: st
     return True, "ok_verified"
 
 
-class PinnedDirectoryCapabilityHandle:
-    """Confined workspace handle using POSIX `dir_fd` step-walk or Windows reparse checks."""
+def _verify_win32_open_fd_confined(fd: int, root: Path) -> Tuple[bool, str]:
+    """Confirm via `GetFinalPathNameByHandleW` that an open Windows handle resides inside `root`."""
+    if sys.platform != "win32":
+        return True, "non_windows"
+    import ctypes
+    from ctypes import wintypes
+    import msvcrt
 
-    def __init__(self, root_dir: str | Path) -> None:
+    try:
+        os_handle = msvcrt.get_osfhandle(fd)
+    except OSError as exc:
+        return False, f"win32_osfhandle_failed:{exc}"
+
+    kernel32 = ctypes.WinDLL("kernel32", use_last_error=True)
+    kernel32.GetFinalPathNameByHandleW.argtypes = [
+        wintypes.HANDLE,
+        wintypes.LPWSTR,
+        wintypes.DWORD,
+        wintypes.DWORD,
+    ]
+    kernel32.GetFinalPathNameByHandleW.restype = wintypes.DWORD
+
+    buf = ctypes.create_unicode_buffer(32768)
+    n = int(kernel32.GetFinalPathNameByHandleW(wintypes.HANDLE(os_handle), buf, len(buf), 0))
+    if n <= 0 or n >= len(buf):
+        return False, "win32_final_path_query_failed"
+    final_raw = buf.value
+    if final_raw.startswith("\\\\?\\UNC\\"):
+        final_clean = "\\\\" + final_raw[8:]
+    elif final_raw.startswith("\\\\?\\"):
+        final_clean = final_raw[4:]
+    else:
+        final_clean = final_raw
+
+    try:
+        final_path = Path(final_clean).resolve(strict=False)
+        root_res = root.resolve(strict=False)
+        final_path.relative_to(root_res)
+    except ValueError:
+        return False, "win32_handle_escaped_workspace_root"
+    return True, "ok_win32_handle_confined"
+
+
+class PinnedDirectoryCapabilityHandle:
+    """Confined workspace handle using POSIX `dir_fd` step-walk or Windows reparse/handle checks."""
+
+    def __init__(self, root_dir: str | Path, *, require_kernel_dir_fd: bool = False) -> None:
+        self.kernel_dir_fd_active = _supports_posix_dir_fd()
+        self.toctou_guarantee_tier = (
+            "kernel_dir_fd_pinned"
+            if self.kernel_dir_fd_active
+            else "windows_reparse_checked_narrow_toctou_window"
+        )
+        if require_kernel_dir_fd and not self.kernel_dir_fd_active:
+            raise ConfinedPathError("kernel_dir_fd_required_unavailable")
         self.root = Path(root_dir).resolve(strict=False)
         if not self.root.exists() or not self.root.is_dir():
             raise ConfinedPathError("workspace_root_missing_or_not_dir")
@@ -374,6 +425,8 @@ class PinnedDirectoryCapabilityHandle:
             "st_ino": int(st.st_ino),
             "st_size": int(st.st_size),
             "mode_bits": int(st.st_mode & 0o777),
+            "kernel_dir_fd_active": self.kernel_dir_fd_active,
+            "toctou_guarantee_tier": self.toctou_guarantee_tier,
         }
 
     def read_bytes_pinned(
@@ -428,6 +481,10 @@ class PinnedDirectoryCapabilityHandle:
                 raise ConfinedPathError(f"leaf_open_failed:{exc}") from exc
 
         try:
+            if not self.kernel_dir_fd_active:
+                ok_h, h_reason = _verify_win32_open_fd_confined(fd, self.root)
+                if not ok_h:
+                    raise ConfinedPathError(h_reason)
             st_before = os.fstat(fd)
             if not stat.S_ISREG(st_before.st_mode):
                 raise ConfinedPathError("not_a_regular_file")
@@ -551,6 +608,8 @@ class PinnedDirectoryCapabilityHandle:
                 return {
                     "ok": True,
                     "backend": "posix_dir_fd",
+                    "kernel_dir_fd_active": True,
+                    "toctou_guarantee_tier": "kernel_dir_fd_pinned",
                     "st_dev": int(new_st.st_dev),
                     "st_ino": int(new_st.st_ino),
                     "sha256": hashlib.sha256(payload).hexdigest(),
@@ -611,6 +670,10 @@ class PinnedDirectoryCapabilityHandle:
             mode_bits & 0o777,
         )
         try:
+            ok_h, h_reason = _verify_win32_open_fd_confined(fd, self.root)
+            if not ok_h:
+                os.close(fd)
+                raise ConfinedPathError(h_reason)
             with os.fdopen(fd, "wb") as fh:
                 fh.write(payload)
                 fh.flush()
@@ -627,6 +690,8 @@ class PinnedDirectoryCapabilityHandle:
         return {
             "ok": True,
             "backend": "windows_reparse_checked",
+            "kernel_dir_fd_active": False,
+            "toctou_guarantee_tier": "windows_reparse_checked_narrow_toctou_window",
             "st_dev": int(new_st.st_dev),
             "st_ino": int(new_st.st_ino),
             "sha256": hashlib.sha256(payload).hexdigest(),
