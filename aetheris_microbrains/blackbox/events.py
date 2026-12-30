@@ -11,7 +11,14 @@ import time
 import uuid
 from typing import Any
 
+import pydantic
 from pydantic import BaseModel, Field
+
+if int(str(getattr(pydantic, "__version__", "0")).split(".", 1)[0]) < 2:
+    raise ImportError(
+        f"aetheris_microbrains.blackbox requires pydantic>=2.6 (found {getattr(pydantic, '__version__', 'unknown')}); "
+        "install with `pip install 'aetheris-microbrains[blackbox]'`"
+    )
 
 from ..evidence_snapshot import (
     Actor as Actor,

@@ -22,7 +22,7 @@ from aetheris_microbrains.autonomy.security_trials import (
 from aetheris_microbrains.autonomy.verification import digest
 
 
-def setup(tmp_path):
+def _make_autonomy_workspace(tmp_path):
     store = Effects(Host(tmp_path))
     grant = Grant(
         "site",
@@ -40,7 +40,7 @@ def setup(tmp_path):
 
 
 def test_siblings(tmp_path):
-    parent = setup(tmp_path)
+    parent = _make_autonomy_workspace(tmp_path)
     store = parent.store
 
     def compete(i):
@@ -78,7 +78,7 @@ def test_workload_delegation(tmp_path):
     trusted = {i.spiffe_id: i.public_key for i in identities}
     chain = DelegationChain(root, frozenset({"edit"}))
     chain.attenuate(worker, bytes([2]) * 32, {"edit"}, ttl_s=60, max_uses=1)
-    dispatch = setup(tmp_path)
+    dispatch = _make_autonomy_workspace(tmp_path)
     store = dispatch.store
     grant = replace(dispatch.identity, subject=root.spiffe_id)
     parent = store.enroll("one", grant)
@@ -91,7 +91,7 @@ def test_workload_delegation(tmp_path):
 
 
 def test_preview_and_revoked_lineage(tmp_path):
-    d = setup(tmp_path)
+    d = _make_autonomy_workspace(tmp_path)
     request = d.request("edit", "file", {})
     op, reason = d.store.reserve("m", d.grant_id, d.slot, request, preview=True)
     assert reason == "allow" and d.store.trace("m")["remaining"][0]["uses"] == 1
@@ -106,7 +106,7 @@ def test_preview_and_revoked_lineage(tmp_path):
 
 
 def test_lost_receipt_no_repeat(tmp_path):
-    d = setup(tmp_path)
+    d = _make_autonomy_workspace(tmp_path)
     calls = []
 
     def apply(op, payload):
@@ -131,7 +131,7 @@ def test_lost_receipt_no_repeat(tmp_path):
 
 
 def test_transport(tmp_path):
-    d = setup(tmp_path)
+    d = _make_autonomy_workspace(tmp_path)
     message = {"params": {"name": "edit"}}
     payload = dict(protocol="mcp", destination="receiver", message=message)
     guard = d.bind_transport(

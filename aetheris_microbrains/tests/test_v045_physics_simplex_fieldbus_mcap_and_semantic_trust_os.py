@@ -227,17 +227,36 @@ def test_supply_chain_cli_host_autodetect_45_probes_and_zero_dark_symbols(tmp_pa
     ir = verify_policy_ir_and_native_enforcement()
     assert ir["ok"] is True
 
-    # Release attestation bundle + verify_supply_chain_manifest_file
+    # Release attestation bundle: fails closed without key, tags ephemeral demo key, tri-state SLSA
     rel_dir = tmp_path / "rel"
     rel_dir.mkdir()
     (rel_dir / "mod.py").write_text("VALUE = 1\n", encoding="utf-8")
-    bundle = create_and_verify_signed_release_bundle(rel_dir, version="0.45.0", patterns=("*.py",))
+    monkeypatch.delenv("AETHERIS_RELEASE_SIGNING_SEED_HEX", raising=False)
+    monkeypatch.delenv("AETHERIS_TRUSTED_RELEASE_PUBKEYS", raising=False)
+    missing_key = create_and_verify_signed_release_bundle(rel_dir, version="0.45.0", patterns=("*.py",))
+    assert missing_key["ok"] is False and missing_key["reason_code"] == "release_signing_key_required"
+    bundle = create_and_verify_signed_release_bundle(
+        rel_dir, version="0.45.0", allow_ephemeral_demo_key=True, patterns=("*.py",),
+    )
     assert bundle["ok"] is True and bundle["artifact_count"] == 1
+    assert bundle["key_provenance"] == "ephemeral_demo_non_production"
+    assert bundle["slsa_status"] == "not_verified" and bundle["slsa_verified"] is False
+    req_slsa = create_and_verify_signed_release_bundle(
+        rel_dir, version="0.45.0", allow_ephemeral_demo_key=True, patterns=("*.py",), require_slsa=True,
+    )
+    assert req_slsa["ok"] is False and req_slsa["slsa_status"] == "not_verified"
     m_path = tmp_path / "manifest.json"
     m_path.write_text(json.dumps(bundle["signed_manifest"]), encoding="utf-8")
-    assert verify_supply_chain_manifest_file(m_path, rel_dir)["ok"] is True
+    unpinned = verify_supply_chain_manifest_file(m_path, rel_dir)
+    assert unpinned["ok"] is False and unpinned["reason_code"] == "trusted_release_pubkey_required"
+    pinned_ok = verify_supply_chain_manifest_file(
+        m_path, rel_dir, trusted_pubkeys_hex=[bundle["signer_pubkey_hex"]],
+    )
+    assert pinned_ok["ok"] is True and pinned_ok["slsa_status"] == "not_verified" and pinned_ok["slsa_verified"] is False
     (rel_dir / "mod.py").write_text("VALUE = 999\n", encoding="utf-8")
-    assert verify_supply_chain_manifest_file(m_path, rel_dir)["ok"] is False
+    assert verify_supply_chain_manifest_file(
+        m_path, rel_dir, trusted_pubkeys_hex=[bundle["signer_pubkey_hex"]],
+    )["ok"] is False
 
     # Capability sandbox & domain proxy
     tok = mint_root_capability(

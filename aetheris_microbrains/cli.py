@@ -1091,6 +1091,7 @@ def main(argv: Optional[List[str]] = None) -> int:
     p_ra.add_argument("--root", default=".", help="Release artifact root directory")
     p_ra.add_argument("--version", default="0.45.0", help="Release version string")
     p_ra.add_argument("--out", default="", help="Optional output path for signed manifest JSON")
+    p_ra.add_argument("--ephemeral-demo-key", action="store_true", help="Sign with a fresh ephemeral non-production key when no seed env is configured")
     p_ra.add_argument("--json", action="store_true", help="Output JSON")
 
     p_vr = sub.add_parser("verify-release", help="Verify signed release manifest JSON against disk artifacts")
@@ -1098,6 +1099,7 @@ def main(argv: Optional[List[str]] = None) -> int:
     p_vr.add_argument("--root", default=".", help="Release artifact root directory")
     p_vr.add_argument("--trust-pubkey", action="append", default=None, help="Trusted Ed25519 pubkey hex")
     p_vr.add_argument("--slsa-bundle", default="", help="Optional SLSA v1.0 provenance bundle JSON")
+    p_vr.add_argument("--require-slsa", action="store_true", help="Fail closed when SLSA v1.0 bundle is absent")
     p_vr.add_argument("--json", action="store_true", help="Output JSON")
     p_fv.add_argument("--enclave-dir", default=None, help="Optional SROS2 enclave directory to validate")
     p_fv.add_argument("--command-topic", action="append", default=None, help="Command topic required to be publish-allowed/encrypted in the enclave")
@@ -2036,7 +2038,11 @@ def main(argv: Optional[List[str]] = None) -> int:
         from .core.atomic import atomic_write
         from .core.policy_supply_chain_and_sandbox_closure import create_and_verify_signed_release_bundle
 
-        rep = create_and_verify_signed_release_bundle(known.root, version=str(known.version))
+        rep = create_and_verify_signed_release_bundle(
+            known.root,
+            version=str(known.version),
+            allow_ephemeral_demo_key=bool(known.ephemeral_demo_key),
+        )
         if known.out:
             atomic_write(Path(known.out), rep["signed_manifest"])
         print(json.dumps(rep, indent=2))
@@ -2050,6 +2056,7 @@ def main(argv: Optional[List[str]] = None) -> int:
             known.root,
             trusted_pubkeys_hex=(known.trust_pubkey if known.trust_pubkey else None),
             slsa_bundle_path=(known.slsa_bundle if known.slsa_bundle else None),
+            require_slsa=bool(known.require_slsa),
         )
         print(json.dumps(rep, indent=2))
         return 0 if rep["ok"] else 1

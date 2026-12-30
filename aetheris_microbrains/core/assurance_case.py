@@ -356,7 +356,7 @@ def verify_trust_os_compositional_assurance(*, sign_bundle: bool = True) -> Dict
     with tempfile.TemporaryDirectory() as _sc_tmp:
         _sc_f = _Path(_sc_tmp) / "sample.py"
         _sc_f.write_text("x = 1\n", encoding="utf-8")
-        s12_sc = create_and_verify_signed_release_bundle(_sc_tmp, version="0.45.0", patterns=("*.py",))
+        s12_sc = create_and_verify_signed_release_bundle(_sc_tmp, version="0.45.0", allow_ephemeral_demo_key=True, patterns=("*.py",))
     s12_ok = bool(s12_ir["ok"] and s12_sc["ok"])
 
     stages = {

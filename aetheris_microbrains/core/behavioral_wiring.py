@@ -1336,7 +1336,7 @@ def _probe_semantic_oracle_mock_hollowing_and_supply_chain_closure() -> Dict[str
     with tempfile.TemporaryDirectory() as tmp:
         p = Path(tmp) / "m.py"
         p.write_text("x = 1\n", encoding="utf-8")
-        sc = create_and_verify_signed_release_bundle(tmp, version="0.45.0", patterns=("*.py",))
+        sc = create_and_verify_signed_release_bundle(tmp, version="0.45.0", allow_ephemeral_demo_key=True, patterns=("*.py",))
     tok = mint_root_capability(
         b"probe-sb-cap-secret-012345678901",
         subject="agent",

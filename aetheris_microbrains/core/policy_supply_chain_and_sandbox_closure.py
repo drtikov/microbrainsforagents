@@ -15,6 +15,7 @@ from __future__ import annotations
 
 import hashlib
 import json
+import os
 from pathlib import Path
 from typing import Any, Dict, List, Mapping, Optional, Sequence, Tuple, Union
 
@@ -36,20 +37,50 @@ from .supply_chain import (
     verify_slsa_v1_bundle,
 )
 
-_DEFAULT_RELEASE_SEED = hashlib.sha256(b"aetheris-release-attest-default-seed-v045").digest()
-
-
-def verify_policy_ir_and_native_enforcement(repo_root: Optional[Path] = None) -> Dict[str, Any]:
-    """Validate Policy IR schema contract and report honest native runtime enforcement status."""
+def verify_policy_ir_and_native_enforcement(
+    repo_root: Optional[Path] = None,
+    *,
+    require_native_enforcement: bool = False,
+) -> Dict[str, Any]:
+    """Validate Policy IR schema contract and report honest tri-state native enforcement status."""
     ir_path = (Path(repo_root) / "spec" / "policy_ir.json") if repo_root is not None else None
     schema: PolicyIRSchema = validate_policy_ir(ir_path)
+    policy_ir_valid = bool(schema.version and schema.protected_exact_basenames)
     native = probe_native_enforcement()
+    native_ok = bool(native.get("native_available"))
+    native_status = "verified" if native_ok else "not_verified"
     return {
-        "ok": bool(schema.version and schema.protected_exact_basenames),
+        "ok": policy_ir_valid and (native_ok if require_native_enforcement else True),
+        "policy_ir_valid": policy_ir_valid,
         "policy_ir_version": schema.version,
         "protected_basenames_count": len(schema.protected_exact_basenames),
+        "native_enforcement_status": native_status,
         "native_enforcement": native,
     }
+
+
+def _resolve_release_signing_seed(
+    seed32: Optional[bytes],
+    *,
+    allow_ephemeral_demo_key: bool,
+) -> Tuple[Optional[bytes], str]:
+    if seed32 is not None:
+        raw = bytes(seed32)
+        if len(raw) != 32:
+            return None, "invalid_seed_length"
+        return raw, "explicit_seed"
+    env_hex = str(os.getenv("AETHERIS_RELEASE_SIGNING_SEED_HEX") or "").strip()
+    if env_hex:
+        try:
+            env_seed = bytes.fromhex(env_hex)
+        except ValueError:
+            return None, "invalid_env_seed_hex"
+        if len(env_seed) != 32:
+            return None, "invalid_env_seed_length"
+        return env_seed, "env_seed"
+    if allow_ephemeral_demo_key:
+        return os.urandom(32), "ephemeral_demo_non_production"
+    return None, "missing"
 
 
 def create_and_verify_signed_release_bundle(
@@ -57,11 +88,33 @@ def create_and_verify_signed_release_bundle(
     *,
     version: str = "0.45.0",
     seed32: Optional[bytes] = None,
+    allow_ephemeral_demo_key: bool = False,
     patterns: Sequence[str] = ("*.py", "*.json"),
     slsa_bundle: Optional[Mapping[str, Any]] = None,
+    require_slsa: bool = False,
 ) -> Dict[str, Any]:
-    """Collect artifacts, sign a release manifest, verify disk parity, boot manifest & optional SLSA v1."""
+    """Collect artifacts, sign a release manifest, verify disk parity, boot manifest & tri-state SLSA v1.
+
+    Never derives a hardcoded/predictable default signing key: callers must supply ``seed32``,
+    set ``AETHERIS_RELEASE_SIGNING_SEED_HEX``, or opt into ``allow_ephemeral_demo_key=True``
+    (which generates a fresh CSPRNG key tagged ``ephemeral_demo_non_production``).
+    """
     from .ed25519_and_uri_guard import ed25519_public_key_from_seed
+
+    seed, key_provenance = _resolve_release_signing_seed(
+        seed32, allow_ephemeral_demo_key=bool(allow_ephemeral_demo_key)
+    )
+    if seed is None:
+        return {
+            "ok": False,
+            "reason_code": "release_signing_key_required" if key_provenance == "missing" else f"release_signing_key_{key_provenance}",
+            "key_provenance": key_provenance,
+            "version": str(version),
+            "artifact_count": 0,
+            "signature_valid": False,
+            "slsa_status": "not_verified",
+            "slsa_verified": False,
+        }
 
     root = Path(root_dir)
     rel_files = sorted(
@@ -72,7 +125,6 @@ def create_and_verify_signed_release_bundle(
     )
     artifacts = collect_artifacts(root, relative_files=rel_files)
     manifest = create_manifest(root, subject=f"aetheris-{version}", relative_files=rel_files)
-    seed = bytes(seed32) if seed32 is not None and len(seed32) == 32 else _DEFAULT_RELEASE_SEED
     pub32 = ed25519_public_key_from_seed(seed)
     signed = sign_manifest(manifest, seed)
     sig_valid, _ver_manifest, sig_problems = verify_signed_manifest(signed, pub32)
@@ -86,24 +138,31 @@ def create_and_verify_signed_release_bundle(
     signed_boot = sign_boot_manifest(policy=boot_manifest, root_secret=seed)
     fleet_note = {"meta_json_bytes": len(json.dumps(boot_manifest).encode("utf-8"))}
 
-    slsa_ok = True
     slsa_detail: Optional[Dict[str, Any]] = None
-    if slsa_bundle is not None:
+    if slsa_bundle is None:
+        slsa_status = "not_verified"
+        slsa_verified = False
+        slsa_gate_ok = not bool(require_slsa)
+    else:
         slsa_detail = verify_slsa_v1_bundle(dict(slsa_bundle))
-        slsa_ok = bool(slsa_detail.get("ok") or slsa_detail.get("verified"))
+        slsa_verified = bool(slsa_detail.get("ok") or slsa_detail.get("verified"))
+        slsa_status = "verified" if slsa_verified else "failed"
+        slsa_gate_ok = slsa_verified
 
     return {
-        "ok": bool(sig_valid) and len(disk_mismatches) == 0 and slsa_ok,
+        "ok": bool(sig_valid) and len(disk_mismatches) == 0 and slsa_gate_ok,
         "version": str(version),
         "artifact_count": len(artifacts),
         "signed_manifest": signed,
         "signer_pubkey_hex": pub32.hex(),
+        "key_provenance": key_provenance,
         "signature_valid": bool(sig_valid),
         "signature_problems": list(sig_problems),
         "disk_mismatches": list(disk_mismatches),
         "signed_boot_manifest": signed_boot,
         "fleet_artifact_note": fleet_note,
-        "slsa_verified": slsa_ok,
+        "slsa_status": slsa_status,
+        "slsa_verified": slsa_verified,
         "slsa_detail": slsa_detail,
     }
 
@@ -139,15 +198,38 @@ def verify_supply_chain_manifest_file(
     *,
     trusted_pubkeys_hex: Optional[Sequence[str]] = None,
     slsa_bundle_path: Optional[Union[str, Path]] = None,
+    require_slsa: bool = False,
 ) -> Dict[str, Any]:
-    """Verify a signed DSSE release manifest JSON against disk artifacts and optional SLSA v1 bundle."""
-    from .ed25519_and_uri_guard import ed25519_public_key_from_seed
-
+    """Verify a signed DSSE release manifest JSON against pinned pubkeys, disk artifacts & tri-state SLSA."""
     signed = json.loads(Path(manifest_path).read_text(encoding="utf-8"))
-    if trusted_pubkeys_hex:
-        keys = [bytes.fromhex(str(k).strip()) for k in trusted_pubkeys_hex if str(k).strip()]
-    else:
-        keys = [ed25519_public_key_from_seed(_DEFAULT_RELEASE_SEED)]
+    raw_keys: List[str] = [str(k).strip() for k in (trusted_pubkeys_hex or ()) if str(k).strip()]
+    env_keys = str(os.getenv("AETHERIS_TRUSTED_RELEASE_PUBKEYS") or "").strip()
+    if env_keys:
+        raw_keys.extend(k.strip() for k in env_keys.split(",") if k.strip())
+    if not raw_keys:
+        return {
+            "ok": False,
+            "signature_valid": False,
+            "reason_code": "trusted_release_pubkey_required",
+            "signature_problems": ["no trusted release public keys supplied"],
+            "disk_mismatches": [],
+            "slsa_status": "not_verified",
+            "slsa_verified": False,
+            "artifact_count": 0,
+        }
+    try:
+        keys = [bytes.fromhex(k) for k in raw_keys]
+    except ValueError:
+        return {
+            "ok": False,
+            "signature_valid": False,
+            "reason_code": "invalid_trusted_release_pubkey",
+            "signature_problems": ["malformed trusted release public key hex"],
+            "disk_mismatches": [],
+            "slsa_status": "not_verified",
+            "slsa_verified": False,
+            "artifact_count": 0,
+        }
 
     sig_valid = False
     ver_manifest = None
@@ -161,17 +243,23 @@ def verify_supply_chain_manifest_file(
         problems.extend(probs)
 
     mismatches = verify_artifacts(root_dir, ver_manifest) if ver_manifest is not None else ["manifest_unverified"]
-    slsa_ok = True
-    if slsa_bundle_path is not None:
+    if slsa_bundle_path is None:
+        slsa_status = "not_verified"
+        slsa_verified = False
+        slsa_gate_ok = not bool(require_slsa)
+    else:
         slsa_doc = json.loads(Path(slsa_bundle_path).read_text(encoding="utf-8"))
         slsa_res = verify_slsa_v1_bundle(slsa_doc)
-        slsa_ok = bool(slsa_res.get("ok") or slsa_res.get("verified"))
+        slsa_verified = bool(slsa_res.get("ok") or slsa_res.get("verified"))
+        slsa_status = "verified" if slsa_verified else "failed"
+        slsa_gate_ok = slsa_verified
 
     return {
-        "ok": sig_valid and len(mismatches) == 0 and slsa_ok,
+        "ok": sig_valid and len(mismatches) == 0 and slsa_gate_ok,
         "signature_valid": sig_valid,
         "signature_problems": problems,
         "disk_mismatches": list(mismatches),
-        "slsa_verified": slsa_ok,
+        "slsa_status": slsa_status,
+        "slsa_verified": slsa_verified,
         "artifact_count": len(ver_manifest.artifacts) if ver_manifest is not None else 0,
     }
