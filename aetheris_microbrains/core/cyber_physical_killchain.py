@@ -21,6 +21,8 @@ from typing import Any, Dict, List, Mapping, Optional, Sequence, Union
 from .capability_tokens import bump_capability_revocation_epoch
 from .causal_effect_kernel import canonical_digest, canonical_encode
 from .effect_bundle import build_effect_bundle_v2
+from .fieldbus_transport import FieldbusTransport
+from .native_rt_bridge import get_native_rt_bridge
 
 _RATCHET_DOMAIN = b"aetheris-fs-ratchet-v1"
 
@@ -195,10 +197,22 @@ class CyberPhysicalKillChain:
         "exteroceptive_phantom_spoof_detected",
         "secret_exfiltration_blocked",
         "rogue_dds_publisher",
+        "federated_trust_breach",
+        "fieldbus_wkc_mismatch",
+        "reward_hacking_or_verifier_tamper",
     })
 
-    def __init__(self, boot_seed32: bytes, *, persist_path: Optional[Union[str, Path]] = None) -> None:
+    def __init__(
+        self,
+        boot_seed32: bytes,
+        *,
+        persist_path: Optional[Union[str, Path]] = None,
+        fieldbus_transport: Optional[FieldbusTransport] = None,
+        expected_ethercat_wkc: int = 1,
+    ) -> None:
         self.blackbox = ForwardSecureRatchetedBlackbox(boot_seed32, persist_path=persist_path)
+        self.fieldbus_transport = fieldbus_transport
+        self.expected_ethercat_wkc = max(0, int(expected_ethercat_wkc))
         self.posture: str = "NOMINAL"
         self.safe_hold_latched: bool = False
         self.network_egress_frozen: bool = False
@@ -244,6 +258,7 @@ class CyberPhysicalKillChain:
         detail: str = "",
         independent_physical_witness: Optional[Mapping[str, Any]] = None,
         stop_vel_eps: float = 0.01,
+        ethercat_reply_frame: Optional[bytes] = None,
     ) -> Dict[str, Any]:
         """Escalate critical cyber events, separating commanded hold from independently measured stop."""
         kind = str(event_kind or "").strip()
@@ -266,25 +281,91 @@ class CyberPhysicalKillChain:
         w_check = self._validate_physical_witness(
             source=source, witness=independent_physical_witness, stop_vel_eps=stop_vel_eps
         )
-        # Only emit a receiver commit witness when an independent sensor actually confirms physical stop!
+        fb_status: Optional[Dict[str, Any]] = None
+        emit_commit = bool(w_check["confirmed"])
+        if self.fieldbus_transport is not None:
+            tx_ok = False
+            is_ecat = False
+            obs_wkc = 0
+            cia_ok = False
+            tx_err = ""
+            try:
+                self.fieldbus_transport.emergency_damping_stop()
+                tx_ok = True
+            except Exception as fb_exc:
+                tx_err = str(fb_exc)
+            fb_health = dict(self.fieldbus_transport.health() or {})
+            transport_kind = str(fb_health.get("transport") or "").lower()
+            if transport_kind == "ethercat":
+                is_ecat = True
+                if ethercat_reply_frame is not None and hasattr(self.fieldbus_transport, "validate_reply"):
+                    try:
+                        self.fieldbus_transport.validate_reply(
+                            ethercat_reply_frame, expected_working_counter=self.expected_ethercat_wkc
+                        )
+                        obs_wkc = self.expected_ethercat_wkc
+                        cia_ok = True
+                    except Exception as wkc_exc:
+                        tx_err = str(wkc_exc)
+                        obs_wkc = 0
+            elif transport_kind == "canopen":
+                st_str = str(fb_health.get("state") or "").upper()
+                cia_ok = tx_ok and (bool(fb_health.get("faulted")) or "QUICK_STOP" in st_str or "SWITCH_ON_DISABLED" in st_str or "READY" in st_str or "FAULT" in st_str)
+            else:
+                cia_ok = tx_ok
+
+            bridge = get_native_rt_bridge()
+            if bridge is not None:
+                fb_verdict, emit_commit = bridge.verify_fieldbus_damping_stop_ack(
+                    breach_active=True,
+                    frame_transmitted=tx_ok,
+                    is_ethercat=is_ecat,
+                    observed_wkc=obs_wkc,
+                    expected_wkc=self.expected_ethercat_wkc,
+                    cia402_fault_or_quickstop_latched=cia_ok,
+                    measured_stop_confirmed=bool(w_check["confirmed"]),
+                )
+            else:
+                if not tx_ok:
+                    fb_verdict, emit_commit = 2, False
+                elif is_ecat and (self.expected_ethercat_wkc == 0 or obs_wkc < self.expected_ethercat_wkc):
+                    fb_verdict, emit_commit = 3, False
+                elif not cia_ok:
+                    fb_verdict, emit_commit = 4, False
+                elif not w_check["confirmed"]:
+                    fb_verdict, emit_commit = 5, False
+                else:
+                    fb_verdict, emit_commit = 1, True
+            fb_status = {
+                "transport": transport_kind or "generic",
+                "frame_transmitted": tx_ok,
+                "observed_wkc": obs_wkc,
+                "expected_wkc": self.expected_ethercat_wkc,
+                "cia402_quickstop_latched": cia_ok,
+                "verdict_code": fb_verdict,
+                "hardware_ack_verified": fb_verdict in (1, 5),
+                "error": tx_err,
+            }
+
+        # Only emit a receiver commit witness when an independent sensor (and attached fieldbus ack) confirms stop!
         commit_feed = (
             [{"seq": 1, "kind": "committed_write", "slot_id": f"killchain-{sealed['tick']}", "target": "actuator_bus"}]
-            if w_check["confirmed"]
+            if emit_commit
             else None
         )
         after_snap = (
             {"actuator_bus": {"posture": "TIER_KERNEL_SAFE_HOLD", "measured_velocities": w_check["measured_joint_velocities"]}}
-            if w_check["confirmed"]
+            if emit_commit
             else None
         )
         bundle = build_effect_bundle_v2(
             intent={"schema": "intent/1", "event_kind": kind, "source": str(source)},
-            deployment={"schema": "deployment/1", "policy_version": "v0.37.0-killchain"},
+            deployment={"schema": "deployment/1", "policy_version": "v0.44.0-killchain"},
             execution={"schema": "execution/1", "deployment_id": "cyber-physical-killchain"},
             slot_id=f"killchain-{sealed['tick']}",
             target_resource="actuator_bus",
             claimed_completed=True,
-            applied_intervals=[{"seq": 1, "applied": True}] if w_check["confirmed"] else None,
+            applied_intervals=[{"seq": 1, "applied": True}] if emit_commit else None,
             before_snapshot={"actuator_bus": {"posture": "NOMINAL"}},
             after_snapshot=after_snap,
             commit_feed=commit_feed,
@@ -299,10 +380,11 @@ class CyberPhysicalKillChain:
             "network_egress_frozen": True,
             "command_status": (
                 "safe_hold_physically_confirmed"
-                if w_check["confirmed"]
+                if emit_commit
                 else "safe_hold_commanded_unconfirmed"
             ),
             "physical_confirmation": w_check,
+            "fieldbus_damping_stop": fb_status,
             "braking_profile": braking_traj,
             "final_hold_velocity": braking_traj[-1],
             "epoch_revocation": revocation,

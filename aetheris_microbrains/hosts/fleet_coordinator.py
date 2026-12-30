@@ -877,8 +877,13 @@ class FleetCoordinator:
         )
         self.last_cbf_result = res
         if not res.verified_safe:
-            u, stop_mode = self._stop_command(vel)
-            result = FleetControlResult(u, "cbf_infeasible_stop", False, False, stop_mode, res)
+            try:
+                raise InfeasibleCBFError(
+                    f"cbf_infeasible for robot {name!r} (residual={res.residual:.3e})"
+                )
+            except InfeasibleCBFError:
+                u, stop_mode = self._stop_command(vel)
+                result = FleetControlResult(u, "cbf_infeasible_stop", False, False, stop_mode, res)
         elif not res.invariant_ok:
             if self.invariant_violation_policy == "project":
                 result = FleetControlResult(list(res.u_safe), "invariant_violated", False, False, "cbf_pushback", res)

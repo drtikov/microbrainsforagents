@@ -35,6 +35,8 @@ class CyberPhysicalControlPipeline:
         chunk_arbiter: Optional[Any] = None,
         contact_automaton: Optional[Any] = None,
         sysid_identifier: Optional[Any] = None,
+        fieldbus_transport: Optional[Any] = None,
+        expected_ethercat_wkc: int = 1,
     ) -> None:
         self._session_key = bytes(session_key32)
         self.taint_gate = PerceptualTaintGate()
@@ -48,7 +50,12 @@ class CyberPhysicalControlPipeline:
         self.wire_fw = RobotWireFirewall(enrolled_publisher_id=enrolled_publisher_id)
         self.spoof_det = CrossModalSpoofDetector(freeze_window_ticks=2)
         self.liveness = MicroDitherLivenessChallenger(self._session_key)
-        self.killchain = CyberPhysicalKillChain(self._session_key, persist_path=persist_blackbox_path)
+        self.killchain = CyberPhysicalKillChain(
+            self._session_key,
+            persist_path=persist_blackbox_path,
+            fieldbus_transport=fieldbus_transport,
+            expected_ethercat_wkc=expected_ethercat_wkc,
+        )
         self.chunk_arbiter = chunk_arbiter
         self.contact_automaton = contact_automaton
         self.sysid_identifier = sysid_identifier

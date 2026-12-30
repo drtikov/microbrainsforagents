@@ -314,10 +314,27 @@ def verify_trust_os_compositional_assurance(*, sign_bundle: bool = True) -> Dict
     s6 = evaluate_federated_trust_calibration()
     # Stage 7: Self-healing transactional COW rollback calibration
     s7 = evaluate_transactional_rollback_calibration()
-    # Stage 8: Native #![no_std] Rust C-ABI 0x002B0001 parity & kinetic authority check
+    # Stage 8: Native #![no_std] Rust C-ABI 0x002C0001 parity & kinetic authority check
     s8_parity = verify_native_python_differential_parity()
     bridge = get_native_rt_bridge()
     s8_ok = bool(s8_parity.get("ok"))
+
+    # Stage 9: Anti-reward-hacking AST firewall & SLSA-for-Agent-PRs provenance
+    from .anti_reward_hacking_and_test_integrity import evaluate_anti_reward_hacking_calibration
+    from .agent_commit_provenance_and_slsa_ledger import evaluate_agent_provenance_calibration
+
+    s9_rh = evaluate_anti_reward_hacking_calibration()
+    s9_prov = evaluate_agent_provenance_calibration()
+    s9_ok = bool(s9_rh["ok"] and s9_prov["ok"])
+
+    # Stage 10: Fieldbus CiA 402/EtherCAT hardware stop ack & KV-prefix invariance
+    from .meta_proxy import append_kv_cache_safe_repair_directive
+
+    kv_rep = append_kv_cache_safe_repair_directive(
+        {"system": "sys", "messages": [{"role": "user", "content": "fix bug"}]},
+        [{"tool": "Edit", "reason_code": "reward_hacking_unauthorized_test_skip"}],
+    )
+    s10_ok = bool(kv_rep["kv_prefix_preserved"])
 
     stages = {
         "1_strict_json_rfc8259": s1_ok,
@@ -328,6 +345,8 @@ def verify_trust_os_compositional_assurance(*, sign_bundle: bool = True) -> Dict
         "6_ed25519_federated_trust_and_quarantine": bool(s6["ok"]),
         "7_self_healing_transactional_rollback": bool(s7["ok"]),
         "8_cyber_physical_kinetic_authority_clamp": s8_ok,
+        "9_anti_reward_hacking_and_slsa_commit_provenance": s9_ok,
+        "10_fieldbus_hardware_ack_and_wasm_gate_parity": s10_ok,
     }
 
     report = {
@@ -343,7 +362,7 @@ def verify_trust_os_compositional_assurance(*, sign_bundle: bool = True) -> Dict
     }
     gsn = build_case_from_compliance(
         report,
-        system_name="Aetheris Trust-OS v0.43.0",
+        system_name="Aetheris Trust-OS v0.44.0",
         evidence_levels={f"TRUST-OS-{k.upper()}": "E3" for k in stages},
     )
     bundle: Dict[str, Any] = {
@@ -361,6 +380,8 @@ def verify_trust_os_compositional_assurance(*, sign_bundle: bool = True) -> Dict
             "agent_memory_and_lineage": s5,
             "federated_trust": s6,
             "transactional_rollback": s7,
+            "anti_reward_hacking": s9_rh,
+            "slsa_agent_provenance": s9_prov,
         },
         "gsn_case": gsn.to_dict(),
         "generated_at_s": round(time.time(), 3),

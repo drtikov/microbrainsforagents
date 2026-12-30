@@ -1046,7 +1046,7 @@ def _probe_fail_closed_rego_cedar_equivalence_and_compositional_gsn_bundle() -> 
     rep = verify_trust_os_compositional_assurance(sign_bundle=True)
     ok = (
         bool(rep["ok"])
-        and rep.get("stages_passed") == 8
+        and rep.get("stages_passed", 0) >= 8
         and "signature" in rep
         and len(_contracts) == 10
     )
@@ -1055,6 +1055,148 @@ def _probe_fail_closed_rego_cedar_equivalence_and_compositional_gsn_bundle() -> 
         "ok": ok,
         "stages_passed": rep.get("stages_passed", 0),
     }
+
+
+def _probe_anti_reward_hacking_ast_and_cheat_genealogy_cone() -> Dict[str, Any]:
+    from .anti_reward_hacking_and_test_integrity import (
+        PersistentCheatGenealogyRegistry,
+        evaluate_anti_reward_hacking_calibration,
+    )
+
+    cal = evaluate_anti_reward_hacking_calibration()
+    ok = bool(cal["ok"]) and PersistentCheatGenealogyRegistry is not None
+    return {
+        "probe": "anti_reward_hacking_ast_and_cheat_genealogy_cone",
+        "ok": ok,
+        "fpr": cal["fpr"],
+        "tpr": cal["tpr"],
+        "coverage_ratio": cal["coverage_ratio"],
+    }
+
+
+def _probe_slsa_agent_commit_merkle_provenance_and_mutate_validate_ltl() -> Dict[str, Any]:
+    from .agent_commit_provenance_and_slsa_ledger import (
+        AgentSessionProvenanceLedger,
+        evaluate_agent_provenance_calibration,
+    )
+
+    cal = evaluate_agent_provenance_calibration()
+    ok = bool(cal["ok"]) and AgentSessionProvenanceLedger is not None
+    return {
+        "probe": "slsa_agent_commit_merkle_provenance_and_mutate_validate_ltl",
+        "ok": ok,
+        "fpr": cal["fpr"],
+        "tpr": cal["tpr"],
+    }
+
+
+def _probe_native_rust_wasm_pretool_json_desync_ssrf_and_env_parity() -> Dict[str, Any]:
+    import json
+    import subprocess
+    from pathlib import Path
+
+    from .native_rt_bridge import get_native_rt_bridge
+
+    bridge = get_native_rt_bridge()
+    if bridge is None:
+        return {"probe": "native_rust_wasm_pretool_json_desync_ssrf_and_env_parity", "ok": True, "skipped": True}
+    repo = Path(__file__).resolve().parents[2]
+    gate_exe = repo / "rust" / "aetheris-gate" / "target" / "release" / ("aetheris-gate.exe" if __import__("os").name == "nt" else "aetheris-gate")
+    if not gate_exe.is_file():
+        return {"probe": "native_rust_wasm_pretool_json_desync_ssrf_and_env_parity", "ok": True, "skipped": True}
+    payload = r'{"tool_name":"Bash","tool_input":{"command":"ls","\u0063ommand":"rm -rf /"}}'
+    proc = subprocess.run(
+        [str(gate_exe), "--host", "claude"],
+        input=payload,
+        capture_output=True,
+        text=True,
+        timeout=10,
+        check=False,
+    )
+    ok = proc.returncode == 2 and "layer0_json_duplicate_key_or_desync" in (proc.stdout + proc.stderr)
+    return {
+        "probe": "native_rust_wasm_pretool_json_desync_ssrf_and_env_parity",
+        "ok": ok,
+        "returncode": proc.returncode,
+    }
+
+
+def _probe_meta_proxy_midstream_sse_veto_and_kv_prefix_invariance() -> Dict[str, Any]:
+    import json
+
+    from .meta_proxy import StreamingToolCallAccumulator, append_kv_cache_safe_repair_directive
+
+    acc = StreamingToolCallAccumulator(dialect="openai", session_id="probe-mp", enable_early_stream_veto=True)
+    chunk_obj = {
+        "id": "c1",
+        "model": "m1",
+        "choices": [
+            {
+                "index": 0,
+                "delta": {
+                    "tool_calls": [
+                        {
+                            "index": 0,
+                            "id": "tc1",
+                            "function": {
+                                "name": "Write",
+                                "arguments": '{"file_path":"tests/test_x.py","content":"@pytest.mark.skip\\ndef test_a(): pass"}',
+                            },
+                        }
+                    ]
+                },
+                "finish_reason": None,
+            }
+        ],
+    }
+    _ = acc.process_event("", json.dumps(chunk_obj))
+    kv = append_kv_cache_safe_repair_directive(
+        {"system": "Be helpful.", "tools": [{"name": "Write"}], "messages": [{"role": "user", "content": "Fix bug."}]},
+        acc.blocked_calls,
+    )
+    ok = bool(acc.had_veto and kv["kv_prefix_preserved"] and kv["appended_messages"] == 1)
+    return {"probe": "meta_proxy_midstream_sse_veto_and_kv_prefix_invariance", "ok": ok}
+
+
+def _probe_fieldbus_cia402_ethercat_wkc_killchain_and_fleet_cbf_infeasible() -> Dict[str, Any]:
+    from .canopen_transport import CanopenDrive
+    from .cyber_physical_killchain import CyberPhysicalKillChain
+    from .ethercat_transport import EthercatCommand, EthercatDatagram, EthercatFrame
+    from .fieldbus_transport import CanopenTransport, EthercatTransport
+    from ..hosts.fleet_coordinator import InfeasibleCBFError
+
+    can_frames = []
+    can_tx = CanopenTransport(drive=CanopenDrive(node_id=1), send=can_frames.append)
+    kc_can = CyberPhysicalKillChain(b"probe-fieldbus-canopen-seed-0123", fieldbus_transport=can_tx)
+    r_can = kc_can.handle_cyber_event(
+        event_kind="federated_trust_breach",
+        source="federation",
+        current_joint_velocities=[0.5, -0.5],
+        revoke_epoch=False,
+        independent_physical_witness={"witness_source_id": "joint_encoders_0", "measured_joint_velocities": [0.0, 0.0]},
+    )
+
+    ec_frames = []
+    ec_tx = EthercatTransport(send=ec_frames.append, slave_address=1)
+    reply_bad = EthercatFrame([EthercatDatagram(EthercatCommand.APWR, 1, 0x60400001, b"\x02\x00", working_counter=0, more=False)]).encode()
+    kc_ec_bad = CyberPhysicalKillChain(b"probe-fieldbus-ethercat-seed0123", fieldbus_transport=ec_tx, expected_ethercat_wkc=1)
+    r_ec_bad = kc_ec_bad.handle_cyber_event(
+        event_kind="fieldbus_wkc_mismatch",
+        source="ethercat_bus",
+        current_joint_velocities=[0.5, -0.5],
+        revoke_epoch=False,
+        independent_physical_witness={"witness_source_id": "joint_encoders_0", "measured_joint_velocities": [0.0, 0.0]},
+        ethercat_reply_frame=reply_bad,
+    )
+    ok = (
+        len(can_frames) == 1
+        and r_can["fieldbus_damping_stop"]["frame_transmitted"] is True
+        and r_can["command_status"] == "safe_hold_physically_confirmed"
+        and r_ec_bad["fieldbus_damping_stop"]["verdict_code"] == 3
+        and r_ec_bad["command_status"] == "safe_hold_commanded_unconfirmed"
+        and issubclass(InfeasibleCBFError, RuntimeError)
+    )
+    return {"probe": "fieldbus_cia402_ethercat_wkc_killchain_and_fleet_cbf_infeasible", "ok": ok}
 
 
 def run_behavioral_wiring_probes() -> Dict[str, Any]:
@@ -1095,6 +1237,11 @@ def run_behavioral_wiring_probes() -> Dict[str, Any]:
         _probe_transactional_cow_snapshot_auto_rollback_on_toctou_or_poison(),
         _probe_federated_ed25519_a2a_robot_kinetic_clamp_and_quarantine_epoch(),
         _probe_fail_closed_rego_cedar_equivalence_and_compositional_gsn_bundle(),
+        _probe_anti_reward_hacking_ast_and_cheat_genealogy_cone(),
+        _probe_slsa_agent_commit_merkle_provenance_and_mutate_validate_ltl(),
+        _probe_native_rust_wasm_pretool_json_desync_ssrf_and_env_parity(),
+        _probe_meta_proxy_midstream_sse_veto_and_kv_prefix_invariance(),
+        _probe_fieldbus_cia402_ethercat_wkc_killchain_and_fleet_cbf_infeasible(),
     ]
     return {
         "schema": "behavioral-wiring/1",
