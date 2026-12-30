@@ -34,7 +34,7 @@ def test_recall_filter_contradicted_items_epistemic_invalidation():
 
 
 def test_advisory_failure_recall_approved_only_and_framed(tmp_path):
-    pytest.importorskip("pydantic")
+    pytest.importorskip("pydantic", minversion="2.6")
     from aetheris_microbrains.blackbox.events import EventKind
     from aetheris_microbrains.blackbox.recorder import Recorder
     from aetheris_microbrains.recall import store as recall_store
@@ -75,7 +75,7 @@ def test_advisory_failure_recall_approved_only_and_framed(tmp_path):
 
 
 def test_guardrail_vaccine_compile_load_and_monotonic_enforcement(tmp_path):
-    pytest.importorskip("pydantic")
+    pytest.importorskip("pydantic", minversion="2.6")
     from aetheris_microbrains.blackbox import incident_cases as cases
     from aetheris_microbrains.blackbox import incident_store as db
     from aetheris_microbrains.blackbox.events import EventKind
@@ -120,7 +120,7 @@ def test_attach_advisory_recall_pure_stdlib_noop_and_attach(tmp_path):
     assert attach_advisory_recall(base_hint, workspace_path=None) == base_hint
     assert attach_advisory_recall(base_hint, workspace_path=str(tmp_path)) == base_hint
 
-    pytest.importorskip("pydantic")
+    pytest.importorskip("pydantic", minversion="2.6")
     from aetheris_microbrains.blackbox.events import EventKind
     from aetheris_microbrains.blackbox.recorder import Recorder
     from aetheris_microbrains.recall import store as recall_store

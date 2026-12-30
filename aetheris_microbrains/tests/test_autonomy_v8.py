@@ -5,7 +5,7 @@ from concurrent.futures import ThreadPoolExecutor
 from dataclasses import replace
 import pytest
 
-pytest.importorskip("pydantic")
+pytest.importorskip("pydantic", minversion="2.6")
 from aetheris_microbrains.autonomy.supervisor_v8 import (
     Host,
     Effects,

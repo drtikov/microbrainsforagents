@@ -340,9 +340,9 @@ class DSHMicrobrainClient:
 
 # --- Convenience functions for DSH integration ---
 
-def create_microbrain_client() -> DSHMicrobrainClient:
-    """Create microbrain client from environment configuration."""
-    return DSHMicrobrainClient()
+def create_microbrain_client(config: Optional[MicrobrainConfig] = None) -> DSHMicrobrainClient:
+    """Create microbrain client from explicit or environment configuration."""
+    return DSHMicrobrainClient(config=config or get_microbrain_config())
 
 
 def get_microbrain_config() -> MicrobrainConfig:
@@ -361,7 +361,7 @@ class DSHMicrobrainIntegration:
     """High-level integration helper for DSH worker."""
     
     def __init__(self, client: Optional[DSHMicrobrainClient] = None):
-        self.client = client or DSHMicrobrainClient()
+        self.client = client or create_microbrain_client()
     
     def preflight_validate(self, code: str, kind: str = "code") -> Dict[str, Any]:
         """Run preflight validation on code before sending to Nemotron."""

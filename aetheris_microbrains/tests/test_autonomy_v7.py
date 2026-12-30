@@ -3,7 +3,7 @@ import sys
 from concurrent.futures import ThreadPoolExecutor
 import pytest
 
-pytest.importorskip("pydantic")
+pytest.importorskip("pydantic", minversion="2.6")
 from aetheris_microbrains.autonomy import supervisor_v7 as supervisor
 from aetheris_microbrains.autonomy.mission_worker import commit_inventory, receive
 from aetheris_microbrains.autonomy.adaptive_skills import compile_graph

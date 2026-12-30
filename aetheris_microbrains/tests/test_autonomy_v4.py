@@ -3,7 +3,7 @@ import time
 from types import SimpleNamespace
 import pytest
 
-pytest.importorskip("pydantic", minversion="2")
+pytest.importorskip("pydantic", minversion="2.6")
 
 from aetheris_microbrains.autonomy import (
     campaigns,

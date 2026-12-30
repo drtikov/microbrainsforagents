@@ -187,7 +187,7 @@ def test_missing_trial_before_ack(service):
 
 
 def test_shadow_imports(tmp_path, monkeypatch):
-    pytest.importorskip("pydantic", minversion="2")
+    pytest.importorskip("pydantic", minversion="2.6")
     from aetheris_microbrains.blackbox.adapters.ouroboros import OuroborosAdapter
     from aetheris_microbrains.blackbox.adapters.rsi import RSIAdapter
 

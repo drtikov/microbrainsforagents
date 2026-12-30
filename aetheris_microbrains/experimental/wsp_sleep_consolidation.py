@@ -18,6 +18,7 @@ import numpy as np
 
 from ..evolution.wsp_substrate import CPUMicroRouter
 from .wsp_hebbian import HebbianPlasticLayer
+from .wsp_liquid_router import LiquidCfCRouter
 from ..evolution.wsp_merger import WeightSpaceMerger
 from ..evolution.wsp_sae import ConceptSparseAutoencoder
 from ..core.runtime_paths import get_writable_store_dir
@@ -39,12 +40,18 @@ class SleepConsolidationEngine:
         hebbian: Optional[HebbianPlasticLayer] = None,
         sae: Optional[ConceptSparseAutoencoder] = None,
         merger: Optional[WeightSpaceMerger] = None,
+        liquid_router: Optional[LiquidCfCRouter] = None,
         salience_threshold: float = 0.05,
     ):
         self.router = router or CPUMicroRouter()
         self.hebbian = hebbian or HebbianPlasticLayer(d_in=self.router.d_hidden, d_out=self.router.d_out)
         self.sae = sae or ConceptSparseAutoencoder(d_model=self.router.d_hidden)
         self.merger = merger or WeightSpaceMerger()
+        self.liquid_router = liquid_router or LiquidCfCRouter(
+            d_in=self.router.d_in,
+            d_hidden=self.router.d_hidden,
+            d_out=self.router.d_out,
+        )
         self.salience_threshold = salience_threshold
         STORE_DIR.mkdir(parents=True, exist_ok=True)
 
@@ -110,6 +117,7 @@ class SleepConsolidationEngine:
         # Phase 4 (Awakening): Flush Fast Plastic Buffer
         # ---------------------------------------------------------------------
         self.hebbian.reset_fast_weights()
+        self.liquid_router.reset_state()
 
         result = {
             "timestamp": timestamp,

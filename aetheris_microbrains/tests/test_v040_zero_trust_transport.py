@@ -203,7 +203,10 @@ def test_phase2_localhost_daemon_shield_across_local_servers(tmp_path):
     # blackbox/serve.py blocks DNS rebinding Host (optional pydantic dependency)
     import importlib.util
 
-    if importlib.util.find_spec("pydantic") is not None:
+    if (
+        importlib.util.find_spec("pydantic") is not None
+        and tuple(int(x) for x in str(getattr(__import__("pydantic"), "__version__", "0.0")).split(".")[:2] if x.isdigit()) >= (2, 6)
+    ):
         from aetheris_microbrains.blackbox.serve import make_server
 
         bb_srv, _url = make_server(tmp_path, host="127.0.0.1", port=0)

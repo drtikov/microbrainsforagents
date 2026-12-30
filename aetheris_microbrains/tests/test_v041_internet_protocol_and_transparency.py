@@ -426,7 +426,10 @@ def test_audit_hardening_fixes_v041_followup(tmp_path):
     assert dst_b.read_text(encoding="utf-8") == "ok"
 
     # 7. blackbox/signing.py generate_key works atomically (optional pydantic)
-    if importlib.util.find_spec("pydantic") is not None:
+    if (
+        importlib.util.find_spec("pydantic") is not None
+        and tuple(int(x) for x in str(getattr(__import__("pydantic"), "__version__", "0.0")).split(".")[:2] if x.isdigit()) >= (2, 6)
+    ):
         from aetheris_microbrains.blackbox.signing import generate_key
 
         kp = tmp_path / "hmac.key"

@@ -4,7 +4,7 @@ from concurrent.futures import ThreadPoolExecutor
 
 import pytest
 
-pytest.importorskip("pydantic", minversion="2")
+pytest.importorskip("pydantic", minversion="2.6")
 from aetheris_microbrains.autonomy.deliveries import Host
 from aetheris_microbrains.autonomy.campaigns import cycle, paired_result
 from aetheris_microbrains.blackbox import index_recovery

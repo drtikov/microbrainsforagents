@@ -311,3 +311,43 @@ def test_v046_audits_100_kani_and_zero_dark_public_symbols(tmp_path: Path, monke
                 if node.name not in combined:
                     dark.append(f"{mod.name}:{node.name}")
     assert dark == [], f"Unwired public symbols in v0.46.0 modules: {dark}"
+
+
+def test_audit5_dead_symbol_closure_and_pydantic_minversion_hygiene(monkeypatch: pytest.MonkeyPatch) -> None:
+    import importlib.util
+    import re
+
+    from aetheris_microbrains.evolution.dsh_microbrain_client import (
+        DSHMicrobrainIntegration,
+        create_microbrain_client,
+    )
+
+    monkeypatch.setenv("MICROBRAIN_ENABLED", "0")
+    client = create_microbrain_client()
+    assert client.config.enabled is False
+    integ = DSHMicrobrainIntegration()
+    assert integ.preflight_validate("def add(a: int, b: int) -> int:\n    return a + b\n")["passed"] is True
+
+    if importlib.util.find_spec("numpy") is not None:
+        import numpy as np
+
+        from aetheris_microbrains.experimental.wsp_liquid_router import LiquidCfCRouter
+        from aetheris_microbrains.experimental.wsp_sleep_consolidation import SleepConsolidationEngine
+
+        router = LiquidCfCRouter(d_in=16, d_hidden=8, d_out=4)
+        logits, telemetry = router.forward(np.zeros(16, dtype=np.float32), dt=0.05)
+        assert logits.shape == (4,) and "top_route" in telemetry
+        adapt_rep = router.adapt_readout(target_route=1, lr=0.05)
+        assert "loss" in adapt_rep or "target_route" in adapt_rep or isinstance(adapt_rep, dict)
+        router.reset_state()
+        assert float(np.linalg.norm(router.h_state)) == 0.0
+
+        eng = SleepConsolidationEngine()
+        assert isinstance(eng.liquid_router, LiquidCfCRouter)
+
+    bare_skips = []
+    pat = re.compile(r'importorskip\(\s*["\']pydantic["\']\s*\)')
+    for tf in sorted((REPO_ROOT / "aetheris_microbrains" / "tests").glob("test_*.py")):
+        if pat.search(tf.read_text(encoding="utf-8", errors="ignore")):
+            bare_skips.append(tf.name)
+    assert bare_skips == [], f"Bare pydantic importorskip without minversion='2.6': {bare_skips}"

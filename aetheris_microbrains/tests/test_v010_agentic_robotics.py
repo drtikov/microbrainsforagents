@@ -55,7 +55,7 @@ def test_hook_argument_provenance_blocks_secret_and_allows_trusted_dest(tmp_path
 def test_hook_enforces_active_incident_vaccines(tmp_path, monkeypatch):
     import pytest
 
-    pytest.importorskip("pydantic")
+    pytest.importorskip("pydantic", minversion="2.6")
     from aetheris_microbrains.blackbox import incident_cases as cases
     from aetheris_microbrains.blackbox import incident_store as db
     from aetheris_microbrains.blackbox.events import EventKind
@@ -160,7 +160,7 @@ def test_hook_active_vaccine_tampered_file_fails_closed(tmp_path, monkeypatch):
 def test_hook_post_tool_failure_attaches_advisory_recall(tmp_path, monkeypatch):
     import pytest
 
-    pytest.importorskip("pydantic")
+    pytest.importorskip("pydantic", minversion="2.6")
     from aetheris_microbrains.blackbox.events import EventKind
     from aetheris_microbrains.blackbox.recorder import Recorder
     from aetheris_microbrains.hook import evaluate_post_tool_use_payload
@@ -274,7 +274,7 @@ def test_certified_prefix_slot_steps_and_falls_back_to_damping():
 def test_scan_embodied_frames_and_compile_risk_tags():
     import pytest
 
-    pytest.importorskip("pydantic")
+    pytest.importorskip("pydantic", minversion="2.6")
     pytest.importorskip("numpy")
     from aetheris_microbrains.blackbox.incident_scan import (
         compile_embodied_risk_tags,

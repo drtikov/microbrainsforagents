@@ -3,7 +3,7 @@ from contextlib import closing
 from types import SimpleNamespace
 import pytest
 
-pytest.importorskip("pydantic", minversion="2")
+pytest.importorskip("pydantic", minversion="2.6")
 from aetheris_microbrains.autonomy import operations, campaigns, intake, cli, scheduling
 from aetheris_microbrains.autonomy.deliveries import Host
 

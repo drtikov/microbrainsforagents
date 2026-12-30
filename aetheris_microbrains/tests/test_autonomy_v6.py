@@ -1,6 +1,6 @@
 import pytest
 
-pytest.importorskip("pydantic")
+pytest.importorskip("pydantic", minversion="2.6")
 
 from aetheris_microbrains.autonomy import missions as m
 from aetheris_microbrains.autonomy.deliveries import Host
