@@ -129,6 +129,8 @@ TIER0_STRICT_FIREWALL_MODULES: Set[str] = set(MINIMAL_TCB_MODULES) | {
     "core/policy_supply_chain_and_sandbox_closure",
     "core/cooperative_manipulation_and_wave_teleop",
     "core/cua_visual_and_mcp_sampling_firewall",
+    "core/os_capability_boundary_and_toctou_guard",
+    "core/dexterous_thermal_and_fleet_cbf_supervisor",
 }
 
 FORBIDDEN_TIER0_PREFIXES = (

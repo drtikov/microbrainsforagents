@@ -2002,6 +2002,22 @@ def main(argv: Optional[List[str]] = None) -> int:
             "sealed_boot_posture_and_uds_owner_guard_verified": bool(
                 __import__("aetheris_microbrains.core.cua_visual_and_mcp_sampling_firewall", fromlist=["evaluate_cua_mcp_and_posture_calibration"]).evaluate_cua_mcp_and_posture_calibration()["ok"]
             ),
+            "os_capability_dir_fd_toctou_and_inode_seal_calibrated": bool(
+                __import__("aetheris_microbrains.core.os_capability_boundary_and_toctou_guard", fromlist=["evaluate_os_capability_and_toctou_calibration"]).evaluate_os_capability_and_toctou_calibration()["ok"]
+            ),
+            "kernel_sandbox_carveout_secret_overlap_denied": bool(
+                not __import__("aetheris_microbrains.core.os_capability_boundary_and_toctou_guard", fromlist=["compile_capability_kernel_carveouts"]).compile_capability_kernel_carveouts(
+                    ".", profile="strict", writable_globs=(".env",), resolved_backend="bwrap"
+                )["ok"]
+            ),
+            "d1_strict_missing_kernel_sandbox_fails_closed": bool(
+                not __import__("aetheris_microbrains.core.os_capability_boundary_and_toctou_guard", fromlist=["compile_capability_kernel_carveouts"]).compile_capability_kernel_carveouts(
+                    ".", profile="strict", require_kernel_sandbox=True, resolved_backend=None
+                )["ok"]
+            ),
+            "dexterous_thermal_bus_sag_and_fleet_takeover_calibrated": bool(
+                __import__("aetheris_microbrains.core.dexterous_thermal_and_fleet_cbf_supervisor", fromlist=["evaluate_dexterous_thermal_and_fleet_calibration"]).evaluate_dexterous_thermal_and_fleet_calibration()["ok"]
+            ),
         }
         rep = {
             "schema": "internet-sec-audit/v4",

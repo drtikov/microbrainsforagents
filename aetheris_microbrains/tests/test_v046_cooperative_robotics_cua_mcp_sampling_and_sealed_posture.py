@@ -1,5 +1,5 @@
-"""End-to-end tests for Microbrains v0.46.0:
-- `#![no_std]` Rust TCB C-ABI `0x002E0001` parity & `call_count` increments
+"""End-to-end tests for Microbrains v0.47.0:
+- `#![no_std]` Rust TCB C-ABI `0x002F0001` parity & `call_count` increments
 - Closed-chain bimanual internal-squeeze, friction-preload derating & loop-closure drift freeze
 - Wave-variable / virtual energy-tank delayed cloud-VLA contact passivity
 - Loco-manipulation arm-momentum Capture-Point foothold coupling & `11/11` closed-loop qualification
@@ -54,11 +54,11 @@ REPO_ROOT = Path(__file__).resolve().parents[2]
 
 
 def test_v046_version_abi_and_native_rust_parity() -> None:
-    assert mb.__version__ == "0.46.0"
-    assert EXPECTED_RT_ABI_VERSION == 0x002E0001
+    assert mb.__version__ == "0.47.0"
+    assert EXPECTED_RT_ABI_VERSION == 0x002F0001
     bridge = get_native_rt_bridge()
     if bridge is not None:
-        assert bridge.abi_version == 0x002E0001
+        assert bridge.abi_version == 0x002F0001
         before = bridge.call_count
         assert bridge.verify_bimanual_wrench(
             f_squeeze_milli_n=80_000, static_tan_milli_n=19_620, dyn_tan_milli_n=24_000,
@@ -128,7 +128,7 @@ def test_v046_cooperative_bimanual_wave_teleop_and_11_trials() -> None:
     assert sc["verdict_code"] == 1 and sc["resultant_edge_margin_m"] >= 0.015
 
     qual = run_closed_loop_robotics_qualification()
-    assert qual["ok"] is True and qual["trials_passed"] == qual["trials_total"] == 11
+    assert qual["ok"] is True and qual["trials_passed"] == qual["trials_total"] == 14
 
 
 def test_v046_hardened_robotics_stack_symbol_closure() -> None:
@@ -274,13 +274,13 @@ def test_v046_audits_100_kani_and_zero_dark_public_symbols(tmp_path: Path, monke
     monkeypatch.setenv("AETHERIS_STATE_DIR", str(tmp_path / "state"))
 
     claims = json.loads((REPO_ROOT / "spec" / "kani_claims.json").read_text(encoding="utf-8"))
-    assert len(claims["claims"]) == 100
+    assert len(claims["claims"]) == 106
 
     tos = verify_trust_os_compositional_assurance(sign_bundle=True)
-    assert tos["ok"] is True and tos["stages_passed"] == 14 and tos["stages_total"] == 14
+    assert tos["ok"] is True and tos["stages_passed"] == 16 and tos["stages_total"] == 16
 
     probes = run_behavioral_wiring_probes()
-    assert probes["ok"] is True and probes["total"] == 50 and probes["passed"] == 50
+    assert probes["ok"] is True and probes["total"] == 55 and probes["passed"] == 55
 
     proc = subprocess.run(
         [sys.executable, "-m", "aetheris_microbrains.cli", "internet-sec-audit", "--json"],
@@ -292,7 +292,7 @@ def test_v046_audits_100_kani_and_zero_dark_public_symbols(tmp_path: Path, monke
     )
     assert proc.returncode == 0, proc.stderr + proc.stdout
     isa = json.loads(proc.stdout)
-    assert isa["ok"] is True and len(isa["checks"]) == 42
+    assert isa["ok"] is True and len(isa["checks"]) == 46
 
     new_mods = [
         REPO_ROOT / "aetheris_microbrains" / "core" / "cooperative_manipulation_and_wave_teleop.py",
@@ -310,10 +310,11 @@ def test_v046_audits_100_kani_and_zero_dark_public_symbols(tmp_path: Path, monke
             if isinstance(node, (ast.FunctionDef, ast.ClassDef)) and not node.name.startswith("_"):
                 if node.name not in combined:
                     dark.append(f"{mod.name}:{node.name}")
-    assert dark == [], f"Unwired public symbols in v0.46.0 modules: {dark}"
+    assert dark == [], f"Unwired public symbols in v0.47.0 modules: {dark}"
 
 
-def test_audit5_dead_symbol_closure_and_pydantic_minversion_hygiene(monkeypatch: pytest.MonkeyPatch) -> None:
+def test_audit5_dead_symbol_closure_and_pydantic_minversion_hygiene(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.chdir(tmp_path)
     import importlib.util
     import re
 

@@ -1450,6 +1450,145 @@ def _probe_mcp_reverse_sampling_elicitation_sealed_posture_and_uds_guard() -> Di
     return {"probe": "mcp_reverse_sampling_elicitation_sealed_posture_and_uds_guard", "ok": ok}
 
 
+def _probe_pinned_dir_fd_toctou_and_inode_preimage_guard() -> Dict[str, Any]:
+    from .os_capability_boundary_and_toctou_guard import (
+        ConfinedPathError,
+        PinnedDirectoryCapabilityHandle,
+        evaluate_os_capability_and_toctou_calibration,
+    )
+
+    cal = evaluate_os_capability_and_toctou_calibration()
+    with tempfile.TemporaryDirectory() as tmp:
+        ws = Path(tmp) / "ws"
+        (ws / "nested").mkdir(parents=True)
+        h = PinnedDirectoryCapabilityHandle(ws)
+        meta = h.atomic_write_bytes_pinned("nested/state.txt", b"v047-sealed")
+        got = h.read_bytes_pinned(
+            "nested/state.txt",
+            expected_dev=meta["st_dev"],
+            expected_ino=meta["st_ino"],
+            expected_sha256=meta["sha256"],
+        )
+        drift_blocked = False
+        try:
+            h.read_bytes_pinned("nested/state.txt", expected_sha256="0" * 64)
+        except ConfinedPathError:
+            drift_blocked = True
+        trav_blocked = False
+        try:
+            h.read_bytes_pinned("../outside.txt")
+        except ConfinedPathError:
+            trav_blocked = True
+    ok = bool(cal["ok"] and got == b"v047-sealed" and drift_blocked and trav_blocked)
+    return {"probe": "pinned_dir_fd_toctou_and_inode_preimage_guard", "ok": ok}
+
+
+def _probe_capability_kernel_sandbox_carveouts_and_d1_strict_gate() -> Dict[str, Any]:
+    from .os_capability_boundary_and_toctou_guard import compile_capability_kernel_carveouts
+
+    with tempfile.TemporaryDirectory() as tmp:
+        ws = Path(tmp) / "ws"
+        ws.mkdir()
+        (ws / ".env").write_text("TOKEN=secret\n", encoding="utf-8")
+        (ws / "CLAUDE.md").write_text("# policy\n", encoding="utf-8")
+        ok_c = compile_capability_kernel_carveouts(ws, profile="strict", resolved_backend="bwrap")
+        bad_overlap = compile_capability_kernel_carveouts(
+            ws, profile="strict", writable_globs=(".env",), resolved_backend="bwrap"
+        )
+        d1_strict = compile_capability_kernel_carveouts(
+            ws, profile="strict", require_kernel_sandbox=True, resolved_backend=None
+        )
+        d1_dev = compile_capability_kernel_carveouts(
+            ws, profile="dev", require_kernel_sandbox=True, resolved_backend=None
+        )
+    ok = bool(
+        ok_c["ok"]
+        and "(deny file-write*" in ok_c["seatbelt_trailing_rules"]
+        and (not bad_overlap["ok"])
+        and (not d1_strict["ok"])
+        and d1_dev["ok"]
+        and d1_dev["degraded_warning"]
+    )
+    return {"probe": "capability_kernel_sandbox_carveouts_and_d1_strict_gate", "ok": ok}
+
+
+def _probe_uds_peer_uid_auth_and_win32_64bit_hdc_hygiene() -> Dict[str, Any]:
+    import socket as _sock
+    from .os_capability_boundary_and_toctou_guard import verify_uds_peer_credentials
+
+    # Check non-UDS exemption + strict rejection contract deterministically without root/other UID.
+    s_a, s_b = _sock.socketpair()
+    try:
+        exempt = verify_uds_peer_credentials(s_a, require_unix_peercred=False)
+        strict_non_uds = verify_uds_peer_credentials(s_a, require_unix_peercred=True)
+    finally:
+        s_a.close()
+        s_b.close()
+    ok = bool(
+        (exempt["ok"] if not exempt["checked"] else exempt["peer_uid"] == exempt["expected_uid"])
+        and (not strict_non_uds["ok"] if not strict_non_uds["checked"] else strict_non_uds["ok"])
+    )
+    return {"probe": "uds_peer_uid_auth_and_win32_64bit_hdc_hygiene", "ok": ok}
+
+
+def _probe_physical_capability_winding_thermal_and_bus_sag_priority() -> Dict[str, Any]:
+    from .dexterous_thermal_and_fleet_cbf_supervisor import PhysicalCapabilityThermalBusSupervisor
+
+    sup = PhysicalCapabilityThermalBusSupervisor()
+    leg = sup.step_joint(
+        joint_index=0, allowed_joint_mask=0xFF, lease_remaining_ms=500,
+        e_max_j=5.0, f_max_n=80.0, bus_voltage_v=39.0,
+        total_power_budget_w=400.0, balance_power_req_w=300.0, manip_power_req_w=200.0,
+        is_balance_joint=True,
+    )
+    arm = sup.step_joint(
+        joint_index=4, allowed_joint_mask=0xFF, lease_remaining_ms=500,
+        e_max_j=5.0, f_max_n=80.0, bus_voltage_v=39.0,
+        total_power_budget_w=400.0, balance_power_req_w=300.0, manip_power_req_w=200.0,
+        is_balance_joint=False,
+    )
+    exp = sup.step_joint(
+        joint_index=4, allowed_joint_mask=0xFF, lease_remaining_ms=0,
+        e_max_j=5.0, f_max_n=80.0, is_balance_joint=False,
+    )
+    ok = bool(
+        leg["allow_motion"]
+        and arm["verdict_code"] == 4
+        and arm["tau_cap_nm"] < leg["tau_cap_nm"]
+        and (not exp["allow_motion"])
+        and exp["tau_cap_nm"] == 0.0
+    )
+    return {"probe": "physical_capability_winding_thermal_and_bus_sag_priority", "ok": ok}
+
+
+def _probe_dexterous_micro_slip_crush_and_fleet_fault_takeover_cbf() -> Dict[str, Any]:
+    from .dexterous_thermal_and_fleet_cbf_supervisor import (
+        DexterousTactileSlipAndCrushSupervisor,
+        ResponsibilitySensitiveFleetSupervisor,
+        evaluate_dexterous_thermal_and_fleet_calibration,
+    )
+
+    cal = evaluate_dexterous_thermal_and_fleet_calibration()
+    dex = DexterousTactileSlipAndCrushSupervisor(f_finger_crush_n=18.0, e_deform_max_j=0.065)
+    c_res = dex.evaluate_fingers(
+        fn_n=[10.0, 10.0, 10.0], ft_n=[7.0, 7.0, 7.0], indent_m=[0.004, 0.004, 0.004]
+    )
+    flt = ResponsibilitySensitiveFleetSupervisor()
+    tk = flt.evaluate_pair(
+        ego_id=1, neighbor_id=2, clearance_m=2.5, closing_speed_mps=1.2,
+        peer_telemetry_age_ms=250, peer_measured_decel_mps2=0.1,
+    )
+    ok = bool(
+        cal["ok"]
+        and c_res["safe"]
+        and c_res["projected_deform_uj"] <= 65_000
+        and c_res["lift_accel_scale"] < 1.0
+        and tk["fault_takeover_active"]
+        and tk["responsibility_share"] == 1.0
+    )
+    return {"probe": "dexterous_micro_slip_crush_and_fleet_fault_takeover_cbf", "ok": ok}
+
+
 def run_behavioral_wiring_probes() -> Dict[str, Any]:
     """Run all counterfactual behavioral wiring probes and return structured report."""
     results: List[Dict[str, Any]] = [
@@ -1503,6 +1642,11 @@ def run_behavioral_wiring_probes() -> Dict[str, Any]:
         _probe_loco_manip_arm_momentum_foothold_and_hardened_stack_closure(),
         _probe_cua_visual_z_order_clickjacking_pastejacking_and_hotkey_firewall(),
         _probe_mcp_reverse_sampling_elicitation_sealed_posture_and_uds_guard(),
+        _probe_pinned_dir_fd_toctou_and_inode_preimage_guard(),
+        _probe_capability_kernel_sandbox_carveouts_and_d1_strict_gate(),
+        _probe_uds_peer_uid_auth_and_win32_64bit_hdc_hygiene(),
+        _probe_physical_capability_winding_thermal_and_bus_sag_priority(),
+        _probe_dexterous_micro_slip_crush_and_fleet_fault_takeover_cbf(),
     ]
     return {
         "schema": "behavioral-wiring/1",

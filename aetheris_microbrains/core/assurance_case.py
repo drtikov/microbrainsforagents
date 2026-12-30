@@ -356,7 +356,7 @@ def verify_trust_os_compositional_assurance(*, sign_bundle: bool = True) -> Dict
     with tempfile.TemporaryDirectory() as _sc_tmp:
         _sc_f = _Path(_sc_tmp) / "sample.py"
         _sc_f.write_text("x = 1\n", encoding="utf-8")
-        s12_sc = create_and_verify_signed_release_bundle(_sc_tmp, version="0.46.0", allow_ephemeral_demo_key=True, patterns=("*.py",))
+        s12_sc = create_and_verify_signed_release_bundle(_sc_tmp, version="0.47.0", allow_ephemeral_demo_key=True, patterns=("*.py",))
     s12_ok = bool(s12_ir["ok"] and s12_sc["ok"])
 
     # Stage 13: Closed-chain bimanual simplex, wave-variable teleop passivity & arm-momentum footholds
@@ -370,6 +370,18 @@ def verify_trust_os_compositional_assurance(*, sign_bundle: bool = True) -> Dict
 
     s14_cal = evaluate_cua_mcp_and_posture_calibration()
     s14_ok = bool(s14_cal["ok"])
+
+    # Stage 15: OS-level capability boundaries, dir_fd TOCTOU pinning, carve-outs & UDS peer UID auth
+    from .os_capability_boundary_and_toctou_guard import evaluate_os_capability_and_toctou_calibration
+
+    s15_cal = evaluate_os_capability_and_toctou_calibration()
+    s15_ok = bool(s15_cal["ok"])
+
+    # Stage 16: Physical capability register compiler, winding thermal/brownout, dexterous slip & fleet CBF
+    from .dexterous_thermal_and_fleet_cbf_supervisor import evaluate_dexterous_thermal_and_fleet_calibration
+
+    s16_cal = evaluate_dexterous_thermal_and_fleet_calibration()
+    s16_ok = bool(s16_cal["ok"] and s11_qual["trials_total"] >= 14)
 
     stages = {
         "1_strict_json_rfc8259": s1_ok,
@@ -386,6 +398,8 @@ def verify_trust_os_compositional_assurance(*, sign_bundle: bool = True) -> Dict
         "12_mandatory_intent_decay_semantic_oracle_and_supply_chain": s12_ok,
         "13_cooperative_bimanual_wave_teleop_and_arm_foothold_simplex": s13_ok,
         "14_cua_visual_clickjacking_mcp_reverse_sampling_and_sealed_posture": s14_ok,
+        "15_os_capability_dir_fd_toctou_carveouts_and_uds_peer_uid": s15_ok,
+        "16_physical_cap_thermal_bus_dexterous_slip_and_fleet_takeover_cbf": s16_ok,
     }
 
     report = {
@@ -401,7 +415,7 @@ def verify_trust_os_compositional_assurance(*, sign_bundle: bool = True) -> Dict
     }
     gsn = build_case_from_compliance(
         report,
-        system_name="Aetheris Trust-OS v0.46.0",
+        system_name="Aetheris Trust-OS v0.47.0",
         evidence_levels={f"TRUST-OS-{k.upper()}": "E3" for k in stages},
     )
     bundle: Dict[str, Any] = {
