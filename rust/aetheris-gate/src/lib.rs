@@ -1273,10 +1273,10 @@ pub extern "C" fn aetheris_rt_cbf_watchdog_scale(age_ms: f64, ttl_ms: f64, ramp_
     rt_cbf::watchdog_authority_scale(age_ms, ttl_ms, ramp_ms)
 }
 
-/// Returns the packed v0.46.0 real-time C-ABI version (`0x002E0001`).
+/// Returns the packed v0.47.0 real-time C-ABI version (`0x002F0001`).
 #[no_mangle]
 pub extern "C" fn aetheris_rt_abi_version() -> u32 {
-    0x002E_0001
+    0x002F_0001
 }
 
 /// Evaluates the C2 quintic minimum-jerk blend kernel `(alpha, dalpha, ddalpha)` on `s in [0, 1]`.
@@ -2499,6 +2499,280 @@ pub extern "C" fn aetheris_rt_verify_sealed_posture(
         strict_or_prod_profile != 0,
         seal_mac_valid != 0,
     ) as i32
+}
+
+/// Verifies `openat2`-equivalent confined path walk and inode/preimage seal (`v0.47.0`).
+#[allow(clippy::too_many_arguments)]
+#[no_mangle]
+pub extern "C" fn aetheris_rt_verify_confined_path_seal(
+    is_relative: i32,
+    has_dotdot_or_nul: i32,
+    intermediate_symlink_or_reparse: i32,
+    leaf_symlink_or_nonregular: i32,
+    has_device_or_ads_syntax: i32,
+    expected_dev: u64,
+    observed_dev: u64,
+    expected_ino: u64,
+    observed_ino: u64,
+    preimage_hash64_expected: u64,
+    preimage_hash64_observed: u64,
+    check_preimage: i32,
+) -> i32 {
+    let rep = aetheris_rt_core::os_capability_and_dexterous_fleet_tcb::verify_confined_path_walk_and_inode_seal(
+        is_relative != 0,
+        has_dotdot_or_nul != 0,
+        intermediate_symlink_or_reparse != 0,
+        leaf_symlink_or_nonregular != 0,
+        has_device_or_ads_syntax != 0,
+        expected_dev,
+        observed_dev,
+        expected_ino,
+        observed_ino,
+        preimage_hash64_expected,
+        preimage_hash64_observed,
+        check_preimage != 0,
+    );
+    rep.verdict as i32
+}
+
+/// Verifies UDS peer UID, socket hygiene, sandbox carve-out isolation & D1 policy (`v0.47.0`).
+///
+/// # Safety
+/// `out_degraded_warning` may be null; if non-null it must point to a valid writable `i32`.
+#[allow(clippy::too_many_arguments)]
+#[no_mangle]
+pub unsafe extern "C" fn aetheris_rt_verify_uds_peer_and_carveout(
+    peer_uid: u32,
+    expected_uid: u32,
+    dir_mode_0700_ok: i32,
+    socket_not_symlink: i32,
+    writable_mask: u32,
+    secret_blackhole_mask: u32,
+    control_plane_ro_mask: u32,
+    kernel_sandbox_available: i32,
+    strict_profile: i32,
+    require_kernel_sandbox: i32,
+    out_degraded_warning: *mut i32,
+) -> i32 {
+    let rep = aetheris_rt_core::os_capability_and_dexterous_fleet_tcb::verify_uds_peer_credential_and_sandbox_carveout(
+        peer_uid,
+        expected_uid,
+        dir_mode_0700_ok != 0,
+        socket_not_symlink != 0,
+        writable_mask,
+        secret_blackhole_mask,
+        control_plane_ro_mask,
+        kernel_sandbox_available != 0,
+        strict_profile != 0,
+        require_kernel_sandbox != 0,
+    );
+    if !out_degraded_warning.is_null() {
+        // SAFETY: Null check passed above; caller guarantees aligned writable `i32`.
+        unsafe {
+            *out_degraded_warning = i32::from(rep.degraded_warning);
+        }
+    }
+    rep.verdict as i32
+}
+
+/// Compiles physical capability caveats, winding thermal state & D2 bus priority (`v0.47.0`).
+///
+/// # Safety
+/// Non-null output pointers (`out_tau_cap_mnm`, `out_dq_cap_mrad_s`, `out_next_temp_deci_c`,
+/// `out_thermal_scale_q16`, `out_manip_bus_scale_q16`) must each point to valid writable scalars.
+#[allow(clippy::too_many_arguments)]
+#[no_mangle]
+pub unsafe extern "C" fn aetheris_rt_verify_physical_cap_thermal_bus(
+    joint_index: u8,
+    allowed_joint_mask: u64,
+    lease_remaining_ms: u32,
+    e_max_mj: u32,
+    f_max_mn: u32,
+    inertia_gm2: u32,
+    lever_arm_mm: u32,
+    hw_tau_max_mnm: u32,
+    winding_temp_deci_c: i32,
+    current_ma: u32,
+    resistance_mohm: u32,
+    c_th_mj_per_c: u32,
+    r_th_mk_per_w: u32,
+    amb_temp_deci_c: i32,
+    dt_ms: u32,
+    temp_warn_deci_c: i32,
+    temp_trip_deci_c: i32,
+    bus_voltage_mv: u32,
+    bus_warn_mv: u32,
+    bus_crit_mv: u32,
+    total_power_budget_mw: u32,
+    balance_power_req_mw: u32,
+    manip_power_req_mw: u32,
+    is_balance_joint: i32,
+    out_tau_cap_mnm: *mut u32,
+    out_dq_cap_mrad_s: *mut u32,
+    out_next_temp_deci_c: *mut i32,
+    out_thermal_scale_q16: *mut i32,
+    out_manip_bus_scale_q16: *mut i32,
+) -> i32 {
+    let rep = aetheris_rt_core::os_capability_and_dexterous_fleet_tcb::verify_physical_capability_thermal_and_bus_sag(
+        joint_index,
+        allowed_joint_mask,
+        lease_remaining_ms,
+        e_max_mj,
+        f_max_mn,
+        inertia_gm2,
+        lever_arm_mm,
+        hw_tau_max_mnm,
+        winding_temp_deci_c,
+        current_ma,
+        resistance_mohm,
+        c_th_mj_per_c,
+        r_th_mk_per_w,
+        amb_temp_deci_c,
+        dt_ms,
+        temp_warn_deci_c,
+        temp_trip_deci_c,
+        bus_voltage_mv,
+        bus_warn_mv,
+        bus_crit_mv,
+        total_power_budget_mw,
+        balance_power_req_mw,
+        manip_power_req_mw,
+        is_balance_joint != 0,
+    );
+    // SAFETY: Each pointer is checked non-null before write; caller guarantees alignment.
+    unsafe {
+        if !out_tau_cap_mnm.is_null() {
+            *out_tau_cap_mnm = rep.tau_cap_mnm;
+        }
+        if !out_dq_cap_mrad_s.is_null() {
+            *out_dq_cap_mrad_s = rep.dq_cap_mrad_s;
+        }
+        if !out_next_temp_deci_c.is_null() {
+            *out_next_temp_deci_c = rep.next_temp_deci_c;
+        }
+        if !out_thermal_scale_q16.is_null() {
+            *out_thermal_scale_q16 = rep.thermal_scale_q16;
+        }
+        if !out_manip_bus_scale_q16.is_null() {
+            *out_manip_bus_scale_q16 = rep.manip_bus_scale_q16;
+        }
+    }
+    rep.verdict as i32
+}
+
+/// Evaluates 3-finger dexterous tactile micro-slip preload and crush-work barrier (`v0.47.0`).
+///
+/// # Safety
+/// Non-null output pointers (`out_boost3`, `out_projected_deform_uj`, `out_lift_accel_scale_q16`,
+/// `out_max_slip_ratio_q16`) must point to valid writable scalars/array (`out_boost3` len >= 3).
+#[allow(clippy::too_many_arguments)]
+#[no_mangle]
+pub unsafe extern "C" fn aetheris_rt_verify_dexterous_slip_crush(
+    fn0: u32,
+    fn1: u32,
+    fn2: u32,
+    ft0: u32,
+    ft1: u32,
+    ft2: u32,
+    dx0: u32,
+    dx1: u32,
+    dx2: u32,
+    mu_q16: i32,
+    slip_warn_q16: i32,
+    slip_target_q16: i32,
+    f_finger_crush_mn: u32,
+    e_deform_max_uj: u32,
+    out_boost3: *mut u32,
+    out_projected_deform_uj: *mut u32,
+    out_lift_accel_scale_q16: *mut i32,
+    out_max_slip_ratio_q16: *mut i32,
+) -> i32 {
+    let rep = aetheris_rt_core::os_capability_and_dexterous_fleet_tcb::verify_dexterous_multifinger_slip_and_crush_work(
+        [fn0, fn1, fn2],
+        [ft0, ft1, ft2],
+        [dx0, dx1, dx2],
+        mu_q16,
+        slip_warn_q16,
+        slip_target_q16,
+        f_finger_crush_mn,
+        e_deform_max_uj,
+    );
+    // SAFETY: Each pointer is checked non-null before write; caller guarantees valid buffers.
+    unsafe {
+        if !out_boost3.is_null() {
+            *out_boost3.add(0) = rep.preload_boost_mn[0];
+            *out_boost3.add(1) = rep.preload_boost_mn[1];
+            *out_boost3.add(2) = rep.preload_boost_mn[2];
+        }
+        if !out_projected_deform_uj.is_null() {
+            *out_projected_deform_uj = rep.projected_deform_uj;
+        }
+        if !out_lift_accel_scale_q16.is_null() {
+            *out_lift_accel_scale_q16 = rep.lift_accel_scale_q16;
+        }
+        if !out_max_slip_ratio_q16.is_null() {
+            *out_max_slip_ratio_q16 = rep.max_slip_ratio_q16;
+        }
+    }
+    rep.verdict as i32
+}
+
+/// Evaluates pairwise fleet reciprocal CBF with D3 fault takeover & right-hand deflection (`v0.47.0`).
+///
+/// # Safety
+/// Non-null output pointers must point to valid aligned writable scalars.
+#[allow(clippy::too_many_arguments)]
+#[no_mangle]
+pub unsafe extern "C" fn aetheris_rt_verify_fleet_takeover_cbf(
+    ego_id: u32,
+    neighbor_id: u32,
+    clearance_mm: i32,
+    safety_margin_mm: i32,
+    closing_speed_mmps: i32,
+    cross_speed_mmps: i32,
+    max_decel_mmps2: u32,
+    peer_telemetry_age_ms: u32,
+    max_stale_ms: u32,
+    peer_expected_decel_mmps2: u32,
+    peer_measured_decel_mmps2: u32,
+    max_braking_lag_mmps2: u32,
+    nominal_share_q16: i32,
+    out_responsibility_q16: *mut i32,
+    out_required_ego_decel_mmps2: *mut u32,
+    out_lateral_deflect_mmps: *mut i32,
+    out_fault_takeover: *mut i32,
+) -> i32 {
+    let rep = aetheris_rt_core::os_capability_and_dexterous_fleet_tcb::verify_fleet_reciprocal_cbf_and_fault_takeover(
+        ego_id,
+        neighbor_id,
+        clearance_mm,
+        safety_margin_mm,
+        closing_speed_mmps,
+        cross_speed_mmps,
+        max_decel_mmps2,
+        peer_telemetry_age_ms,
+        max_stale_ms,
+        peer_expected_decel_mmps2,
+        peer_measured_decel_mmps2,
+        max_braking_lag_mmps2,
+        nominal_share_q16,
+    );
+    // SAFETY: Each pointer is checked non-null before write; caller guarantees alignment.
+    unsafe {
+        if !out_responsibility_q16.is_null() {
+            *out_responsibility_q16 = rep.responsibility_q16;
+        }
+        if !out_required_ego_decel_mmps2.is_null() {
+            *out_required_ego_decel_mmps2 = rep.required_ego_decel_mmps2;
+        }
+        if !out_lateral_deflect_mmps.is_null() {
+            *out_lateral_deflect_mmps = rep.lateral_deflect_mmps;
+        }
+        if !out_fault_takeover.is_null() {
+            *out_fault_takeover = i32::from(rep.fault_takeover_active);
+        }
+    }
+    rep.verdict as i32
 }
 
 /// Zero-heap C-ABI ISO/TS 15066 Speed & Separation Monitoring max safe speed (m/s).
@@ -5728,6 +6002,42 @@ mod tests {
             Some("cua_hotkey_or_pastejacking_escape_blocked")
         );
 
-        assert_eq!(aetheris_rt_abi_version(), 0x002E_0001);
+        assert_eq!(aetheris_rt_abi_version(), 0x002F_0001);
+    }
+
+    #[test]
+    fn v047_os_capability_dexterous_and_fleet_cabi_exports() {
+        assert_eq!(
+            aetheris_rt_verify_confined_path_seal(1, 0, 0, 0, 0, 1, 1, 2, 2, 9, 9, 1),
+            0
+        );
+        assert_eq!(
+            aetheris_rt_verify_confined_path_seal(1, 0, 1, 0, 0, 1, 1, 2, 2, 9, 9, 1),
+            2
+        );
+        let mut degraded = -1i32;
+        // SAFETY: `degraded` is a valid local writable `i32`.
+        let u = unsafe {
+            aetheris_rt_verify_uds_peer_and_carveout(
+                1000, 1000, 1, 1, 0, 0b10, 0b01, 0, 1, 1, &mut degraded,
+            )
+        };
+        assert_eq!(u, 5);
+        assert_eq!(degraded, 0);
+
+        let mut resp = 0i32;
+        let mut req_dec = 0u32;
+        let mut lat = 0i32;
+        let mut ft = 0i32;
+        // SAFETY: all pointers reference valid local writable stack variables.
+        let fv = unsafe {
+            aetheris_rt_verify_fleet_takeover_cbf(
+                1, 2, 2500, 300, 1200, 0, 3000, 200, 100, 500, 100, 100, 32768, &mut resp,
+                &mut req_dec, &mut lat, &mut ft,
+            )
+        };
+        assert_eq!(fv, 2);
+        assert_eq!(resp, 65536);
+        assert_eq!(ft, 1);
     }
 }

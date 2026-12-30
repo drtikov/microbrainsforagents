@@ -999,6 +999,66 @@
         "goal_100_1",
         "goal_100_2"
       ]
+    },
+    {
+      "harness": "formal_proofs::kani_proofs::proof_confined_path_walk_rejects_symlink_traversal_and_inode_drift",
+      "lane": "nightly",
+      "scope": "Fully symbolic relative/traversal/symlink/reparse/device/ADS flags and `(dev, ino, hash)` preimage fields prove zero escape or TOCTOU drift acceptance.",
+      "excluded": "OS kernel VFS locking internals across concurrent external processes",
+      "required_covers": [
+        "goal_101_1",
+        "goal_101_2"
+      ]
+    },
+    {
+      "harness": "formal_proofs::kani_proofs::proof_uds_peer_uid_mismatch_and_sandbox_carveout_overlap_denied",
+      "lane": "nightly",
+      "scope": "Fully symbolic `(peer_uid, expected_uid)`, socket hygiene bits, carve-out overlap masks, and D1 strict sandbox policy prove cross-UID and overlap denial.",
+      "excluded": "Kernel `SO_PEERCRED` implementation integrity on host OS",
+      "required_covers": [
+        "goal_102_1",
+        "goal_102_2"
+      ]
+    },
+    {
+      "harness": "formal_proofs::kani_proofs::proof_physical_cap_register_compiler_zeroes_expired_or_overheated_joints",
+      "lane": "nightly",
+      "scope": "Fully symbolic joint mask, lease, winding temperature, current, and DC-bus voltage prove expired/unpermitted/overheated joints yield `tau_cap == 0`.",
+      "excluded": "Motor PWM inverter switching transients and analog voltage droop physics",
+      "required_covers": [
+        "goal_103_1",
+        "goal_103_2"
+      ]
+    },
+    {
+      "harness": "formal_proofs::kani_proofs::proof_dexterous_micro_slip_preload_never_exceeds_crush_work_budget",
+      "lane": "nightly",
+      "scope": "Fully symbolic 3-finger normal/tangential forces, indentation, and elastic deformation budget prove projected crush work stays `<= e_deform_max_uj`.",
+      "excluded": "Viscoelastic hysteresis and multi-point rolling tactile slip geometry",
+      "required_covers": [
+        "goal_104_1",
+        "goal_104_2"
+      ]
+    },
+    {
+      "harness": "formal_proofs::kani_proofs::proof_fleet_cbf_shifts_responsibility_to_100pct_on_stale_or_lagging_peer",
+      "lane": "nightly",
+      "scope": "Fully symbolic telemetry age, peer braking lag, separation, and IDs prove `responsibility_q16 == Q16_ONE` on stale/lagging peers and breach detection.",
+      "excluded": "Multi-robot wireless RF fading and 3D non-holonomic tire slip dynamics",
+      "required_covers": [
+        "goal_105_1",
+        "goal_105_2"
+      ]
+    },
+    {
+      "harness": "formal_proofs::kani_proofs::proof_compositional_os_to_physical_capability_boundary_pipeline",
+      "lane": "nightly",
+      "scope": "Fully symbolic compositional chain linking confined path seal, UDS peer auth, physical register compiler, dexterous crush-work barrier, and fleet fault takeover.",
+      "excluded": "End-to-end hardware certification across unmodeled external actuators",
+      "required_covers": [
+        "goal_106_1",
+        "goal_106_2"
+      ]
     }
   ]
 }

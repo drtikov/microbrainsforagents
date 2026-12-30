@@ -3594,6 +3594,285 @@ mod kani_proofs {
         kani::cover!(v == SealedPostureVerdict::Intact, "goal_100_1");
         kani::cover!(v == SealedPostureVerdict::MonotonicSecurityBitDowngraded, "goal_100_2");
     }
+
+    #[kani::proof]
+    fn proof_confined_path_walk_rejects_symlink_traversal_and_inode_drift() {
+        use crate::os_capability_and_dexterous_fleet_tcb::{
+            verify_confined_path_walk_and_inode_seal, ConfinedPathSealVerdict,
+        };
+
+        let is_rel: bool = kani::any();
+        let dotdot_nul: bool = kani::any();
+        let inter_sym: bool = kani::any();
+        let leaf_sym: bool = kani::any();
+        let dev_ads: bool = kani::any();
+        let exp_dev: u64 = kani::any();
+        let obs_dev: u64 = kani::any();
+        let exp_ino: u64 = kani::any();
+        let obs_ino: u64 = kani::any();
+        let exp_h: u64 = kani::any();
+        let obs_h: u64 = kani::any();
+        let chk_h: bool = kani::any();
+
+        let rep = verify_confined_path_walk_and_inode_seal(
+            is_rel, dotdot_nul, inter_sym, leaf_sym, dev_ads, exp_dev, obs_dev, exp_ino, obs_ino,
+            exp_h, obs_h, chk_h,
+        );
+        let expected_ok = is_rel
+            && !dotdot_nul
+            && !inter_sym
+            && !leaf_sym
+            && !dev_ads
+            && exp_dev == obs_dev
+            && exp_ino == obs_ino
+            && (!chk_h || exp_h == obs_h);
+        assert!(rep.allow == expected_ok);
+        if rep.allow {
+            assert_eq!(rep.verdict, ConfinedPathSealVerdict::AllowedSealed);
+        }
+
+        kani::cover!(rep.allow, "goal_101_1");
+        kani::cover!(!rep.allow, "goal_101_2");
+    }
+
+    #[kani::proof]
+    fn proof_uds_peer_uid_mismatch_and_sandbox_carveout_overlap_denied() {
+        use crate::os_capability_and_dexterous_fleet_tcb::{
+            verify_uds_peer_credential_and_sandbox_carveout, UdsAndCarveoutVerdict,
+        };
+
+        let peer_uid: u32 = kani::any();
+        let exp_uid: u32 = kani::any();
+        let mode_ok: bool = kani::any();
+        let not_sym: bool = kani::any();
+        let w_mask: u32 = kani::any();
+        let sec_mask: u32 = kani::any();
+        let cp_mask: u32 = kani::any();
+        let sb_avail: bool = kani::any();
+        let strict: bool = kani::any();
+        let req_sb: bool = kani::any();
+
+        let rep = verify_uds_peer_credential_and_sandbox_carveout(
+            peer_uid, exp_uid, mode_ok, not_sym, w_mask, sec_mask, cp_mask, sb_avail, strict,
+            req_sb,
+        );
+        if peer_uid != exp_uid {
+            assert!(!rep.allow && rep.verdict == UdsAndCarveoutVerdict::PeerUidMismatch);
+        } else if !mode_ok || !not_sym {
+            assert!(!rep.allow && rep.verdict == UdsAndCarveoutVerdict::SocketModeOrSymlinkUnsafe);
+        } else if (w_mask & sec_mask) != 0 {
+            assert!(!rep.allow && rep.verdict == UdsAndCarveoutVerdict::SecretBlackholeOverlap);
+        } else if (w_mask & cp_mask) != 0 {
+            assert!(!rep.allow && rep.verdict == UdsAndCarveoutVerdict::ControlPlaneWriteOverlap);
+        } else if req_sb && !sb_avail && strict {
+            assert!(
+                !rep.allow
+                    && rep.verdict == UdsAndCarveoutVerdict::KernelSandboxRequiredUnavailable
+            );
+        } else if req_sb && !sb_avail && !strict {
+            assert!(rep.allow && rep.degraded_warning);
+        } else {
+            assert!(rep.allow && !rep.degraded_warning);
+        }
+
+        kani::cover!(rep.allow && !rep.degraded_warning, "goal_102_1");
+        kani::cover!(!rep.allow, "goal_102_2");
+    }
+
+    #[kani::proof]
+    fn proof_physical_cap_register_compiler_zeroes_expired_or_overheated_joints() {
+        use crate::os_capability_and_dexterous_fleet_tcb::{
+            verify_physical_capability_thermal_and_bus_sag, PhysicalCapThermalVerdict, Q16_ONE,
+        };
+
+        let joint_idx: u8 = kani::any();
+        let mask: u64 = kani::any();
+        let lease: u32 = kani::any();
+        let temp_raw: i16 = kani::any();
+        let bus_mv: u16 = kani::any();
+        let is_bal: bool = kani::any();
+        let cur_ma: u16 = kani::any();
+
+        let rep = verify_physical_capability_thermal_and_bus_sag(
+            joint_idx % 64,
+            mask,
+            lease,
+            5_000,
+            60_000,
+            500,
+            250,
+            18_000,
+            (temp_raw as i32) / 16,
+            cur_ma as u32,
+            400,
+            10_000,
+            2_000,
+            250,
+            10,
+            750,
+            950,
+            bus_mv as u32,
+            42_000,
+            36_000,
+            400_000,
+            300_000,
+            200_000,
+            is_bal,
+        );
+        let permitted = (mask & (1u64 << (joint_idx % 64))) != 0;
+        if !permitted || lease == 0 {
+            assert!(!rep.allow_motion && rep.tau_cap_mnm == 0 && rep.dq_cap_mrad_s == 0);
+            assert_eq!(rep.verdict, PhysicalCapThermalVerdict::JointUnpermittedOrLeaseExpired);
+        } else if rep.next_temp_deci_c >= 950 {
+            assert!(!rep.allow_motion && rep.tau_cap_mnm == 0);
+            assert_eq!(rep.verdict, PhysicalCapThermalVerdict::ThermalCutoffLatched);
+        } else {
+            assert!(rep.thermal_scale_q16 > 0 && rep.thermal_scale_q16 <= Q16_ONE);
+            assert!(rep.tau_cap_mnm <= 15_000);
+        }
+
+        kani::cover!(rep.allow_motion, "goal_103_1");
+        kani::cover!(!rep.allow_motion, "goal_103_2");
+    }
+
+    #[kani::proof]
+    fn proof_dexterous_micro_slip_preload_never_exceeds_crush_work_budget() {
+        use crate::os_capability_and_dexterous_fleet_tcb::{
+            verify_dexterous_multifinger_slip_and_crush_work, DexterousSlipCrushVerdict, Q16_ONE,
+        };
+
+        let f0: u16 = kani::any();
+        let f1: u16 = kani::any();
+        let f2: u16 = kani::any();
+        let t0: u16 = kani::any();
+        let t1: u16 = kani::any();
+        let t2: u16 = kani::any();
+        let dx: u16 = kani::any();
+        let e_max: u32 = kani::any();
+
+        let dx_capped = (dx as u32) % 4_000;
+        let rep = verify_dexterous_multifinger_slip_and_crush_work(
+            [f0 as u32, f1 as u32, f2 as u32],
+            [t0 as u32, t1 as u32, t2 as u32],
+            [dx_capped, dx_capped, dx_capped],
+            45_875,
+            51_118,
+            42_598,
+            30_000,
+            e_max,
+        );
+        if rep.safe {
+            assert!(rep.projected_deform_uj <= e_max);
+            assert!(rep.lift_accel_scale_q16 >= 0 && rep.lift_accel_scale_q16 <= Q16_ONE);
+        } else {
+            assert_eq!(rep.verdict, DexterousSlipCrushVerdict::CrushCeilingLatched);
+            assert_eq!(rep.lift_accel_scale_q16, 0);
+        }
+
+        kani::cover!(rep.safe, "goal_104_1");
+        kani::cover!(!rep.safe, "goal_104_2");
+    }
+
+    #[kani::proof]
+    fn proof_fleet_cbf_shifts_responsibility_to_100pct_on_stale_or_lagging_peer() {
+        use crate::os_capability_and_dexterous_fleet_tcb::{
+            verify_fleet_reciprocal_cbf_and_fault_takeover, FleetTakeoverVerdict, Q16_ONE,
+        };
+
+        let ego_id: u32 = kani::any();
+        let nbr_id: u32 = kani::any();
+        let clear_raw: i16 = kani::any();
+        let close_raw: i16 = kani::any();
+        let age_ms: u16 = kani::any();
+        let exp_dec: u16 = kani::any();
+        let meas_dec: u16 = kani::any();
+        let share_raw: u16 = kani::any();
+
+        let rep = verify_fleet_reciprocal_cbf_and_fault_takeover(
+            ego_id,
+            nbr_id,
+            clear_raw as i32,
+            300,
+            close_raw as i32,
+            0,
+            3_000,
+            age_ms as u32,
+            100,
+            exp_dec as u32,
+            meas_dec as u32,
+            100,
+            share_raw as i32,
+        );
+        let expected_fault = (age_ms as u32) > 100
+            || (exp_dec as u32).saturating_sub(meas_dec as u32) > 100;
+        assert_eq!(rep.fault_takeover_active, expected_fault);
+        if expected_fault {
+            assert_eq!(rep.responsibility_q16, Q16_ONE);
+        }
+        if (clear_raw as i32) <= 300 {
+            assert!(!rep.safe && rep.verdict == FleetTakeoverVerdict::EmergencyStopEnvelopeBreached);
+        }
+
+        kani::cover!(rep.fault_takeover_active, "goal_105_1");
+        kani::cover!(!rep.fault_takeover_active && rep.safe, "goal_105_2");
+    }
+
+    #[kani::proof]
+    fn proof_compositional_os_to_physical_capability_boundary_pipeline() {
+        use crate::os_capability_and_dexterous_fleet_tcb::{
+            verify_confined_path_walk_and_inode_seal,
+            verify_dexterous_multifinger_slip_and_crush_work,
+            verify_fleet_reciprocal_cbf_and_fault_takeover,
+            verify_physical_capability_thermal_and_bus_sag,
+            verify_uds_peer_credential_and_sandbox_carveout, Q16_ONE,
+        };
+
+        let inter_sym: bool = kani::any();
+        let peer_uid: u32 = kani::any();
+        let w_mask: u32 = kani::any();
+        let lease: u32 = kani::any();
+        let fn0: u16 = kani::any();
+        let age_ms: u16 = kani::any();
+
+        let p = verify_confined_path_walk_and_inode_seal(
+            true, false, inter_sym, false, false, 1, 1, 9, 9, 55, 55, true,
+        );
+        let u = verify_uds_peer_credential_and_sandbox_carveout(
+            peer_uid, 1000, true, true, w_mask, 0b10, 0b01, true, true, true,
+        );
+        let r = verify_physical_capability_thermal_and_bus_sag(
+            0, 1, lease, 4000, 50_000, 500, 200, 10_000, 400, 1000, 400, 10_000, 2000, 250, 10,
+            750, 950, 48_000, 42_000, 36_000, 400_000, 200_000, 100_000, true,
+        );
+        let d = verify_dexterous_multifinger_slip_and_crush_work(
+            [fn0 as u32, 10_000, 10_000],
+            [2_000, 2_000, 2_000],
+            [1_000, 1_000, 1_000],
+            45_875,
+            51_118,
+            42_598,
+            30_000,
+            80_000,
+        );
+        let f = verify_fleet_reciprocal_cbf_and_fault_takeover(
+            1, 2, 3_000, 300, 1_000, 0, 3_000, age_ms as u32, 100, 500, 500, 100, 32_768,
+        );
+
+        let all_ok = p.allow && u.allow && r.allow_motion && d.safe && f.safe;
+        if all_ok {
+            assert!(!inter_sym);
+            assert_eq!(peer_uid, 1000);
+            assert_eq!(w_mask & 0b11, 0);
+            assert!(lease > 0 && r.tau_cap_mnm > 0);
+            assert!(d.projected_deform_uj <= 80_000);
+            if (age_ms as u32) > 100 {
+                assert_eq!(f.responsibility_q16, Q16_ONE);
+            }
+        }
+
+        kani::cover!(all_ok, "goal_106_1");
+        kani::cover!(!all_ok, "goal_106_2");
+    }
 }
 
 #[cfg(test)]

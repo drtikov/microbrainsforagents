@@ -917,6 +917,35 @@ pub fn run_sandbox_command(args: &[String]) -> i32 {
     }
 }
 
+/// Validates server-side UDS bind parent directory permissions (`0o700` on POSIX)
+/// and ensures neither parent nor socket path is a symlink (`v0.47.0`).
+pub fn validate_secure_uds_bind_directory(socket_path: &std::path::Path) -> Result<(), String> {
+    let parent = socket_path
+        .parent()
+        .ok_or_else(|| "uds socket path has no parent directory".to_string())?;
+    let p_meta = std::fs::symlink_metadata(parent)
+        .map_err(|e| format!("uds parent metadata failed: {e}"))?;
+    if p_meta.file_type().is_symlink() || !p_meta.is_dir() {
+        return Err("uds parent directory must be a real non-symlink directory".to_string());
+    }
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        let mode = p_meta.permissions().mode() & 0o777;
+        if (mode & 0o077) != 0 {
+            return Err(format!(
+                "uds parent directory mode {mode:o} exposes group/other access; require 0700"
+            ));
+        }
+    }
+    if let Ok(s_meta) = std::fs::symlink_metadata(socket_path) {
+        if s_meta.file_type().is_symlink() {
+            return Err("uds socket target must not be a symlink".to_string());
+        }
+    }
+    Ok(())
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1026,5 +1055,21 @@ mod tests {
             let _guard = win_job::JobGuard::create(None, None, true)
                 .expect("JobGuard with BasicUIRestrictions should succeed");
         }
+    }
+
+    #[test]
+    fn validates_secure_uds_bind_directory_rejects_missing_parent() {
+        let missing = PathBuf::from("nonexistent_aetheris_uds_dir_v047").join("hook.sock");
+        assert!(validate_secure_uds_bind_directory(&missing).is_err());
+        let tmp = env::temp_dir().join(format!("aetheris_uds_bind_{}", std::process::id()));
+        let _ = std::fs::create_dir_all(&tmp);
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            let _ = std::fs::set_permissions(&tmp, std::fs::Permissions::from_mode(0o700));
+        }
+        let sock = tmp.join("hook.sock");
+        assert!(validate_secure_uds_bind_directory(&sock).is_ok());
+        let _ = std::fs::remove_dir_all(&tmp);
     }
 }
