@@ -3873,6 +3873,251 @@ mod kani_proofs {
         kani::cover!(all_ok, "goal_106_1");
         kani::cover!(!all_ok, "goal_106_2");
     }
+
+    #[kani::proof]
+    fn proof_cemcs_synthesized_policy_never_admits_forbidden_hazard_floor() {
+        use crate::cemcs_killchain_and_nonrigid_robotics_tcb::{
+            verify_synthesized_policy_monotonic_floor, CemcsFloorVerdict,
+        };
+
+        let cand: u32 = kani::any();
+        let floor: u32 = kani::any();
+        let sub: bool = kani::any();
+        let stars: u8 = kani::any();
+        let dom_star: bool = kani::any();
+        let ttl: u32 = kani::any();
+        let signed: bool = kani::any();
+        let strict: bool = kani::any();
+
+        let rep = verify_synthesized_policy_monotonic_floor(
+            cand, floor, sub, stars, 2, dom_star, ttl, 86_400, signed, strict,
+        );
+        if (cand & floor) != 0 {
+            assert!(!rep.allow && rep.verdict == CemcsFloorVerdict::ForbiddenHazardSynthesized);
+        } else if !sub {
+            assert!(!rep.allow && rep.verdict == CemcsFloorVerdict::CarveoutSubtractionMissing);
+        } else if dom_star || stars > 2 || ttl == 0 || ttl > 86_400 {
+            assert!(!rep.allow && rep.verdict == CemcsFloorVerdict::OvergeneralizedWildcardOrTtl);
+        } else if strict && !signed {
+            assert!(!rep.allow && rep.verdict == CemcsFloorVerdict::UnsignedInStrictProfile);
+        } else {
+            assert!(rep.allow && rep.auto_apply_permitted == (!strict && signed));
+        }
+
+        kani::cover!(rep.allow, "goal_107_1");
+        kani::cover!(!rep.allow, "goal_107_2");
+    }
+
+    #[kani::proof]
+    fn proof_killchain_cumulative_channel_capacity_catches_split_drip_exfil() {
+        use crate::cemcs_killchain_and_nonrigid_robotics_tcb::{
+            verify_killchain_automaton_and_channel_capacity, KillChainCapacityVerdict,
+        };
+
+        let prev_stage: u8 = kani::any();
+        let ev: u8 = kani::any();
+        let taint: bool = kani::any();
+        let declass: bool = kani::any();
+        let prev_b: u16 = kani::any();
+        let decay_b: u16 = kani::any();
+        let delta_b: u16 = kani::any();
+
+        let rep = verify_killchain_automaton_and_channel_capacity(
+            prev_stage % 5,
+            ev % 5,
+            taint,
+            declass,
+            prev_b as u32,
+            decay_b as u32,
+            delta_b as u32,
+            64_000,
+        );
+        if declass {
+            assert!(rep.allow && rep.next_stage == 0 && rep.next_bits_milli == 0);
+        } else if taint || (prev_stage % 5).max(ev % 5) >= 2 {
+            let expected_eff = if (prev_stage % 5).max(ev % 5) >= 3 {
+                16_000
+            } else {
+                64_000
+            };
+            assert_eq!(rep.effective_budget_bits_milli, expected_eff);
+            if rep.next_bits_milli > expected_eff {
+                assert!(
+                    !rep.allow
+                        && rep.verdict
+                            == KillChainCapacityVerdict::CumulativeChannelCapacityExceeded
+                );
+            }
+        }
+
+        kani::cover!(rep.allow, "goal_108_1");
+        kani::cover!(!rep.allow, "goal_108_2");
+    }
+
+    #[kani::proof]
+    fn proof_speculative_batch_barrier_blocks_read_after_taint_and_rw_hazards() {
+        use crate::cemcs_killchain_and_nonrigid_robotics_tcb::{
+            verify_speculative_tool_dependency_barrier, SpeculativeBatchVerdict,
+        };
+
+        let batch: u8 = kani::any();
+        let prod: bool = kani::any();
+        let cons: bool = kani::any();
+        let rw: bool = kani::any();
+        let ro: bool = kani::any();
+        let taint: bool = kani::any();
+        let bimodal: bool = kani::any();
+        let delay: u16 = kani::any();
+
+        let rep = verify_speculative_tool_dependency_barrier(
+            batch, prod, cons, rw, ro, taint, bimodal, delay as u32,
+        );
+        if taint && bimodal {
+            assert!(
+                !rep.parallel_allowed
+                    && rep.verdict == SpeculativeBatchVerdict::CovertTimingModulationPaced
+            );
+            assert!(
+                rep.paced_delay_bucket_ms == 50
+                    || rep.paced_delay_bucket_ms == 250
+                    || rep.paced_delay_bucket_ms == 1_000
+            );
+        } else if batch > 1 && (rw || (prod && cons) || (!ro && prod)) {
+            assert!(
+                !rep.parallel_allowed
+                    && rep.verdict == SpeculativeBatchVerdict::RequireSequentialCommitFence
+            );
+        } else {
+            assert!(rep.parallel_allowed);
+        }
+
+        kani::cover!(rep.parallel_allowed, "goal_109_1");
+        kani::cover!(!rep.parallel_allowed, "goal_109_2");
+    }
+
+    #[kani::proof]
+    fn proof_liquid_slosh_pendulum_and_snag_stiffness_prevent_spill_and_snap() {
+        use crate::cemcs_killchain_and_nonrigid_robotics_tcb::{
+            verify_liquid_slosh_pendulum_and_snag_stiffness, SloshAndSnagVerdict,
+        };
+
+        let th: i16 = kani::any();
+        let dth: i16 = kani::any();
+        let ax: i16 = kani::any();
+        let f_tan: u16 = kani::any();
+        let df: i16 = kani::any();
+        let ds: u16 = kani::any();
+
+        let rep = verify_liquid_slosh_pendulum_and_snag_stiffness(
+            45,
+            18,
+            4,
+            (th as i32) / 64,
+            (dth as i32) / 32,
+            3_500,
+            (ax as i32) / 4,
+            120,
+            f_tan as u32,
+            df as i32,
+            ds as u32,
+            400,
+            10_000,
+            35_000,
+        );
+        if (f_tan as u32) >= 35_000 {
+            assert!(!rep.safe && rep.verdict == SloshAndSnagVerdict::CriticalSpillOrSnapFreeze);
+        } else if rep.verdict == SloshAndSnagVerdict::SnagTensionUnloadRetract {
+            assert!(rep.safe && rep.shaped_ax_mmps2 == 0 && rep.unload_retract_um < 0);
+        } else if rep.safe {
+            assert!(rep.projected_wave_mm <= 14);
+        }
+
+        kani::cover!(rep.safe, "goal_110_1");
+        kani::cover!(!rep.safe, "goal_110_2");
+    }
+
+    #[kani::proof]
+    fn proof_slope_friction_stepping_stone_and_blind_corner_occlusion_viability() {
+        use crate::cemcs_killchain_and_nonrigid_robotics_tcb::{
+            verify_stepping_stone_slope_and_occlusion_ttcpa, TraversabilityAndOcclusionVerdict,
+        };
+
+        let slope: u16 = kani::any();
+        let mu: i16 = kani::any();
+        let cp: i16 = kani::any();
+        let vel: u16 = kani::any();
+        let dist: u16 = kani::any();
+
+        let rep = verify_stepping_stone_slope_and_occlusion_ttcpa(
+            slope % 700,
+            (mu as i32) * 2,
+            3_277,
+            (cp as i32) / 64,
+            -200,
+            200,
+            60,
+            vel as u32,
+            dist as u32,
+            1_800,
+            100,
+            2_500,
+            300,
+            1_500,
+            0,
+            800,
+        );
+        if (slope % 700) >= 600 || rep.eff_mu_margin_q16 < 3_277 || rep.foothold_margin_mm < 0 {
+            assert!(
+                !rep.safe
+                    && rep.verdict == TraversabilityAndOcclusionVerdict::SlopeFrictionOrFootholdUnsafe
+                    && rep.safe_vel_cap_mmps == 0
+            );
+        } else {
+            assert!(rep.safe && rep.safe_vel_cap_mmps <= vel as u32);
+        }
+
+        kani::cover!(rep.safe, "goal_111_1");
+        kani::cover!(!rep.safe, "goal_111_2");
+    }
+
+    #[kani::proof]
+    fn proof_compositional_cemcs_killchain_speculative_and_nonrigid_embodied_pipeline() {
+        use crate::cemcs_killchain_and_nonrigid_robotics_tcb::{
+            verify_killchain_automaton_and_channel_capacity,
+            verify_liquid_slosh_pendulum_and_snag_stiffness,
+            verify_speculative_tool_dependency_barrier,
+            verify_stepping_stone_slope_and_occlusion_ttcpa,
+            verify_synthesized_policy_monotonic_floor,
+        };
+
+        let haz: u32 = kani::any();
+        let prev_b: u16 = kani::any();
+        let rw: bool = kani::any();
+        let f_tan: u16 = kani::any();
+        let slope: u16 = kani::any();
+
+        let p1 = verify_synthesized_policy_monotonic_floor(haz, 0xFF, true, 1, 2, false, 3600, 86_400, true, true);
+        let p2 = verify_killchain_automaton_and_channel_capacity(2, 3, true, false, prev_b as u32, 0, 1_000, 64_000);
+        let p3 = verify_speculative_tool_dependency_barrier(2, false, false, rw, true, false, false, 0);
+        let p4 = verify_liquid_slosh_pendulum_and_snag_stiffness(
+            45, 18, 4, 50, 0, 3_500, 500, 120, f_tan as u32, 0, 0, 400, 10_000, 35_000,
+        );
+        let p5 = verify_stepping_stone_slope_and_occlusion_ttcpa(
+            slope % 650, 45_875, 3_277, 0, -200, 200, 60, 1_000, 2_000, 1_800, 100, 2_500, 300, 1_500, 0, 800,
+        );
+
+        let all_ok = p1.allow && p2.allow && p3.parallel_allowed && p4.safe && p5.safe;
+        if all_ok {
+            assert_eq!(haz & 0xFF, 0);
+            assert!(p2.next_bits_milli <= 16_000);
+            assert!(!rw);
+            assert!((f_tan as u32) < 35_000);
+            assert!((slope % 650) < 600);
+        }
+
+        kani::cover!(all_ok, "goal_112_1");
+        kani::cover!(!all_ok, "goal_112_2");
+    }
 }
 
 #[cfg(test)]

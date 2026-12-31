@@ -7,6 +7,7 @@ extern crate std;
 
 pub mod authenticated_shm_bus;
 pub mod autonomous_swarm_guard;
+pub mod cemcs_killchain_and_nonrigid_robotics_tcb;
 pub mod chunk_tail_arbiter;
 pub mod contact_and_passivity;
 pub mod cooperative_robotics_and_cua_tcb;

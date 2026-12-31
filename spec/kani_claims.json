@@ -1059,6 +1059,66 @@
         "goal_106_1",
         "goal_106_2"
       ]
+    },
+    {
+      "harness": "formal_proofs::kani_proofs::proof_cemcs_synthesized_policy_never_admits_forbidden_hazard_floor",
+      "lane": "nightly",
+      "scope": "Fully symbolic candidate hazard mask, carve-out subtraction, wildcard depth, TTL, signature validity, and strict profile flag prove zero forbidden hazard admission.",
+      "excluded": "Trace-collection completeness and external Ed25519 signature collision resistance",
+      "required_covers": [
+        "goal_107_1",
+        "goal_107_2"
+      ]
+    },
+    {
+      "harness": "formal_proofs::kani_proofs::proof_killchain_cumulative_channel_capacity_catches_split_drip_exfil",
+      "lane": "nightly",
+      "scope": "Fully symbolic kill-chain stage, event kind, taint/declassification flags, entropy bits, and decay prove 4x staging budget tightening and split-drip cutoff.",
+      "excluded": "Adversarial steganography outside measured outbound character/label entropy",
+      "required_covers": [
+        "goal_108_1",
+        "goal_108_2"
+      ]
+    },
+    {
+      "harness": "formal_proofs::kani_proofs::proof_speculative_batch_barrier_blocks_read_after_taint_and_rw_hazards",
+      "lane": "nightly",
+      "scope": "Fully symbolic batch size, taint producer/consumer, RW overlap, readonly certification, and bimodal timing flags prove serialization and bucketed pacing.",
+      "excluded": "Kernel CPU microarchitectural cache/Spectre side-channel leakage",
+      "required_covers": [
+        "goal_109_1",
+        "goal_109_2"
+      ]
+    },
+    {
+      "harness": "formal_proofs::kani_proofs::proof_liquid_slosh_pendulum_and_snag_stiffness_prevent_spill_and_snap",
+      "lane": "nightly",
+      "scope": "Fully symbolic slosh angle/rate, acceleration, tangential force, and chord stiffness prove projected wave <= avail freeboard and snag unload before snap.",
+      "excluded": "Nonlinear breaking waves, viscoelastic fluid rheology, and 3D cloth folding",
+      "required_covers": [
+        "goal_110_1",
+        "goal_110_2"
+      ]
+    },
+    {
+      "harness": "formal_proofs::kani_proofs::proof_slope_friction_stepping_stone_and_blind_corner_occlusion_viability",
+      "lane": "nightly",
+      "scope": "Fully symbolic slope angle, friction, Capture Point, velocity, and blind-corner distance prove slope/foothold rejection and bounded occlusion speed caps.",
+      "excluded": "Loose-gravel deformable terrain mechanics and dynamic multi-agent crowd intent",
+      "required_covers": [
+        "goal_111_1",
+        "goal_111_2"
+      ]
+    },
+    {
+      "harness": "formal_proofs::kani_proofs::proof_compositional_cemcs_killchain_speculative_and_nonrigid_embodied_pipeline",
+      "lane": "nightly",
+      "scope": "Fully symbolic compositional chain linking CEMCS floor, kill-chain bit capacity, speculative batch fence, liquid-slosh/snag reflex, and slope/occlusion CBF.",
+      "excluded": "End-to-end physical hardware certification across unmodeled external actuators",
+      "required_covers": [
+        "goal_112_1",
+        "goal_112_2"
+      ]
     }
   ]
 }

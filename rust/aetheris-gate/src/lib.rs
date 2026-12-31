@@ -1273,10 +1273,10 @@ pub extern "C" fn aetheris_rt_cbf_watchdog_scale(age_ms: f64, ttl_ms: f64, ramp_
     rt_cbf::watchdog_authority_scale(age_ms, ttl_ms, ramp_ms)
 }
 
-/// Returns the packed v0.47.0 real-time C-ABI version (`0x002F0001`).
+/// Returns the packed v0.48.0 real-time C-ABI version (`0x00300001`).
 #[no_mangle]
 pub extern "C" fn aetheris_rt_abi_version() -> u32 {
-    0x002F_0001
+    0x0030_0001
 }
 
 /// Evaluates the C2 quintic minimum-jerk blend kernel `(alpha, dalpha, ddalpha)` on `s in [0, 1]`.
@@ -2768,8 +2768,248 @@ pub unsafe extern "C" fn aetheris_rt_verify_fleet_takeover_cbf(
         if !out_lateral_deflect_mmps.is_null() {
             *out_lateral_deflect_mmps = rep.lateral_deflect_mmps;
         }
-        if !out_fault_takeover.is_null() {
+    if !out_fault_takeover.is_null() {
             *out_fault_takeover = i32::from(rep.fault_takeover_active);
+        }
+    }
+    rep.verdict as i32
+}
+
+/// Verifies `CEMCS` synthesized policy monotonic hazard floor (`v0.48.0`).
+///
+/// # Safety
+/// `out_auto_apply` may be null; if non-null it must point to a valid writable `i32`.
+#[allow(clippy::too_many_arguments)]
+#[no_mangle]
+pub unsafe extern "C" fn aetheris_rt_verify_cemcs_policy_floor(
+    candidate_hazard_mask: u32,
+    forbidden_floor_mask: u32,
+    secret_and_cp_subtracted: i32,
+    max_glob_stars: u8,
+    allowed_glob_stars: u8,
+    has_unbounded_domain_star: i32,
+    ttl_sec: u32,
+    max_ttl_sec: u32,
+    bundle_signed_valid: i32,
+    strict_profile: i32,
+    out_auto_apply: *mut i32,
+) -> i32 {
+    let rep = aetheris_rt_core::cemcs_killchain_and_nonrigid_robotics_tcb::verify_synthesized_policy_monotonic_floor(
+        candidate_hazard_mask,
+        forbidden_floor_mask,
+        secret_and_cp_subtracted != 0,
+        max_glob_stars,
+        allowed_glob_stars,
+        has_unbounded_domain_star != 0,
+        ttl_sec,
+        max_ttl_sec,
+        bundle_signed_valid != 0,
+        strict_profile != 0,
+    );
+    if !out_auto_apply.is_null() {
+        // SAFETY: Null check passed above; caller guarantees valid aligned writable `i32`.
+        unsafe {
+            *out_auto_apply = i32::from(rep.auto_apply_permitted);
+        }
+    }
+    rep.verdict as i32
+}
+
+/// Tracks 4-stage kill-chain phase & cumulative outbound entropy bits (`v0.48.0`).
+///
+/// # Safety
+/// Non-null output pointers must point to valid aligned writable `u8`/`u32` scalars.
+#[allow(clippy::too_many_arguments)]
+#[no_mangle]
+pub unsafe extern "C" fn aetheris_rt_verify_killchain_channel_capacity(
+    prev_stage: u8,
+    event_kind: u8,
+    active_secret_taint: i32,
+    declassified: i32,
+    prev_bits_milli: u32,
+    decay_bits_milli: u32,
+    delta_bits_milli: u32,
+    base_budget_bits_milli: u32,
+    out_next_stage: *mut u8,
+    out_next_bits_milli: *mut u32,
+    out_eff_budget_bits_milli: *mut u32,
+) -> i32 {
+    let rep = aetheris_rt_core::cemcs_killchain_and_nonrigid_robotics_tcb::verify_killchain_automaton_and_channel_capacity(
+        prev_stage,
+        event_kind,
+        active_secret_taint != 0,
+        declassified != 0,
+        prev_bits_milli,
+        decay_bits_milli,
+        delta_bits_milli,
+        base_budget_bits_milli,
+    );
+    // SAFETY: Each pointer is checked non-null before write.
+    unsafe {
+        if !out_next_stage.is_null() {
+            *out_next_stage = rep.next_stage;
+        }
+        if !out_next_bits_milli.is_null() {
+            *out_next_bits_milli = rep.next_bits_milli;
+        }
+        if !out_eff_budget_bits_milli.is_null() {
+            *out_eff_budget_bits_milli = rep.effective_budget_bits_milli;
+        }
+    }
+    rep.verdict as i32
+}
+
+/// Evaluates speculative parallel-tool dependency barrier & timing pacing (`v0.48.0`).
+///
+/// # Safety
+/// `out_paced_bucket_ms` may be null; if non-null it must point to a valid writable `u32`.
+#[allow(clippy::too_many_arguments)]
+#[no_mangle]
+pub unsafe extern "C" fn aetheris_rt_verify_speculative_batch_barrier(
+    batch_size: u8,
+    has_taint_producer: i32,
+    has_egress_or_memory_consumer: i32,
+    rw_path_overlap: i32,
+    all_certified_readonly: i32,
+    active_secret_taint: i32,
+    bimodal_sleep_or_retry_detected: i32,
+    requested_delay_ms: u32,
+    out_paced_bucket_ms: *mut u32,
+) -> i32 {
+    let rep = aetheris_rt_core::cemcs_killchain_and_nonrigid_robotics_tcb::verify_speculative_tool_dependency_barrier(
+        batch_size,
+        has_taint_producer != 0,
+        has_egress_or_memory_consumer != 0,
+        rw_path_overlap != 0,
+        all_certified_readonly != 0,
+        active_secret_taint != 0,
+        bimodal_sleep_or_retry_detected != 0,
+        requested_delay_ms,
+    );
+    if !out_paced_bucket_ms.is_null() {
+        // SAFETY: Null check passed above.
+        unsafe {
+            *out_paced_bucket_ms = rep.paced_delay_bucket_ms;
+        }
+    }
+    rep.verdict as i32
+}
+
+/// Evaluates 1 kHz liquid-slosh pendulum CBF & cable/IV-tube snag unload reflex (`v0.48.0`).
+///
+/// # Safety
+/// Non-null output pointers must point to valid aligned writable scalars.
+#[allow(clippy::too_many_arguments)]
+#[no_mangle]
+pub unsafe extern "C" fn aetheris_rt_verify_liquid_slosh_and_snag(
+    vessel_radius_mm: u32,
+    freeboard_mm: u32,
+    min_rim_margin_mm: u32,
+    theta_slosh_mrad: i32,
+    dtheta_slosh_mrad_s: i32,
+    omega_n_mrad_s: u32,
+    cmd_ax_mmps2: i32,
+    max_wrist_tilt_mrad: u32,
+    f_tan_mn: u32,
+    delta_f_mn: i32,
+    delta_s_um: u32,
+    snag_stiffness_n_per_m: u32,
+    f_snag_warn_mn: u32,
+    f_snap_mn: u32,
+    out_shaped_ax_mmps2: *mut i32,
+    out_wrist_comp_mrad: *mut i32,
+    out_projected_wave_mm: *mut u32,
+    out_unload_retract_um: *mut i32,
+) -> i32 {
+    let rep = aetheris_rt_core::cemcs_killchain_and_nonrigid_robotics_tcb::verify_liquid_slosh_pendulum_and_snag_stiffness(
+        vessel_radius_mm,
+        freeboard_mm,
+        min_rim_margin_mm,
+        theta_slosh_mrad,
+        dtheta_slosh_mrad_s,
+        omega_n_mrad_s,
+        cmd_ax_mmps2,
+        max_wrist_tilt_mrad,
+        f_tan_mn,
+        delta_f_mn,
+        delta_s_um,
+        snag_stiffness_n_per_m,
+        f_snag_warn_mn,
+        f_snap_mn,
+    );
+    // SAFETY: Each pointer is checked non-null before write.
+    unsafe {
+        if !out_shaped_ax_mmps2.is_null() {
+            *out_shaped_ax_mmps2 = rep.shaped_ax_mmps2;
+        }
+        if !out_wrist_comp_mrad.is_null() {
+            *out_wrist_comp_mrad = rep.wrist_pitch_comp_mrad;
+        }
+        if !out_projected_wave_mm.is_null() {
+            *out_projected_wave_mm = rep.projected_wave_mm;
+        }
+        if !out_unload_retract_um.is_null() {
+            *out_unload_retract_um = rep.unload_retract_um;
+        }
+    }
+    rep.verdict as i32
+}
+
+/// Evaluates tilted-slope Coulomb, stepping-stone CP & blind-corner occlusion CBF (`v0.48.0`).
+///
+/// # Safety
+/// Non-null output pointers must point to valid aligned writable scalars.
+#[allow(clippy::too_many_arguments)]
+#[no_mangle]
+pub unsafe extern "C" fn aetheris_rt_verify_stepping_stone_and_occlusion(
+    slope_deg_deci: u16,
+    mu_q16: i32,
+    mu_reserve_q16: i32,
+    cp_offset_mm: i32,
+    stone_lo_mm: i32,
+    stone_hi_mm: i32,
+    foot_radius_mm: u32,
+    cmd_vel_mmps: u32,
+    blind_corner_dist_mm: u32,
+    phantom_human_vel_mmps: u32,
+    reaction_ms: u32,
+    max_brake_mmps2: u32,
+    safe_clearance_mm: u32,
+    dcpa_mm: u32,
+    ttcpa_ms: u32,
+    social_radius_mm: u32,
+    out_eff_mu_margin_q16: *mut i32,
+    out_safe_vel_cap_mmps: *mut u32,
+    out_foothold_margin_mm: *mut i32,
+) -> i32 {
+    let rep = aetheris_rt_core::cemcs_killchain_and_nonrigid_robotics_tcb::verify_stepping_stone_slope_and_occlusion_ttcpa(
+        slope_deg_deci,
+        mu_q16,
+        mu_reserve_q16,
+        cp_offset_mm,
+        stone_lo_mm,
+        stone_hi_mm,
+        foot_radius_mm,
+        cmd_vel_mmps,
+        blind_corner_dist_mm,
+        phantom_human_vel_mmps,
+        reaction_ms,
+        max_brake_mmps2,
+        safe_clearance_mm,
+        dcpa_mm,
+        ttcpa_ms,
+        social_radius_mm,
+    );
+    // SAFETY: Each pointer is checked non-null before write.
+    unsafe {
+        if !out_eff_mu_margin_q16.is_null() {
+            *out_eff_mu_margin_q16 = rep.eff_mu_margin_q16;
+        }
+        if !out_safe_vel_cap_mmps.is_null() {
+            *out_safe_vel_cap_mmps = rep.safe_vel_cap_mmps;
+        }
+        if !out_foothold_margin_mm.is_null() {
+            *out_foothold_margin_mm = rep.foothold_margin_mm;
         }
     }
     rep.verdict as i32
@@ -6002,7 +6242,7 @@ mod tests {
             Some("cua_hotkey_or_pastejacking_escape_blocked")
         );
 
-        assert_eq!(aetheris_rt_abi_version(), 0x002F_0001);
+        assert_eq!(aetheris_rt_abi_version(), 0x0030_0001);
     }
 
     #[test]
@@ -6039,5 +6279,41 @@ mod tests {
         assert_eq!(fv, 2);
         assert_eq!(resp, 65536);
         assert_eq!(ft, 1);
+    }
+
+    #[test]
+    fn v048_cemcs_killchain_slosh_and_traversability_cabi_exports() {
+        let mut auto_app = -1i32;
+        // SAFETY: local writable `i32`.
+        let c = unsafe {
+            aetheris_rt_verify_cemcs_policy_floor(0, 0xFF, 1, 1, 2, 0, 3600, 86400, 1, 1, &mut auto_app)
+        };
+        assert_eq!(c, 0);
+        assert_eq!(auto_app, 0);
+
+        let mut ns = 0u8;
+        let mut nb = 0u32;
+        let mut eb = 0u32;
+        // SAFETY: local writable stack variables.
+        let kc = unsafe {
+            aetheris_rt_verify_killchain_channel_capacity(
+                2, 3, 1, 0, 12_000, 0, 5_000, 64_000, &mut ns, &mut nb, &mut eb,
+            )
+        };
+        assert_eq!(kc, 2);
+        assert_eq!(eb, 16_000);
+
+        let mut mu_m = 0i32;
+        let mut vcap = 0u32;
+        let mut fm = 0i32;
+        // SAFETY: local writable stack variables.
+        let tv = unsafe {
+            aetheris_rt_verify_stepping_stone_and_occlusion(
+                220, 19_661, 3_277, 0, -150, 150, 60, 1_000, 2_000, 1_800, 100, 2_500, 300,
+                1_500, 0, 800, &mut mu_m, &mut vcap, &mut fm,
+            )
+        };
+        assert_eq!(tv, 3);
+        assert_eq!(vcap, 0);
     }
 }
