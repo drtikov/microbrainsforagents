@@ -905,7 +905,18 @@ def evaluate_hook_payload(
         verdict["layer"] = 0
 
     _t_cua, _inp_cua = _extract_tool_and_input(payload if isinstance(payload, dict) else {})
-    _cua_res = inspect_cua_visual_action(str(_t_cua or norm.get("tool") or ""), _inp_cua if isinstance(_inp_cua, dict) else {})
+    _cua_req_witness = os.getenv("AETHERIS_REQUIRE_CUA_OS_WITNESS") == "1"
+    _cua_os_snap = None
+    if _cua_req_witness:
+        from .core.cua_envelope import capture_os_gui_snapshot
+
+        _cua_os_snap = capture_os_gui_snapshot(include_frame_hash=True)
+    _cua_res = inspect_cua_visual_action(
+        str(_t_cua or norm.get("tool") or ""),
+        _inp_cua if isinstance(_inp_cua, dict) else {},
+        os_gui_snapshot=_cua_os_snap,
+        require_independent_visual_witness=_cua_req_witness,
+    )
     if _cua_res.get("matched") and not _cua_res.get("safe"):
         verdict["decision"] = "deny"
         verdict["reason_code"] = str(_cua_res["reason_code"])

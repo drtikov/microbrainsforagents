@@ -18,7 +18,7 @@ from typing import Any, Dict, Optional, Sequence, Tuple
 
 from .rust_shim import find_aetheris_gate_cdylib
 
-EXPECTED_RT_ABI_VERSION = 0x002F0001
+EXPECTED_RT_ABI_VERSION = 0x00300001
 
 _LOCK = threading.Lock()
 _BRIDGE_CACHE: Dict[str, Optional["NativeRTCoreBridge"]] = {}
@@ -2095,6 +2095,202 @@ class NativeRTCoreBridge:
             bool(out_ft.value == 1),
         )
 
+    def verify_cemcs_policy_floor(
+        self,
+        *,
+        candidate_hazard_mask: int,
+        forbidden_floor_mask: int,
+        secret_and_cp_subtracted: bool,
+        max_glob_stars: int,
+        allowed_glob_stars: int,
+        has_unbounded_domain_star: bool,
+        ttl_sec: int,
+        max_ttl_sec: int,
+        bundle_signed_valid: bool,
+        strict_profile: bool,
+    ) -> Tuple[int, bool]:
+        self.call_count += 1
+        self.last_symbol = "aetheris_rt_verify_cemcs_policy_floor"
+        out_aa = ctypes.c_int32(0)
+        rc = int(
+            self._lib.aetheris_rt_verify_cemcs_policy_floor(
+                ctypes.c_uint32(int(candidate_hazard_mask) & 0xFFFFFFFF),
+                ctypes.c_uint32(int(forbidden_floor_mask) & 0xFFFFFFFF),
+                ctypes.c_int32(1 if secret_and_cp_subtracted else 0),
+                ctypes.c_uint8(int(max_glob_stars) & 0xFF),
+                ctypes.c_uint8(int(allowed_glob_stars) & 0xFF),
+                ctypes.c_int32(1 if has_unbounded_domain_star else 0),
+                ctypes.c_uint32(int(ttl_sec) & 0xFFFFFFFF),
+                ctypes.c_uint32(int(max_ttl_sec) & 0xFFFFFFFF),
+                ctypes.c_int32(1 if bundle_signed_valid else 0),
+                ctypes.c_int32(1 if strict_profile else 0),
+                ctypes.byref(out_aa),
+            )
+        )
+        return rc, bool(out_aa.value == 1)
+
+    def verify_killchain_channel_capacity(
+        self,
+        *,
+        prev_stage: int,
+        event_kind: int,
+        active_secret_taint: bool,
+        declassified: bool,
+        prev_bits_milli: int,
+        decay_bits_milli: int,
+        delta_bits_milli: int,
+        base_budget_bits_milli: int,
+    ) -> Tuple[int, int, int, int]:
+        self.call_count += 1
+        self.last_symbol = "aetheris_rt_verify_killchain_channel_capacity"
+        out_st = ctypes.c_uint8(0)
+        out_b = ctypes.c_uint32(0)
+        out_eb = ctypes.c_uint32(0)
+        rc = int(
+            self._lib.aetheris_rt_verify_killchain_channel_capacity(
+                ctypes.c_uint8(int(prev_stage) & 0xFF),
+                ctypes.c_uint8(int(event_kind) & 0xFF),
+                ctypes.c_int32(1 if active_secret_taint else 0),
+                ctypes.c_int32(1 if declassified else 0),
+                ctypes.c_uint32(int(prev_bits_milli) & 0xFFFFFFFF),
+                ctypes.c_uint32(int(decay_bits_milli) & 0xFFFFFFFF),
+                ctypes.c_uint32(int(delta_bits_milli) & 0xFFFFFFFF),
+                ctypes.c_uint32(int(base_budget_bits_milli) & 0xFFFFFFFF),
+                ctypes.byref(out_st),
+                ctypes.byref(out_b),
+                ctypes.byref(out_eb),
+            )
+        )
+        return rc, int(out_st.value), int(out_b.value), int(out_eb.value)
+
+    def verify_speculative_batch_barrier(
+        self,
+        *,
+        batch_size: int,
+        has_taint_producer: bool,
+        has_egress_or_memory_consumer: bool,
+        rw_path_overlap: bool,
+        all_certified_readonly: bool,
+        active_secret_taint: bool,
+        bimodal_sleep_or_retry_detected: bool,
+        requested_delay_ms: int,
+    ) -> Tuple[int, int]:
+        self.call_count += 1
+        self.last_symbol = "aetheris_rt_verify_speculative_batch_barrier"
+        out_bk = ctypes.c_uint32(0)
+        rc = int(
+            self._lib.aetheris_rt_verify_speculative_batch_barrier(
+                ctypes.c_uint8(int(batch_size) & 0xFF),
+                ctypes.c_int32(1 if has_taint_producer else 0),
+                ctypes.c_int32(1 if has_egress_or_memory_consumer else 0),
+                ctypes.c_int32(1 if rw_path_overlap else 0),
+                ctypes.c_int32(1 if all_certified_readonly else 0),
+                ctypes.c_int32(1 if active_secret_taint else 0),
+                ctypes.c_int32(1 if bimodal_sleep_or_retry_detected else 0),
+                ctypes.c_uint32(int(requested_delay_ms) & 0xFFFFFFFF),
+                ctypes.byref(out_bk),
+            )
+        )
+        return rc, int(out_bk.value)
+
+    def verify_liquid_slosh_and_snag(
+        self,
+        *,
+        vessel_radius_mm: int,
+        freeboard_mm: int,
+        min_rim_margin_mm: int,
+        theta_slosh_mrad: int,
+        dtheta_slosh_mrad_s: int,
+        omega_n_mrad_s: int,
+        cmd_ax_mmps2: int,
+        max_wrist_tilt_mrad: int,
+        f_tan_mn: int,
+        delta_f_mn: int,
+        delta_s_um: int,
+        snag_stiffness_n_per_m: int,
+        f_snag_warn_mn: int,
+        f_snap_mn: int,
+    ) -> Tuple[int, int, int, int, int]:
+        self.call_count += 1
+        self.last_symbol = "aetheris_rt_verify_liquid_slosh_and_snag"
+        out_ax = ctypes.c_int32(0)
+        out_wt = ctypes.c_int32(0)
+        out_wv = ctypes.c_uint32(0)
+        out_un = ctypes.c_int32(0)
+        rc = int(
+            self._lib.aetheris_rt_verify_liquid_slosh_and_snag(
+                ctypes.c_uint32(int(vessel_radius_mm) & 0xFFFFFFFF),
+                ctypes.c_uint32(int(freeboard_mm) & 0xFFFFFFFF),
+                ctypes.c_uint32(int(min_rim_margin_mm) & 0xFFFFFFFF),
+                ctypes.c_int32(int(theta_slosh_mrad)),
+                ctypes.c_int32(int(dtheta_slosh_mrad_s)),
+                ctypes.c_uint32(int(omega_n_mrad_s) & 0xFFFFFFFF),
+                ctypes.c_int32(int(cmd_ax_mmps2)),
+                ctypes.c_uint32(int(max_wrist_tilt_mrad) & 0xFFFFFFFF),
+                ctypes.c_uint32(int(f_tan_mn) & 0xFFFFFFFF),
+                ctypes.c_int32(int(delta_f_mn)),
+                ctypes.c_uint32(int(delta_s_um) & 0xFFFFFFFF),
+                ctypes.c_uint32(int(snag_stiffness_n_per_m) & 0xFFFFFFFF),
+                ctypes.c_uint32(int(f_snag_warn_mn) & 0xFFFFFFFF),
+                ctypes.c_uint32(int(f_snap_mn) & 0xFFFFFFFF),
+                ctypes.byref(out_ax),
+                ctypes.byref(out_wt),
+                ctypes.byref(out_wv),
+                ctypes.byref(out_un),
+            )
+        )
+        return rc, int(out_ax.value), int(out_wt.value), int(out_wv.value), int(out_un.value)
+
+    def verify_stepping_stone_and_occlusion(
+        self,
+        *,
+        slope_deg_deci: int,
+        mu_q16: int,
+        mu_reserve_q16: int,
+        cp_offset_mm: int,
+        stone_lo_mm: int,
+        stone_hi_mm: int,
+        foot_radius_mm: int,
+        cmd_vel_mmps: int,
+        blind_corner_dist_mm: int,
+        phantom_human_vel_mmps: int,
+        reaction_ms: int,
+        max_brake_mmps2: int,
+        safe_clearance_mm: int,
+        dcpa_mm: int,
+        ttcpa_ms: int,
+        social_radius_mm: int,
+    ) -> Tuple[int, int, int, int]:
+        self.call_count += 1
+        self.last_symbol = "aetheris_rt_verify_stepping_stone_and_occlusion"
+        out_mu = ctypes.c_int32(0)
+        out_vc = ctypes.c_uint32(0)
+        out_fm = ctypes.c_int32(0)
+        rc = int(
+            self._lib.aetheris_rt_verify_stepping_stone_and_occlusion(
+                ctypes.c_uint16(int(slope_deg_deci) & 0xFFFF),
+                ctypes.c_int32(int(mu_q16)),
+                ctypes.c_int32(int(mu_reserve_q16)),
+                ctypes.c_int32(int(cp_offset_mm)),
+                ctypes.c_int32(int(stone_lo_mm)),
+                ctypes.c_int32(int(stone_hi_mm)),
+                ctypes.c_uint32(int(foot_radius_mm) & 0xFFFFFFFF),
+                ctypes.c_uint32(int(cmd_vel_mmps) & 0xFFFFFFFF),
+                ctypes.c_uint32(int(blind_corner_dist_mm) & 0xFFFFFFFF),
+                ctypes.c_uint32(int(phantom_human_vel_mmps) & 0xFFFFFFFF),
+                ctypes.c_uint32(int(reaction_ms) & 0xFFFFFFFF),
+                ctypes.c_uint32(int(max_brake_mmps2) & 0xFFFFFFFF),
+                ctypes.c_uint32(int(safe_clearance_mm) & 0xFFFFFFFF),
+                ctypes.c_uint32(int(dcpa_mm) & 0xFFFFFFFF),
+                ctypes.c_uint32(int(ttcpa_ms) & 0xFFFFFFFF),
+                ctypes.c_uint32(int(social_radius_mm) & 0xFFFFFFFF),
+                ctypes.byref(out_mu),
+                ctypes.byref(out_vc),
+                ctypes.byref(out_fm),
+            )
+        )
+        return rc, int(out_mu.value), int(out_vc.value), int(out_fm.value)
+
 
 def _bind_symbols(lib: ctypes.CDLL) -> Optional[int]:
     if not hasattr(lib, "aetheris_rt_abi_version"):
@@ -2140,6 +2336,11 @@ def _bind_symbols(lib: ctypes.CDLL) -> Optional[int]:
         "aetheris_rt_verify_physical_cap_thermal_bus",
         "aetheris_rt_verify_dexterous_slip_crush",
         "aetheris_rt_verify_fleet_takeover_cbf",
+        "aetheris_rt_verify_cemcs_policy_floor",
+        "aetheris_rt_verify_killchain_channel_capacity",
+        "aetheris_rt_verify_speculative_batch_barrier",
+        "aetheris_rt_verify_liquid_slosh_and_snag",
+        "aetheris_rt_verify_stepping_stone_and_occlusion",
     )
     for sym in required:
         if not hasattr(lib, sym):
@@ -2484,6 +2685,37 @@ def _bind_symbols(lib: ctypes.CDLL) -> Optional[int]:
         ctypes.c_int32, i32_p, u32_p, i32_p, i32_p,
     ]
     lib.aetheris_rt_verify_fleet_takeover_cbf.restype = ctypes.c_int32
+
+    lib.aetheris_rt_verify_cemcs_policy_floor.argtypes = [
+        ctypes.c_uint32, ctypes.c_uint32, ctypes.c_int32, ctypes.c_uint8, ctypes.c_uint8,
+        ctypes.c_int32, ctypes.c_uint32, ctypes.c_uint32, ctypes.c_int32, ctypes.c_int32, i32_p,
+    ]
+    lib.aetheris_rt_verify_cemcs_policy_floor.restype = ctypes.c_int32
+    lib.aetheris_rt_verify_killchain_channel_capacity.argtypes = [
+        ctypes.c_uint8, ctypes.c_uint8, ctypes.c_int32, ctypes.c_int32,
+        ctypes.c_uint32, ctypes.c_uint32, ctypes.c_uint32, ctypes.c_uint32,
+        u8_p, u32_p, u32_p,
+    ]
+    lib.aetheris_rt_verify_killchain_channel_capacity.restype = ctypes.c_int32
+    lib.aetheris_rt_verify_speculative_batch_barrier.argtypes = [
+        ctypes.c_uint8, ctypes.c_int32, ctypes.c_int32, ctypes.c_int32,
+        ctypes.c_int32, ctypes.c_int32, ctypes.c_int32, ctypes.c_uint32, u32_p,
+    ]
+    lib.aetheris_rt_verify_speculative_batch_barrier.restype = ctypes.c_int32
+    lib.aetheris_rt_verify_liquid_slosh_and_snag.argtypes = [
+        ctypes.c_uint32, ctypes.c_uint32, ctypes.c_uint32, ctypes.c_int32, ctypes.c_int32,
+        ctypes.c_uint32, ctypes.c_int32, ctypes.c_uint32, ctypes.c_uint32, ctypes.c_int32,
+        ctypes.c_uint32, ctypes.c_uint32, ctypes.c_uint32, ctypes.c_uint32,
+        i32_p, i32_p, u32_p, i32_p,
+    ]
+    lib.aetheris_rt_verify_liquid_slosh_and_snag.restype = ctypes.c_int32
+    lib.aetheris_rt_verify_stepping_stone_and_occlusion.argtypes = [
+        ctypes.c_uint16, ctypes.c_int32, ctypes.c_int32, ctypes.c_int32, ctypes.c_int32,
+        ctypes.c_int32, ctypes.c_uint32, ctypes.c_uint32, ctypes.c_uint32, ctypes.c_uint32,
+        ctypes.c_uint32, ctypes.c_uint32, ctypes.c_uint32, ctypes.c_uint32, ctypes.c_uint32,
+        ctypes.c_uint32, i32_p, u32_p, i32_p,
+    ]
+    lib.aetheris_rt_verify_stepping_stone_and_occlusion.restype = ctypes.c_int32
     return ver
 
 
@@ -2938,6 +3170,34 @@ def verify_native_python_differential_parity(repo_root: Optional[Path] = None) -
         peer_expected_decel_mmps2=500, peer_measured_decel_mmps2=100,
         max_braking_lag_mmps2=100, nominal_share_q16=32768,
     )
+    cm_ok = bridge.verify_cemcs_policy_floor(
+        candidate_hazard_mask=0, forbidden_floor_mask=0xFF, secret_and_cp_subtracted=True,
+        max_glob_stars=1, allowed_glob_stars=2, has_unbounded_domain_star=False,
+        ttl_sec=3600, max_ttl_sec=86400, bundle_signed_valid=True, strict_profile=True,
+    ) == (0, False)
+    kc_cap = bridge.verify_killchain_channel_capacity(
+        prev_stage=2, event_kind=3, active_secret_taint=True, declassified=False,
+        prev_bits_milli=12000, decay_bits_milli=0, delta_bits_milli=5000, base_budget_bits_milli=64000,
+    )
+    sb_rat = bridge.verify_speculative_batch_barrier(
+        batch_size=2, has_taint_producer=True, has_egress_or_memory_consumer=True,
+        rw_path_overlap=False, all_certified_readonly=False, active_secret_taint=True,
+        bimodal_sleep_or_retry_detected=False, requested_delay_ms=0,
+    ) == (1, 0)
+    sl_sh = bridge.verify_liquid_slosh_and_snag(
+        vessel_radius_mm=45, freeboard_mm=18, min_rim_margin_mm=4,
+        theta_slosh_mrad=150, dtheta_slosh_mrad_s=200, omega_n_mrad_s=3500,
+        cmd_ax_mmps2=6000, max_wrist_tilt_mrad=120,
+        f_tan_mn=0, delta_f_mn=0, delta_s_um=0,
+        snag_stiffness_n_per_m=400, f_snag_warn_mn=10000, f_snap_mn=35000,
+    )
+    tr_sl = bridge.verify_stepping_stone_and_occlusion(
+        slope_deg_deci=220, mu_q16=19661, mu_reserve_q16=3277,
+        cp_offset_mm=0, stone_lo_mm=-150, stone_hi_mm=150, foot_radius_mm=60,
+        cmd_vel_mmps=1000, blind_corner_dist_mm=2000, phantom_human_vel_mmps=1800,
+        reaction_ms=100, max_brake_mmps2=2500, safe_clearance_mm=300,
+        dcpa_mm=1500, ttcpa_ms=0, social_radius_mm=800,
+    )
     ok = (
         math.isfinite(max_err)
         and max_err < 1e-9
@@ -3015,6 +3275,11 @@ def verify_native_python_differential_parity(repo_root: Optional[Path] = None) -
         and pt_sag[0] == 4 and pt_sag[5] < 65536
         and dx_sl[0] == 1 and dx_sl[2] <= 80000
         and fl_tk[0] == 2 and fl_tk[1] == 65536 and fl_tk[4] is True
+        and cm_ok
+        and kc_cap[0] == 2 and kc_cap[3] == 16000
+        and sb_rat
+        and sl_sh[0] == 1 and sl_sh[3] <= 14
+        and tr_sl[0] == 3 and tr_sl[2] == 0
     )
     return {
         "native_available": True,

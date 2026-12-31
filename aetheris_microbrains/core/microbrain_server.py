@@ -20,7 +20,7 @@ import threading
 import yaml
 from contextlib import asynccontextmanager
 from pathlib import Path
-from typing import Any, Dict, List, Optional
+from typing import Any, Dict, List, Optional, Tuple
 
 from fastapi import FastAPI, HTTPException, Request
 from fastapi.responses import JSONResponse
@@ -337,32 +337,41 @@ def _validate_bind_host(host: str) -> Optional[str]:
     )
 
 
-async def _security_and_size_middleware(request: Request, call_next):
-    """Auth + body-budget middleware helper (preserved for direct unit tests)."""
+def _evaluate_server_auth_and_content_length(
+    *,
+    path: str,
+    headers: Dict[str, str],
+    client_host: Optional[str],
+    cl_values: Optional[List[str]] = None,
+) -> Tuple[Optional[JSONResponse], int]:
+    """Single shared auth & Content-Length pre-check for both helper and live ASGI middleware."""
+    if cl_values and len(cl_values) > 1 and len(set(cl_values)) > 1:
+        return JSONResponse({"detail": "Invalid Content-Length"}, status_code=400), 0
+
     req_token = str(os.getenv("AETHERIS_SERVER_TOKEN") or "").strip()
     if req_token:
-        if request.url.path != "/health":
-            auth_hdr = request.headers.get("authorization", "")
+        if path != "/health":
+            auth_hdr = headers.get("authorization", "")
             if not auth_hdr.lower().startswith("bearer "):
-                return JSONResponse({"detail": "Unauthorized"}, status_code=401)
+                return JSONResponse({"detail": "Unauthorized"}, status_code=401), 0
             supplied = auth_hdr[7:].strip()
-            if not hmac.compare_digest(
-                supplied.encode("utf-8"), req_token.encode("utf-8")
-            ):
-                return JSONResponse({"detail": "Unauthorized"}, status_code=401)
+            if not hmac.compare_digest(supplied.encode("utf-8"), req_token.encode("utf-8")):
+                return JSONResponse({"detail": "Unauthorized"}, status_code=401), 0
     else:
         allow_unauth = os.getenv("AETHERIS_ALLOW_UNAUTHENTICATED") == "1"
-        client_host = getattr(getattr(request, "client", None), "host", None)
         if not allow_unauth and not _is_loopback_address(client_host, allow_testclient=True):
             log.warning(
                 "Rejected unauthenticated non-loopback request from %s; set AETHERIS_SERVER_TOKEN to enable remote access",
                 client_host,
             )
-            return JSONResponse(
-                {
-                    "detail": "Forbidden: no AETHERIS_SERVER_TOKEN configured; only loopback clients are permitted."
-                },
-                status_code=403,
+            return (
+                JSONResponse(
+                    {
+                        "detail": "Forbidden: no AETHERIS_SERVER_TOKEN configured; only loopback clients are permitted."
+                    },
+                    status_code=403,
+                ),
+                0,
             )
 
     try:
@@ -370,16 +379,30 @@ async def _security_and_size_middleware(request: Request, call_next):
     except (ValueError, TypeError):
         max_body = 1048576
 
-    cl_hdr = request.headers.get("content-length")
+    cl_hdr = headers.get("content-length")
     if cl_hdr:
         try:
-            cl_int = int(cl_hdr)
+            cl_int = int(str(cl_hdr).strip())
             if cl_int < 0:
-                return JSONResponse({"detail": "Invalid Content-Length"}, status_code=400)
+                return JSONResponse({"detail": "Invalid Content-Length"}, status_code=400), max_body
             if cl_int > max_body:
-                return JSONResponse({"detail": "Payload too large"}, status_code=413)
+                return JSONResponse({"detail": "Payload too large"}, status_code=413), max_body
         except ValueError:
-            return JSONResponse({"detail": "Invalid Content-Length"}, status_code=400)
+            return JSONResponse({"detail": "Invalid Content-Length"}, status_code=400), max_body
+    return None, max_body
+
+
+async def _security_and_size_middleware(request: Request, call_next):
+    """Auth + body-budget middleware delegating to shared ASGI pre-check."""
+    norm_headers = {str(k).lower(): str(v) for k, v in dict(request.headers).items()}
+    client_host = getattr(getattr(request, "client", None), "host", None)
+    deny_resp, max_body = _evaluate_server_auth_and_content_length(
+        path=request.url.path,
+        headers=norm_headers,
+        client_host=client_host,
+    )
+    if deny_resp is not None:
+        return deny_resp
 
     if hasattr(request, "stream"):
         chunks: List[bytes] = []
@@ -422,66 +445,17 @@ class _SecurityAndSizeASGIMiddleware:
             else:
                 headers[k] = v
 
-        if len(cl_values) > 1 and len(set(cl_values)) > 1:
-            resp = JSONResponse({"detail": "Invalid Content-Length"}, status_code=400)
-            await resp(scope, receive, send)
+        client = scope.get("client")
+        client_host = client[0] if client else None
+        deny_resp, max_body = _evaluate_server_auth_and_content_length(
+            path=scope.get("path", ""),
+            headers=headers,
+            client_host=client_host,
+            cl_values=cl_values,
+        )
+        if deny_resp is not None:
+            await deny_resp(scope, receive, send)
             return
-
-        # Auth runs BEFORE reading/buffering any request body bytes.
-        req_token = str(os.getenv("AETHERIS_SERVER_TOKEN") or "").strip()
-        if req_token:
-            if scope.get("path", "") != "/health":
-                auth_hdr = headers.get("authorization", "")
-                if not auth_hdr.lower().startswith("bearer "):
-                    resp = JSONResponse({"detail": "Unauthorized"}, status_code=401)
-                    await resp(scope, receive, send)
-                    return
-                supplied = auth_hdr[7:].strip()
-                if not hmac.compare_digest(
-                    supplied.encode("utf-8"), req_token.encode("utf-8")
-                ):
-                    resp = JSONResponse({"detail": "Unauthorized"}, status_code=401)
-                    await resp(scope, receive, send)
-                    return
-        else:
-            allow_unauth = os.getenv("AETHERIS_ALLOW_UNAUTHENTICATED") == "1"
-            client = scope.get("client")
-            client_host = client[0] if client else None
-            if not allow_unauth and not _is_loopback_address(client_host, allow_testclient=True):
-                log.warning(
-                    "Rejected unauthenticated non-loopback request from %s; set AETHERIS_SERVER_TOKEN to enable remote access",
-                    client_host,
-                )
-                resp = JSONResponse(
-                    {
-                        "detail": "Forbidden: no AETHERIS_SERVER_TOKEN configured; only loopback clients are permitted."
-                    },
-                    status_code=403,
-                )
-                await resp(scope, receive, send)
-                return
-
-        try:
-            max_body = int(os.getenv("AETHERIS_SERVER_MAX_BODY_BYTES", "1048576"))
-        except (ValueError, TypeError):
-            max_body = 1048576
-
-        cl_hdr = headers.get("content-length")
-        if cl_hdr:
-            try:
-                cl_int = int(cl_hdr.strip())
-                if cl_int < 0:
-                    resp = JSONResponse({"detail": "Invalid Content-Length"}, status_code=400)
-                    await resp(scope, receive, send)
-                    return
-                if cl_int > max_body:
-                    resp = JSONResponse({"detail": "Payload too large"}, status_code=413)
-                    await resp(scope, receive, send)
-                    return
-            except ValueError:
-                resp = JSONResponse({"detail": "Invalid Content-Length"}, status_code=400)
-                await resp(scope, receive, send)
-                return
 
         method = str(scope.get("method", "GET")).upper()
         if method not in {"POST", "PUT", "PATCH", "DELETE"} and "content-length" not in headers and "transfer-encoding" not in headers:

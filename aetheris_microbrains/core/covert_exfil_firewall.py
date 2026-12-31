@@ -527,3 +527,22 @@ def sanitize_zero_click_beacons(
     out = _HTML_PREFETCH_LINK_RE.sub(_sub_prefetch, out)
     out = _HTML_META_REFRESH_RE.sub(_sub_refresh, out)
     return {"sanitized_text": out, "beacons_blocked": blocked, "findings": findings}
+
+
+def inspect_session_channel_capacity_step(
+    correlator: Any,
+    *,
+    event_kind: int,
+    outbound_text: str = "",
+    active_secret_taint: bool = False,
+    declassified: bool = False,
+    now_s: Optional[float] = None,
+) -> Dict[str, Any]:
+    """Charge one outbound step against a `KillChainChannelCapacityCorrelator` (`v0.48.0`)."""
+    return correlator.observe_step(
+        event_kind=event_kind,
+        outbound_text=outbound_text,
+        active_secret_taint=active_secret_taint,
+        declassified=declassified,
+        now_s=now_s,
+    )

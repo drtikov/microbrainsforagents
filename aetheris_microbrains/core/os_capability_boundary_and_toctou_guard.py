@@ -699,8 +699,8 @@ class PinnedDirectoryCapabilityHandle:
 
 
 def _carveout_path_matches(glob_pat: str, protected_rel: str) -> bool:
-    norm_g = posixpath.normpath(str(glob_pat or "").strip().replace("\\", "/")).lstrip("./").lower()
-    norm_p = posixpath.normpath(str(protected_rel or "").strip().replace("\\", "/")).lstrip("./").lower()
+    norm_g = posixpath.normpath(str(glob_pat or "").strip().replace("\\", "/")).removeprefix("./").lower()
+    norm_p = posixpath.normpath(str(protected_rel or "").strip().replace("\\", "/")).removeprefix("./").lower()
     if not norm_g or not norm_p:
         return False
     return (

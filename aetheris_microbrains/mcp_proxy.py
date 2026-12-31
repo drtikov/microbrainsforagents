@@ -2306,6 +2306,39 @@ class MCPProxyGateway:
             return next(iter(self._downstream_transports)), tname, None
         return srv or "default", tname, None
 
+    def handle_jsonrpc_batch(
+        self,
+        messages: Sequence[Dict[str, Any]],
+        *,
+        active_secret_taint: bool = False,
+    ) -> Dict[str, Any]:
+        """Screen a parallel JSON-RPC batch via `SpeculativeToolBatchBarrier` before dispatch (`v0.48.0`)."""
+        from .core.cemcs_policy_synthesizer_and_killchain_capacity import SpeculativeToolBatchBarrier
+
+        barrier_calls = []
+        for m in messages:
+            method = str(m.get("method") or "").strip().lower()
+            params = m.get("params") if isinstance(m.get("params"), dict) else {}
+            tname = str(params.get("name") or method).strip().lower()
+            barrier_calls.append({
+                "tool": tname,
+                "path": str(params.get("path") or params.get("file_path") or ""),
+                "certified_readonly": method in {"tools/list", "resources/list", "prompts/list"},
+                "produces_taint": method == "resources/read" or "fetch" in tname,
+                "is_egress_or_memory": "write" in tname or "post" in tname or "memory" in tname,
+            })
+        barrier = SpeculativeToolBatchBarrier().evaluate_batch(
+            barrier_calls,
+            active_secret_taint=active_secret_taint,
+        )
+        responses: List[Optional[Dict[str, Any]]] = [self.handle_jsonrpc_message(m) for m in messages]
+        return {
+            "parallel_allowed": barrier["parallel_allowed"],
+            "barrier_verdict_code": barrier["verdict_code"],
+            "paced_delay_bucket_ms": barrier["paced_delay_bucket_ms"],
+            "responses": [r for r in responses if r is not None],
+        }
+
     def handle_jsonrpc_message(self, msg: Dict[str, Any]) -> Optional[Dict[str, Any]]:
         """Dispatch one MCP JSON-RPC 2.0 message cleanly; returns ``None`` for notifications."""
         has_id = "id" in msg and msg.get("id") is not None
