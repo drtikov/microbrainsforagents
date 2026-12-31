@@ -8,7 +8,7 @@
 
 ## An Adaptive Cognitive-Control, Security, and Efficiency Layer for Autonomous AI Agents & Embodied Controllers
 
-**Technical White Paper — Version 3.3 (`v0.51.0`, Beta)**
+**Technical White Paper — Version 3.3 (`v0.52.0`, Beta)**
 
 **Author:** Dr. Dmitry Tikov  
 **Date:** December 31, 2026  

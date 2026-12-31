@@ -129,13 +129,22 @@ class RuleVitalityLedger:
 
     def __init__(self, path: Optional[Path | str] = None) -> None:
         self.path = Path(path) if path is not None else (get_state_dir() / "rule_vitality.json")
+        self.corrupted: bool = False
+        self.corruption_reason: str = ""
 
     def _load_unlocked(self) -> Dict[str, RuleVitalityRecord]:
         if not self.path.is_file():
             return {}
         try:
-            raw = json.loads(self.path.read_text(encoding="utf-8"))
-        except Exception:
+            from .safe_fs_and_vault_quarantine import read_regular_file_bounded
+
+            raw = json.loads(read_regular_file_bounded(self.path, max_bytes=2_097_152).decode("utf-8"))
+        except Exception as exc:
+            from .shared_security_state import record_security_exception_telemetry
+
+            self.corrupted = True
+            self.corruption_reason = type(exc).__name__
+            record_security_exception_telemetry("rule_vitality_ledger", "load_unlocked", exc, fail_closed=True)
             return {}
         if not isinstance(raw, dict):
             return {}

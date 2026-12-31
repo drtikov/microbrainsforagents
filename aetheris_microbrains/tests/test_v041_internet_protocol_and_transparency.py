@@ -71,14 +71,14 @@ def _raw_http_request(port: int, payload: bytes) -> tuple[int, str]:
 
 
 def test_version_and_native_c_abi_v041_parity():
-    assert __version__ == "0.51.0"
-    assert EXPECTED_RT_ABI_VERSION == 0x00330001
+    assert __version__ == "0.52.0"
+    assert EXPECTED_RT_ABI_VERSION == 0x00340001
     parity = verify_native_python_differential_parity()
     assert parity["ok"] is True
 
     bridge = get_native_rt_bridge()
     if bridge is not None:
-        assert bridge.abi_version == 0x00330001
+        assert bridge.abi_version == 0x00340001
         before = bridge.call_count
         assert bridge.verify_http11_framing(b"POST / HTTP/1.1\r\nContent-Length: 2\r\n\r\n") == 0
         assert bridge.verify_http11_framing(b"POST / HTTP/1.1\r\nContent-Length: 2\r\nTransfer-Encoding: chunked\r\n\r\n") == 4

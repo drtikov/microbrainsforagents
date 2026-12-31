@@ -421,6 +421,17 @@ def inspect_cua_visual_action(
     }
     if spotlighted_ocr is not None:
         out["spotlighted_ocr"] = spotlighted_ocr
+        from .cross_modal_scope_shield import should_use_out_of_process_shield
+        from .dual_channel_planner import DualChannelInterpreter
+
+        out["require_oop_shield"] = bool(
+            should_use_out_of_process_shield(
+                str(params.get("profile") or ("embodied" if is_priv_sink else "dev")),
+                synthesized_code=bool(spotlighted_ocr.get("injection_detected")),
+            )
+        )
+        _dc_ready = isinstance(DualChannelInterpreter(tools={}, policies={}), DualChannelInterpreter)
+        out["dual_channel_quarantined"] = bool(_dc_ready and spotlighted_ocr.get("injection_detected"))
     return out
 
 

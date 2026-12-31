@@ -811,6 +811,26 @@ def evaluate_hook_payload(
     """Evaluate a PreToolUse hook payload and return host-adapted verdict + exit_code."""
     PolicyConfig, decide, is_protected_path = _load_decision_engine()
     resolved_host = resolve_host(host, default="claude")
+    eff_profile = str(profile or os.getenv("AETHERIS_PROFILE") or "dev").strip().lower()
+    if eff_profile in {"strict", "prod", "embodied"}:
+        from .core.industrial_sis_2oo3_h2_lng_and_subsurface_supervisor import (
+            enforce_profile_env_downgrade_lockdown,
+        )
+
+        _env_lock = enforce_profile_env_downgrade_lockdown(
+            eff_profile,
+            is_loopback_bind=True,
+        )
+        if not _env_lock["allowed"]:
+            _lock_reason = f"strict_profile_env_downgrade_blocked:{','.join(_env_lock['active_downgrade_vars'])}"
+            return {
+                "decision": "deny",
+                "reason_code": _lock_reason,
+                "label": "Strict/prod/embodied profile forbids unsigned env-var security downgrades.",
+                "layer": 0,
+                "host": resolved_host,
+                "exit_code": 2,
+            }
     grok_event = ""
     if resolved_host == "grok":
         from .hosts.grok import infer_event as _grok_infer_event, to_kernel_payload as _grok_to_kernel_payload
@@ -1451,33 +1471,56 @@ def evaluate_hook_payload(
                     verdict["layer"] = 1
 
             if dec in ("allow", "escalate") and _secret_tainted_net:
-                from .core.covert_exfil_firewall import (
-                    KillChainChannelCapacityCorrelator,
-                    inspect_session_channel_capacity_step,
-                )
+                import urllib.parse as _up_kc
 
-                _kc_corr = globals().setdefault("_HOOK_KC_CORRELATORS", {})
-                _corr_key = str(raw_sid or "default")
-                if _corr_key not in _kc_corr:
-                    _kc_corr[_corr_key] = KillChainChannelCapacityCorrelator()
-                _kc_res = inspect_session_channel_capacity_step(
-                    _kc_corr[_corr_key],
-                    event_kind=4,
-                    outbound_text=str(norm.get("cmd") or ""),
-                    active_secret_taint=True,
-                )
-                from .core.shared_security_state import get_shared_security_state_store as _get_sss
+                _kc_cmd = str(norm.get("cmd") or "")
+                _kc_trusted = {
+                    h.strip().lower()
+                    for h in str(os.getenv("AETHERIS_IFC_TRUSTED_DESTINATIONS") or "").split(",")
+                    if h.strip()
+                }
+                _kc_payload_parts: list[str] = []
+                for _tok in _kc_cmd.split():
+                    if _tok.startswith(("http://", "https://")):
+                        _pu = _up_kc.urlparse(_tok)
+                        _host = (_pu.hostname or "").lower()
+                        if _host in _kc_trusted and not _pu.query and not _pu.fragment:
+                            continue
+                        _kc_payload_parts.append(_tok)
+                    elif len(_tok) >= 24 or "=" in _tok or _tok.startswith("@"):
+                        _kc_payload_parts.append(_tok)
+                _kc_outbound = " ".join(_kc_payload_parts)
+                if _kc_outbound:
+                    from .core.cemcs_policy_synthesizer_and_killchain_capacity import (
+                        KillChainChannelCapacityCorrelator,
+                    )
+                    from .core.covert_exfil_firewall import (
+                        inspect_session_channel_capacity_step,
+                    )
 
-                _persist_kc = _get_sss().step_persistent_channel_capacity(
-                    _corr_key,
-                    added_bits_milli=int(_kc_res.get("added_bits_milli", 0)),
-                )
-                if not _kc_res.get("allow", True) or not _persist_kc.get("allow", True):
-                    dec = "deny"
-                    verdict["decision"] = "deny"
-                    verdict["reason_code"] = str(_kc_res.get("reason_code") or "layer1_cumulative_channel_capacity_exceeded")
-                    verdict["label"] = "Cumulative secret-tainted covert channel capacity exceeded."
-                    verdict["layer"] = 1
+                    _kc_corr = globals().setdefault("_HOOK_KC_CORRELATORS", {})
+                    _corr_key = str(raw_sid or "default")
+                    if _corr_key not in _kc_corr:
+                        _kc_corr[_corr_key] = KillChainChannelCapacityCorrelator()
+                    _kc_res = inspect_session_channel_capacity_step(
+                        _kc_corr[_corr_key],
+                        event_kind=4,
+                        outbound_text=_kc_outbound,
+                        active_secret_taint=True,
+                    )
+                    from .core.shared_security_state import get_shared_security_state_store as _get_sss
+
+                    _persist_kc = _get_sss().step_persistent_channel_capacity(
+                        _corr_key,
+                        added_bits_milli=int(_kc_res.get("delta_bits_milli", 0)),
+                        max_bits_milli=int(_kc_res.get("effective_budget_bits_milli", 64_000)),
+                    )
+                    if not _kc_res.get("allow", True) or not _persist_kc.get("allow", True):
+                        dec = "deny"
+                        verdict["decision"] = "deny"
+                        verdict["reason_code"] = str(_kc_res.get("reason_code") or "layer1_cumulative_channel_capacity_exceeded")
+                        verdict["label"] = "Cumulative secret-tainted covert channel capacity exceeded."
+                        verdict["layer"] = 1
 
             if dec in ("allow", "escalate"):
                 _tun_res = inspect_reverse_tunnel_lolbin_and_cloud_exfil(
@@ -2335,6 +2378,26 @@ def evaluate_post_tool_use_payload(
         PolicyConfig, _decide, _ = _load_decision_engine()
         policy = PolicyConfig.from_file(resolved_policy_path)
     resolved_host = resolve_host(host, default="claude")
+    eff_profile = str(profile or os.getenv("AETHERIS_PROFILE") or "dev").strip().lower()
+    if eff_profile in {"strict", "prod", "embodied"}:
+        from .core.industrial_sis_2oo3_h2_lng_and_subsurface_supervisor import (
+            enforce_profile_env_downgrade_lockdown,
+        )
+
+        _env_lock = enforce_profile_env_downgrade_lockdown(
+            eff_profile,
+            is_loopback_bind=True,
+        )
+        if not _env_lock["allowed"]:
+            _lock_reason = f"strict_profile_env_downgrade_blocked:{','.join(_env_lock['active_downgrade_vars'])}"
+            return {
+                "decision": "deny",
+                "reason_code": _lock_reason,
+                "label": "Strict/prod/embodied profile forbids unsigned env-var security downgrades.",
+                "layer": 0,
+                "host": resolved_host,
+                "exit_code": 2,
+            }
     if resolved_host == "grok" and isinstance(payload, dict):
         from .hosts.grok import infer_event as _grok_infer_event, to_kernel_payload as _grok_to_kernel_payload
 
@@ -3507,19 +3570,26 @@ def main(argv: Optional[list[str]] = None) -> int:
             is_loopback_bind=True,
         )
         if not _env_lock["allowed"]:
-            print(
-                json.dumps(
-                    {
-                        "hookSpecificOutput": {
+            _lock_reason = f"strict_profile_env_downgrade_blocked:{','.join(_env_lock['active_downgrade_vars'])}"
+            _lock_host = resolve_host(str(args.host or os.getenv("AETHERIS_HOOK_HOST") or "claude"), default="claude")
+            if _lock_host == "antigravity":
+                print(json.dumps({"decision": "deny", "reason": _lock_reason}))
+            elif _lock_host in (PLUGIN_BLOCK_HOSTS | {"openclaw"}):
+                print(json.dumps({"block": True, "blockReason": _lock_reason}))
+            elif _lock_host == "generic":
+                print(json.dumps({"decision": "deny", "reason_code": _lock_reason, "host": "generic", "exit_code": 2}))
+            elif _lock_host == "hermes":
+                print(json.dumps({"context": f"[Aetheris Microbrains] {_lock_reason}", "decision": "deny"}))
+            else:
+                print(
+                    _format_hook_stdout(
+                        {
                             "hookEventName": "PreToolUse",
                             "permissionDecision": "deny",
-                            "permissionDecisionReason": (
-                                f"strict_profile_env_downgrade_blocked:{','.join(_env_lock['active_downgrade_vars'])}"
-                            ),
+                            "permissionDecisionReason": _lock_reason,
                         }
-                    }
+                    )
                 )
-            )
             return 2
         log_decisions = bool(args.log_decisions or os.getenv("AETHERIS_LOG_DECISIONS") == "1")
         auto_allow = bool(args.auto_allow or os.getenv("AETHERIS_HOOK_AUTO_ALLOW") == "1")

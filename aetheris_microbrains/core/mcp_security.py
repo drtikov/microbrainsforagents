@@ -1246,6 +1246,30 @@ class CapabilityDecayRegistry:
             self._grants.pop(str(name), None)
         return ok
 
+    def consume_persistent(
+        self,
+        name: str,
+        *,
+        session_id: str = "default",
+        now_s: Optional[float] = None,
+    ) -> bool:
+        """Consume a decaying capability backed by SQLite-WAL ``SharedSecurityStateStore``."""
+        grant = self._grants.get(str(name))
+        if grant is None:
+            return False
+        from .shared_security_state import get_shared_security_state_store
+
+        res = get_shared_security_state_store().step_persistent_capability_decay(
+            f"{session_id}:{grant.name}",
+            max_uses=grant.max_uses,
+            ttl_s=grant.ttl_s,
+            now_s=now_s,
+        )
+        if not res.get("allow", False):
+            self._grants.pop(str(name), None)
+            return False
+        return True
+
     def active(self, now_s: Optional[float] = None) -> List[str]:
         for name in [n for n, g in self._grants.items() if g.expired(now_s)]:
             del self._grants[name]

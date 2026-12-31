@@ -5873,10 +5873,6 @@ pub fn eval_tier1_industrial_sis_json(payload_json: &str) -> String {
     }
 }
 
-/// WASM/C-ABI Wave-3 Tier-1 industrial SIS / H2-LNG / Fab-Fusion-mK evaluator (`v0.51`).
-///
-/// # Safety
-/// `payload_ptr` must be null or valid for reading `payload_len` bytes; `out_len` must be null or writable.
 /// Evaluate Wave-4 `#![no_std]` maritime/aviation, vertical-transit/crane, bridge/subsea,
 /// water/RO, BMS/coldchain, ASHRAE smoke, RF/telecom, exoskeleton, and UI frame-witness kernels (`v0.52.0`).
 #[no_mangle]
@@ -6131,6 +6127,10 @@ pub unsafe extern "C" fn aetheris_wasm_eval_wave4_infrastructure_and_telecom(
     write_output_buf(&res, out_len)
 }
 
+/// WASM/C-ABI Wave-3 Tier-1 industrial SIS / H2-LNG / Fab-Fusion-mK evaluator (`v0.51`).
+///
+/// # Safety
+/// `payload_ptr` must be null or valid for reading `payload_len` bytes; `out_len` must be null or writable.
 #[no_mangle]
 pub unsafe extern "C" fn aetheris_wasm_eval_tier1_industrial_sis(
     payload_ptr: *const u8,

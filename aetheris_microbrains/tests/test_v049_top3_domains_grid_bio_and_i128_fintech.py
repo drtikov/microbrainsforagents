@@ -46,15 +46,15 @@ from aetheris_microbrains.core.native_rt_bridge import (
 
 
 def test_v049_version_abi_and_18_tier1_domains():
-    assert __version__ == "0.51.0"
-    assert EXPECTED_RT_ABI_VERSION == 0x00330001
+    assert __version__ == "0.52.0"
+    assert EXPECTED_RT_ABI_VERSION == 0x00340001
     tiers = load_and_verify_capability_tiers()
     assert tiers["ok"] is True
     assert tiers["total_registered_domains"] == 76
-    assert tiers["tier_counts"]["tier_1_fault_and_service_verified"] == 47
-    assert tiers["tier_counts"]["tier_2_sim_and_replay_verified"] == 8
-    assert tiers["tier_counts"]["tier_3_stateful_contract_verified"] == 6
-    assert tiers["tier_counts"]["tier_4_declarative_polytope_spec"] == 15
+    assert tiers["tier_counts"]["tier_1_fault_and_service_verified"] == 63
+    assert tiers["tier_counts"]["tier_2_sim_and_replay_verified"] == 3
+    assert tiers["tier_counts"]["tier_3_stateful_contract_verified"] == 1
+    assert tiers["tier_counts"]["tier_4_declarative_polytope_spec"] == 9
 
 
 def test_v049_i128_twos_complement_cabi_roundtrip_and_native_parity():
@@ -66,7 +66,7 @@ def test_v049_i128_twos_complement_cabi_roundtrip_and_native_parity():
     if bridge is not None:
         parity = verify_native_python_differential_parity()
         assert parity["ok"] is True, parity
-        assert parity["abi_version"] == 0x00330001
+        assert parity["abi_version"] == 0x00340001
 
 
 def test_v049_direction1_ai_datacenter_grid_cooling_and_fallback_parity(monkeypatch):
@@ -259,11 +259,11 @@ def test_v049_gateway_wiring_probes_trust_os_and_cli(tmp_path, monkeypatch):
 
     probes = run_behavioral_wiring_probes()
     assert probes["ok"] is True
-    assert (probes["passed"], probes["total"]) == (80, 80)
+    assert (probes["passed"], probes["total"]) == (88, 88)
 
     tos = verify_trust_os_compositional_assurance(sign_bundle=True)
     assert tos["ok"] is True
-    assert (tos["stages_passed"], tos["stages_total"]) == (27, 27)
+    assert (tos["stages_passed"], tos["stages_total"]) == (30, 30)
 
     cp = subprocess.run(
         [sys.executable, "-m", "aetheris_microbrains.cli", "tier1-domains-audit", "--json"],
@@ -273,7 +273,7 @@ def test_v049_gateway_wiring_probes_trust_os_and_cli(tmp_path, monkeypatch):
     )
     assert cp.returncode == 0, cp.stderr + cp.stdout
     rep = json.loads(cp.stdout)
-    assert rep["ok"] is True and rep["tier_1_count"] == 47
+    assert rep["ok"] is True and rep["tier_1_count"] == 63
 
 
 def test_v049_zero_dark_public_symbols():

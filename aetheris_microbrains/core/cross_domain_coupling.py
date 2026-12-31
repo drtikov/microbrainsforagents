@@ -72,6 +72,8 @@ class CrossDomainCouplingBus:
         self._gmp_coi_or_oos_latched_lots: Set[str] = set()
         self._sis_2oo3_esd_active: bool = False
         self._magnet_quench_or_pyrophoric_alarm_active: bool = False
+        self._ashrae_smoke_or_bms_runaway_active: bool = False
+        self._rpki_or_dfs_emergency_active: bool = False
         self._integrity_events: List[Dict[str, Any]] = []
 
     def register_protected_asset(self, asset_id: str, *, source_domain: str) -> None:
@@ -219,6 +221,18 @@ class CrossDomainCouplingBus:
                 self._sis_2oo3_esd_active = bool(sis_2oo3_esd_active)
             if magnet_quench_or_pyrophoric_alarm_active is not None:
                 self._magnet_quench_or_pyrophoric_alarm_active = bool(magnet_quench_or_pyrophoric_alarm_active)
+
+    def set_wave4_infrastructure_and_telecom_alarms(
+        self,
+        *,
+        ashrae_smoke_or_bms_runaway_active: Optional[bool] = None,
+        rpki_or_dfs_emergency_active: Optional[bool] = None,
+    ) -> None:
+        with self._lock:
+            if ashrae_smoke_or_bms_runaway_active is not None:
+                self._ashrae_smoke_or_bms_runaway_active = bool(ashrae_smoke_or_bms_runaway_active)
+            if rpki_or_dfs_emergency_active is not None:
+                self._rpki_or_dfs_emergency_active = bool(rpki_or_dfs_emergency_active)
 
     def latch_gmp_coi_or_oos_lot(self, lot_id: str, *, active: bool = True) -> None:
         lid = str(lot_id or "").strip().lower()
@@ -573,6 +587,14 @@ class CrossDomainCouplingBus:
                 if any(k in tool for k in ("vent", "open", "ramp", "pulse", "energize")):
                     return EnvelopeVerdict(dom, False, "deny", "cross_domain_quench_or_pyrophoric_alarm_active")
 
+            # 26. Wave-4 ASHRAE smoke/BMS runaway & RPKI/DFS emergency interlocks
+            if self._ashrae_smoke_or_bms_runaway_active and dom in ("elevator_ropeway_vertical_transit", "smart_building_ashrae_smoke", "bms"):
+                if any(k in tool for k in ("charge", "resume", "dispatch", "move", "open")):
+                    return EnvelopeVerdict(dom, False, "deny", "cross_domain_ashrae_smoke_or_bms_runaway_active")
+            if self._rpki_or_dfs_emergency_active and dom in ("rf_spectrum", "telecom", "emergency_response"):
+                if any(k in tool for k in ("tx", "transmit", "announce", "route")):
+                    return EnvelopeVerdict(dom, False, "deny", "cross_domain_rpki_or_dfs_emergency_active")
+
         return None
 
     def snapshot(self) -> Dict[str, Any]:
@@ -608,6 +630,8 @@ class CrossDomainCouplingBus:
                 "gmp_coi_or_oos_latched_lots": sorted(self._gmp_coi_or_oos_latched_lots),
                 "sis_2oo3_esd_active": self._sis_2oo3_esd_active,
                 "magnet_quench_or_pyrophoric_alarm_active": self._magnet_quench_or_pyrophoric_alarm_active,
+                "ashrae_smoke_or_bms_runaway_active": self._ashrae_smoke_or_bms_runaway_active,
+                "rpki_or_dfs_emergency_active": self._rpki_or_dfs_emergency_active,
                 "integrity_events_count": len(self._integrity_events),
             }
 

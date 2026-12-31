@@ -459,6 +459,12 @@ class DomainEnvelopeGateway:
         from .semiconductor_fab_fusion_quench_and_quantum_cryo_supervisor import (
             SemiconductorFabFusionAndQuantumCryoSupervisor,
         )
+        from .maritime_aviation_vertical_civil_and_subsea_supervisor import (
+            MaritimeAviationVerticalCivilAndSubseaSupervisor,
+        )
+        from .water_ro_bms_telecom_exo_and_ui_witness_supervisor import (
+            WaterRoBmsColdchainTelecomAndUiSupervisor,
+        )
 
         self._dc_grid_supervisor = AIDatacenterElectroThermalGridSupervisor()
         self._biofoundry_guard = BioFoundryCalorimetryAndBiosafetyGuard(
@@ -472,6 +478,8 @@ class DomainEnvelopeGateway:
         self._mobility_v2x_v2g_supervisor = AutonomousMobilitySpaceV2xAndV2gSupervisor()
         self._industrial_sis_supervisor = IndustrialSis2oo3CryoAndSubsurfaceSupervisor()
         self._fab_fusion_supervisor = SemiconductorFabFusionAndQuantumCryoSupervisor()
+        self._wave4_maritime_supervisor = MaritimeAviationVerticalCivilAndSubseaSupervisor()
+        self._wave4_water_telecom_ui_supervisor = WaterRoBmsColdchainTelecomAndUiSupervisor()
         self.envelopes.update(
             build_builtin_domain_engines(cfg, integrity_sink=self.coupling_bus.record_integrity_event)
         )
@@ -900,6 +908,48 @@ class DomainEnvelopeGateway:
             if res["action"] != "allow":
                 updated["req_pulse_power_nw"] = res["approved_pulse_power_nw"]
                 return EnvelopeVerdict(domain, bool(res["safe"]), str(res["action"]), str(res["reason"]), filtered=res, details=res), updated
+
+        from .maritime_aviation_vertical_civil_and_subsea_supervisor import (
+            WAVE4_MARITIME_CIVIL_SUBSEA_DOMAINS,
+        )
+        from .water_ro_bms_telecom_exo_and_ui_witness_supervisor import (
+            WAVE4_WATER_TELECOM_UI_DOMAINS,
+        )
+
+        if domain in WAVE4_MARITIME_CIVIL_SUBSEA_DOMAINS and any(
+            k in arg_dict
+            for k in (
+                "d_cpa_m", "v_ias_kt", "cg_permille", "elevator_speed_mmps",
+                "rope_tension_spread_n", "crane_load_kg", "bridge_freq_shift_bps",
+                "scour_depth_mm", "rov_depth_m", "emergency_corridor_blocked",
+            )
+        ):
+            res = self._wave4_maritime_supervisor.evaluate(domain, tool_name, arg_dict)
+            if res["action"] != "allow":
+                return (
+                    EnvelopeVerdict(domain, bool(res["allowed"]), str(res["action"]), f"wave4_{domain}_{res['action']}", filtered=res, details=res),
+                    updated,
+                )
+
+        if domain in WAVE4_WATER_TELECOM_UI_DOMAINS and any(
+            k in arg_dict
+            for k in (
+                "chlorine_ug_l", "ph_milli", "ro_p_feed_kpa", "bms_cell_mv",
+                "bms_dt_dt_mc_per_s", "coldchain_excursion_deg_min", "req_stair_dp_pa_milli",
+                "tx_power_mdbm", "dfs_radar_detected", "rpki_invalid",
+                "ss7_unattested_tracking", "exo_spasticity_detected", "ui_irreversible_action",
+            )
+        ):
+            res = self._wave4_water_telecom_ui_supervisor.evaluate(domain, tool_name, arg_dict)
+            if domain in ("bms", "smart_building_ashrae_smoke") and not res["allowed"]:
+                self.coupling_bus.set_wave4_infrastructure_and_telecom_alarms(ashrae_smoke_or_bms_runaway_active=True)
+            if domain in ("rf_spectrum", "telecom") and not res["allowed"]:
+                self.coupling_bus.set_wave4_infrastructure_and_telecom_alarms(rpki_or_dfs_emergency_active=True)
+            if res["action"] != "allow":
+                return (
+                    EnvelopeVerdict(domain, bool(res["allowed"]), str(res["action"]), f"wave4_{domain}_{res['action']}", filtered=res, details=res),
+                    updated,
+                )
 
         return None
 

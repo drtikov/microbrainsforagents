@@ -1369,6 +1369,27 @@ class MCPProxyGateway:
         headers: Optional[Dict[str, str]] = None,
     ) -> Dict[str, Any]:
         """Enforce quarantine, header safety, secret vault scope, outbound DLP, and `decide()` risk tiering."""
+        eff_lock_profile = (
+            "embodied"
+            if self.embodied_mode
+            else ("strict" if self.domain_profile in {"production", "safety_critical", "strict"} else "dev")
+        )
+        if eff_lock_profile in {"strict", "embodied"}:
+            from .core.industrial_sis_2oo3_h2_lng_and_subsurface_supervisor import (
+                enforce_profile_env_downgrade_lockdown,
+            )
+
+            _mcp_env_lock = enforce_profile_env_downgrade_lockdown(
+                eff_lock_profile,
+                is_loopback_bind=True,
+            )
+            if not _mcp_env_lock["allowed"]:
+                return {
+                    "decision": "deny",
+                    "reason_code": f"strict_profile_env_downgrade_blocked:{','.join(_mcp_env_lock['active_downgrade_vars'])}",
+                    "label": "Strict/prod/embodied profile forbids unsigned env-var security downgrades.",
+                    "layer": 0,
+                }
         srv = str(server_name or "").strip()
         tname = str(tool_name or "").strip()
         qk = _qual_key(srv, tname)

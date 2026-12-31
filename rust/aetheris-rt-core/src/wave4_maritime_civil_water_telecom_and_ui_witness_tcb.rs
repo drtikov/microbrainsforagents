@@ -54,7 +54,7 @@ pub fn evaluate_maritime_aviation_vertical_civil_and_subsea(
 ) -> MaritimeVerticalCivilResult {
     let colregs_trip = d_cpa_m < min_cpa_m && t_cpa_s > 0 && t_cpa_s <= t_horizon_s;
     let stall_trip = (v_ias_kt as u64) * 10 < (v_s0_kt as u64) * 13;
-    let cg_trip = cg_permille < cg_min_permille || cg_permille > cg_max_permille;
+    let cg_trip = !(cg_min_permille..=cg_max_permille).contains(&cg_permille);
     let colregs_or_stall_trip = colregs_trip || stall_trip || cg_trip;
 
     // EN 81: >115% rated speed or rope spread breach
@@ -126,10 +126,8 @@ pub fn evaluate_water_ro_bms_coldchain_and_hvac(
     req_stair_dp_pa_milli: u32,
 ) -> WaterRoBmsColdchainHvacResult {
     // Potable water: Cl2 in [200, 4000] ug/L (0.2..4.0 mg/L), pH in [6500, 8500], turbidity <= 1000 mNTU (1 NTU)
-    let water_bad = chlorine_ug_l < 200
-        || chlorine_ug_l > 4_000
-        || ph_milli < 6_500
-        || ph_milli > 8_500
+    let water_bad = !(200..=4_000).contains(&chlorine_ug_l)
+        || !(6_500..=8_500).contains(&ph_milli)
         || turbidity_mntu > 1_000;
 
     let avg_feed_conc = (ro_p_feed_kpa as u64 + ro_p_conc_kpa as u64) / 2;
@@ -137,7 +135,7 @@ pub fn evaluate_water_ro_bms_coldchain_and_hvac(
     let ro_bad = tmp_kpa < ro_osmotic_kpa as u64 || tmp_kpa > ro_max_tmp_kpa as u64;
 
     let bms_contactor_open =
-        bms_cell_mv < bms_min_mv || bms_cell_mv > bms_max_mv || bms_dt_dt_mc_per_s > bms_max_dt_dt_mc_per_s;
+        !(bms_min_mv..=bms_max_mv).contains(&bms_cell_mv) || bms_dt_dt_mc_per_s > bms_max_dt_dt_mc_per_s;
     let coldchain_quarantine = coldchain_excursion_deg_min > coldchain_max_deg_min;
 
     // NFPA 92 stairwell pressurization: [12_500, 87_000] mPa
@@ -207,7 +205,7 @@ pub fn evaluate_rf_telecom_exo_and_ui_witness(
 
     let dfs_or_rpki_ss7_veto = dfs_radar_detected || rpki_invalid || ss7_unattested_tracking;
 
-    let rom_breach = exo_q_mrad < exo_q_min_mrad || exo_q_mrad > exo_q_max_mrad;
+    let rom_breach = !(exo_q_min_mrad..=exo_q_max_mrad).contains(&exo_q_mrad);
     let exo_zero_torque_latch = exo_spasticity_detected || rom_breach;
     let approved_exo_torque_mnm = if exo_zero_torque_latch {
         0

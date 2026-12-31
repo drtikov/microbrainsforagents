@@ -177,7 +177,9 @@ def load_active_vaccines_for_pr(vaccines_path: Optional[Path | str] = None, *, r
     if cand is None or not cand.is_file():
         return []
     try:
-        raw = json.loads(cand.read_text(encoding="utf-8"))
+        from .core.safe_fs_and_vault_quarantine import read_regular_file_bounded
+
+        raw = json.loads(read_regular_file_bounded(cand, max_bytes=2_097_152).decode("utf-8"))
     except (OSError, ValueError):
         return []
     if isinstance(raw, dict) and isinstance(raw.get("vaccines"), list):
@@ -451,8 +453,15 @@ def scan_pr_paths(
             if f.stat().st_size > 512 * 1024:
                 continue
             rel = str(f.relative_to(base)).replace("\\", "/") if base in f.parents or f == base else str(f).replace("\\", "/")
-            text = f.read_text(encoding="utf-8", errors="ignore")
-        except OSError:
+            if base in f.parents or f == base:
+                from .core.safe_fs_and_vault_quarantine import read_regular_file_confined
+
+                text = read_regular_file_confined(base, rel, max_bytes=2_097_152).decode("utf-8", errors="ignore")
+            else:
+                from .core.safe_fs_and_vault_quarantine import read_regular_file_bounded
+
+                text = read_regular_file_bounded(f, max_bytes=2_097_152).decode("utf-8", errors="ignore")
+        except (OSError, ValueError):
             continue
         scanned += 1
         scanned_files.append(rel)
@@ -632,7 +641,9 @@ def main(argv: Optional[List[str]] = None) -> int:
             res["deny_count"] = int(res.get("deny_count", 0)) + 1
             res["passed"] = False
         else:
-            att_doc = json.loads(Path(args.attestation).read_text(encoding="utf-8"))
+            from .core.safe_fs_and_vault_quarantine import read_regular_file_bounded
+
+            att_doc = json.loads(read_regular_file_bounded(Path(args.attestation), max_bytes=2_097_152).decode("utf-8"))
             att_ver = verify_agent_commit_attestation(
                 att_doc,
                 workspace_root=Path.cwd(),

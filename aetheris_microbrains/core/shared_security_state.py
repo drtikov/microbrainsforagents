@@ -14,6 +14,7 @@ Provides:
 
 from __future__ import annotations
 
+import contextlib
 import ipaddress
 import json
 import os
@@ -159,10 +160,8 @@ class SharedSecurityStateStore:
                 )
             finally:
                 conn.close()
-            try:
+            with contextlib.suppress(OSError):
                 os.chmod(self.db_path, 0o600)
-            except OSError:
-                pass
             self._sqlite_ok = True
         except Exception as exc:
             record_security_exception_telemetry("shared_security_state", "init_db", exc, fail_closed=False)
@@ -243,10 +242,8 @@ class SharedSecurityStateStore:
                     "persisted": True,
                 }
             except Exception as exc:
-                try:
+                with contextlib.suppress(sqlite3.Error):
                     conn.execute("ROLLBACK")
-                except Exception:
-                    pass
                 record_security_exception_telemetry("shared_security_state", "step_channel_capacity", exc, fail_closed=True)
                 return {
                     "allow": False,
@@ -289,10 +286,8 @@ class SharedSecurityStateStore:
                 self._prune_table_unlocked(conn, "dns_pins")
                 conn.execute("COMMIT")
             except Exception as exc:
-                try:
+                with contextlib.suppress(sqlite3.Error):
                     conn.execute("ROLLBACK")
-                except Exception:
-                    pass
                 record_security_exception_telemetry("shared_security_state", "record_dns_pin", exc, fail_closed=False)
             finally:
                 conn.close()
@@ -321,6 +316,66 @@ class SharedSecurityStateStore:
             except Exception as exc:
                 record_security_exception_telemetry("shared_security_state", "get_dns_pin", exc, fail_closed=False)
                 return None
+            finally:
+                conn.close()
+
+    def step_persistent_capability_decay(
+        self,
+        scope_key: str,
+        *,
+        max_uses: Optional[int] = None,
+        ttl_s: Optional[float] = None,
+        now_s: Optional[float] = None,
+    ) -> Dict[str, Any]:
+        """Atomically track decaying capability usage & TTL across subprocesses."""
+        key = str(scope_key or "default")
+        now = float(time.time() if now_s is None else now_s)
+        exp_default = now + float(ttl_s) if ttl_s is not None else (now + _DEFAULT_TTL_S)
+        with self._lock:
+            if not self._sqlite_ok:
+                rec = self._mem_decay.get(key)
+                if rec is None or (ttl_s is not None and float(rec["expires_at"]) <= now):
+                    rec = {"uses": 0, "expires_at": exp_default}
+                if float(rec["expires_at"]) <= now:
+                    return {"allow": False, "uses": int(rec["uses"]), "expired": True, "persisted": False}
+                if max_uses is not None and int(rec["uses"]) >= int(max_uses):
+                    return {"allow": False, "uses": int(rec["uses"]), "exhausted": True, "persisted": False}
+                rec["uses"] = int(rec["uses"]) + 1
+                self._mem_decay[key] = rec
+                return {"allow": True, "uses": int(rec["uses"]), "persisted": False}
+
+            conn = self._connect()
+            try:
+                conn.execute("BEGIN IMMEDIATE")
+                row = conn.execute(
+                    "SELECT uses, expires_at FROM capability_decay WHERE scope_key = ?",
+                    (key,),
+                ).fetchone()
+                if row is None or float(row[1]) <= now:
+                    uses = 0
+                    exp_at = exp_default
+                else:
+                    uses = int(row[0])
+                    exp_at = float(row[1])
+                if max_uses is not None and uses >= int(max_uses):
+                    conn.execute("COMMIT")
+                    return {"allow": False, "uses": uses, "exhausted": True, "persisted": True}
+                uses += 1
+                conn.execute(
+                    "INSERT INTO capability_decay(scope_key, uses, expires_at, updated_at) "
+                    "VALUES (?, ?, ?, ?) "
+                    "ON CONFLICT(scope_key) DO UPDATE SET "
+                    "uses=excluded.uses, expires_at=excluded.expires_at, updated_at=excluded.updated_at",
+                    (key, uses, exp_at, now),
+                )
+                self._prune_table_unlocked(conn, "capability_decay")
+                conn.execute("COMMIT")
+                return {"allow": True, "uses": uses, "expires_at": exp_at, "persisted": True}
+            except Exception as exc:
+                with contextlib.suppress(sqlite3.Error):
+                    conn.execute("ROLLBACK")
+                record_security_exception_telemetry("shared_security_state", "step_capability_decay", exc, fail_closed=True)
+                return {"allow": False, "uses": 0, "persisted": False, "error": type(exc).__name__}
             finally:
                 conn.close()
 

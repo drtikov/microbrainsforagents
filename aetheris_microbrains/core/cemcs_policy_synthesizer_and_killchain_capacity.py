@@ -354,6 +354,8 @@ class KillChainChannelCapacityCorrelator:
             "cum_bits": round(nb / 1000.0, 3),
             "effective_budget_bits": round(eb / 1000.0, 3),
             "delta_bits": round(delta_milli / 1000.0, 3),
+            "delta_bits_milli": int(delta_milli),
+            "effective_budget_bits_milli": int(eb),
         }
 
 

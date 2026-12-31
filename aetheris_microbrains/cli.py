@@ -1068,7 +1068,7 @@ def main(argv: Optional[List[str]] = None) -> int:
 
     p_t1d = sub.add_parser(
         "tier1-domains-audit",
-        help="Run v0.51.0 Wave-1 + Wave-2 + Wave-3 Tier-1 vertical qualification suites (47 Tier-1 domains)",
+        help="Run v0.52.0 Wave-1 + Wave-2 + Wave-3 + Wave-4 Tier-1 vertical qualification suites (63 Tier-1 domains)",
     )
     p_t1d.add_argument("--json", action="store_true", help="Output Tier-1 domains audit report as JSON")
 
@@ -2148,61 +2148,6 @@ def main(argv: Optional[List[str]] = None) -> int:
         print(json.dumps(rep, indent=2))
         return 0 if rep["ok"] else 1
 
-    if known.command == "slsa-verify":
-        from .core.supply_chain import verify_slsa_v1_bundle
-
-        if known.demo or not known.bundle:
-            import base64 as _b64
-            import hashlib as _hl
-            from .core.ed25519_and_uri_guard import ed25519_public_key_from_seed, ed25519_sign
-
-            demo_sha = _hl.sha256(b"aetheris-slsa-v1-demo-artifact").hexdigest()
-            seed32 = b"\x24" * 32
-            pub32 = ed25519_public_key_from_seed(seed32)
-            stmt = {
-                "_type": "https://in-toto.io/Statement/v1",
-                "subject": [{"name": "aetheris_microbrains-0.52.0.whl", "digest": {"sha256": demo_sha}}],
-                "predicateType": "https://slsa.dev/provenance/v1",
-                "predicate": {
-                    "buildDefinition": {
-                        "buildType": "https://actions.github.io/buildtypes/workflow/v1",
-                        "externalParameters": {"repository": "https://github.com/drtikov/microbrainsforagents"},
-                    },
-                    "runDetails": {"builder": {"id": "https://github.com/actions/runner"}},
-                },
-            }
-            payload_b = json.dumps(stmt, sort_keys=True, separators=(",", ":")).encode("utf-8")
-            payload_b64 = _b64.b64encode(payload_b).decode("ascii")
-            pae = f"DSSEv1 {len('application/vnd.in-toto+json')} application/vnd.in-toto+json {len(payload_b)} ".encode("utf-8") + payload_b
-            sig_b64 = _b64.b64encode(ed25519_sign(seed32, pae)).decode("ascii")
-            demo_env = {
-                "payloadType": "application/vnd.in-toto+json",
-                "payload": payload_b64,
-                "signatures": [{"sig": sig_b64}],
-            }
-            rep = verify_slsa_v1_bundle(
-                demo_env,
-                trusted_pubkey32=pub32,
-                expected_sha256_hex=demo_sha,
-                allowed_builders=("https://github.com/actions/runner",),
-                expected_source_repo="https://github.com/drtikov/microbrainsforagents",
-            )
-            rep = {"schema": "slsa-verify/v1", "demo": True, **rep}
-        else:
-            bundle_obj = json.loads(Path(known.bundle).read_text(encoding="utf-8"))
-            pub_hex = str(os.getenv("AETHERIS_SLSA_PUBKEY_HEX") or "").strip()
-            pub32 = bytes.fromhex(pub_hex) if pub_hex else b""
-            rep = verify_slsa_v1_bundle(
-                bundle_obj,
-                trusted_pubkey32=pub32,
-                expected_sha256_hex=str(known.artifact_sha256 or ""),
-                allowed_builders=("https://github.com/actions/runner",),
-                expected_source_repo=str(known.expected_source_repo or "") or None,
-            )
-            rep = {"schema": "slsa-verify/v1", "demo": False, **rep}
-        print(json.dumps(rep, indent=2))
-        return 0 if rep.get("valid") else 1
-
     if known.command == "tier1-domains-audit":
         from .core.ai_datacenter_grid_and_liquid_cooling_supervisor import (
             evaluate_ai_datacenter_electro_thermal_calibration,
@@ -2226,8 +2171,14 @@ def main(argv: Optional[List[str]] = None) -> int:
         from .core.industrial_sis_2oo3_h2_lng_and_subsurface_supervisor import (
             evaluate_industrial_sis_cryo_and_env_lockdown_calibration,
         )
+        from .core.maritime_aviation_vertical_civil_and_subsea_supervisor import (
+            evaluate_maritime_civil_subsea_calibration,
+        )
         from .core.semiconductor_fab_fusion_quench_and_quantum_cryo_supervisor import (
             evaluate_fab_fusion_and_quantum_cryo_calibration,
+        )
+        from .core.water_ro_bms_telecom_exo_and_ui_witness_supervisor import (
+            evaluate_water_telecom_ui_calibration,
         )
 
         d1 = evaluate_ai_datacenter_electro_thermal_calibration()
@@ -2238,13 +2189,15 @@ def main(argv: Optional[List[str]] = None) -> int:
         d6 = evaluate_autonomous_mobility_space_v2x_calibration()
         d7 = evaluate_industrial_sis_cryo_and_env_lockdown_calibration()
         d8 = evaluate_fab_fusion_and_quantum_cryo_calibration()
+        d9 = evaluate_maritime_civil_subsea_calibration()
+        d10 = evaluate_water_telecom_ui_calibration()
         tiers = load_and_verify_capability_tiers()
         rep = {
             "schema": "tier1-domains-audit/v1",
             "ok": bool(
                 d1["ok"] and d2["ok"] and d3["ok"]
                 and d4["ok"] and d5["ok"] and d6["ok"]
-                and d7["ok"] and d8["ok"]
+                and d7["ok"] and d8["ok"] and d9["ok"] and d10["ok"]
                 and tiers["ok"]
             ),
             "tier_1_count": tiers["tier_counts"].get("tier_1_fault_and_service_verified", 0),
@@ -2257,64 +2210,11 @@ def main(argv: Optional[List[str]] = None) -> int:
             "autonomous_mobility_space_v2x": d6,
             "industrial_sis_cryo_subsurface": d7,
             "fab_fusion_quantum_cryo": d8,
+            "maritime_civil_subsea": d9,
+            "water_telecom_ui": d10,
         }
         print(json.dumps(rep, indent=2))
         return 0 if rep["ok"] else 1
-
-    if known.command == "slsa-verify":
-        from .core.supply_chain import verify_slsa_v1_bundle
-
-        if known.demo or not known.bundle:
-            import base64 as _b64
-            import hashlib as _hl
-            from .core.ed25519_and_uri_guard import ed25519_public_key_from_seed, ed25519_sign
-
-            demo_sha = _hl.sha256(b"aetheris-slsa-v1-demo-artifact").hexdigest()
-            seed32 = b"\x24" * 32
-            pub32 = ed25519_public_key_from_seed(seed32)
-            stmt = {
-                "_type": "https://in-toto.io/Statement/v1",
-                "subject": [{"name": "aetheris_microbrains-0.52.0.whl", "digest": {"sha256": demo_sha}}],
-                "predicateType": "https://slsa.dev/provenance/v1",
-                "predicate": {
-                    "buildDefinition": {
-                        "buildType": "https://actions.github.io/buildtypes/workflow/v1",
-                        "externalParameters": {"repository": "https://github.com/drtikov/microbrainsforagents"},
-                    },
-                    "runDetails": {"builder": {"id": "https://github.com/actions/runner"}},
-                },
-            }
-            payload_b = json.dumps(stmt, sort_keys=True, separators=(",", ":")).encode("utf-8")
-            payload_b64 = _b64.b64encode(payload_b).decode("ascii")
-            pae = f"DSSEv1 {len('application/vnd.in-toto+json')} application/vnd.in-toto+json {len(payload_b)} ".encode("utf-8") + payload_b
-            sig_b64 = _b64.b64encode(ed25519_sign(seed32, pae)).decode("ascii")
-            demo_env = {
-                "payloadType": "application/vnd.in-toto+json",
-                "payload": payload_b64,
-                "signatures": [{"sig": sig_b64}],
-            }
-            rep = verify_slsa_v1_bundle(
-                demo_env,
-                trusted_pubkey32=pub32,
-                expected_sha256_hex=demo_sha,
-                allowed_builders=("https://github.com/actions/runner",),
-                expected_source_repo="https://github.com/drtikov/microbrainsforagents",
-            )
-            rep = {"schema": "slsa-verify/v1", "demo": True, **rep}
-        else:
-            bundle_obj = json.loads(Path(known.bundle).read_text(encoding="utf-8"))
-            pub_hex = str(os.getenv("AETHERIS_SLSA_PUBKEY_HEX") or "").strip()
-            pub32 = bytes.fromhex(pub_hex) if pub_hex else b""
-            rep = verify_slsa_v1_bundle(
-                bundle_obj,
-                trusted_pubkey32=pub32,
-                expected_sha256_hex=str(known.artifact_sha256 or ""),
-                allowed_builders=("https://github.com/actions/runner",),
-                expected_source_repo=str(known.expected_source_repo or "") or None,
-            )
-            rep = {"schema": "slsa-verify/v1", "demo": False, **rep}
-        print(json.dumps(rep, indent=2))
-        return 0 if rep.get("valid") else 1
 
     if known.command == "vaccine-compile":
         import tempfile as _tf
@@ -2380,61 +2280,6 @@ def main(argv: Optional[List[str]] = None) -> int:
         print(json.dumps(rep, indent=2))
         return 0 if rep["ok"] else 1
 
-    if known.command == "slsa-verify":
-        from .core.supply_chain import verify_slsa_v1_bundle
-
-        if known.demo or not known.bundle:
-            import base64 as _b64
-            import hashlib as _hl
-            from .core.ed25519_and_uri_guard import ed25519_public_key_from_seed, ed25519_sign
-
-            demo_sha = _hl.sha256(b"aetheris-slsa-v1-demo-artifact").hexdigest()
-            seed32 = b"\x24" * 32
-            pub32 = ed25519_public_key_from_seed(seed32)
-            stmt = {
-                "_type": "https://in-toto.io/Statement/v1",
-                "subject": [{"name": "aetheris_microbrains-0.52.0.whl", "digest": {"sha256": demo_sha}}],
-                "predicateType": "https://slsa.dev/provenance/v1",
-                "predicate": {
-                    "buildDefinition": {
-                        "buildType": "https://actions.github.io/buildtypes/workflow/v1",
-                        "externalParameters": {"repository": "https://github.com/drtikov/microbrainsforagents"},
-                    },
-                    "runDetails": {"builder": {"id": "https://github.com/actions/runner"}},
-                },
-            }
-            payload_b = json.dumps(stmt, sort_keys=True, separators=(",", ":")).encode("utf-8")
-            payload_b64 = _b64.b64encode(payload_b).decode("ascii")
-            pae = f"DSSEv1 {len('application/vnd.in-toto+json')} application/vnd.in-toto+json {len(payload_b)} ".encode("utf-8") + payload_b
-            sig_b64 = _b64.b64encode(ed25519_sign(seed32, pae)).decode("ascii")
-            demo_env = {
-                "payloadType": "application/vnd.in-toto+json",
-                "payload": payload_b64,
-                "signatures": [{"sig": sig_b64}],
-            }
-            rep = verify_slsa_v1_bundle(
-                demo_env,
-                trusted_pubkey32=pub32,
-                expected_sha256_hex=demo_sha,
-                allowed_builders=("https://github.com/actions/runner",),
-                expected_source_repo="https://github.com/drtikov/microbrainsforagents",
-            )
-            rep = {"schema": "slsa-verify/v1", "demo": True, **rep}
-        else:
-            bundle_obj = json.loads(Path(known.bundle).read_text(encoding="utf-8"))
-            pub_hex = str(os.getenv("AETHERIS_SLSA_PUBKEY_HEX") or "").strip()
-            pub32 = bytes.fromhex(pub_hex) if pub_hex else b""
-            rep = verify_slsa_v1_bundle(
-                bundle_obj,
-                trusted_pubkey32=pub32,
-                expected_sha256_hex=str(known.artifact_sha256 or ""),
-                allowed_builders=("https://github.com/actions/runner",),
-                expected_source_repo=str(known.expected_source_repo or "") or None,
-            )
-            rep = {"schema": "slsa-verify/v1", "demo": False, **rep}
-        print(json.dumps(rep, indent=2))
-        return 0 if rep.get("valid") else 1
-
     if known.command == "policy-synthesize":
         from .core.cemcs_policy_synthesizer_and_killchain_capacity import CEMCSPolicySynthesizer
         from .core.hardware_router import recommended_microbrain_dispatch
@@ -2492,61 +2337,6 @@ def main(argv: Optional[List[str]] = None) -> int:
         print(json.dumps(rep, indent=2))
         return 0 if rep["ok"] else 1
 
-    if known.command == "slsa-verify":
-        from .core.supply_chain import verify_slsa_v1_bundle
-
-        if known.demo or not known.bundle:
-            import base64 as _b64
-            import hashlib as _hl
-            from .core.ed25519_and_uri_guard import ed25519_public_key_from_seed, ed25519_sign
-
-            demo_sha = _hl.sha256(b"aetheris-slsa-v1-demo-artifact").hexdigest()
-            seed32 = b"\x24" * 32
-            pub32 = ed25519_public_key_from_seed(seed32)
-            stmt = {
-                "_type": "https://in-toto.io/Statement/v1",
-                "subject": [{"name": "aetheris_microbrains-0.52.0.whl", "digest": {"sha256": demo_sha}}],
-                "predicateType": "https://slsa.dev/provenance/v1",
-                "predicate": {
-                    "buildDefinition": {
-                        "buildType": "https://actions.github.io/buildtypes/workflow/v1",
-                        "externalParameters": {"repository": "https://github.com/drtikov/microbrainsforagents"},
-                    },
-                    "runDetails": {"builder": {"id": "https://github.com/actions/runner"}},
-                },
-            }
-            payload_b = json.dumps(stmt, sort_keys=True, separators=(",", ":")).encode("utf-8")
-            payload_b64 = _b64.b64encode(payload_b).decode("ascii")
-            pae = f"DSSEv1 {len('application/vnd.in-toto+json')} application/vnd.in-toto+json {len(payload_b)} ".encode("utf-8") + payload_b
-            sig_b64 = _b64.b64encode(ed25519_sign(seed32, pae)).decode("ascii")
-            demo_env = {
-                "payloadType": "application/vnd.in-toto+json",
-                "payload": payload_b64,
-                "signatures": [{"sig": sig_b64}],
-            }
-            rep = verify_slsa_v1_bundle(
-                demo_env,
-                trusted_pubkey32=pub32,
-                expected_sha256_hex=demo_sha,
-                allowed_builders=("https://github.com/actions/runner",),
-                expected_source_repo="https://github.com/drtikov/microbrainsforagents",
-            )
-            rep = {"schema": "slsa-verify/v1", "demo": True, **rep}
-        else:
-            bundle_obj = json.loads(Path(known.bundle).read_text(encoding="utf-8"))
-            pub_hex = str(os.getenv("AETHERIS_SLSA_PUBKEY_HEX") or "").strip()
-            pub32 = bytes.fromhex(pub_hex) if pub_hex else b""
-            rep = verify_slsa_v1_bundle(
-                bundle_obj,
-                trusted_pubkey32=pub32,
-                expected_sha256_hex=str(known.artifact_sha256 or ""),
-                allowed_builders=("https://github.com/actions/runner",),
-                expected_source_repo=str(known.expected_source_repo or "") or None,
-            )
-            rep = {"schema": "slsa-verify/v1", "demo": False, **rep}
-        print(json.dumps(rep, indent=2))
-        return 0 if rep.get("valid") else 1
-
     if known.command == "verify-attestation":
         from .core.agent_commit_provenance_and_slsa_ledger import verify_agent_commit_attestation
 
@@ -2559,61 +2349,6 @@ def main(argv: Optional[List[str]] = None) -> int:
         )
         print(json.dumps(rep, indent=2))
         return 0 if rep["ok"] else 1
-
-    if known.command == "slsa-verify":
-        from .core.supply_chain import verify_slsa_v1_bundle
-
-        if known.demo or not known.bundle:
-            import base64 as _b64
-            import hashlib as _hl
-            from .core.ed25519_and_uri_guard import ed25519_public_key_from_seed, ed25519_sign
-
-            demo_sha = _hl.sha256(b"aetheris-slsa-v1-demo-artifact").hexdigest()
-            seed32 = b"\x24" * 32
-            pub32 = ed25519_public_key_from_seed(seed32)
-            stmt = {
-                "_type": "https://in-toto.io/Statement/v1",
-                "subject": [{"name": "aetheris_microbrains-0.52.0.whl", "digest": {"sha256": demo_sha}}],
-                "predicateType": "https://slsa.dev/provenance/v1",
-                "predicate": {
-                    "buildDefinition": {
-                        "buildType": "https://actions.github.io/buildtypes/workflow/v1",
-                        "externalParameters": {"repository": "https://github.com/drtikov/microbrainsforagents"},
-                    },
-                    "runDetails": {"builder": {"id": "https://github.com/actions/runner"}},
-                },
-            }
-            payload_b = json.dumps(stmt, sort_keys=True, separators=(",", ":")).encode("utf-8")
-            payload_b64 = _b64.b64encode(payload_b).decode("ascii")
-            pae = f"DSSEv1 {len('application/vnd.in-toto+json')} application/vnd.in-toto+json {len(payload_b)} ".encode("utf-8") + payload_b
-            sig_b64 = _b64.b64encode(ed25519_sign(seed32, pae)).decode("ascii")
-            demo_env = {
-                "payloadType": "application/vnd.in-toto+json",
-                "payload": payload_b64,
-                "signatures": [{"sig": sig_b64}],
-            }
-            rep = verify_slsa_v1_bundle(
-                demo_env,
-                trusted_pubkey32=pub32,
-                expected_sha256_hex=demo_sha,
-                allowed_builders=("https://github.com/actions/runner",),
-                expected_source_repo="https://github.com/drtikov/microbrainsforagents",
-            )
-            rep = {"schema": "slsa-verify/v1", "demo": True, **rep}
-        else:
-            bundle_obj = json.loads(Path(known.bundle).read_text(encoding="utf-8"))
-            pub_hex = str(os.getenv("AETHERIS_SLSA_PUBKEY_HEX") or "").strip()
-            pub32 = bytes.fromhex(pub_hex) if pub_hex else b""
-            rep = verify_slsa_v1_bundle(
-                bundle_obj,
-                trusted_pubkey32=pub32,
-                expected_sha256_hex=str(known.artifact_sha256 or ""),
-                allowed_builders=("https://github.com/actions/runner",),
-                expected_source_repo=str(known.expected_source_repo or "") or None,
-            )
-            rep = {"schema": "slsa-verify/v1", "demo": False, **rep}
-        print(json.dumps(rep, indent=2))
-        return 0 if rep.get("valid") else 1
 
     if known.command == "release-attest":
         from .core.atomic import atomic_write
@@ -2629,61 +2364,6 @@ def main(argv: Optional[List[str]] = None) -> int:
         print(json.dumps(rep, indent=2))
         return 0 if rep["ok"] else 1
 
-    if known.command == "slsa-verify":
-        from .core.supply_chain import verify_slsa_v1_bundle
-
-        if known.demo or not known.bundle:
-            import base64 as _b64
-            import hashlib as _hl
-            from .core.ed25519_and_uri_guard import ed25519_public_key_from_seed, ed25519_sign
-
-            demo_sha = _hl.sha256(b"aetheris-slsa-v1-demo-artifact").hexdigest()
-            seed32 = b"\x24" * 32
-            pub32 = ed25519_public_key_from_seed(seed32)
-            stmt = {
-                "_type": "https://in-toto.io/Statement/v1",
-                "subject": [{"name": "aetheris_microbrains-0.52.0.whl", "digest": {"sha256": demo_sha}}],
-                "predicateType": "https://slsa.dev/provenance/v1",
-                "predicate": {
-                    "buildDefinition": {
-                        "buildType": "https://actions.github.io/buildtypes/workflow/v1",
-                        "externalParameters": {"repository": "https://github.com/drtikov/microbrainsforagents"},
-                    },
-                    "runDetails": {"builder": {"id": "https://github.com/actions/runner"}},
-                },
-            }
-            payload_b = json.dumps(stmt, sort_keys=True, separators=(",", ":")).encode("utf-8")
-            payload_b64 = _b64.b64encode(payload_b).decode("ascii")
-            pae = f"DSSEv1 {len('application/vnd.in-toto+json')} application/vnd.in-toto+json {len(payload_b)} ".encode("utf-8") + payload_b
-            sig_b64 = _b64.b64encode(ed25519_sign(seed32, pae)).decode("ascii")
-            demo_env = {
-                "payloadType": "application/vnd.in-toto+json",
-                "payload": payload_b64,
-                "signatures": [{"sig": sig_b64}],
-            }
-            rep = verify_slsa_v1_bundle(
-                demo_env,
-                trusted_pubkey32=pub32,
-                expected_sha256_hex=demo_sha,
-                allowed_builders=("https://github.com/actions/runner",),
-                expected_source_repo="https://github.com/drtikov/microbrainsforagents",
-            )
-            rep = {"schema": "slsa-verify/v1", "demo": True, **rep}
-        else:
-            bundle_obj = json.loads(Path(known.bundle).read_text(encoding="utf-8"))
-            pub_hex = str(os.getenv("AETHERIS_SLSA_PUBKEY_HEX") or "").strip()
-            pub32 = bytes.fromhex(pub_hex) if pub_hex else b""
-            rep = verify_slsa_v1_bundle(
-                bundle_obj,
-                trusted_pubkey32=pub32,
-                expected_sha256_hex=str(known.artifact_sha256 or ""),
-                allowed_builders=("https://github.com/actions/runner",),
-                expected_source_repo=str(known.expected_source_repo or "") or None,
-            )
-            rep = {"schema": "slsa-verify/v1", "demo": False, **rep}
-        print(json.dumps(rep, indent=2))
-        return 0 if rep.get("valid") else 1
-
     if known.command == "verify-release":
         from .core.policy_supply_chain_and_sandbox_closure import verify_supply_chain_manifest_file
 
@@ -2697,122 +2377,12 @@ def main(argv: Optional[List[str]] = None) -> int:
         print(json.dumps(rep, indent=2))
         return 0 if rep["ok"] else 1
 
-    if known.command == "slsa-verify":
-        from .core.supply_chain import verify_slsa_v1_bundle
-
-        if known.demo or not known.bundle:
-            import base64 as _b64
-            import hashlib as _hl
-            from .core.ed25519_and_uri_guard import ed25519_public_key_from_seed, ed25519_sign
-
-            demo_sha = _hl.sha256(b"aetheris-slsa-v1-demo-artifact").hexdigest()
-            seed32 = b"\x24" * 32
-            pub32 = ed25519_public_key_from_seed(seed32)
-            stmt = {
-                "_type": "https://in-toto.io/Statement/v1",
-                "subject": [{"name": "aetheris_microbrains-0.52.0.whl", "digest": {"sha256": demo_sha}}],
-                "predicateType": "https://slsa.dev/provenance/v1",
-                "predicate": {
-                    "buildDefinition": {
-                        "buildType": "https://actions.github.io/buildtypes/workflow/v1",
-                        "externalParameters": {"repository": "https://github.com/drtikov/microbrainsforagents"},
-                    },
-                    "runDetails": {"builder": {"id": "https://github.com/actions/runner"}},
-                },
-            }
-            payload_b = json.dumps(stmt, sort_keys=True, separators=(",", ":")).encode("utf-8")
-            payload_b64 = _b64.b64encode(payload_b).decode("ascii")
-            pae = f"DSSEv1 {len('application/vnd.in-toto+json')} application/vnd.in-toto+json {len(payload_b)} ".encode("utf-8") + payload_b
-            sig_b64 = _b64.b64encode(ed25519_sign(seed32, pae)).decode("ascii")
-            demo_env = {
-                "payloadType": "application/vnd.in-toto+json",
-                "payload": payload_b64,
-                "signatures": [{"sig": sig_b64}],
-            }
-            rep = verify_slsa_v1_bundle(
-                demo_env,
-                trusted_pubkey32=pub32,
-                expected_sha256_hex=demo_sha,
-                allowed_builders=("https://github.com/actions/runner",),
-                expected_source_repo="https://github.com/drtikov/microbrainsforagents",
-            )
-            rep = {"schema": "slsa-verify/v1", "demo": True, **rep}
-        else:
-            bundle_obj = json.loads(Path(known.bundle).read_text(encoding="utf-8"))
-            pub_hex = str(os.getenv("AETHERIS_SLSA_PUBKEY_HEX") or "").strip()
-            pub32 = bytes.fromhex(pub_hex) if pub_hex else b""
-            rep = verify_slsa_v1_bundle(
-                bundle_obj,
-                trusted_pubkey32=pub32,
-                expected_sha256_hex=str(known.artifact_sha256 or ""),
-                allowed_builders=("https://github.com/actions/runner",),
-                expected_source_repo=str(known.expected_source_repo or "") or None,
-            )
-            rep = {"schema": "slsa-verify/v1", "demo": False, **rep}
-        print(json.dumps(rep, indent=2))
-        return 0 if rep.get("valid") else 1
-
     if known.command == "verify-robotics-qualification":
         from .core.closed_loop_robotics_qualification import run_closed_loop_robotics_qualification
 
         rep = run_closed_loop_robotics_qualification()
         print(json.dumps(rep, indent=2))
         return 0 if rep["ok"] else 1
-
-    if known.command == "slsa-verify":
-        from .core.supply_chain import verify_slsa_v1_bundle
-
-        if known.demo or not known.bundle:
-            import base64 as _b64
-            import hashlib as _hl
-            from .core.ed25519_and_uri_guard import ed25519_public_key_from_seed, ed25519_sign
-
-            demo_sha = _hl.sha256(b"aetheris-slsa-v1-demo-artifact").hexdigest()
-            seed32 = b"\x24" * 32
-            pub32 = ed25519_public_key_from_seed(seed32)
-            stmt = {
-                "_type": "https://in-toto.io/Statement/v1",
-                "subject": [{"name": "aetheris_microbrains-0.52.0.whl", "digest": {"sha256": demo_sha}}],
-                "predicateType": "https://slsa.dev/provenance/v1",
-                "predicate": {
-                    "buildDefinition": {
-                        "buildType": "https://actions.github.io/buildtypes/workflow/v1",
-                        "externalParameters": {"repository": "https://github.com/drtikov/microbrainsforagents"},
-                    },
-                    "runDetails": {"builder": {"id": "https://github.com/actions/runner"}},
-                },
-            }
-            payload_b = json.dumps(stmt, sort_keys=True, separators=(",", ":")).encode("utf-8")
-            payload_b64 = _b64.b64encode(payload_b).decode("ascii")
-            pae = f"DSSEv1 {len('application/vnd.in-toto+json')} application/vnd.in-toto+json {len(payload_b)} ".encode("utf-8") + payload_b
-            sig_b64 = _b64.b64encode(ed25519_sign(seed32, pae)).decode("ascii")
-            demo_env = {
-                "payloadType": "application/vnd.in-toto+json",
-                "payload": payload_b64,
-                "signatures": [{"sig": sig_b64}],
-            }
-            rep = verify_slsa_v1_bundle(
-                demo_env,
-                trusted_pubkey32=pub32,
-                expected_sha256_hex=demo_sha,
-                allowed_builders=("https://github.com/actions/runner",),
-                expected_source_repo="https://github.com/drtikov/microbrainsforagents",
-            )
-            rep = {"schema": "slsa-verify/v1", "demo": True, **rep}
-        else:
-            bundle_obj = json.loads(Path(known.bundle).read_text(encoding="utf-8"))
-            pub_hex = str(os.getenv("AETHERIS_SLSA_PUBKEY_HEX") or "").strip()
-            pub32 = bytes.fromhex(pub_hex) if pub_hex else b""
-            rep = verify_slsa_v1_bundle(
-                bundle_obj,
-                trusted_pubkey32=pub32,
-                expected_sha256_hex=str(known.artifact_sha256 or ""),
-                allowed_builders=("https://github.com/actions/runner",),
-                expected_source_repo=str(known.expected_source_repo or "") or None,
-            )
-            rep = {"schema": "slsa-verify/v1", "demo": False, **rep}
-        print(json.dumps(rep, indent=2))
-        return 0 if rep.get("valid") else 1
 
     if known.command == "cyber-robo-audit":
         from .core.cyber_physical_killchain import CyberPhysicalKillChain, ForwardSecureRatchetedBlackbox

@@ -101,6 +101,8 @@ class DirectiveVault:
 
     def __init__(self, path: Optional[Path | str] = None) -> None:
         self.path = Path(path) if path is not None else (get_state_dir() / "directives" / "vault.json")
+        self.corrupted: bool = False
+        self.corruption_reason: str = ""
 
     def _approval_hmac(self, card: DirectiveCard) -> str:
         key = hashlib.sha256(

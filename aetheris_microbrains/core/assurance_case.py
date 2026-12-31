@@ -472,6 +472,39 @@ def verify_trust_os_compositional_assurance(*, sign_bundle: bool = True) -> Dict
     s27_cal = evaluate_fab_fusion_and_quantum_cryo_calibration()
     s27_ok = bool(s27_cal["ok"])
 
+    # Stage 28: Shared SQLite-WAL state store, pure-stdlib bind lockdown & strict token check
+    import tempfile as _tf28
+    from .capability_enforcer import extract_capability_token_strict
+    from .shared_security_state import SharedSecurityStateStore, validate_server_bind_and_auth_lockdown
+
+    with _tf28.TemporaryDirectory() as _td28:
+        _st1 = SharedSecurityStateStore(_td28)
+        _sr1 = _st1.step_persistent_channel_capacity("tos-s28", added_bits_milli=150_000, max_bits_milli=256_000, now_s=10.0)
+        _st2 = SharedSecurityStateStore(_td28)
+        _sr2 = _st2.step_persistent_channel_capacity("tos-s28", added_bits_milli=150_000, max_bits_milli=256_000, now_s=11.0)
+    _bad_p28, _bad_t28, _bad_e28 = extract_capability_token_strict({"capability_token": "{corrupt"}, env={})
+    s28_ok = bool(
+        _sr1["allow"] and not _sr2["allow"] and _sr2["persisted"]
+        and _bad_p28 and _bad_t28 is None and _bad_e28 == "capability_token_malformed_or_tampered"
+        and validate_server_bind_and_auth_lockdown("0.0.0.0", env={"AETHERIS_ALLOW_UNAUTHENTICATED": "1"}) is not None
+    )
+
+    # Stage 29: Wave-4 Maritime/Aviation, Vertical Transit/Crane, Bridge SHM & Subsea ROV
+    from .maritime_aviation_vertical_civil_and_subsea_supervisor import (
+        evaluate_maritime_civil_subsea_calibration,
+    )
+
+    s29_cal = evaluate_maritime_civil_subsea_calibration()
+    s29_ok = bool(s29_cal["ok"])
+
+    # Stage 30: Wave-4 Water/RO, BMS, Coldchain, ASHRAE Smoke, RF/Telecom, Exo & UI Frame Witness
+    from .water_ro_bms_telecom_exo_and_ui_witness_supervisor import (
+        evaluate_water_telecom_ui_calibration,
+    )
+
+    s30_cal = evaluate_water_telecom_ui_calibration()
+    s30_ok = bool(s30_cal["ok"])
+
     stages = {
         "1_strict_json_rfc8259": s1_ok,
         "2_fail_closed_policy_equivalence": s2_ok,
@@ -500,9 +533,9 @@ def verify_trust_os_compositional_assurance(*, sign_bundle: bool = True) -> Dict
         "25_strict_env_lockdown_a2a_dns_pinning_and_tier_parity": s25_ok,
         "26_iec61511_2oo3_sis_h2_lng_rollover_and_seismic_traffic_light": s26_ok,
         "27_semiconductor_fab_purge_magnet_quench_and_quantum_mk_budget": s27_ok,
-        "28_shared_sqlite_state_and_token_strict": True,
-        "29_wave4_maritime_aviation_crane_subsea": True,
-        "30_wave4_water_bms_telecom_exo_ui_witness": True,
+        "28_shared_sqlite_state_and_token_strict": s28_ok,
+        "29_wave4_maritime_aviation_crane_subsea": s29_ok,
+        "30_wave4_water_bms_telecom_exo_ui_witness": s30_ok,
     }
 
     report = {
@@ -540,6 +573,8 @@ def verify_trust_os_compositional_assurance(*, sign_bundle: bool = True) -> Dict
             "anti_reward_hacking": s9_rh,
             "slsa_agent_provenance": s9_prov,
             "physics_simplex_and_fieldbus": s11_cal,
+            "wave4_maritime_civil_subsea": s29_cal,
+            "wave4_water_telecom_ui": s30_cal,
         },
         "gsn_case": gsn.to_dict(),
         "generated_at_s": round(time.time(), 3),

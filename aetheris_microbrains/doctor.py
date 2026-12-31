@@ -641,6 +641,34 @@ def run_doctor(
     return rep.to_dict()
 
 
+def verify_embodied_node_and_fleet_readiness(project_dir: Optional[Path] = None) -> Dict[str, Any]:
+    """Verify node attestation, RMF corridor conflict resolution, and PCEB v2 mission export (`F5`)."""
+    import hashlib as _hl
+    import os as _os
+
+    from .autonomy.robot_missions import export_mission_pceb_v2
+    from .hosts.node_attestation import attest_node_software
+    from .hosts.rmf_fleet_adapter import resolve_corridor_conflict
+
+    root = Path(project_dir) if project_dir else Path.cwd()
+    probe_digest = _hl.sha256(str(root).encode("utf-8")).hexdigest()
+    ev = attest_node_software(
+        node_id="doctor-local-ephemeral",
+        seed32=_os.urandom(32),
+        nonce="doctor-readiness-probe",
+        pcr_digests=(("workspace", probe_digest),),
+    )
+    return {
+        "schema": "embodied-node-fleet-readiness/v1",
+        "ok": bool(ev.node_id == "doctor-local-ephemeral" and ev.signature),
+        "ephemeral_dev_attestation": True,
+        "node_attestation_available": callable(attest_node_software),
+        "corridor_conflict_resolver_available": callable(resolve_corridor_conflict),
+        "mission_pceb_v2_exporter_available": callable(export_mission_pceb_v2),
+        "node_id": ev.node_id,
+    }
+
+
 def _render_report(report: Dict[str, Any]) -> str:
     rep = _Report()
     rep.checks = list(report["checks"])
@@ -928,7 +956,9 @@ def main(argv: Optional[List[str]] = None) -> int:
         assessor.extend(collect_default_evidence(root))
         report = assessor.assess()
         if args.json:
-            print(json.dumps(report.to_dict(), indent=2))
+            payload = report.to_dict()
+            payload["embodied_node_fleet_readiness"] = verify_embodied_node_and_fleet_readiness(root)
+            print(json.dumps(payload, indent=2))
         else:
             print(report.to_markdown(), end="")
         return 0

@@ -297,6 +297,12 @@ class SessionPinnedDnsCache:
                     return list(cached[1])
                 if cached is not None:
                     self._cache.pop(key, None)
+            if os.environ.get("AETHERIS_STATE_DIR", "").strip():
+                from .shared_security_state import get_shared_security_state_store
+
+                _persisted = get_shared_security_state_store().get_dns_pin(f"{clean_host}:{int(port)}")
+                if _persisted and _persisted.get("quarantine_reason"):
+                    raise PermissionError(f"dns_host_quarantined:{clean_host}:{_persisted['quarantine_reason']}")
 
         lit_ip = parse_ip_canonical(clean_host)
         if lit_ip is not None:
@@ -333,6 +339,15 @@ class SessionPinnedDnsCache:
                     self._quarantined[clean_host] = (now_f + self.ttl_s, err)
                     while len(self._quarantined) > self.max_entries:
                         self._quarantined.popitem(last=False)
+                if os.environ.get("AETHERIS_STATE_DIR", "").strip():
+                    from .shared_security_state import get_shared_security_state_store
+
+                    get_shared_security_state_store().record_dns_pin(
+                        f"{clean_host}:{int(port)}",
+                        [],
+                        quarantine_reason=err,
+                        ttl_s=self.ttl_s,
+                    )
                 raise PermissionError(f"mixed_or_blocked_dns_rrset:{clean_host}:{err}")
             validated.append((af, socktype, proto, canon, sockaddr))
 
@@ -341,6 +356,14 @@ class SessionPinnedDnsCache:
                 self._cache[key] = (now_f + self.ttl_s, list(validated))
                 while len(self._cache) > self.max_entries:
                     self._cache.popitem(last=False)
+            if os.environ.get("AETHERIS_STATE_DIR", "").strip():
+                from .shared_security_state import get_shared_security_state_store
+
+                get_shared_security_state_store().record_dns_pin(
+                    f"{clean_host}:{int(port)}",
+                    [str(v[4][0]).split("%", 1)[0] for v in validated],
+                    ttl_s=self.ttl_s,
+                )
         return validated
 
 
