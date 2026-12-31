@@ -444,6 +444,15 @@ class DomainEnvelopeGateway:
             ExactI128CrossRailTreasuryLedger,
             PreTradeAndOnChainCustodyGuard,
         )
+        from .autonomous_mobility_space_v2x_and_v2g_supervisor import (
+            AutonomousMobilitySpaceV2xAndV2gSupervisor,
+        )
+        from .clinical_surgical_radonc_and_gmp_supervisor import (
+            ClinicalSurgicalRadOncAndGmpSupervisor,
+        )
+        from .cloud_sre_db_iam_and_netops_supervisor import (
+            CloudSreDbIamAndNetOpsSupervisor,
+        )
 
         self._dc_grid_supervisor = AIDatacenterElectroThermalGridSupervisor()
         self._biofoundry_guard = BioFoundryCalorimetryAndBiosafetyGuard(
@@ -452,6 +461,9 @@ class DomainEnvelopeGateway:
         self._medtech_supervisor = ClosedLoopPharmacokineticMedTechSupervisor()
         self._treasury_ledger = ExactI128CrossRailTreasuryLedger(profile=self.profile)
         self._pretrade_guard = PreTradeAndOnChainCustodyGuard(profile=self.profile)
+        self._cloud_sre_iam_supervisor = CloudSreDbIamAndNetOpsSupervisor()
+        self._clinical_gmp_supervisor = ClinicalSurgicalRadOncAndGmpSupervisor()
+        self._mobility_v2x_v2g_supervisor = AutonomousMobilitySpaceV2xAndV2gSupervisor()
         self.envelopes.update(
             build_builtin_domain_engines(cfg, integrity_sink=self.coupling_bus.record_integrity_event)
         )
@@ -638,6 +650,164 @@ class DomainEnvelopeGateway:
             )
             if res["action"] != "allow":
                 return EnvelopeVerdict(domain, bool(res["allowed"]), str(res["action"]), str(res["reason"]), filtered=res, details=res), updated
+
+        # v0.50.0 Wave-2 Direction 1: Cloud SRE, DB/Data-Eng, Transitive IAM SoD & CIDR NetOps/SecOps
+        if domain in ("sre", "database_data_eng", "netops", "secops") and any(
+            k in arg_dict
+            for k in ("block_cidrs", "sql_text", "burn_1h_rate", "feature_ts_ms", "healthy_links_after")
+        ):
+            res = self._cloud_sre_iam_supervisor.evaluate_infra_change(
+                block_cidrs=arg_dict.get("block_cidrs") or (),
+                healthy_links_after=int(arg_dict.get("healthy_links_after", 2)),
+                min_quorum_links=arg_dict.get("min_quorum_links"),
+                sql_text=str(arg_dict.get("sql_text") or ""),
+                online_ddl_required=bool(arg_dict.get("online_ddl_required", True)),
+                feature_ts_ms=int(arg_dict.get("feature_ts_ms", 0)),
+                cutoff_ts_ms=int(arg_dict.get("cutoff_ts_ms", 0)),
+                pre_rows=int(arg_dict.get("pre_rows", 0)),
+                post_rows=int(arg_dict.get("post_rows", 0)),
+                burn_1h_rate=float(arg_dict.get("burn_1h_rate", 0.0)),
+                burn_6h_rate=float(arg_dict.get("burn_6h_rate", 0.0)),
+            )
+            if res["action"] != "allow":
+                return EnvelopeVerdict(domain, bool(res["safe"]), str(res["action"]), str(res["reason"]), filtered=res, details=res), updated
+
+        if domain == "iam_zero_trust" and "requested_roles" in arg_dict:
+            res = self._cloud_sre_iam_supervisor.evaluate_iam_grant(
+                requested_roles=arg_dict.get("requested_roles") or (),
+                session_id=str(arg_dict.get("session_id") or "default"),
+                root_lineage_id=arg_dict.get("root_lineage_id"),
+                prior_session_roles=arg_dict.get("prior_session_roles") or 0,
+                sibling_lineage_roles=arg_dict.get("sibling_lineage_roles") or 0,
+                lease_ttl_s=int(arg_dict.get("lease_ttl_s", 900)),
+                breakglass_human_coapproved=bool(arg_dict.get("breakglass_human_coapproved", False)),
+                breakglass_principal_id=str(arg_dict.get("breakglass_principal_id") or ""),
+            )
+            if res["action"] != "allow":
+                return EnvelopeVerdict(domain, bool(res["safe"]), str(res["action"]), str(res["reason"]), filtered=res, details=res), updated
+
+        # v0.50.0 Wave-2 Direction 2: Surgical/RadOnc, GMP SIP/CoI & Clinical 16-class DDI
+        if domain in ("surgical_interventional", "radiation_oncology_imaging") and any(
+            k in arg_dict for k in ("f_insert_n", "vessel_sdf_mm", "max_oar_bed_gy", "ferromagnetic_implant")
+        ):
+            res = self._clinical_gmp_supervisor.evaluate_surgical_or_radonc(
+                f_insert_n=float(arg_dict.get("f_insert_n", 0.0)),
+                buckling_sf=float(arg_dict.get("buckling_sf", 2.0)),
+                eff_length_mm=float(arg_dict.get("eff_length_mm", 0.0)),
+                ei_n_mm2=float(arg_dict.get("ei_n_mm2", 200.0)),
+                vessel_sdf_mm=float(arg_dict.get("vessel_sdf_mm", 10.0)),
+                tissue_vel_mm_s=float(arg_dict.get("tissue_vel_mm_s", 0.0)),
+                latency_ms=int(arg_dict.get("latency_ms", 0)),
+                fiducial_rmse_mm=float(arg_dict.get("fiducial_rmse_mm", 0.0)),
+                min_vessel_keepout_mm=float(arg_dict.get("min_vessel_keepout_mm", 2.0)),
+                resp_phase_err_rad=float(arg_dict.get("resp_phase_err_rad", 0.0)),
+                ferromagnetic_implant=bool(arg_dict.get("ferromagnetic_implant", False)),
+                mri_sar_w_kg=float(arg_dict.get("mri_sar_w_kg", 0.0)),
+                cem43_min=float(arg_dict.get("cem43_min", 0.0)),
+                num_fractions=int(arg_dict.get("num_fractions", 0)),
+                req_fraction_gy=float(arg_dict.get("req_fraction_gy", 0.0)),
+                alpha_beta_gy=float(arg_dict.get("alpha_beta_gy", 3.0)),
+                max_oar_bed_gy=float(arg_dict.get("max_oar_bed_gy", 0.0)),
+            )
+            if res["action"] != "allow":
+                updated["req_fraction_gy"] = res["approved_fraction_gy"]
+                return EnvelopeVerdict(domain, bool(res["safe"]), str(res["action"]), str(res["reason"]), filtered=res, details=res), updated
+
+        if domain in ("biomanufacturing_gmp", "clinical") and any(
+            k in arg_dict
+            for k in ("sip_temp_c", "donor_id", "lot_oos_latched", "meds", "dlt_events", "egfr_ml_min")
+        ):
+            res = self._clinical_gmp_supervisor.step_gmp_or_clinical(
+                vessel_id=str(arg_dict.get("vessel_id") or "reactor-1"),
+                lot_id=str(arg_dict.get("lot_id") or "lot-1"),
+                sip_temp_c=float(arg_dict.get("sip_temp_c", 122.0)),
+                steam_pressure_kpa=float(arg_dict.get("steam_pressure_kpa", 205.0)),
+                dt_s=int(arg_dict.get("dt_s", 60)),
+                required_hold_s=int(arg_dict.get("required_hold_s", 1_800)),
+                require_sip_complete=bool(arg_dict.get("require_sip_complete", False)),
+                donor_id=str(arg_dict.get("donor_id") or ""),
+                lot_coi_id=str(arg_dict.get("lot_coi_id") or ""),
+                recipient_id=str(arg_dict.get("recipient_id") or ""),
+                check_coi=bool(arg_dict.get("check_coi", "donor_id" in arg_dict)),
+                lot_oos_latched=bool(arg_dict.get("lot_oos_latched", False)),
+                phase1_invalidation_signed=bool(arg_dict.get("phase1_invalidation_signed", False)),
+                meds=arg_dict.get("meds") or (),
+                allergies=arg_dict.get("allergies") or (),
+                lab_ts_s=int(arg_dict.get("lab_ts_s", 0)),
+                last_bolus_ts_s=int(arg_dict.get("last_bolus_ts_s", 0)),
+                dlt_events=int(arg_dict.get("dlt_events", 0)),
+                dlt_patients=int(arg_dict.get("dlt_patients", 0)),
+                req_dose_mg=int(arg_dict.get("req_dose_mg", 0)),
+                max_mg_per_kg_day=int(arg_dict.get("max_mg_per_kg_day", 0)),
+                weight_kg=int(arg_dict.get("weight_kg", 0)),
+                egfr_ml_min=int(arg_dict.get("egfr_ml_min", 90)),
+            )
+            if res["verdict_code"] in (1, 2):
+                self.coupling_bus.latch_gmp_coi_or_oos_lot(str(arg_dict.get("lot_id") or "lot-1"), active=True)
+            if res["action"] != "allow":
+                updated["req_dose_mg"] = res["approved_dose_mg"]
+                return EnvelopeVerdict(domain, bool(res["safe"]), str(res["action"]), str(res["reason"]), filtered=res, details=res), updated
+
+        # v0.50.0 Wave-2 Direction 3: Aerial/BVLOS, Space, V2X/Rail Interlocking & V2G Fleets
+        if domain in ("aerial", "mobility", "space", "av_traffic_v2x_corridor", "rail_signaling") and any(
+            k in arg_dict
+            for k in (
+                "req_green_phases", "throw_switch", "conjunction_pc",
+                "boresight_sun_dot", "check_aerial_rth", "check_rss_speed",
+            )
+        ):
+            res = self._mobility_v2x_v2g_supervisor.evaluate_corridor_or_vehicle(
+                junction_id=str(arg_dict.get("junction_id") or "jct-1"),
+                prev_green_phases=arg_dict.get("prev_green_phases"),
+                req_green_phases=arg_dict.get("req_green_phases") or 0,
+                elapsed_clearance_ms=int(arg_dict.get("elapsed_clearance_ms", 0)),
+                approach_speed_mps=float(arg_dict.get("approach_speed_mps", 0.0)),
+                throw_switch=bool(arg_dict.get("throw_switch", False)),
+                switch_occupied=bool(arg_dict.get("switch_occupied", False)),
+                boresight_sun_dot=float(arg_dict.get("boresight_sun_dot", 0.0)),
+                cos_keepout=float(arg_dict.get("cos_keepout", 0.0)),
+                conjunction_pc=float(arg_dict.get("conjunction_pc", 0.0)),
+                is_evasive_burn=bool(arg_dict.get("is_evasive_burn", False)),
+                eclipse_soc_pct=float(arg_dict.get("eclipse_soc_pct", 100.0)),
+                min_eclipse_soc_pct=float(arg_dict.get("min_eclipse_soc_pct", 0.0)),
+                remaining_dv_mps=float(arg_dict.get("remaining_dv_mps", 100.0)),
+                min_deorbit_dv_mps=float(arg_dict.get("min_deorbit_dv_mps", 20.0)),
+                req_burn_dv_mps=float(arg_dict.get("req_burn_dv_mps", 0.0)),
+                dist_home_m=float(arg_dict.get("dist_home_m", 0.0)),
+                airspeed_mps=float(arg_dict.get("airspeed_mps", 15.0)),
+                headwind_mps=float(arg_dict.get("headwind_mps", 0.0)),
+                batt_wh=float(arg_dict.get("batt_wh", 100.0)),
+                reserve_wh=float(arg_dict.get("reserve_wh", 20.0)),
+                energy_wh_per_m=float(arg_dict.get("energy_wh_per_m", 0.02)),
+                comms_lease_rem_s=float(arg_dict.get("comms_lease_rem_s", 30.0)),
+                check_aerial_rth=bool(arg_dict.get("check_aerial_rth", False)),
+                req_speed_mps=float(arg_dict.get("req_speed_mps", 0.0)),
+                headway_m=float(arg_dict.get("headway_m", 50.0)),
+                clock_skew_ms=int(arg_dict.get("clock_skew_ms", 0)),
+                mu=float(arg_dict.get("mu", 0.8)),
+                check_rss_speed=bool(arg_dict.get("check_rss_speed", False)),
+            )
+            if res["action"] != "allow":
+                updated["approved_speed_mps"] = res["approved_speed_mps"]
+                updated["rth_triggered"] = res["rth_triggered"]
+                return EnvelopeVerdict(domain, bool(res["safe"]), str(res["action"]), str(res["reason"]), filtered=res, details=res), updated
+
+        if domain == "ev_charging_v2g" and "target_departure_kwh" in arg_dict:
+            res = self._mobility_v2x_v2g_supervisor.evaluate_v2g_power(
+                req_power_kw=float(arg_dict.get("req_power_kw", 0.0)),
+                cur_energy_kwh=float(arg_dict.get("cur_energy_kwh", 40.0)),
+                target_departure_kwh=float(arg_dict.get("target_departure_kwh", 60.0)),
+                battery_cap_kwh=float(arg_dict.get("battery_cap_kwh", 100.0)),
+                rem_departure_s=int(arg_dict.get("rem_departure_s", 3_600)),
+                dt_s=int(arg_dict.get("dt_s", 60)),
+                max_charge_kw=float(arg_dict.get("max_charge_kw", 50.0)),
+                max_discharge_kw=float(arg_dict.get("max_discharge_kw", 20.0)),
+                phase_imbalance_pct=float(arg_dict.get("phase_imbalance_pct", 0.0)),
+                tx_hotspot_c=float(arg_dict.get("tx_hotspot_c", 70.0)),
+            )
+            if res["action"] != "allow":
+                updated["req_power_kw"] = res["approved_power_kw"]
+                return EnvelopeVerdict(domain, bool(res["safe"]), str(res["action"]), str(res["reason"]), filtered=res, details=res), updated
 
         return None
 

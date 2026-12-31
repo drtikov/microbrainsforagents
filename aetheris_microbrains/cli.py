@@ -1062,13 +1062,13 @@ def main(argv: Optional[List[str]] = None) -> int:
 
     p_tos = sub.add_parser(
         "trust-os-audit",
-        help="Run v0.49.0 live 21-stage Aetheris Trust-OS compositional verification and signed GSN bundle",
+        help="Run v0.50.0 live 24-stage Aetheris Trust-OS compositional verification and signed GSN bundle",
     )
     p_tos.add_argument("--json", action="store_true", help="Output Trust-OS audit report as JSON")
 
     p_t1d = sub.add_parser(
         "tier1-domains-audit",
-        help="Run v0.49.0 Top-3 Tier-1 vertical qualification suites (AI Datacenter, Bio/MedTech, i128 FinTech)",
+        help="Run v0.50.0 Wave-1 + Wave-2 Tier-1 vertical qualification suites (33 Tier-1 domains)",
     )
     p_t1d.add_argument("--json", action="store_true", help="Output Tier-1 domains audit report as JSON")
 
@@ -2078,10 +2078,19 @@ def main(argv: Optional[List[str]] = None) -> int:
         from .core.ai_datacenter_grid_and_liquid_cooling_supervisor import (
             evaluate_ai_datacenter_electro_thermal_calibration,
         )
+        from .core.autonomous_mobility_space_v2x_and_v2g_supervisor import (
+            evaluate_autonomous_mobility_space_v2x_calibration,
+        )
         from .core.biofoundry_calorimetry_and_closed_loop_medtech_guard import (
             evaluate_biofoundry_and_medtech_calibration,
         )
         from .core.capability_tiers import load_and_verify_capability_tiers
+        from .core.clinical_surgical_radonc_and_gmp_supervisor import (
+            evaluate_clinical_surgical_gmp_calibration,
+        )
+        from .core.cloud_sre_db_iam_and_netops_supervisor import (
+            evaluate_cloud_sre_iam_netops_calibration,
+        )
         from .core.exact_i128_treasury_onchain_and_pretrade_guard import (
             evaluate_i128_treasury_and_pretrade_calibration,
         )
@@ -2089,15 +2098,25 @@ def main(argv: Optional[List[str]] = None) -> int:
         d1 = evaluate_ai_datacenter_electro_thermal_calibration()
         d2 = evaluate_biofoundry_and_medtech_calibration()
         d3 = evaluate_i128_treasury_and_pretrade_calibration()
+        d4 = evaluate_cloud_sre_iam_netops_calibration()
+        d5 = evaluate_clinical_surgical_gmp_calibration()
+        d6 = evaluate_autonomous_mobility_space_v2x_calibration()
         tiers = load_and_verify_capability_tiers()
         rep = {
             "schema": "tier1-domains-audit/v1",
-            "ok": bool(d1["ok"] and d2["ok"] and d3["ok"] and tiers["ok"]),
+            "ok": bool(
+                d1["ok"] and d2["ok"] and d3["ok"]
+                and d4["ok"] and d5["ok"] and d6["ok"]
+                and tiers["ok"]
+            ),
             "tier_1_count": tiers["tier_counts"].get("tier_1_fault_and_service_verified", 0),
             "tiers": tiers,
             "ai_datacenter_grid_cooling": d1,
             "biofoundry_and_medtech": d2,
             "i128_treasury_and_pretrade": d3,
+            "cloud_sre_iam_netops": d4,
+            "clinical_surgical_gmp": d5,
+            "autonomous_mobility_space_v2x": d6,
         }
         print(json.dumps(rep, indent=2))
         return 0 if rep["ok"] else 1

@@ -356,7 +356,7 @@ def verify_trust_os_compositional_assurance(*, sign_bundle: bool = True) -> Dict
     with tempfile.TemporaryDirectory() as _sc_tmp:
         _sc_f = _Path(_sc_tmp) / "sample.py"
         _sc_f.write_text("x = 1\n", encoding="utf-8")
-        s12_sc = create_and_verify_signed_release_bundle(_sc_tmp, version="0.49.0", allow_ephemeral_demo_key=True, patterns=("*.py",))
+        s12_sc = create_and_verify_signed_release_bundle(_sc_tmp, version="0.50.0", allow_ephemeral_demo_key=True, patterns=("*.py",))
     s12_ok = bool(s12_ir["ok"] and s12_sc["ok"])
 
     # Stage 13: Closed-chain bimanual simplex, wave-variable teleop passivity & arm-momentum footholds
@@ -419,6 +419,30 @@ def verify_trust_os_compositional_assurance(*, sign_bundle: bool = True) -> Dict
     s21_cal = evaluate_i128_treasury_and_pretrade_calibration()
     s21_ok = bool(s21_cal["ok"])
 
+    # Stage 22: Cloud SRE CIDR anti-lockout, SQL online-DDL, SLO burn & transitive IAM SoD
+    from .cloud_sre_db_iam_and_netops_supervisor import (
+        evaluate_cloud_sre_iam_netops_calibration,
+    )
+
+    s22_cal = evaluate_cloud_sre_iam_netops_calibration()
+    s22_ok = bool(s22_cal["ok"])
+
+    # Stage 23: Surgical buckling/SDF, RadOnc LQ-BED, GMP SIP drop-reset/CoI & clinical DDI
+    from .clinical_surgical_radonc_and_gmp_supervisor import (
+        evaluate_clinical_surgical_gmp_calibration,
+    )
+
+    s23_cal = evaluate_clinical_surgical_gmp_calibration()
+    s23_ok = bool(s23_cal["ok"])
+
+    # Stage 24: V2X/rail clearance-dwell interlocking, orbital dv/Pc, aerial RTH & V2G SoC
+    from .autonomous_mobility_space_v2x_and_v2g_supervisor import (
+        evaluate_autonomous_mobility_space_v2x_calibration,
+    )
+
+    s24_cal = evaluate_autonomous_mobility_space_v2x_calibration()
+    s24_ok = bool(s24_cal["ok"])
+
     stages = {
         "1_strict_json_rfc8259": s1_ok,
         "2_fail_closed_policy_equivalence": s2_ok,
@@ -441,6 +465,9 @@ def verify_trust_os_compositional_assurance(*, sign_bundle: bool = True) -> Dict
         "19_ai_datacenter_electro_thermal_grid_and_triad_witness": s19_ok,
         "20_biofoundry_ghs_calorimetry_biosafety_and_medtech_dual_cgm": s20_ok,
         "21_exact_i128_cross_rail_treasury_3way_match_and_pretrade_custody": s21_ok,
+        "22_cloud_sre_cidr_sql_slo_and_transitive_iam_sod": s22_ok,
+        "23_surgical_radonc_bed_gmp_sip_coi_and_clinical_ddi": s23_ok,
+        "24_v2x_rail_interlocking_orbital_rth_and_v2g_departure_soc": s24_ok,
     }
 
     report = {
@@ -456,7 +483,7 @@ def verify_trust_os_compositional_assurance(*, sign_bundle: bool = True) -> Dict
     }
     gsn = build_case_from_compliance(
         report,
-        system_name="Aetheris Trust-OS v0.49.0",
+        system_name="Aetheris Trust-OS v0.50.0",
         evidence_levels={f"TRUST-OS-{k.upper()}": "E3" for k in stages},
     )
     bundle: Dict[str, Any] = {

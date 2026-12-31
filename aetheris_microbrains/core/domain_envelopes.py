@@ -1606,10 +1606,18 @@ class NetworkControlPlaneEnvelope(PolytopeSafetyEnvelope):
         if not _all_finite([tx_power_dbm]):
             return EnvelopeVerdict(self.domain, False, "deny", "non_finite_netops_input", filtered=[self.min_tx_power_dbm])
 
+        from .cloud_sre_db_iam_and_netops_supervisor import cidr_ranges_overlap
+
         for c in blocked_cidrs:
-            if str(c).strip() in self.management_cidrs:
-                self._record([tx_power_dbm], [self.min_tx_power_dbm], -1.0, "mgmt_lockout")
-                return EnvelopeVerdict(self.domain, False, "deny", f"management_cidr_anti_lockout:{c}")
+            raw_c = str(c).strip()
+            for mgmt in self.management_cidrs:
+                ov = cidr_ranges_overlap(raw_c, mgmt)
+                if ov is None:
+                    self._record([tx_power_dbm], [self.min_tx_power_dbm], -1.0, "mgmt_cidr_malformed")
+                    return EnvelopeVerdict(self.domain, False, "deny", f"management_cidr_malformed:{c}")
+                if ov:
+                    self._record([tx_power_dbm], [self.min_tx_power_dbm], -1.0, "mgmt_lockout")
+                    return EnvelopeVerdict(self.domain, False, "deny", f"management_cidr_anti_lockout:{c}")
 
         fresh, f_reason = self.check_freshness("bgp_rib_telemetry", observed_at_s=observed_at_s, now_s=now_s)
         if not fresh:

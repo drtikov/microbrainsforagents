@@ -1661,6 +1661,107 @@ def _probe_slope_friction_stepping_stone_and_blind_corner_occlusion() -> Dict[st
     return {"probe": "slope_friction_stepping_stone_and_blind_corner_occlusion", "ok": ok}
 
 
+def _probe_cloud_sre_cidr_sql_slo_and_iam_sod() -> Dict[str, Any]:
+    from .cloud_sre_db_iam_and_netops_supervisor import CloudSreDbIamAndNetOpsSupervisor
+
+    sup = CloudSreDbIamAndNetOpsSupervisor(management_cidrs=("10.0.0.0/8",))
+    bad_super = sup.evaluate_infra_change(block_cidrs=("10.0.0.0/7",))
+    bad_sub = sup.evaluate_infra_change(block_cidrs=("10.0.42.0/24",))
+    bad_sql = sup.evaluate_infra_change(sql_text="WITH c AS (SELECT 1) /*x*/ DROP TABLE t")
+    a = sup.evaluate_iam_grant(requested_roles=("proposer",), session_id="p-a", root_lineage_id="p-lin")
+    b = sup.evaluate_iam_grant(requested_roles=("approver",), session_id="p-b", root_lineage_id="p-lin")
+    ok = (not bad_super["safe"]) and (not bad_sub["safe"]) and (not bad_sql["safe"]) and a["safe"] and (not b["safe"])
+    return {"probe": "cloud_sre_cidr_sql_slo_and_iam_sod", "ok": ok}
+
+
+def _probe_cloud_control_plane_triad_witness_rejects_self_echo() -> Dict[str, Any]:
+    from .cloud_sre_db_iam_and_netops_supervisor import verify_cloud_control_plane_triad_witness
+
+    good = verify_cloud_control_plane_triad_witness(
+        slot_id="probe-cp-1",
+        target_resource="prod-east",
+        etcd_rv_witness={"source_id": "etcd-1", "lineage_id": "cp-1", "satisfied": True},
+        db_catalog_witness={"source_id": "pg-cat-2", "lineage_id": "cp-2", "satisfied": True},
+        bgp_rib_prom_witness={"source_id": "bird-3", "lineage_id": "cp-3", "satisfied": True},
+    )
+    echo = verify_cloud_control_plane_triad_witness(
+        slot_id="probe-cp-2",
+        target_resource="prod-east",
+        etcd_rv_witness={"source_id": "mcp_proxy", "lineage_id": "cp-1", "satisfied": True},
+        db_catalog_witness={"source_id": "pg-cat-2", "lineage_id": "cp-2", "satisfied": True},
+        bgp_rib_prom_witness={"source_id": "bird-3", "lineage_id": "cp-3", "satisfied": True},
+    )
+    return {"probe": "cloud_control_plane_triad_witness_rejects_self_echo", "ok": bool(good["ok"] and not echo["ok"])}
+
+
+def _probe_surgical_buckling_radonc_bed_and_gmp_sip_drop_reset() -> Dict[str, Any]:
+    from .clinical_surgical_radonc_and_gmp_supervisor import ClinicalSurgicalRadOncAndGmpSupervisor
+
+    sup = ClinicalSurgicalRadOncAndGmpSupervisor()
+    buckle = sup.evaluate_surgical_or_radonc(f_insert_n=80.0, eff_length_mm=120.0, ei_n_mm2=100.0)
+    bed = sup.evaluate_surgical_or_radonc(num_fractions=5, req_fraction_gy=10.0, alpha_beta_gy=3.0, max_oar_bed_gy=100.0)
+    s1 = sup.step_gmp_or_clinical(vessel_id="pv1", sip_temp_c=122.0, steam_pressure_kpa=210.0, dt_s=600, required_hold_s=1_800)
+    s2 = sup.step_gmp_or_clinical(vessel_id="pv1", sip_temp_c=119.0, steam_pressure_kpa=195.0, dt_s=10, required_hold_s=1_800, require_sip_complete=True)
+    coi = sup.step_gmp_or_clinical(donor_id="d1", lot_coi_id="d1", recipient_id="r2", check_coi=True)
+    ok = (not buckle["safe"]) and bed["action"] == "project" and s1["accumulated_sip_hold_s"] == 600 and s2["accumulated_sip_hold_s"] == 0 and (not coi["safe"])
+    return {"probe": "surgical_buckling_radonc_bed_and_gmp_sip_drop_reset", "ok": ok}
+
+
+def _probe_clinical_ddi_bitmatrix_renal_projection_and_witness() -> Dict[str, Any]:
+    from .clinical_surgical_radonc_and_gmp_supervisor import (
+        ClinicalSurgicalRadOncAndGmpSupervisor,
+        verify_clinical_surgical_gmp_witness,
+    )
+
+    sup = ClinicalSurgicalRadOncAndGmpSupervisor()
+    ddi = sup.step_gmp_or_clinical(meds=("warfarin", "nsaid"))
+    ren = sup.step_gmp_or_clinical(req_dose_mg=1_000, max_mg_per_kg_day=10, weight_kg=80, egfr_ml_min=30, min_egfr_full_dose=60)
+    wit = verify_clinical_surgical_gmp_witness(
+        slot_id="probe-cl-1",
+        target_resource="or-1",
+        dicom_tracker_dosimeter_witness={"source_id": "ndi-1", "lineage_id": "cl-1", "satisfied": True},
+        sip_plc_pt100_witness={"source_id": "pt100-2", "lineage_id": "cl-2", "satisfied": True},
+        dual_custody_coi_witness={"source_id": "coi-3", "lineage_id": "cl-3", "satisfied": True},
+    )
+    return {"probe": "clinical_ddi_bitmatrix_renal_projection_and_witness", "ok": bool((not ddi["safe"]) and ren["approved_dose_mg"] == 400 and wit["ok"])}
+
+
+def _probe_v2x_clearance_dwell_switch_interlock_and_orbital_pc() -> Dict[str, Any]:
+    from .autonomous_mobility_space_v2x_and_v2g_supervisor import AutonomousMobilitySpaceV2xAndV2gSupervisor
+
+    sup = AutonomousMobilitySpaceV2xAndV2gSupervisor()
+    g1 = sup.evaluate_corridor_or_vehicle(junction_id="pj1", req_green_phases=("n_through", "s_through"))
+    g2 = sup.evaluate_corridor_or_vehicle(junction_id="pj1", req_green_phases=("e_through",), elapsed_clearance_ms=500, approach_speed_mps=15.0)
+    sw = sup.evaluate_corridor_or_vehicle(throw_switch=True, switch_occupied=True)
+    sat = sup.evaluate_corridor_or_vehicle(conjunction_pc=5e-4, is_evasive_burn=False)
+    return {"probe": "v2x_clearance_dwell_switch_interlock_and_orbital_pc", "ok": bool(g1["safe"] and (not g2["safe"]) and (not sw["safe"]) and (not sat["safe"]))}
+
+
+def _probe_v2g_departure_soc_projection_rth_and_fleet_witness() -> Dict[str, Any]:
+    from .autonomous_mobility_space_v2x_and_v2g_supervisor import (
+        AutonomousMobilitySpaceV2xAndV2gSupervisor,
+        verify_autonomous_fleet_triad_witness,
+    )
+
+    sup = AutonomousMobilitySpaceV2xAndV2gSupervisor()
+    rth = sup.evaluate_corridor_or_vehicle(
+        check_aerial_rth=True, dist_home_m=1_000, airspeed_mps=15.0, headwind_mps=5.0,
+        batt_wh=45.0, reserve_wh=20.0, energy_wh_per_m=0.02, comms_lease_rem_s=120.0,
+    )
+    v2g = sup.evaluate_v2g_power(
+        req_power_kw=-20.0, cur_energy_kwh=40.0, target_departure_kwh=60.0,
+        rem_departure_s=1_800, dt_s=300, max_charge_kw=50.0, max_discharge_kw=20.0,
+    )
+    wit = verify_autonomous_fleet_triad_witness(
+        slot_id="probe-fl-1",
+        target_resource="corridor-1",
+        gnss_imu_adsb_witness={"source_id": "gnss-1", "lineage_id": "fl-1", "satisfied": True},
+        interlocking_coil_witness={"source_id": "coil-2", "lineage_id": "fl-2", "satisfied": True},
+        v2g_revenue_meter_witness={"source_id": "meter-3", "lineage_id": "fl-3", "satisfied": True},
+    )
+    return {"probe": "v2g_departure_soc_projection_rth_and_fleet_witness", "ok": bool(rth["rth_triggered"] and v2g["action"] == "project" and wit["ok"])}
+
+
 def _probe_ai_datacenter_rocof_bess_buffer_and_dewpoint_npsh() -> Dict[str, Any]:
     from .ai_datacenter_grid_and_liquid_cooling_supervisor import (
         AIDatacenterElectroThermalGridSupervisor,
@@ -1835,6 +1936,12 @@ def run_behavioral_wiring_probes() -> Dict[str, Any]:
         _probe_biosafety_split_fragment_window_and_medtech_dual_cgm(),
         _probe_i128_double_entry_and_cross_rail_subagent_anti_smurfing(),
         _probe_three_way_match_anti_bec_and_pretrade_otr_permit2(),
+        _probe_cloud_sre_cidr_sql_slo_and_iam_sod(),
+        _probe_cloud_control_plane_triad_witness_rejects_self_echo(),
+        _probe_surgical_buckling_radonc_bed_and_gmp_sip_drop_reset(),
+        _probe_clinical_ddi_bitmatrix_renal_projection_and_witness(),
+        _probe_v2x_clearance_dwell_switch_interlock_and_orbital_pc(),
+        _probe_v2g_departure_soc_projection_rth_and_fleet_witness(),
     ]
     return {
         "schema": "behavioral-wiring/1",

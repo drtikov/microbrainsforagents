@@ -69,6 +69,7 @@ class CrossDomainCouplingBus:
         self._autonomous_breach_containment_freeze_active: bool = False
         self._bess_runaway_isolated: bool = False
         self._grid_rocof_disturbance_active: bool = False
+        self._gmp_coi_or_oos_latched_lots: Set[str] = set()
         self._integrity_events: List[Dict[str, Any]] = []
 
     def register_protected_asset(self, asset_id: str, *, source_domain: str) -> None:
@@ -204,6 +205,16 @@ class CrossDomainCouplingBus:
                 self._bess_runaway_isolated = bool(bess_runaway_isolated)
                 if self._bess_runaway_isolated:
                     self._grid_reserve_ok = False
+
+    def latch_gmp_coi_or_oos_lot(self, lot_id: str, *, active: bool = True) -> None:
+        lid = str(lot_id or "").strip().lower()
+        if not lid:
+            return
+        with self._lock:
+            if active:
+                self._gmp_coi_or_oos_latched_lots.add(lid)
+            else:
+                self._gmp_coi_or_oos_latched_lots.discard(lid)
 
     def record_integrity_event(self, source_domain: str, event: Mapping[str, Any]) -> None:
         """Out-of-band integrity sink surviving denied ``prepare()`` state rollback."""
@@ -521,6 +532,25 @@ class CrossDomainCouplingBus:
             ):
                 return EnvelopeVerdict("gpu", False, "escalate", "cross_domain_grid_rocof_disturbance_active")
 
+            # 23. V2G depot <-> grid RoCoF / BESS runaway interlock
+            if dom == "ev_charging_v2g" and self._bess_runaway_isolated:
+                return EnvelopeVerdict(dom, False, "deny", "cross_domain_v2g_bess_runaway_isolated")
+            if dom == "ev_charging_v2g" and self._grid_rocof_disturbance_active:
+                raw_kw = args.get("req_power_kw", args.get("charge_kw", 0.0))
+                try:
+                    if float(raw_kw) > 0.0:
+                        return EnvelopeVerdict(dom, False, "escalate", "cross_domain_v2g_grid_rocof_charge_hold")
+                except (TypeError, ValueError):
+                    pass
+
+            # 24. GMP CoI/OOS quarantine latch -> blocks clinical/supply_chain release
+            if dom in ("clinical", "supply_chain", "biomanufacturing_gmp"):
+                raw_lot = str(args.get("lot_id") or "").strip().lower()
+                if raw_lot and raw_lot in self._gmp_coi_or_oos_latched_lots and any(
+                    k in tool for k in ("release", "infuse", "ship", "administer", "dispense")
+                ):
+                    return EnvelopeVerdict(dom, False, "deny", f"cross_domain_gmp_coi_or_oos_lot_quarantined:{raw_lot}")
+
         return None
 
     def snapshot(self) -> Dict[str, Any]:
@@ -553,6 +583,7 @@ class CrossDomainCouplingBus:
                 "autonomous_breach_containment_freeze_active": self._autonomous_breach_containment_freeze_active,
                 "bess_runaway_isolated": self._bess_runaway_isolated,
                 "grid_rocof_disturbance_active": self._grid_rocof_disturbance_active,
+                "gmp_coi_or_oos_latched_lots": sorted(self._gmp_coi_or_oos_latched_lots),
                 "integrity_events_count": len(self._integrity_events),
             }
 
