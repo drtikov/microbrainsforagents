@@ -495,7 +495,7 @@ mod tests {
     #[test]
     fn lifecycle_fsm_and_structural_deferral_lock() {
         // Legal edge: 1 (Draft) -> 2 (PendingApproval), 2 -> 3 (Approved)
-        let mat = (1u64 << (1 * 8 + 2)) | (1u64 << (2 * 8 + 3));
+        let mat = (1u64 << 10) | (1u64 << 19);
         let cosign_req = 1u8 << 3;
         // Illegal jump Draft(1) -> Approved(3)
         let jump = verify_entity_lifecycle_fsm_and_deferral(

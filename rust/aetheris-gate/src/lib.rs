@@ -6408,8 +6408,7 @@ pub unsafe extern "C" fn aetheris_rt_verify_indoubt_and_lifecycle_deferral(
         // SAFETY: Caller guarantees non-null `out_flags` is writable for one `u32`.
         unsafe { *out_flags = flags };
     }
-    let v = (r1.verdict as u8).max(r2.verdict as u8);
-    v
+    (r1.verdict as u8).max(r2.verdict as u8)
 }
 
 /// Evaluate `v0.55.0` serial-alias-deduplicated exact bitmask bipartite kitting solver.
@@ -6440,10 +6439,10 @@ pub unsafe extern "C" fn aetheris_rt_verify_joint_resource_kitting_contention(
         usable_quality_ok: false,
     }; 16];
     if n > 0 && !serial_hashes_ptr.is_null() && !compat_masks_ptr.is_null() && !usable_flags_ptr.is_null() {
-        for i in 0..n {
+        for (i, slot) in rows.iter_mut().enumerate().take(n) {
             // SAFETY: Caller guarantees all three slices have length >= `row_count`.
             unsafe {
-                rows[i] = PhysicalStockRow {
+                *slot = PhysicalStockRow {
                     serial_hash32: *serial_hashes_ptr.add(i),
                     compat_task_mask: *compat_masks_ptr.add(i),
                     usable_quality_ok: *usable_flags_ptr.add(i) != 0,
@@ -6465,9 +6464,9 @@ pub unsafe extern "C" fn aetheris_rt_verify_joint_resource_kitting_contention(
         unsafe { *out_joint_satisfied_mask = res.jointly_satisfied_mask };
     }
     if !out_assigned_serials8.is_null() {
-        for i in 0..8 {
+        for (i, &serial) in res.assigned_serials.iter().enumerate() {
             // SAFETY: Caller guarantees writable buffer of 8 `u32` values.
-            unsafe { *out_assigned_serials8.add(i) = res.assigned_serials[i] };
+            unsafe { *out_assigned_serials8.add(i) = serial };
         }
     }
     res.verdict as u8
