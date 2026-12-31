@@ -296,6 +296,8 @@ CORE_SECURITY_MODULES: Tuple[str, ...] = (
     "core/cua_visual_and_mcp_sampling_firewall",
     "core/os_capability_boundary_and_toctou_guard",
     "core/dexterous_thermal_and_fleet_cbf_supervisor",
+    "core/cemcs_policy_synthesizer_and_killchain_capacity",
+    "core/nonrigid_slosh_snag_and_traversability_cbf",
 )
 
 LAB_RESEARCH_MODULES: Tuple[str, ...] = (

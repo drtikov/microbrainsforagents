@@ -1062,9 +1062,18 @@ def main(argv: Optional[List[str]] = None) -> int:
 
     p_tos = sub.add_parser(
         "trust-os-audit",
-        help="Run v0.44.0 live 10-stage Aetheris Trust-OS compositional verification and signed GSN bundle",
+        help="Run v0.48.0 live 18-stage Aetheris Trust-OS compositional verification and signed GSN bundle",
     )
     p_tos.add_argument("--json", action="store_true", help="Output Trust-OS audit report as JSON")
+
+    p_ps = sub.add_parser(
+        "policy-synthesize",
+        help="Synthesize minimal signed CEMCS capability bundle from observed tool traces",
+    )
+    p_ps.add_argument("--trace-file", default="", help="Optional JSON file containing trace events list")
+    p_ps.add_argument("--demo", action="store_true", help="Run built-in demo trace synthesis")
+    p_ps.add_argument("--profile", default="dev", help="Target profile (strict|prod|dev|balanced)")
+    p_ps.add_argument("--json", action="store_true", help="Output synthesized bundle as JSON")
 
     p_as = sub.add_parser(
         "attest-session",
@@ -2018,6 +2027,22 @@ def main(argv: Optional[List[str]] = None) -> int:
             "dexterous_thermal_bus_sag_and_fleet_takeover_calibrated": bool(
                 __import__("aetheris_microbrains.core.dexterous_thermal_and_fleet_cbf_supervisor", fromlist=["evaluate_dexterous_thermal_and_fleet_calibration"]).evaluate_dexterous_thermal_and_fleet_calibration()["ok"]
             ),
+            "cemcs_monotonic_floor_and_d1_calibrated": bool(
+                __import__("aetheris_microbrains.core.cemcs_policy_synthesizer_and_killchain_capacity", fromlist=["evaluate_cemcs_and_killchain_calibration"]).evaluate_cemcs_and_killchain_calibration()["ok"]
+            ),
+            "killchain_channel_capacity_drip_exfil_blocked": bool(
+                not __import__("aetheris_microbrains.core.cemcs_policy_synthesizer_and_killchain_capacity", fromlist=["CEMCSPolicySynthesizer"]).CEMCSPolicySynthesizer().synthesize_from_trace(
+                    [{"tool": "read_file", "path": ".env"}], profile="strict"
+                )["ok"]
+            ),
+            "speculative_batch_barrier_read_after_taint_serialized": bool(
+                not __import__("aetheris_microbrains.core.cemcs_policy_synthesizer_and_killchain_capacity", fromlist=["SpeculativeToolBatchBarrier"]).SpeculativeToolBatchBarrier().evaluate_batch(
+                    [{"tool": "webfetch", "produces_taint": True}, {"tool": "memory_write", "is_egress_or_memory": True}]
+                )["parallel_allowed"]
+            ),
+            "nonrigid_slosh_snag_and_slope_occlusion_calibrated": bool(
+                __import__("aetheris_microbrains.core.nonrigid_slosh_snag_and_traversability_cbf", fromlist=["evaluate_nonrigid_and_traversability_calibration"]).evaluate_nonrigid_and_traversability_calibration()["ok"]
+            ),
         }
         rep = {
             "schema": "internet-sec-audit/v4",
@@ -2042,6 +2067,48 @@ def main(argv: Optional[List[str]] = None) -> int:
         rep = verify_trust_os_compositional_assurance(sign_bundle=True)
         print(json.dumps(rep, indent=2))
         return 0 if rep["ok"] else 1
+
+    if known.command == "policy-synthesize":
+        from .core.cemcs_policy_synthesizer_and_killchain_capacity import CEMCSPolicySynthesizer
+        from .core.hardware_router import recommended_microbrain_dispatch
+        from .core.meta_compute_router import MetaComputeRouter, MetaOrchestrator
+
+        events: list[dict[str, Any]]
+        if known.trace_file:
+            events = json.loads(Path(known.trace_file).read_text(encoding="utf-8"))
+        else:
+            events = [
+                {"tool": "read_file", "path": "src/a.py"},
+                {"tool": "read_file", "path": "src/b.py"},
+                {"tool": "read_file", "path": "src/c.py"},
+                {"tool": "write_file", "path": "tests/test_a.py"},
+                {"tool": "execute_shell", "cmd": "pytest -q tests/"},
+            ]
+        prof = str(known.profile or "dev")
+        provider = recommended_microbrain_dispatch(batch_size=max(1, len(events)))
+        router = MetaComputeRouter()
+        syn = CEMCSPolicySynthesizer()
+        orch = MetaOrchestrator(
+            router=router,
+            executors={
+                tier: (lambda task: syn.synthesize_from_trace(task, profile=prof, allow_ephemeral_dev_key=(prof == "dev")))
+                for tier in router.order
+            },
+            host="cemcs_synthesizer",
+        )
+        rep = {
+            "provider": provider,
+            **orch.execute(
+                "cemcs_policy_synthesis",
+                risk="low" if len(events) <= 32 else "medium",
+                gate_decision="allow",
+                task=events,
+                verify_outcome=lambda out: bool(isinstance(out, dict) and "ok" in out),
+                explore=False,
+            ),
+        }
+        print(json.dumps(rep, indent=2))
+        return 0 if rep.get("output", {}).get("ok") else 1
 
     if known.command == "attest-session":
         from .core.agent_commit_provenance_and_slsa_ledger import mint_agent_commit_attestation

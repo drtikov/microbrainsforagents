@@ -1,5 +1,5 @@
-"""End-to-end tests for Microbrains v0.47.0:
-- Rust C-ABI `0x002F0001` & `aetheris-kernel --auth-file` / `AETHERIS_KERNEL_AUTH`
+"""End-to-end tests for Microbrains v0.48.0:
+- Rust C-ABI `0x00300001` & `aetheris-kernel --auth-file` / `AETHERIS_KERNEL_AUTH`
 - RFC 8259 strict JSON duplicate-key (`\\uXXXX`) / NUL / surrogate desync & HSTS / Alt-Svc
 - Post-edit resultant-state synthesis for `package.json`, `.mcp.json`, GitHub Actions, Docker
 - Reverse-tunnel, LOLBin, cloud-CLI token dump & env-tamper/runtime-injection firewall
@@ -79,12 +79,12 @@ def _find_kernel_bin() -> Path | None:
 
 
 def test_phase1_native_abi_0x002a0001_and_parity():
-    assert __version__ == "0.47.0"
-    assert EXPECTED_RT_ABI_VERSION == 0x002F0001
+    assert __version__ == "0.48.0"
+    assert EXPECTED_RT_ABI_VERSION == 0x00300001
     bridge = get_native_rt_bridge()
     if bridge is None:
         pytest.skip("compiled native aetheris_gate library not present")
-    assert bridge.abi_version == 0x002F0001
+    assert bridge.abi_version == 0x00300001
     before_calls = bridge.call_count
     parity = verify_native_python_differential_parity()
     assert parity["ok"] is True
@@ -459,7 +459,7 @@ def test_phase6_wiring_probes_audit_v4_and_zero_dark_helpers():
     assert all(rep["checks"].values())
     assert set(rep["calibration"]) >= {"exfil", "polyglot", "ws_browser", "cyber_config", "agent_memory"}
 
-    # Zero unwired/dark public symbols across the 3 new v0.47.0 modules
+    # Zero unwired/dark public symbols across the 3 new v0.48.0 modules
     new_mods = (
         REPO_ROOT / "aetheris_microbrains" / "core" / "json_desync_and_protocol_downgrade_shield.py",
         REPO_ROOT / "aetheris_microbrains" / "core" / "resultant_manifest_cicd_and_tunnel_firewall.py",

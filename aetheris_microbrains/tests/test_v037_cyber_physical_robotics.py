@@ -35,7 +35,7 @@ KEY = b"aetheris-v037-redteam-key-32byte"
 
 
 def test_version_and_phase1_asmb_v2_auth_replay_epoch_deadline():
-    assert __version__ == "0.47.0"
+    assert __version__ == "0.48.0"
     bus = SharedMemorySensorimotorBus(
         state_dim=3,
         control_dim=2,

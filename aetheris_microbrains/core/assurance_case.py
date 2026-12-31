@@ -356,7 +356,7 @@ def verify_trust_os_compositional_assurance(*, sign_bundle: bool = True) -> Dict
     with tempfile.TemporaryDirectory() as _sc_tmp:
         _sc_f = _Path(_sc_tmp) / "sample.py"
         _sc_f.write_text("x = 1\n", encoding="utf-8")
-        s12_sc = create_and_verify_signed_release_bundle(_sc_tmp, version="0.47.0", allow_ephemeral_demo_key=True, patterns=("*.py",))
+        s12_sc = create_and_verify_signed_release_bundle(_sc_tmp, version="0.48.0", allow_ephemeral_demo_key=True, patterns=("*.py",))
     s12_ok = bool(s12_ir["ok"] and s12_sc["ok"])
 
     # Stage 13: Closed-chain bimanual simplex, wave-variable teleop passivity & arm-momentum footholds
@@ -383,6 +383,18 @@ def verify_trust_os_compositional_assurance(*, sign_bundle: bool = True) -> Dict
     s16_cal = evaluate_dexterous_thermal_and_fleet_calibration()
     s16_ok = bool(s16_cal["ok"] and s11_qual["trials_total"] >= 14)
 
+    # Stage 17: CEMCS minimal capability synthesis, multi-turn kill-chain bit capacity & batch barrier
+    from .cemcs_policy_synthesizer_and_killchain_capacity import evaluate_cemcs_and_killchain_calibration
+
+    s17_cal = evaluate_cemcs_and_killchain_calibration()
+    s17_ok = bool(s17_cal["ok"])
+
+    # Stage 18: Non-rigid liquid-slosh/cable-snag reflex & slope/stepping-stone/occlusion TTCPA CBF
+    from .nonrigid_slosh_snag_and_traversability_cbf import evaluate_nonrigid_and_traversability_calibration
+
+    s18_cal = evaluate_nonrigid_and_traversability_calibration()
+    s18_ok = bool(s18_cal["ok"] and s11_qual["trials_total"] >= 17)
+
     stages = {
         "1_strict_json_rfc8259": s1_ok,
         "2_fail_closed_policy_equivalence": s2_ok,
@@ -400,6 +412,8 @@ def verify_trust_os_compositional_assurance(*, sign_bundle: bool = True) -> Dict
         "14_cua_visual_clickjacking_mcp_reverse_sampling_and_sealed_posture": s14_ok,
         "15_os_capability_dir_fd_toctou_carveouts_and_uds_peer_uid": s15_ok,
         "16_physical_cap_thermal_bus_dexterous_slip_and_fleet_takeover_cbf": s16_ok,
+        "17_cemcs_policy_synthesis_killchain_capacity_and_batch_barrier": s17_ok,
+        "18_nonrigid_slosh_snag_slope_stepping_stone_and_occlusion_cbf": s18_ok,
     }
 
     report = {
@@ -415,7 +429,7 @@ def verify_trust_os_compositional_assurance(*, sign_bundle: bool = True) -> Dict
     }
     gsn = build_case_from_compliance(
         report,
-        system_name="Aetheris Trust-OS v0.47.0",
+        system_name="Aetheris Trust-OS v0.48.0",
         evidence_levels={f"TRUST-OS-{k.upper()}": "E3" for k in stages},
     )
     bundle: Dict[str, Any] = {

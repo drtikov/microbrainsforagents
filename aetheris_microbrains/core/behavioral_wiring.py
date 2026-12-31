@@ -1589,6 +1589,78 @@ def _probe_dexterous_micro_slip_crush_and_fleet_fault_takeover_cbf() -> Dict[str
     return {"probe": "dexterous_micro_slip_crush_and_fleet_fault_takeover_cbf", "ok": ok}
 
 
+def _probe_cemcs_policy_synthesis_monotonic_floor_and_d1() -> Dict[str, Any]:
+    from .cemcs_policy_synthesizer_and_killchain_capacity import CEMCSPolicySynthesizer
+
+    syn = CEMCSPolicySynthesizer()
+    seed = b"\x22" * 32
+    good = syn.synthesize_from_trace(
+        [
+            {"tool": "read_file", "path": "src/a.py"},
+            {"tool": "read_file", "path": "src/b.py"},
+            {"tool": "read_file", "path": "src/c.py"},
+        ],
+        profile="strict",
+        signing_seed32=seed,
+    )
+    bad = syn.synthesize_from_trace([{"tool": "read_file", "path": ".env"}], profile="strict", signing_seed32=seed)
+    unsig = syn.synthesize_from_trace([{"tool": "read_file", "path": "src/a.py"}], profile="strict")
+    ok = bool(good["ok"] and not good["auto_apply_permitted"] and not bad["ok"] and not unsig["ok"])
+    return {"probe": "cemcs_policy_synthesis_monotonic_floor_and_d1", "ok": ok}
+
+
+def _probe_killchain_cumulative_channel_capacity_drip_exfil() -> Dict[str, Any]:
+    from .cemcs_policy_synthesizer_and_killchain_capacity import KillChainChannelCapacityCorrelator
+
+    kc = KillChainChannelCapacityCorrelator(base_budget_bits=64.0, decay_bits_per_sec=0.0)
+    kc.observe_step(event_kind=2, active_secret_taint=True, now_s=0.0)
+    first = kc.observe_step(event_kind=3, outbound_text="a9f3c2d8", active_secret_taint=True, now_s=1.0)
+    last = first
+    for i in range(10):
+        last = kc.observe_step(event_kind=3, outbound_text=f"x{i}Z9qW7kP2mN", active_secret_taint=True, now_s=2.0 + i)
+    ok = bool(first["allow"] and not last["allow"] and last["effective_budget_bits"] == 16.0)
+    return {"probe": "killchain_cumulative_channel_capacity_drip_exfil", "ok": ok}
+
+
+def _probe_speculative_batch_barrier_and_timing_channel_pacing() -> Dict[str, Any]:
+    from .cemcs_policy_synthesizer_and_killchain_capacity import SpeculativeToolBatchBarrier
+
+    bar = SpeculativeToolBatchBarrier()
+    ro = bar.evaluate_batch([{"tool": "grep", "certified_readonly": True}, {"tool": "glob", "certified_readonly": True}])
+    rat = bar.evaluate_batch([{"tool": "webfetch", "produces_taint": True}, {"tool": "memory_write", "is_egress_or_memory": True}])
+    pace = bar.evaluate_batch(
+        [{"tool": "sleep", "delay_ms": 10}, {"tool": "sleep", "delay_ms": 500}],
+        active_secret_taint=True,
+        requested_delay_ms=120,
+    )
+    ok = bool(ro["parallel_allowed"] and not rat["parallel_allowed"] and pace["paced_delay_bucket_ms"] == 250)
+    return {"probe": "speculative_batch_barrier_and_timing_channel_pacing", "ok": ok}
+
+
+def _probe_liquid_slosh_pendulum_and_cable_snag_unload_reflex() -> Dict[str, Any]:
+    from .nonrigid_slosh_snag_and_traversability_cbf import LiquidSloshAndCableSnagSupervisor
+
+    sup = LiquidSloshAndCableSnagSupervisor()
+    sh = sup.evaluate_step(theta_slosh_rad=0.15, dtheta_slosh_rad_s=0.20, cmd_ax_mps2=6.0)
+    sn = sup.evaluate_step(f_tan_n=14.0, delta_f_n=6.5, delta_s_m=0.010)
+    ok = bool(sh["safe"] and sh["verdict_code"] == 1 and sh["projected_wave_mm"] <= 14 and sn["unload_retract_m"] < 0.0)
+    return {"probe": "liquid_slosh_pendulum_and_cable_snag_unload_reflex", "ok": ok}
+
+
+def _probe_slope_friction_stepping_stone_and_blind_corner_occlusion() -> Dict[str, Any]:
+    from .nonrigid_slosh_snag_and_traversability_cbf import (
+        SteppingStoneAndOcclusionTraversabilitySupervisor,
+        evaluate_nonrigid_and_traversability_calibration,
+    )
+
+    cal = evaluate_nonrigid_and_traversability_calibration()
+    sup = SteppingStoneAndOcclusionTraversabilitySupervisor()
+    wet = sup.evaluate(slope_deg=22.0, mu=0.30)
+    occ = sup.evaluate(slope_deg=0.0, mu=0.70, cmd_vel_mps=1.8, blind_corner_dist_m=1.4)
+    ok = bool(cal["ok"] and not wet["safe"] and occ["safe"] and occ["safe_vel_cap_mps"] < 1.8)
+    return {"probe": "slope_friction_stepping_stone_and_blind_corner_occlusion", "ok": ok}
+
+
 def run_behavioral_wiring_probes() -> Dict[str, Any]:
     """Run all counterfactual behavioral wiring probes and return structured report."""
     results: List[Dict[str, Any]] = [
@@ -1647,6 +1719,11 @@ def run_behavioral_wiring_probes() -> Dict[str, Any]:
         _probe_uds_peer_uid_auth_and_win32_64bit_hdc_hygiene(),
         _probe_physical_capability_winding_thermal_and_bus_sag_priority(),
         _probe_dexterous_micro_slip_crush_and_fleet_fault_takeover_cbf(),
+        _probe_cemcs_policy_synthesis_monotonic_floor_and_d1(),
+        _probe_killchain_cumulative_channel_capacity_drip_exfil(),
+        _probe_speculative_batch_barrier_and_timing_channel_pacing(),
+        _probe_liquid_slosh_pendulum_and_cable_snag_unload_reflex(),
+        _probe_slope_friction_stepping_stone_and_blind_corner_occlusion(),
     ]
     return {
         "schema": "behavioral-wiring/1",

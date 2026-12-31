@@ -1,5 +1,5 @@
-"""End-to-end tests for Microbrains v0.47.0:
-- `#![no_std]` Rust TCB C-ABI `0x002F0001` parity & `call_count` increments
+"""End-to-end tests for Microbrains v0.48.0:
+- `#![no_std]` Rust TCB C-ABI `0x00300001` parity & `call_count` increments
 - Physics-Residual Simplex (runaway, frozen encoder, external impact)
 - Fieldbus CANopen SDO attestation, EtherCAT AL/PDO/DC PLL, Unitree DDS shim, signed MCAP v0
 - Tipping-coupled ISO/TS 15066 humanoid braking & cooperative load-share handover
@@ -65,11 +65,11 @@ REPO_ROOT = Path(__file__).resolve().parents[2]
 
 
 def test_v045_version_and_cabi_002d0001_parity():
-    assert mb.__version__ == "0.47.0"
-    assert EXPECTED_RT_ABI_VERSION == 0x002F0001
+    assert mb.__version__ == "0.48.0"
+    assert EXPECTED_RT_ABI_VERSION == 0x00300001
     bridge = get_native_rt_bridge()
     if bridge is not None:
-        assert bridge.abi_version == 0x002F0001
+        assert bridge.abi_version == 0x00300001
         before = bridge.call_count
         parity = verify_native_python_differential_parity()
         assert parity["ok"] is True
@@ -233,16 +233,16 @@ def test_supply_chain_cli_host_autodetect_45_probes_and_zero_dark_symbols(tmp_pa
     (rel_dir / "mod.py").write_text("VALUE = 1\n", encoding="utf-8")
     monkeypatch.delenv("AETHERIS_RELEASE_SIGNING_SEED_HEX", raising=False)
     monkeypatch.delenv("AETHERIS_TRUSTED_RELEASE_PUBKEYS", raising=False)
-    missing_key = create_and_verify_signed_release_bundle(rel_dir, version="0.47.0", patterns=("*.py",))
+    missing_key = create_and_verify_signed_release_bundle(rel_dir, version="0.48.0", patterns=("*.py",))
     assert missing_key["ok"] is False and missing_key["reason_code"] == "release_signing_key_required"
     bundle = create_and_verify_signed_release_bundle(
-        rel_dir, version="0.47.0", allow_ephemeral_demo_key=True, patterns=("*.py",),
+        rel_dir, version="0.48.0", allow_ephemeral_demo_key=True, patterns=("*.py",),
     )
     assert bundle["ok"] is True and bundle["artifact_count"] == 1
     assert bundle["key_provenance"] == "ephemeral_demo_non_production"
     assert bundle["slsa_status"] == "not_verified" and bundle["slsa_verified"] is False
     req_slsa = create_and_verify_signed_release_bundle(
-        rel_dir, version="0.47.0", allow_ephemeral_demo_key=True, patterns=("*.py",), require_slsa=True,
+        rel_dir, version="0.48.0", allow_ephemeral_demo_key=True, patterns=("*.py",), require_slsa=True,
     )
     assert req_slsa["ok"] is False and req_slsa["slsa_status"] == "not_verified"
     m_path = tmp_path / "manifest.json"
@@ -292,7 +292,7 @@ def test_supply_chain_cli_host_autodetect_45_probes_and_zero_dark_symbols(tmp_pa
     isa = json.loads(proc.stdout)
     assert isa["ok"] is True and len(isa["checks"]) >= 38
 
-    # AST zero dark public symbols in both new v0.47.0 modules
+    # AST zero dark public symbols in both new v0.48.0 modules
     new_mods = [
         REPO_ROOT / "aetheris_microbrains" / "core" / "physics_residual_and_fieldbus_supervisor.py",
         REPO_ROOT / "aetheris_microbrains" / "core" / "policy_supply_chain_and_sandbox_closure.py",
@@ -309,4 +309,4 @@ def test_supply_chain_cli_host_autodetect_45_probes_and_zero_dark_symbols(tmp_pa
             if isinstance(node, (ast.FunctionDef, ast.ClassDef)) and not node.name.startswith("_"):
                 if node.name not in combined:
                     dark.append(f"{mod.name}:{node.name}")
-    assert dark == [], f"Unwired public symbols in v0.47.0 modules: {dark}"
+    assert dark == [], f"Unwired public symbols in v0.48.0 modules: {dark}"

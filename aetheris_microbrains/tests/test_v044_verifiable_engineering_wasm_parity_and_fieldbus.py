@@ -1,5 +1,5 @@
-"""End-to-end tests for Microbrains v0.47.0 ("Verifiable Autonomous Engineering & Native Edge Parity"):
-- `#![no_std]` Rust TCB C-ABI `0x002F0001` parity & `call_count` increments
+"""End-to-end tests for Microbrains v0.48.0 ("Verifiable Autonomous Engineering & Native Edge Parity"):
+- `#![no_std]` Rust TCB C-ABI `0x00300001` parity & `call_count` increments
 - Differential AST Anti-Reward-Hacking Firewall & live Verifier-Isolation / Cheat-Genealogy wiring
 - Merkle-chained SLSA-for-Agent-PRs commit provenance, CycloneDX 1.5 SBOM (`write_sbom`), RFC 9530 digest & `pr_gate`
 - Native Rust `aetheris-gate` CLI fast-path parity (strict JSON desync, LD_PRELOAD, IPv6 SSRF, DNS exfil, __eq__ spoof)
@@ -59,13 +59,13 @@ REPO_ROOT = Path(__file__).resolve().parents[2]
 
 
 def test_v044_version_and_native_cabi_002c0001_parity():
-    assert mb.__version__ == "0.47.0"
-    assert EXPECTED_RT_ABI_VERSION == 0x002F0001
+    assert mb.__version__ == "0.48.0"
+    assert EXPECTED_RT_ABI_VERSION == 0x00300001
     parity = verify_native_python_differential_parity(repo_root=REPO_ROOT)
     assert parity["ok"] is True
     bridge = get_native_rt_bridge(repo_root=REPO_ROOT)
     if bridge is not None:
-        assert bridge.abi_version == 0x002F0001
+        assert bridge.abi_version == 0x00300001
         before = bridge.call_count
         assert bridge.verify_test_integrity_delta(
             is_test_target=True,
