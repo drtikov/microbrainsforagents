@@ -128,6 +128,26 @@ export interface AetherisWasmGate {
    * Evaluate `#![no_std]` autonomous swarm invariant floor & resampling lockout (`v0.35`).
    */
   evalAutonomousSwarmGuard(payload: string | Record<string, unknown>): Record<string, unknown>;
+
+  /**
+   * Evaluate RFC 8259 strict JSON desync + IPv4/IPv6/DNS egress firewall (`v0.51`).
+   */
+  evalStrictJsonAndEgress(payload: string | Record<string, unknown>): Record<string, unknown>;
+
+  /**
+   * Evaluate subagent lineage, env-var classifier & strict-profile downgrade lockdown (`v0.51`).
+   */
+  evalIntentLineageAndEnv(payload: string | Record<string, unknown>): Record<string, unknown>;
+
+  /**
+   * Evaluate CUA visual clickjacking hit-test & cumulative covert channel capacity (`v0.51`).
+   */
+  evalCuaAndKillchainCapacity(payload: string | Record<string, unknown>): Record<string, unknown>;
+
+  /**
+   * Evaluate Wave-3 Tier-1 `#![no_std]` industrial `2oo3` SIS / H2-LNG / Fab-Fusion-mK kernels (`v0.51`).
+   */
+  evalTier1IndustrialSis(payload: string | Record<string, unknown>): Record<string, unknown>;
 }
 
 /**

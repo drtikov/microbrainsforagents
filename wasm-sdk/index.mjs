@@ -86,6 +86,10 @@ export async function loadAetherisWasm(wasmPath = undefined) {
   const wasmEvalTetherThermalAndWave = exports.aetheris_wasm_eval_tether_thermal_and_wave ?? null;
   const wasmEvalTrajectoryAndDeception = exports.aetheris_wasm_eval_trajectory_and_deception ?? null;
   const wasmEvalAutonomousSwarmGuard = exports.aetheris_wasm_eval_autonomous_swarm_guard ?? null;
+  const wasmEvalStrictJsonAndEgress = exports.aetheris_wasm_eval_strict_json_and_egress ?? null;
+  const wasmEvalIntentLineageAndEnv = exports.aetheris_wasm_eval_intent_lineage_and_env ?? null;
+  const wasmEvalCuaAndKillchainCapacity = exports.aetheris_wasm_eval_cua_and_killchain_capacity ?? null;
+  const wasmEvalTier1IndustrialSis = exports.aetheris_wasm_eval_tier1_industrial_sis ?? null;
 
   /**
    * Allocate and copy a UTF-8 string into WASM linear memory.
@@ -475,6 +479,57 @@ export async function loadAetherisWasm(wasmPath = undefined) {
     }
   }
 
+  function _callJsonExport(fn, symName, payload) {
+    if (!fn) {
+      throw new Error(`Aetheris WASM module missing ${symName}; rebuild wasm32 target`);
+    }
+    const payloadJson = typeof payload === "string" ? payload : JSON.stringify(payload ?? {});
+    let payloadBuf = null;
+    let outLenSlot = null;
+    try {
+      payloadBuf = writeUtf8(payloadJson);
+      outLenSlot = allocU32Slot();
+      const outPtr = fn(payloadBuf.ptr, payloadBuf.len, outLenSlot.ptr);
+      const rawJson = readAndFreeResult(outPtr, outLenSlot.ptr);
+      return JSON.parse(rawJson);
+    } finally {
+      freeBuf(outLenSlot);
+      freeBuf(payloadBuf);
+    }
+  }
+
+  function evalStrictJsonAndEgress(payload) {
+    return _callJsonExport(
+      wasmEvalStrictJsonAndEgress,
+      "aetheris_wasm_eval_strict_json_and_egress",
+      payload,
+    );
+  }
+
+  function evalIntentLineageAndEnv(payload) {
+    return _callJsonExport(
+      wasmEvalIntentLineageAndEnv,
+      "aetheris_wasm_eval_intent_lineage_and_env",
+      payload,
+    );
+  }
+
+  function evalCuaAndKillchainCapacity(payload) {
+    return _callJsonExport(
+      wasmEvalCuaAndKillchainCapacity,
+      "aetheris_wasm_eval_cua_and_killchain_capacity",
+      payload,
+    );
+  }
+
+  function evalTier1IndustrialSis(payload) {
+    return _callJsonExport(
+      wasmEvalTier1IndustrialSis,
+      "aetheris_wasm_eval_tier1_industrial_sis",
+      payload,
+    );
+  }
+
   return {
     evalPretool,
     evalPretoolWithBundle,
@@ -486,6 +541,10 @@ export async function loadAetherisWasm(wasmPath = undefined) {
     evalTetherThermalAndWave,
     evalTrajectoryAndDeception,
     evalAutonomousSwarmGuard,
+    evalStrictJsonAndEgress,
+    evalIntentLineageAndEnv,
+    evalCuaAndKillchainCapacity,
+    evalTier1IndustrialSis,
     scrub,
     filterTeleopCbf,
     watchdogScale,

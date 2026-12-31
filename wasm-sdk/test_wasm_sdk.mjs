@@ -321,4 +321,45 @@ describe("@aetheris/gate-wasm SDK", { skip: WASM_MISSING_SKIP }, () => {
     assert.equal(probe.ok, false);
     assert.equal(probe.quarantine_latched, true);
   });
+
+  it("v0.51 Trust-OS WASM exports (JSON desync, env lockdown, CUA/killchain, Wave-3 SIS)", async () => {
+    const gate = await loadAetherisWasm();
+    const jBad = gate.evalStrictJsonAndEgress({ raw_json: '{"a":1,"a":2}' });
+    assert.equal(jBad.ok, false);
+    assert.ok(jBad.json_verdict > 0);
+    const jOk = gate.evalStrictJsonAndEgress({ raw_json: '{"a":1,"b":2}', hostname: "api.example.com" });
+    assert.equal(jOk.ok, true);
+
+    const eBad = gate.evalIntentLineageAndEnv({ profile_tier: 1, downgrade_env_mask: 1 });
+    assert.equal(eBad.ok, false);
+    assert.equal(eBad.lockdown_verdict, 2);
+
+    const cBad = gate.evalCuaAndKillchainCapacity({ has_hotkey_or_pastejack_escape: true });
+    assert.equal(cBad.ok, false);
+
+    const sisTrip = gate.evalTier1IndustrialSis({
+      mode: "sis_2oo3",
+      ch_a_milli: 10000,
+      ch_b_milli: 55000,
+      ch_c_milli: 10000,
+      trip_high_milli: 50000,
+      fault_mask_3bit: 1,
+    });
+    assert.equal(sisTrip.ok, false);
+    assert.equal(sisTrip.esd_trip, true);
+
+    const h2Trip = gate.evalTier1IndustrialSis({ mode: "h2_lng_seismic", h2_in_o2_ppm: 25000 });
+    assert.equal(h2Trip.inert_purge_trip, true);
+
+    const mkProj = gate.evalTier1IndustrialSis({
+      mode: "fab_fusion_mk",
+      prev_purge_cycles: 3,
+      required_purge_cycles: 3,
+      req_pulse_power_nw: 800,
+      fridge_cooling_cap_nw: 1000,
+      base_heat_leak_nw: 600,
+    });
+    assert.equal(mkProj.ok, true);
+    assert.equal(mkProj.approved_pulse_power_nw, 400);
+  });
 });

@@ -126,7 +126,13 @@ def test_v14_reverse_mcp_sampling_and_roots_firewall(tmp_path: Path):
     assert len(scoped["dropped_uris"]) == 1
 
 
-def test_v14_a2a_agent_card_pinning_delegation_and_inbound_quarantine(tmp_path: Path):
+def test_v14_a2a_agent_card_pinning_delegation_and_inbound_quarantine(tmp_path: Path, monkeypatch):
+    import socket as _sock
+    monkeypatch.setattr(
+        _sock,
+        "getaddrinfo",
+        lambda host, port, *a, **kw: [(_sock.AF_INET, _sock.SOCK_STREAM, 6, "", ("93.184.216.34", port or 443))],
+    )
     card = {
         "name": "peer-planner",
         "url": "https://agents.example.com/a2a",

@@ -391,11 +391,24 @@ def inspect_cua_visual_action(
             has_ov, ox0, oy0, ox1, oy1, oz, o_trusted, frame_age, eff_max_age, hash_ok, has_escape,
         )
 
+    spotlighted_ocr = None
+    ocr_raw = params.get("ocr_text")
+    if isinstance(ocr_raw, str) and ocr_raw.strip():
+        from .cua_envelope import spotlight_cua_ocr_observation
+
+        spotlighted_ocr = spotlight_cua_ocr_observation(
+            ocr_raw,
+            session_id=str(params.get("session_id") or "") or None,
+            window_title=str(params.get("window_title") or ""),
+        )
+        if spotlighted_ocr.get("injection_detected"):
+            findings.append("cua_ocr_visual_prompt_injection")
+
     rc = _CUA_VERDICT_CODES.get(int(vc), "cua_visual_policy_blocked")
     if vc != 0 and rc not in findings:
         findings.append(rc)
     safe = int(vc) == 0
-    return {
+    out: Dict[str, Any] = {
         "matched": True,
         "safe": safe,
         "decision": "allow" if safe else "deny",
@@ -406,6 +419,9 @@ def inspect_cua_visual_action(
         "findings": list(dict.fromkeys(findings)),
         "native_rt_invoked": native_invoked,
     }
+    if spotlighted_ocr is not None:
+        out["spotlighted_ocr"] = spotlighted_ocr
+    return out
 
 
 def inspect_mcp_reverse_request(

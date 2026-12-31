@@ -71,14 +71,14 @@ def _raw_http_request(port: int, payload: bytes) -> tuple[int, str]:
 
 
 def test_version_and_native_c_abi_v041_parity():
-    assert __version__ == "0.50.0"
-    assert EXPECTED_RT_ABI_VERSION == 0x00320001
+    assert __version__ == "0.51.0"
+    assert EXPECTED_RT_ABI_VERSION == 0x00330001
     parity = verify_native_python_differential_parity()
     assert parity["ok"] is True
 
     bridge = get_native_rt_bridge()
     if bridge is not None:
-        assert bridge.abi_version == 0x00320001
+        assert bridge.abi_version == 0x00330001
         before = bridge.call_count
         assert bridge.verify_http11_framing(b"POST / HTTP/1.1\r\nContent-Length: 2\r\n\r\n") == 0
         assert bridge.verify_http11_framing(b"POST / HTTP/1.1\r\nContent-Length: 2\r\nTransfer-Encoding: chunked\r\n\r\n") == 4
@@ -283,6 +283,7 @@ def test_phase4_rfc6962_merkle_c2sp_and_slsa_v1_provenance(tmp_path):
         card,
         pinned_sha256=canonical_agent_card_sha256(card),
         transparency_receipt={"leaf_index": 0, "tree_size": 1, "audit_path_hex": [], "root_hex": c_root.hex()},
+        resolver_fn=lambda host, port, *a, **kw: [(2, 1, 6, "", ("93.184.216.34", port or 443))],
     )["valid"] is True
 
     # SLSA v1.0 DSSE provenance via supply_chain wrapper

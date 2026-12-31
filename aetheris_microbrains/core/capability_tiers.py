@@ -38,11 +38,29 @@ def load_and_verify_capability_tiers(path: Optional[Path] = None) -> Dict[str, A
 
     missing = sorted(registered - set(seen.keys()))
     phantom = sorted(set(seen.keys()) - registered)
-    ok = (not duplicates) and (not missing) and (not phantom) and len(seen) == len(registered)
+
+    # Dual-registry parity check (F8): verify core/ and spec/ copies match when both exist on disk.
+    pkg_copy = Path(__file__).resolve().parent / "capability_tiers.json"
+    spec_copy = Path(__file__).resolve().parents[2] / "spec" / "capability_tiers.json"
+    spec_core_parity_ok = True
+    if path is None and pkg_copy.is_file() and spec_copy.is_file():
+        spec_core_parity_ok = (
+            json.dumps(json.loads(pkg_copy.read_text(encoding="utf-8")), sort_keys=True)
+            == json.dumps(json.loads(spec_copy.read_text(encoding="utf-8")), sort_keys=True)
+        )
+
+    ok = (
+        (not duplicates)
+        and (not missing)
+        and (not phantom)
+        and len(seen) == len(registered)
+        and spec_core_parity_ok
+    )
     return {
         "schema": str(data.get("schema", "")),
         "version": str(data.get("version", "")),
         "ok": ok,
+        "spec_core_parity_ok": spec_core_parity_ok,
         "total_registered_domains": len(registered),
         "tier_counts": counts,
         "duplicates": duplicates,

@@ -427,7 +427,10 @@ def prune(workspace, withdraw=None):
         len(withdraw) != 32 or not all(c in "0123456789abcdef" for c in withdraw)
     ):
         raise ValueError("Invalid withdrawal ID")
+    from ..autonomy.supervisor import validate_sqlite_identifier
+
     for name, table in (("host", "cohort"), ("studies", "study")):
+        t_safe = validate_sqlite_identifier(table, allowed=frozenset({"cohort", "study"}))
         path = storage(workspace, name)
         if not path.is_file():
             continue
@@ -435,7 +438,7 @@ def prune(workspace, withdraw=None):
             db.execute("PRAGMA secure_delete=ON")
             where = "id=?" if withdraw else "closed<=?"
             keys = db.execute(
-                f"SELECT id FROM {table} WHERE {where}", (withdraw or time.time() - 30 * 86400,)
+                f"SELECT id FROM {t_safe} WHERE {where}", (withdraw or time.time() - 30 * 86400,)
             ).fetchall()
             for row in keys:
                 if name == "host":
@@ -446,12 +449,13 @@ def prune(workspace, withdraw=None):
                     db.execute("DELETE FROM host_run WHERE cohort=?", row)
                 else:
                     for child in ("verification", "exposure"):
+                        c_safe = validate_sqlite_identifier(child, allowed=frozenset({"verification", "exposure"}))
                         db.execute(
-                            f"DELETE FROM {child} WHERE assignment IN (SELECT id FROM assignment WHERE study=?)",
+                            f"DELETE FROM {c_safe} WHERE assignment IN (SELECT id FROM assignment WHERE study=?)",
                             row,
                         )
                     db.execute("DELETE FROM assignment WHERE study=?", row)
                     db.execute("DELETE FROM exclusion WHERE study=?", row)
-                db.execute(f"DELETE FROM {table} WHERE id=?", row)
+                db.execute(f"DELETE FROM {t_safe} WHERE id=?", row)
                 removed += 1
     return dict(authority=False, removed=removed)

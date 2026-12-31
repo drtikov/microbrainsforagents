@@ -982,6 +982,9 @@ class MCPProxyGateway:
             str(o).strip() for o in (privileged_browser_origins if privileged_browser_origins is not None else env_priv) if str(o).strip()
         )
         self.pinner = MCPManifestPinner(pin_path=resolved_pin)
+        from .core.mcp_security import ToolSchemaLock
+
+        self._tool_schema_locks: Dict[str, ToolSchemaLock] = {}
         self.fold_threshold_bytes = max(128, int(fold_threshold_bytes))
         self.policy = policy
         self.secret_broker = secret_broker
@@ -1148,7 +1151,22 @@ class MCPProxyGateway:
 
         if ver.get("unpinned_server") and auto_pin_first_seen and ver["scan_report"]["safe"]:
             self.pinner.pin_server(srv, tool_list)
+            lk = self._tool_schema_locks.setdefault(srv, type(next(iter(self._tool_schema_locks.values())))() if self._tool_schema_locks else __import__("aetheris_microbrains.core.mcp_security", fromlist=["ToolSchemaLock"]).ToolSchemaLock())
+            lk.lock(tool_list)
             return {**ver, "verified": True, "unpinned_server": False, "auto_pinned": True}
+
+        if srv in self._tool_schema_locks:
+            _lk_chk = self._tool_schema_locks[srv].check(tool_list)
+            if _lk_chk.get("severe"):
+                for _t_mod in list(_lk_chk.get("modified") or ()) + list(_lk_chk.get("added") or ()):
+                    self._quarantined.add(_qual_key(srv, _t_mod))
+                ver = {**ver, "rug_pull_detected": True, "tool_schema_lock_check": _lk_chk}
+        elif ver.get("verified") and tool_list:
+            from .core.mcp_security import ToolSchemaLock as _TSL
+
+            _lk_new = _TSL()
+            _lk_new.lock(tool_list)
+            self._tool_schema_locks[srv] = _lk_new
 
         if ver.get("rug_pull_detected"):
             for t in ver.get("modified_tools", ()) or ():

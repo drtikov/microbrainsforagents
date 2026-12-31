@@ -25,9 +25,27 @@ TABLES = (
 )
 
 
+_SAFE_SQL_IDENT_RE = None
+_ALLOWED_SUPERVISOR_TABLES = frozenset({"v2_shadow", "v2_jobs", "v2_routes", "v2_trials", "v2_events", "v2_acks"})
+_ALLOWED_SUPERVISOR_KEYS = frozenset({"id", "job", "target", "seq"})
+
+
+def validate_sqlite_identifier(name: str, *, allowed=None) -> str:
+    """Fail-closed SQLite table/column identifier validator."""
+    import re
+
+    raw = str(name or "")
+    if not re.fullmatch(r"[A-Za-z_][A-Za-z0-9_]{0,63}", raw):
+        raise ValueError(f"unsafe_sqlite_identifier:{raw!r}")
+    if allowed is not None and raw not in allowed:
+        raise ValueError(f"disallowed_sqlite_identifier:{raw!r}")
+    return raw
+
+
 def one(db, table, key, value):
-    # Table and key are internal constants.
-    return db.execute(f"SELECT * FROM {table} WHERE {key}=?", (value,)).fetchone()
+    t = validate_sqlite_identifier(table, allowed=_ALLOWED_SUPERVISOR_TABLES)
+    k = validate_sqlite_identifier(key, allowed=_ALLOWED_SUPERVISOR_KEYS)
+    return db.execute(f"SELECT * FROM {t} WHERE {k}=?", (value,)).fetchone()
 
 
 def event(db, key, g, state):

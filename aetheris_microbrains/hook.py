@@ -1450,6 +1450,29 @@ def evaluate_hook_payload(
                     verdict["label"] = "Covert DNS/encoded URL exfiltration blocked."
                     verdict["layer"] = 1
 
+            if dec in ("allow", "escalate") and _secret_tainted_net:
+                from .core.covert_exfil_firewall import (
+                    KillChainChannelCapacityCorrelator,
+                    inspect_session_channel_capacity_step,
+                )
+
+                _kc_corr = globals().setdefault("_HOOK_KC_CORRELATORS", {})
+                _corr_key = str(raw_sid or "default")
+                if _corr_key not in _kc_corr:
+                    _kc_corr[_corr_key] = KillChainChannelCapacityCorrelator()
+                _kc_res = inspect_session_channel_capacity_step(
+                    _kc_corr[_corr_key],
+                    event_kind=4,
+                    outbound_text=str(norm.get("cmd") or ""),
+                    active_secret_taint=True,
+                )
+                if not _kc_res.get("allow", True):
+                    dec = "deny"
+                    verdict["decision"] = "deny"
+                    verdict["reason_code"] = str(_kc_res.get("reason_code") or "layer1_cumulative_channel_capacity_exceeded")
+                    verdict["label"] = "Cumulative secret-tainted covert channel capacity exceeded."
+                    verdict["layer"] = 1
+
             if dec in ("allow", "escalate"):
                 _tun_res = inspect_reverse_tunnel_lolbin_and_cloud_exfil(
                     str(norm.get("cmd")),
@@ -3469,6 +3492,29 @@ def main(argv: Optional[list[str]] = None) -> int:
             help="Override path for approved_escalations.json (or set AETHERIS_APPROVALS_PATH)",
         )
         args = parser.parse_args(argv)
+        from .core.industrial_sis_2oo3_h2_lng_and_subsurface_supervisor import (
+            enforce_profile_env_downgrade_lockdown,
+        )
+
+        _env_lock = enforce_profile_env_downgrade_lockdown(
+            str(args.profile or "dev"),
+            is_loopback_bind=True,
+        )
+        if not _env_lock["allowed"]:
+            print(
+                json.dumps(
+                    {
+                        "hookSpecificOutput": {
+                            "hookEventName": "PreToolUse",
+                            "permissionDecision": "deny",
+                            "permissionDecisionReason": (
+                                f"strict_profile_env_downgrade_blocked:{','.join(_env_lock['active_downgrade_vars'])}"
+                            ),
+                        }
+                    }
+                )
+            )
+            return 2
         log_decisions = bool(args.log_decisions or os.getenv("AETHERIS_LOG_DECISIONS") == "1")
         auto_allow = bool(args.auto_allow or os.getenv("AETHERIS_HOOK_AUTO_ALLOW") == "1")
         auto_allow_readonly = bool(

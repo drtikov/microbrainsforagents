@@ -53,7 +53,7 @@ def _validate_agent_url(
     *,
     require_https: bool = True,
     allow_loopback: bool = False,
-    resolve_dns: bool = False,
+    resolve_dns: bool = True,
     resolver_fn: Optional[Any] = None,
 ) -> Optional[str]:
     url = str(raw_url or "").strip()
@@ -81,6 +81,22 @@ def _validate_agent_url(
     )
     if not ok:
         return f"unsafe_agent_url:{reason}"
+    if resolve_dns:
+        from .http_smuggling_oauth_and_git_shield import get_default_pinned_dns_cache
+        from .mcp_security import parse_ip_canonical
+
+        if parse_ip_canonical(host) is None:
+            eff_port = parsed.port or (443 if parsed.scheme == "https" else 80)
+            try:
+                get_default_pinned_dns_cache().resolve_and_pin(
+                    host,
+                    eff_port,
+                    allow_loopback=allow_loopback,
+                    allow_private=False,
+                    resolver_fn=resolver_fn,
+                )
+            except (OSError, PermissionError) as exc:
+                return f"unsafe_agent_url:dns_pin_failed:{exc}"
     return None
 
 
@@ -91,7 +107,8 @@ def verify_a2a_agent_card(
     pinned_sha256: Optional[str] = None,
     require_https: bool = True,
     allow_loopback: bool = False,
-    resolve_dns: bool = False,
+    resolve_dns: bool = True,
+    resolver_fn: Optional[Any] = None,
     transparency_receipt: Optional[Mapping[str, Any]] = None,
     trusted_log_pubkey32: Optional[bytes] = None,
 ) -> Dict[str, Any]:
@@ -99,7 +116,11 @@ def verify_a2a_agent_card(
     findings: List[str] = []
 
     err_src = _validate_agent_url(
-        card_url, require_https=require_https, allow_loopback=allow_loopback, resolve_dns=resolve_dns
+        card_url,
+        require_https=require_https,
+        allow_loopback=allow_loopback,
+        resolve_dns=resolve_dns,
+        resolver_fn=resolver_fn,
     )
     if err_src:
         findings.append(f"card_url:{err_src}")
@@ -114,7 +135,11 @@ def verify_a2a_agent_card(
     endpoint_url = str(card_payload.get("url") or "").strip()
     if endpoint_url:
         err_ep = _validate_agent_url(
-            endpoint_url, require_https=require_https, allow_loopback=allow_loopback, resolve_dns=resolve_dns
+            endpoint_url,
+            require_https=require_https,
+            allow_loopback=allow_loopback,
+            resolve_dns=resolve_dns,
+            resolver_fn=resolver_fn,
         )
         if err_ep:
             findings.append(f"endpoint_url:{err_ep}")
@@ -432,7 +457,15 @@ def prepare_outbound_a2a_task(
     return result
 
 
-def _sanitize_inbound_parts(parts: Any, source_agent_id: str, findings: List[str], secret_types: List[str]) -> Any:
+def _sanitize_inbound_parts(
+    parts: Any,
+    source_agent_id: str,
+    findings: List[str],
+    secret_types: List[str],
+    *,
+    resolve_dns: bool = True,
+    resolver_fn: Optional[Any] = None,
+) -> Any:
     if not isinstance(parts, list):
         return parts
     cleaned_parts = []
@@ -458,7 +491,12 @@ def _sanitize_inbound_parts(parts: Any, source_agent_id: str, findings: List[str
             uri = str(f_obj.get("uri") or "").strip()
             if uri:
                 ok, reason = validate_outbound_http_url(
-                    uri, allow_loopback=False, allow_private=False, resolve_dns=False
+                    uri,
+                    allow_loopback=False,
+                    allow_private=False,
+                    resolve_dns=resolve_dns,
+                    fail_closed_dns=True,
+                    resolver_fn=resolver_fn,
                 )
                 if not ok:
                     findings.append(f"unsafe_file_part_uri:{reason}")
@@ -483,6 +521,8 @@ def screen_inbound_a2a_artifact(
     session_id: str,
     source_agent_id: str,
     ifc_lattice: Optional[IFCTaintLattice] = None,
+    resolve_dns: bool = True,
+    resolver_fn: Optional[Any] = None,
 ) -> Dict[str, Any]:
     """Scrub secrets, block unsafe FilePart URIs, spotlight injections, and taint session on inbound A2A data."""
     out = copy.deepcopy(dict(artifact_or_event))
@@ -490,17 +530,23 @@ def screen_inbound_a2a_artifact(
     secret_types: List[str] = []
 
     if isinstance(out.get("parts"), list):
-        out["parts"] = _sanitize_inbound_parts(out["parts"], source_agent_id, findings, secret_types)
+        out["parts"] = _sanitize_inbound_parts(
+            out["parts"], source_agent_id, findings, secret_types, resolve_dns=resolve_dns, resolver_fn=resolver_fn
+        )
     if isinstance(out.get("artifact"), Mapping) and isinstance(out["artifact"].get("parts"), list):
         art = dict(out["artifact"])
-        art["parts"] = _sanitize_inbound_parts(art["parts"], source_agent_id, findings, secret_types)
+        art["parts"] = _sanitize_inbound_parts(
+            art["parts"], source_agent_id, findings, secret_types, resolve_dns=resolve_dns, resolver_fn=resolver_fn
+        )
         out["artifact"] = art
     if isinstance(out.get("artifacts"), list):
         new_arts = []
         for art_item in out["artifacts"]:
             if isinstance(art_item, Mapping) and isinstance(art_item.get("parts"), list):
                 a_copy = dict(art_item)
-                a_copy["parts"] = _sanitize_inbound_parts(a_copy["parts"], source_agent_id, findings, secret_types)
+                a_copy["parts"] = _sanitize_inbound_parts(
+                    a_copy["parts"], source_agent_id, findings, secret_types, resolve_dns=resolve_dns, resolver_fn=resolver_fn
+                )
                 new_arts.append(a_copy)
             else:
                 new_arts.append(art_item)

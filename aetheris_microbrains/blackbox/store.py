@@ -213,8 +213,13 @@ class Index:
         return cur.fetchone() is not None
 
     def stats(self) -> dict[str, int]:
+        from ..autonomy.supervisor import validate_sqlite_identifier
+
+        allowed = frozenset({"runs", "events", "evals", "failures"})
+
         def count(table: str) -> int:
-            return int(self._conn.execute(f"SELECT COUNT(*) FROM {table}").fetchone()[0])
+            t = validate_sqlite_identifier(table, allowed=allowed)
+            return int(self._conn.execute(f"SELECT COUNT(*) FROM {t}").fetchone()[0])
 
         return {
             "runs": count("runs"),

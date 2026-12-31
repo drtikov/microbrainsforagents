@@ -322,18 +322,21 @@ def _validate_bind_host(host: str) -> Optional[str]:
     """Return a refusal reason when binding *host* would be unsafe without auth.
 
     Returns None when the bind is acceptable: loopback, or a token is
-    configured, or the operator explicitly set AETHERIS_ALLOW_UNAUTHENTICATED=1.
+    configured, or an isolated dev-only override is explicitly enabled.
+    Non-loopback `AETHERIS_ALLOW_UNAUTHENTICATED=1` is unconditionally denied (F2 / D1).
     """
     if _is_loopback_address(host, allow_testclient=False):
         return None
     if str(os.getenv("AETHERIS_SERVER_TOKEN") or "").strip():
         return None
     if os.getenv("AETHERIS_ALLOW_UNAUTHENTICATED") == "1":
-        return None
+        return (
+            f"Refusing non-loopback host {host!r} with AETHERIS_ALLOW_UNAUTHENTICATED=1 "
+            "(strict lockdown: non-loopback unauthenticated bind is forbidden in all profiles)."
+        )
     return (
         f"Refusing to bind non-loopback host {host!r} without authentication. "
-        "Set AETHERIS_SERVER_TOKEN to require a bearer token, bind 127.0.0.1, or "
-        "set AETHERIS_ALLOW_UNAUTHENTICATED=1 only for isolated local testing."
+        "Set AETHERIS_SERVER_TOKEN to require a bearer token or bind 127.0.0.1."
     )
 
 
@@ -358,7 +361,12 @@ def _evaluate_server_auth_and_content_length(
             if not hmac.compare_digest(supplied.encode("utf-8"), req_token.encode("utf-8")):
                 return JSONResponse({"detail": "Unauthorized"}, status_code=401), 0
     else:
-        allow_unauth = os.getenv("AETHERIS_ALLOW_UNAUTHENTICATED") == "1"
+        prof = str(os.getenv("AETHERIS_PROFILE") or "dev").strip().lower()
+        allow_unauth = (
+            os.getenv("AETHERIS_ALLOW_UNAUTHENTICATED") == "1"
+            and prof not in {"strict", "prod", "embodied"}
+            and _is_loopback_address(client_host, allow_testclient=True)
+        )
         if not allow_unauth and not _is_loopback_address(client_host, allow_testclient=True):
             log.warning(
                 "Rejected unauthenticated non-loopback request from %s; set AETHERIS_SERVER_TOKEN to enable remote access",
@@ -393,32 +401,51 @@ def _evaluate_server_auth_and_content_length(
 
 
 async def _security_and_size_middleware(request: Request, call_next):
-    """Auth + body-budget middleware delegating to shared ASGI pre-check."""
-    norm_headers = {str(k).lower(): str(v) for k, v in dict(request.headers).items()}
-    client_host = getattr(getattr(request, "client", None), "host", None)
-    deny_resp, max_body = _evaluate_server_auth_and_content_length(
-        path=request.url.path,
-        headers=norm_headers,
-        client_host=client_host,
-    )
-    if deny_resp is not None:
-        return deny_resp
+    """Thin adapter delegating directly to live `_SecurityAndSizeASGIMiddleware` (F7)."""
+    norm_headers = [(str(k).lower().encode("latin-1"), str(v).encode("latin-1")) for k, v in dict(request.headers).items()]
+    client = getattr(request, "client", None)
+    scope: Dict[str, Any] = {
+        "type": "http",
+        "method": str(getattr(request, "method", "GET")).upper(),
+        "path": str(request.url.path),
+        "headers": norm_headers,
+        "client": (client.host, 0) if client is not None and getattr(client, "host", None) else None,
+    }
+    captured_status = 200
+    captured_body = bytearray()
+    called_next = False
+    downstream_resp = None
 
-    if hasattr(request, "stream"):
-        chunks: List[bytes] = []
-        total_bytes = 0
-        async for chunk in request.stream():
-            total_bytes += len(chunk)
-            if total_bytes > max_body:
-                return JSONResponse({"detail": "Payload too large"}, status_code=413)
-            chunks.append(chunk)
-        request._body = b"".join(chunks)
-    else:
-        body = await request.body()
-        if len(body) > max_body:
-            return JSONResponse({"detail": "Payload too large"}, status_code=413)
+    async def _inner_app(_sc, _rec, _snd):
+        nonlocal called_next, downstream_resp
+        called_next = True
+        downstream_resp = await call_next(request)
 
-    return await call_next(request)
+    body_bytes = await request.body()
+    sent_body = False
+
+    async def _receive():
+        nonlocal sent_body
+        if not sent_body:
+            sent_body = True
+            return {"type": "http.request", "body": body_bytes, "more_body": False}
+        return {"type": "http.disconnect"}
+
+    async def _send(message: Dict[str, Any]) -> None:
+        nonlocal captured_status
+        if message.get("type") == "http.response.start":
+            captured_status = int(message.get("status", 200))
+        elif message.get("type") == "http.response.body":
+            captured_body.extend(message.get("body") or b"")
+
+    await _SecurityAndSizeASGIMiddleware(_inner_app)(scope, _receive, _send)
+    if called_next:
+        return downstream_resp
+    try:
+        payload = json.loads(captured_body.decode("utf-8"))
+    except Exception:
+        payload = {"detail": captured_body.decode("utf-8", errors="replace")}
+    return JSONResponse(payload, status_code=captured_status)
 
 
 class _SecurityAndSizeASGIMiddleware:
