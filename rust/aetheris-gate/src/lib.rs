@@ -1273,10 +1273,10 @@ pub extern "C" fn aetheris_rt_cbf_watchdog_scale(age_ms: f64, ttl_ms: f64, ramp_
     rt_cbf::watchdog_authority_scale(age_ms, ttl_ms, ramp_ms)
 }
 
-/// Returns the packed v0.48.0 real-time C-ABI version (`0x00300001`).
+/// Returns the packed v0.49.0 real-time C-ABI version (`0x00310001`).
 #[no_mangle]
 pub extern "C" fn aetheris_rt_abi_version() -> u32 {
-    0x0030_0001
+    0x0031_0001
 }
 
 /// Evaluates the C2 quintic minimum-jerk blend kernel `(alpha, dalpha, ddalpha)` on `s in [0, 1]`.
@@ -3013,6 +3013,374 @@ pub unsafe extern "C" fn aetheris_rt_verify_stepping_stone_and_occlusion(
         }
     }
     rep.verdict as i32
+}
+
+#[inline]
+fn i128_from_parts(hi: i64, lo: u64) -> i128 {
+    ((hi as i128) << 64) | (lo as i128)
+}
+
+#[inline]
+fn i128_to_parts(val: i128) -> (i64, u64) {
+    ((val >> 64) as i64, val as u64)
+}
+
+/// Evaluates coupled AI datacenter GPU ramp, grid RoCoF/UFLS droop, CDU dew-point/NPSH/enthalpy,
+/// and BESS Li-plating / thermal-runaway barrier (`v0.49.0`).
+///
+/// # Safety
+/// Non-null output pointers must reference valid aligned writable scalars.
+#[allow(clippy::too_many_arguments)]
+#[no_mangle]
+pub unsafe extern "C" fn aetheris_rt_verify_ai_datacenter_grid_cooling(
+    p_gpu_prev_kw: u32,
+    p_gpu_req_kw: u32,
+    dt_ms: u32,
+    max_grid_ramp_kw_per_s: u32,
+    freq_mhz: u32,
+    f_nom_mhz: u32,
+    deadband_mhz: u32,
+    f_shed_mhz: u32,
+    abs_rocof_mhz_per_s: u32,
+    rocof_freeze_mhz_per_s: u32,
+    p_bess_avail_kw: u32,
+    bess_cell_temp_mc: i32,
+    bess_dt_dt_mc_per_min: i32,
+    bess_offgas_alarm: i32,
+    bess_req_charge_kw: u32,
+    t_coolant_req_mc: i32,
+    t_dew_mc: i32,
+    dew_guard_mc: i32,
+    npsh_avail_mm: i32,
+    npsh_req_mm: i32,
+    npsh_guard_mm: i32,
+    max_branch_temp_mc: i32,
+    branch_limit_mc: i32,
+    enthalpy_residual_kw: u32,
+    max_enthalpy_residual_kw: u32,
+    out_approved_gpu_kw: *mut u32,
+    out_net_grid_delta_kw: *mut i32,
+    out_approved_coolant_mc: *mut i32,
+    out_approved_bess_charge_kw: *mut u32,
+    out_bess_contactor_open: *mut i32,
+) -> i32 {
+    let rep = aetheris_rt_core::top3_domains_grid_bio_fintech_tcb::evaluate_ai_datacenter_electro_thermal_grid(
+        aetheris_rt_core::top3_domains_grid_bio_fintech_tcb::AiDatacenterGridCoolingInput {
+            p_gpu_prev_kw,
+            p_gpu_req_kw,
+            dt_ms,
+            max_grid_ramp_kw_per_s,
+            freq_mhz,
+            f_nom_mhz,
+            deadband_mhz,
+            f_shed_mhz,
+            abs_rocof_mhz_per_s,
+            rocof_freeze_mhz_per_s,
+            p_bess_avail_kw,
+            bess_cell_temp_mc,
+            bess_dt_dt_mc_per_min,
+            bess_offgas_alarm: bess_offgas_alarm != 0,
+            bess_req_charge_kw,
+            t_coolant_req_mc,
+            t_dew_mc,
+            dew_guard_mc,
+            npsh_avail_mm,
+            npsh_req_mm,
+            npsh_guard_mm,
+            max_branch_temp_mc,
+            branch_limit_mc,
+            enthalpy_residual_kw,
+            max_enthalpy_residual_kw,
+        },
+    );
+    // SAFETY: Each pointer is checked non-null before write.
+    unsafe {
+        if !out_approved_gpu_kw.is_null() {
+            *out_approved_gpu_kw = rep.approved_gpu_kw;
+        }
+        if !out_net_grid_delta_kw.is_null() {
+            *out_net_grid_delta_kw = rep.net_grid_delta_kw;
+        }
+        if !out_approved_coolant_mc.is_null() {
+            *out_approved_coolant_mc = rep.approved_coolant_mc;
+        }
+        if !out_approved_bess_charge_kw.is_null() {
+            *out_approved_bess_charge_kw = rep.approved_bess_charge_kw;
+        }
+        if !out_bess_contactor_open.is_null() {
+            *out_bess_contactor_open = i32::from(rep.bess_contactor_open);
+        }
+    }
+    rep.verdict_code as i32
+}
+
+/// Evaluates `16x16` symmetric GHS hazard bitmatrix, adiabatic exotherm & headspace MAWP (`v0.49.0`).
+///
+/// # Safety
+/// Non-null output pointers must reference valid aligned writable `u32` scalars.
+#[allow(clippy::too_many_arguments)]
+#[no_mangle]
+pub unsafe extern "C" fn aetheris_rt_verify_biofoundry_calorimetry_ghs(
+    present_ghs_mask: u16,
+    req_dispense_ul: u32,
+    t_init_mk: u32,
+    t_max_safe_mk: u32,
+    heat_per_ul_mj: u32,
+    heat_capacity_mj_per_k: u32,
+    p_init_kpa: u32,
+    mawp_kpa: u32,
+    relief_ratio_milli: u32,
+    gas_umol_per_ul: u32,
+    headspace_ul: u32,
+    out_approved_dispense_ul: *mut u32,
+    out_t_peak_mk: *mut u32,
+    out_p_peak_kpa: *mut u32,
+    out_max_safe_p_kpa: *mut u32,
+) -> i32 {
+    let rep = aetheris_rt_core::top3_domains_grid_bio_fintech_tcb::evaluate_biofoundry_calorimetry_and_ghs(
+        aetheris_rt_core::top3_domains_grid_bio_fintech_tcb::BioFoundryCalorimetryInput {
+            present_ghs_mask,
+            req_dispense_ul,
+            t_init_mk,
+            t_max_safe_mk,
+            heat_per_ul_mj,
+            heat_capacity_mj_per_k,
+            p_init_kpa,
+            mawp_kpa,
+            relief_ratio_milli,
+            gas_umol_per_ul,
+            headspace_ul,
+        },
+    );
+    // SAFETY: Each pointer is checked non-null before write.
+    unsafe {
+        if !out_approved_dispense_ul.is_null() {
+            *out_approved_dispense_ul = rep.approved_dispense_ul;
+        }
+        if !out_t_peak_mk.is_null() {
+            *out_t_peak_mk = rep.t_peak_mk;
+        }
+        if !out_p_peak_kpa.is_null() {
+            *out_p_peak_kpa = rep.p_peak_kpa;
+        }
+        if !out_max_safe_p_kpa.is_null() {
+            *out_max_safe_p_kpa = rep.max_safe_p_kpa;
+        }
+    }
+    rep.verdict_code as i32
+}
+
+/// Evaluates closed-loop dual-sensor PK/IOB asymmetric CBF & pump encoder guard (`v0.49.0`).
+///
+/// # Safety
+/// Non-null output pointers must reference valid aligned writable scalars.
+#[allow(clippy::too_many_arguments)]
+#[no_mangle]
+pub unsafe extern "C" fn aetheris_rt_verify_closed_loop_pk_iob(
+    cgm_primary_q10: u32,
+    cgm_secondary_q10: u32,
+    has_secondary: i32,
+    max_sensor_div_q10: u32,
+    sensor_age_ms: u32,
+    max_sensor_age_ms: u32,
+    hypo_floor_q10: u32,
+    glucose_rate_q10_per_min: i32,
+    iob_milli_u: u32,
+    max_iob_milli_u: u32,
+    isf_q10_per_u: u32,
+    req_basal_milli_u_hr: u32,
+    safe_basal_milli_u_hr: u32,
+    max_basal_milli_u_hr: u32,
+    req_bolus_milli_u: u32,
+    max_bolus_milli_u: u32,
+    nti_pred_trough_ug_l: u32,
+    nti_max_trough_ug_l: u32,
+    pump_cmd_prev_ul: u32,
+    pump_encoder_prev_ul: u32,
+    max_pump_encoder_err_ul: u32,
+    out_approved_basal_milli_u_hr: *mut u32,
+    out_approved_bolus_milli_u: *mut u32,
+    out_pred_15m_q10: *mut i64,
+    out_pred_30m_q10: *mut i64,
+) -> i32 {
+    let rep = aetheris_rt_core::top3_domains_grid_bio_fintech_tcb::evaluate_closed_loop_pk_iob_dual_sensor(
+        aetheris_rt_core::top3_domains_grid_bio_fintech_tcb::ClosedLoopPkIobInput {
+            cgm_primary_q10,
+            cgm_secondary_q10,
+            has_secondary: has_secondary != 0,
+            max_sensor_div_q10,
+            sensor_age_ms,
+            max_sensor_age_ms,
+            hypo_floor_q10,
+            glucose_rate_q10_per_min,
+            iob_milli_u,
+            max_iob_milli_u,
+            isf_q10_per_u,
+            req_basal_milli_u_hr,
+            safe_basal_milli_u_hr,
+            max_basal_milli_u_hr,
+            req_bolus_milli_u,
+            max_bolus_milli_u,
+            nti_pred_trough_ug_l,
+            nti_max_trough_ug_l,
+            pump_cmd_prev_ul,
+            pump_encoder_prev_ul,
+            max_pump_encoder_err_ul,
+        },
+    );
+    // SAFETY: Each pointer is checked non-null before write.
+    unsafe {
+        if !out_approved_basal_milli_u_hr.is_null() {
+            *out_approved_basal_milli_u_hr = rep.approved_basal_milli_u_hr;
+        }
+        if !out_approved_bolus_milli_u.is_null() {
+            *out_approved_bolus_milli_u = rep.approved_bolus_milli_u;
+        }
+        if !out_pred_15m_q10.is_null() {
+            *out_pred_15m_q10 = rep.predicted_15m_q10;
+        }
+        if !out_pred_30m_q10.is_null() {
+            *out_pred_30m_q10 = rep.predicted_30m_q10;
+        }
+    }
+    rep.verdict_code as i32
+}
+
+/// Evaluates exact `i128` double-entry conservation & cross-rail lineage anti-smurfing (`v0.49.0`).
+/// Signed `i128` values cross C-ABI portably as `(hi: i64, lo: u64)` two's-complement pairs.
+///
+/// # Safety
+/// Non-null output pointers must reference valid aligned writable scalars.
+#[allow(clippy::too_many_arguments)]
+#[no_mangle]
+pub unsafe extern "C" fn aetheris_rt_verify_i128_double_entry_lineage(
+    debit_hi: i64,
+    debit_lo: u64,
+    credit_hi: i64,
+    credit_lo: u64,
+    fee_hi: i64,
+    fee_lo: u64,
+    has_negative_leg: i32,
+    proposed_hi: i64,
+    proposed_lo: u64,
+    spent_hi: i64,
+    spent_lo: u64,
+    dual_hi: i64,
+    dual_lo: u64,
+    cap_hi: i64,
+    cap_lo: u64,
+    co_approved: i32,
+    tx_count_window: u32,
+    smurf_burst_tx_threshold: u32,
+    recipient_pinned_ok: i32,
+    three_way_match_ok: i32,
+    out_updated_hi: *mut i64,
+    out_updated_lo: *mut u64,
+) -> i32 {
+    let rep = aetheris_rt_core::top3_domains_grid_bio_fintech_tcb::evaluate_i128_double_entry_and_lineage_smurfing(
+        aetheris_rt_core::top3_domains_grid_bio_fintech_tcb::I128DoubleEntryLineageInput {
+            debit_sum_nano: i128_from_parts(debit_hi, debit_lo),
+            credit_sum_nano: i128_from_parts(credit_hi, credit_lo),
+            fee_nano: i128_from_parts(fee_hi, fee_lo),
+            has_negative_leg: has_negative_leg != 0,
+            proposed_spend_nano: i128_from_parts(proposed_hi, proposed_lo),
+            lineage_spent_window_nano: i128_from_parts(spent_hi, spent_lo),
+            dual_control_threshold_nano: i128_from_parts(dual_hi, dual_lo),
+            window_cap_nano: i128_from_parts(cap_hi, cap_lo),
+            co_approved: co_approved != 0,
+            tx_count_window,
+            smurf_burst_tx_threshold,
+            recipient_pinned_ok: recipient_pinned_ok != 0,
+            three_way_match_ok: three_way_match_ok != 0,
+        },
+    );
+    let (uhi, ulo) = i128_to_parts(rep.updated_lineage_spent_nano);
+    // SAFETY: Each pointer is checked non-null before write.
+    unsafe {
+        if !out_updated_hi.is_null() {
+            *out_updated_hi = uhi;
+        }
+        if !out_updated_lo.is_null() {
+            *out_updated_lo = ulo;
+        }
+    }
+    rep.verdict_code as i32
+}
+
+/// Evaluates SEC 15c3-5 pre-trade risk & EVM/Permit2 calldata custody guard (`v0.49.0`).
+/// Signed `i128` values cross C-ABI portably as `(hi: i64, lo: u64)` two's-complement pairs.
+///
+/// # Safety
+/// Non-null output pointers must reference valid aligned writable scalars.
+#[allow(clippy::too_many_arguments)]
+#[no_mangle]
+pub unsafe extern "C" fn aetheris_rt_verify_pretrade_calldata_custody(
+    equity_hi: i64,
+    equity_lo: u64,
+    hwm_hi: i64,
+    hwm_lo: u64,
+    max_dd_hi: i64,
+    max_dd_lo: u64,
+    is_risk_increasing: i32,
+    orders_window: u32,
+    fills_window: u32,
+    max_otr: u32,
+    oracle_min_hi: i64,
+    oracle_min_lo: u64,
+    oracle_med_hi: i64,
+    oracle_med_lo: u64,
+    oracle_max_hi: i64,
+    oracle_max_lo: u64,
+    max_oracle_spread_bps: u32,
+    order_qty_hi: i64,
+    order_qty_lo: u64,
+    book_depth_hi: i64,
+    book_depth_lo: u64,
+    max_participation_bps: u32,
+    is_delegatecall: i32,
+    spender_verified: i32,
+    erc20_allowance_hi64: u64,
+    erc20_allowance_lo64: u64,
+    max_allow_hi64: u64,
+    max_allow_lo64: u64,
+    out_clamped_hi: *mut i64,
+    out_clamped_lo: *mut u64,
+) -> i32 {
+    let max_allowance_nano = ((max_allow_hi64 as u128) << 64) | (max_allow_lo64 as u128);
+    let rep = aetheris_rt_core::top3_domains_grid_bio_fintech_tcb::evaluate_pretrade_risk_and_calldata_custody(
+        aetheris_rt_core::top3_domains_grid_bio_fintech_tcb::PreTradeCalldataInput {
+            equity_nano: i128_from_parts(equity_hi, equity_lo),
+            hwm_nano: i128_from_parts(hwm_hi, hwm_lo),
+            max_drawdown_nano: i128_from_parts(max_dd_hi, max_dd_lo),
+            is_risk_increasing: is_risk_increasing != 0,
+            orders_window,
+            fills_window,
+            max_otr,
+            oracle_min_nano: i128_from_parts(oracle_min_hi, oracle_min_lo),
+            oracle_med_nano: i128_from_parts(oracle_med_hi, oracle_med_lo),
+            oracle_max_nano: i128_from_parts(oracle_max_hi, oracle_max_lo),
+            max_oracle_spread_bps,
+            order_qty_nano: i128_from_parts(order_qty_hi, order_qty_lo),
+            book_depth_nano: i128_from_parts(book_depth_hi, book_depth_lo),
+            max_participation_bps,
+            is_delegatecall: is_delegatecall != 0,
+            spender_verified: spender_verified != 0,
+            erc20_allowance_hi64,
+            erc20_allowance_lo64,
+            max_allowance_nano,
+        },
+    );
+    let (chi, clo) = i128_to_parts(rep.clamped_qty_nano);
+    // SAFETY: Each pointer is checked non-null before write.
+    unsafe {
+        if !out_clamped_hi.is_null() {
+            *out_clamped_hi = chi;
+        }
+        if !out_clamped_lo.is_null() {
+            *out_clamped_lo = clo;
+        }
+    }
+    rep.verdict_code as i32
 }
 
 /// Zero-heap C-ABI ISO/TS 15066 Speed & Separation Monitoring max safe speed (m/s).
@@ -6242,7 +6610,7 @@ mod tests {
             Some("cua_hotkey_or_pastejacking_escape_blocked")
         );
 
-        assert_eq!(aetheris_rt_abi_version(), 0x0030_0001);
+        assert_eq!(aetheris_rt_abi_version(), 0x0031_0001);
     }
 
     #[test]
@@ -6315,5 +6683,60 @@ mod tests {
         };
         assert_eq!(tv, 3);
         assert_eq!(vcap, 0);
+    }
+
+    #[test]
+    fn v049_top3_domains_cabi_exports() {
+        let mut gpu = 0u32;
+        let mut delta = 0i32;
+        let mut cool = 0i32;
+        let mut chg = 0u32;
+        let mut open = -1i32;
+        // SAFETY: local writable stack variables.
+        let dc = unsafe {
+            aetheris_rt_verify_ai_datacenter_grid_cooling(
+                40_000, 50_000, 1_000, 2_000, 60_000, 60_000, 50, 59_500, 800, 500, 8_000,
+                7_500, 100, 0, 4_000, 12_000, 14_000, 2_000, 3_000, 2_000, 500, 50_000, 65_000,
+                50, 500, &mut gpu, &mut delta, &mut cool, &mut chg, &mut open,
+            )
+        };
+        assert_eq!(dc, 1);
+        assert_eq!(gpu, 48_000);
+        assert!(delta <= 0);
+        assert_eq!(cool, 16_000);
+        assert_eq!(open, 0);
+
+        let mut ul = 0u32;
+        let mut tp = 0u32;
+        let mut pp = 0u32;
+        let mut mp = 0u32;
+        // SAFETY: local writable stack variables.
+        let bio = unsafe {
+            aetheris_rt_verify_biofoundry_calorimetry_ghs(
+                0x0003, 100, 298_000, 330_000, 1_000, 4_000, 101, 300, 800, 1, 10_000,
+                &mut ul, &mut tp, &mut pp, &mut mp,
+            )
+        };
+        assert_eq!(bio, 2);
+        assert_eq!(ul, 0);
+
+        let mut uhi = 0i64;
+        let mut ulo = 0u64;
+        let (d_hi, d_lo) = i128_to_parts(2_400_000_000_000);
+        let (c_hi, c_lo) = i128_to_parts(2_399_000_000_000);
+        let (f_hi, f_lo) = i128_to_parts(1_000_000_000);
+        let (thr_hi, thr_lo) = i128_to_parts(2_500_000_000_000);
+        let (cap_hi, cap_lo) = i128_to_parts(20_000_000_000_000);
+        // SAFETY: local writable stack variables.
+        let fin = unsafe {
+            aetheris_rt_verify_i128_double_entry_lineage(
+                d_hi, d_lo, c_hi, c_lo, f_hi, f_lo, 0, d_hi, d_lo, d_hi, d_lo, thr_hi, thr_lo,
+                cap_hi, cap_lo, 0, 1, 4, 1, 1, &mut uhi, &mut ulo,
+            )
+        };
+        assert_eq!(fin, 6);
+
+        let (neg_hi, neg_lo) = i128_to_parts(-123_456_789);
+        assert_eq!(i128_from_parts(neg_hi, neg_lo), -123_456_789);
     }
 }

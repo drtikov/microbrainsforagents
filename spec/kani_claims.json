@@ -1119,6 +1119,66 @@
         "goal_112_1",
         "goal_112_2"
       ]
+    },
+    {
+      "harness": "formal_proofs::kani_proofs::proof_ai_datacenter_grid_rocof_freezes_net_grid_ramp_and_bounds_bess",
+      "lane": "nightly",
+      "scope": "Symbolic GPU power, BESS headroom, grid frequency, RoCoF, and cell temperature prove net grid ramp freeze during disturbances and zero cold-cell Li-plating charge.",
+      "excluded": "Sub-cycle inverter electromagnetic transients and transformer saturation harmonics",
+      "required_covers": [
+        "goal_113_1",
+        "goal_113_2"
+      ]
+    },
+    {
+      "harness": "formal_proofs::kani_proofs::proof_cdu_coolant_never_violates_dewpoint_or_npsh_cavitation",
+      "lane": "nightly",
+      "scope": "Symbolic requested coolant temperature, dew point, guard margin, and pump NPSH prove T_out >= T_dew + guard and strict cavitation ramp denial.",
+      "excluded": "Two-phase refrigerant phase-change dynamics and spatial cold-plate CFD",
+      "required_covers": [
+        "goal_114_1",
+        "goal_114_2"
+      ]
+    },
+    {
+      "harness": "formal_proofs::kani_proofs::proof_ghs_hazard_bitmatrix_symmetry_and_exotherm_mawp_ceiling",
+      "lane": "nightly",
+      "scope": "Symbolic chemical hazard supersets, dispense volume, and vessel limits prove 16x16 GHS symmetry, lethal pair rejection, and fed-batch T_peak/MAWP bounds.",
+      "excluded": "Multi-step catalytic runaway kinetics and non-ideal real-gas compressibility",
+      "required_covers": [
+        "goal_115_1",
+        "goal_115_2"
+      ]
+    },
+    {
+      "harness": "formal_proofs::kani_proofs::proof_closed_loop_medtech_dual_sensor_divergence_and_hypo_zero_bolus",
+      "lane": "nightly",
+      "scope": "Symbolic dual CGM readings, trend rate, IOB, and proposed doses prove divergence forces zero bolus/safe basal and hypoglycemia forces zero suspend.",
+      "excluded": "Individual patient subcutaneous insulin absorption variability",
+      "required_covers": [
+        "goal_116_1",
+        "goal_116_2"
+      ]
+    },
+    {
+      "harness": "formal_proofs::kani_proofs::proof_i128_double_entry_conservation_and_cross_rail_anti_smurfing",
+      "lane": "nightly",
+      "scope": "Symbolic split subagent payout legs and fees prove exact i128 double-entry conservation and cross-rail dual-control enforcement on cumulative sum.",
+      "excluded": "Off-ledger collusion outside shared delegation lineage roots",
+      "required_covers": [
+        "goal_117_1",
+        "goal_117_2"
+      ]
+    },
+    {
+      "harness": "formal_proofs::kani_proofs::proof_pretrade_drawdown_otr_and_erc20_unlimited_allowance_blocked",
+      "lane": "nightly",
+      "scope": "Symbolic equity, HWM, order/fill counts, and high-word ERC-20 allowance prove drawdown/OTR kill-switch tripping and unlimited allowance rejection.",
+      "excluded": "DEX MEV sandwich ordering and cross-chain bridge finality reorgs",
+      "required_covers": [
+        "goal_118_1",
+        "goal_118_2"
+      ]
     }
   ]
 }

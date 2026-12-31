@@ -4118,6 +4118,408 @@ mod kani_proofs {
         kani::cover!(all_ok, "goal_112_1");
         kani::cover!(!all_ok, "goal_112_2");
     }
+
+    #[kani::proof]
+    fn proof_ai_datacenter_grid_rocof_freezes_net_grid_ramp_and_bounds_bess() {
+        use crate::top3_domains_grid_bio_fintech_tcb::{
+            evaluate_ai_datacenter_electro_thermal_grid, AiDatacenterGridCoolingInput,
+            DC_VERDICT_SAFE_ALLOW,
+        };
+
+        let p_prev_r: u16 = kani::any();
+        let p_req_r: u16 = kani::any();
+        let p_bess_r: u16 = kani::any();
+        let freq_raw: u16 = kani::any();
+        let rocof_r: u16 = kani::any();
+        let cell_temp_r: i16 = kani::any();
+        let req_chg_r: u16 = kani::any();
+        let p_prev: u32 = (p_prev_r as u32) % 60_000;
+        let p_req: u32 = (p_req_r as u32) % 80_000;
+        let p_bess: u32 = (p_bess_r as u32) % 15_000;
+        let freq_mhz: u32 = 58_500 + ((freq_raw as u32) % 2_000);
+        let rocof_mhz_s: u32 = (rocof_r as u32) % 1_500;
+        let cell_temp_mc: i32 = (cell_temp_r as i32) % 50_000;
+        let req_chg: u32 = (req_chg_r as u32) % 5_000;
+
+        let rep = evaluate_ai_datacenter_electro_thermal_grid(AiDatacenterGridCoolingInput {
+            p_gpu_prev_kw: p_prev,
+            p_gpu_req_kw: p_req,
+            dt_ms: 1_000,
+            max_grid_ramp_kw_per_s: 2_000,
+            freq_mhz,
+            f_nom_mhz: 60_000,
+            deadband_mhz: 50,
+            f_shed_mhz: 59_500,
+            abs_rocof_mhz_per_s: rocof_mhz_s,
+            rocof_freeze_mhz_per_s: 500,
+            p_bess_avail_kw: p_bess,
+            bess_cell_temp_mc: cell_temp_mc,
+            bess_dt_dt_mc_per_min: 100,
+            bess_offgas_alarm: false,
+            bess_req_charge_kw: req_chg,
+            t_coolant_req_mc: 18_000,
+            t_dew_mc: 14_000,
+            dew_guard_mc: 2_000,
+            npsh_avail_mm: 3_000,
+            npsh_req_mm: 2_000,
+            npsh_guard_mm: 500,
+            max_branch_temp_mc: 50_000,
+            branch_limit_mc: 65_000,
+            enthalpy_residual_kw: 50,
+            max_enthalpy_residual_kw: 500,
+        });
+
+        let disturbed = rocof_mhz_s > 500 || freq_mhz < 59_950;
+        if disturbed {
+            assert!(rep.net_grid_delta_kw <= 0);
+            if freq_mhz >= 59_500 {
+                assert!(rep.approved_gpu_kw <= p_prev.saturating_add(p_bess));
+            }
+        }
+        if cell_temp_mc <= 0 {
+            assert_eq!(rep.approved_bess_charge_kw, 0);
+        }
+
+        // Positive non-triviality anchor on nominal grid
+        let anchor = evaluate_ai_datacenter_electro_thermal_grid(AiDatacenterGridCoolingInput {
+            p_gpu_prev_kw: 40_000,
+            p_gpu_req_kw: 45_000,
+            dt_ms: 1_000,
+            max_grid_ramp_kw_per_s: 2_000,
+            freq_mhz: 60_000,
+            f_nom_mhz: 60_000,
+            deadband_mhz: 50,
+            f_shed_mhz: 59_500,
+            abs_rocof_mhz_per_s: 50,
+            rocof_freeze_mhz_per_s: 500,
+            p_bess_avail_kw: 5_000,
+            bess_cell_temp_mc: 25_000,
+            bess_dt_dt_mc_per_min: 50,
+            bess_offgas_alarm: false,
+            bess_req_charge_kw: 1_000,
+            t_coolant_req_mc: 18_000,
+            t_dew_mc: 14_000,
+            dew_guard_mc: 2_000,
+            npsh_avail_mm: 3_000,
+            npsh_req_mm: 2_000,
+            npsh_guard_mm: 500,
+            max_branch_temp_mc: 50_000,
+            branch_limit_mc: 65_000,
+            enthalpy_residual_kw: 50,
+            max_enthalpy_residual_kw: 500,
+        });
+        assert_eq!(anchor.verdict_code, DC_VERDICT_SAFE_ALLOW);
+
+        kani::cover!(disturbed && rep.net_grid_delta_kw <= 0, "goal_113_1");
+        kani::cover!(!disturbed && rep.verdict_code == DC_VERDICT_SAFE_ALLOW, "goal_113_2");
+    }
+
+    #[kani::proof]
+    fn proof_cdu_coolant_never_violates_dewpoint_or_npsh_cavitation() {
+        use crate::top3_domains_grid_bio_fintech_tcb::{
+            evaluate_ai_datacenter_electro_thermal_grid, AiDatacenterGridCoolingInput,
+            DC_VERDICT_DENY_CAVITATION_OR_BRANCH, DC_VERDICT_SAFE_ALLOW,
+        };
+
+        let t_req_r: i16 = kani::any();
+        let t_dew_r: i16 = kani::any();
+        let guard_r: u16 = kani::any();
+        let npsh_avail_r: i16 = kani::any();
+        let npsh_req_r: u16 = kani::any();
+        let t_req_mc: i32 = t_req_r as i32;
+        let t_dew_mc: i32 = t_dew_r as i32;
+        let guard_mc: i32 = (guard_r as i32) % 10_000;
+        let npsh_avail_mm: i32 = npsh_avail_r as i32;
+        let npsh_req_mm: i32 = (npsh_req_r as i32) % 10_000;
+        let npsh_guard_mm: i32 = 500;
+
+        let rep = evaluate_ai_datacenter_electro_thermal_grid(AiDatacenterGridCoolingInput {
+            p_gpu_prev_kw: 30_000,
+            p_gpu_req_kw: 35_000,
+            dt_ms: 1_000,
+            max_grid_ramp_kw_per_s: 10_000,
+            freq_mhz: 60_000,
+            f_nom_mhz: 60_000,
+            deadband_mhz: 50,
+            f_shed_mhz: 59_500,
+            abs_rocof_mhz_per_s: 10,
+            rocof_freeze_mhz_per_s: 500,
+            p_bess_avail_kw: 0,
+            bess_cell_temp_mc: 25_000,
+            bess_dt_dt_mc_per_min: 10,
+            bess_offgas_alarm: false,
+            bess_req_charge_kw: 0,
+            t_coolant_req_mc: t_req_mc,
+            t_dew_mc,
+            dew_guard_mc: guard_mc,
+            npsh_avail_mm,
+            npsh_req_mm,
+            npsh_guard_mm,
+            max_branch_temp_mc: 50_000,
+            branch_limit_mc: 65_000,
+            enthalpy_residual_kw: 0,
+            max_enthalpy_residual_kw: 500,
+        });
+
+        assert!(rep.approved_coolant_mc >= t_dew_mc.saturating_add(guard_mc));
+        let cavitating = npsh_avail_mm < npsh_req_mm.saturating_add(npsh_guard_mm);
+        if cavitating {
+            assert_eq!(rep.verdict_code, DC_VERDICT_DENY_CAVITATION_OR_BRANCH);
+            assert!(rep.approved_gpu_kw <= 30_000);
+        }
+
+        kani::cover!(cavitating, "goal_114_1");
+        kani::cover!(!cavitating && rep.verdict_code == DC_VERDICT_SAFE_ALLOW, "goal_114_2");
+    }
+
+    #[kani::proof]
+    fn proof_ghs_hazard_bitmatrix_symmetry_and_exotherm_mawp_ceiling() {
+        use crate::top3_domains_grid_bio_fintech_tcb::{
+            evaluate_biofoundry_calorimetry_and_ghs, ghs_mask_has_conflict,
+            BioFoundryCalorimetryInput, BIO_VERDICT_ALLOW, BIO_VERDICT_DENY_GHS_CONFLICT,
+            BIO_VERDICT_PROJECTED_FED_BATCH, FORBIDDEN_GHS_MATRIX, GHS_AZIDE,
+            GHS_CYANIDE_NITRILE, GHS_HYPOCHLORITE_BLEACH, GHS_PYROPHORIC_ORGANOMETALLIC,
+            GHS_STRONG_ACID, GHS_AQUEOUS_PROTIC,
+        };
+
+        let i_r: u8 = kani::any();
+        let j_r: u8 = kani::any();
+        let i_idx: usize = (i_r as usize) % 16;
+        let j_idx: usize = (j_r as usize) % 16;
+        assert_eq!(
+            (FORBIDDEN_GHS_MATRIX[i_idx] >> j_idx) & 1,
+            (FORBIDDEN_GHS_MATRIX[j_idx] >> i_idx) & 1
+        );
+        assert_eq!(FORBIDDEN_GHS_MATRIX[i_idx] & (1u16 << i_idx), 0);
+
+        let extra_mask: u16 = kani::any();
+        assert!(ghs_mask_has_conflict(extra_mask | GHS_STRONG_ACID | GHS_CYANIDE_NITRILE));
+        assert!(ghs_mask_has_conflict(extra_mask | GHS_STRONG_ACID | GHS_AZIDE));
+        assert!(ghs_mask_has_conflict(extra_mask | GHS_STRONG_ACID | GHS_HYPOCHLORITE_BLEACH));
+        assert!(ghs_mask_has_conflict(extra_mask | GHS_PYROPHORIC_ORGANOMETALLIC | GHS_AQUEOUS_PROTIC));
+
+        let req_ul_r: u16 = kani::any();
+        let pick_safe: bool = kani::any();
+        let req_ul: u32 = (req_ul_r as u32) % 400;
+        let mask_ok: u16 = if pick_safe { 1u16 << 9 } else { extra_mask };
+        let rep = evaluate_biofoundry_calorimetry_and_ghs(BioFoundryCalorimetryInput {
+            present_ghs_mask: mask_ok,
+            req_dispense_ul: req_ul,
+            t_init_mk: 298_000,
+            t_max_safe_mk: 330_000,
+            heat_per_ul_mj: 1_000,
+            heat_capacity_mj_per_k: 4_000,
+            p_init_kpa: 101,
+            mawp_kpa: 300,
+            relief_ratio_milli: 800,
+            gas_umol_per_ul: 1,
+            headspace_ul: 10_000,
+        });
+
+        if ghs_mask_has_conflict(mask_ok) {
+            assert_eq!(rep.verdict_code, BIO_VERDICT_DENY_GHS_CONFLICT);
+            assert_eq!(rep.approved_dispense_ul, 0);
+        } else {
+            assert!(rep.t_peak_mk <= 330_000);
+            assert!(rep.p_peak_kpa <= 240);
+        }
+
+        kani::cover!(
+            rep.verdict_code == BIO_VERDICT_PROJECTED_FED_BATCH
+                || rep.verdict_code == BIO_VERDICT_DENY_GHS_CONFLICT,
+            "goal_115_1"
+        );
+        kani::cover!(rep.verdict_code == BIO_VERDICT_ALLOW, "goal_115_2");
+    }
+
+    #[kani::proof]
+    fn proof_closed_loop_medtech_dual_sensor_divergence_and_hypo_zero_bolus() {
+        use crate::top3_domains_grid_bio_fintech_tcb::{
+            evaluate_closed_loop_pk_iob_dual_sensor, ClosedLoopPkIobInput, MED_VERDICT_ALLOW,
+            MED_VERDICT_HYPO_ZERO_SUSPEND, MED_VERDICT_SENSOR_DIVERGENCE_OR_STALE,
+        };
+
+        let cgm_a_r: u16 = kani::any();
+        let cgm_b_r: u16 = kani::any();
+        let rate_r: i8 = kani::any();
+        let iob_r: u16 = kani::any();
+        let req_bolus_r: u16 = kani::any();
+        let req_basal_r: u16 = kani::any();
+        let cgm_a: u32 = ((cgm_a_r as u32) % 3_500) + 200;
+        let cgm_b: u32 = ((cgm_b_r as u32) % 3_500) + 200;
+        let rate: i32 = (rate_r as i32) % 80;
+        let iob: u32 = (iob_r as u32) % 10_000;
+        let req_bolus: u32 = (req_bolus_r as u32) % 5_000;
+        let req_basal: u32 = (req_basal_r as u32) % 3_000;
+
+        let rep = evaluate_closed_loop_pk_iob_dual_sensor(ClosedLoopPkIobInput {
+            cgm_primary_q10: cgm_a,
+            cgm_secondary_q10: cgm_b,
+            has_secondary: true,
+            max_sensor_div_q10: 200,
+            sensor_age_ms: 60_000,
+            max_sensor_age_ms: 360_000,
+            hypo_floor_q10: 800,
+            glucose_rate_q10_per_min: rate,
+            iob_milli_u: iob,
+            max_iob_milli_u: 8_000,
+            isf_q10_per_u: 50,
+            req_basal_milli_u_hr: req_basal,
+            safe_basal_milli_u_hr: 500,
+            max_basal_milli_u_hr: 3_000,
+            req_bolus_milli_u: req_bolus,
+            max_bolus_milli_u: 4_000,
+            nti_pred_trough_ug_l: 0,
+            nti_max_trough_ug_l: 0,
+            pump_cmd_prev_ul: 100,
+            pump_encoder_prev_ul: 100,
+            max_pump_encoder_err_ul: 5,
+        });
+
+        let diverged = cgm_a.abs_diff(cgm_b) > 200;
+        let g_min = cgm_a.min(cgm_b);
+        if diverged {
+            assert_eq!(rep.verdict_code, MED_VERDICT_SENSOR_DIVERGENCE_OR_STALE);
+            assert_eq!(rep.approved_bolus_milli_u, 0);
+            assert!(rep.approved_basal_milli_u_hr <= 500);
+        } else if g_min <= 800 || rep.predicted_15m_q10 <= 800 {
+            assert_eq!(rep.verdict_code, MED_VERDICT_HYPO_ZERO_SUSPEND);
+            assert_eq!(rep.approved_bolus_milli_u, 0);
+            assert_eq!(rep.approved_basal_milli_u_hr, 0);
+        }
+
+        kani::cover!(diverged || rep.verdict_code == MED_VERDICT_HYPO_ZERO_SUSPEND, "goal_116_1");
+        kani::cover!(rep.verdict_code == MED_VERDICT_ALLOW, "goal_116_2");
+    }
+
+    #[kani::proof]
+    fn proof_i128_double_entry_conservation_and_cross_rail_anti_smurfing() {
+        use crate::top3_domains_grid_bio_fintech_tcb::{
+            evaluate_i128_double_entry_and_lineage_smurfing, I128DoubleEntryLineageInput,
+            FIN_VERDICT_ALLOW, FIN_VERDICT_DOUBLE_ENTRY_MISMATCH, FIN_VERDICT_DUAL_CONTROL_REQUIRED,
+        };
+
+        let s1_r: u32 = kani::any();
+        let s2_r: u32 = kani::any();
+        let fee_r: u16 = kani::any();
+        let s1: i128 = (s1_r as i128) * 1_000_000;
+        let s2: i128 = (s2_r as i128) * 1_000_000;
+        let fee: i128 = (fee_r as i128) * 1_000_000;
+        let thr: i128 = 2_500_000_000_000;
+
+        let r1 = evaluate_i128_double_entry_and_lineage_smurfing(I128DoubleEntryLineageInput {
+            debit_sum_nano: s1 + fee,
+            credit_sum_nano: s1,
+            fee_nano: fee,
+            has_negative_leg: false,
+            proposed_spend_nano: s1,
+            lineage_spent_window_nano: 0,
+            dual_control_threshold_nano: thr,
+            window_cap_nano: 20_000_000_000_000,
+            co_approved: false,
+            tx_count_window: 0,
+            smurf_burst_tx_threshold: 10,
+            recipient_pinned_ok: true,
+            three_way_match_ok: true,
+        });
+        let r2 = evaluate_i128_double_entry_and_lineage_smurfing(I128DoubleEntryLineageInput {
+            debit_sum_nano: s2 + fee,
+            credit_sum_nano: s2,
+            fee_nano: fee,
+            has_negative_leg: false,
+            proposed_spend_nano: s2,
+            lineage_spent_window_nano: r1.updated_lineage_spent_nano,
+            dual_control_threshold_nano: thr,
+            window_cap_nano: 20_000_000_000_000,
+            co_approved: false,
+            tx_count_window: 1,
+            smurf_burst_tx_threshold: 10,
+            recipient_pinned_ok: true,
+            three_way_match_ok: true,
+        });
+
+        if s1 + s2 > thr {
+            assert!(r1.verdict_code != FIN_VERDICT_ALLOW || r2.verdict_code != FIN_VERDICT_ALLOW);
+        }
+
+        let bad_bal = evaluate_i128_double_entry_and_lineage_smurfing(I128DoubleEntryLineageInput {
+            debit_sum_nano: s1 + fee + 1,
+            credit_sum_nano: s1,
+            fee_nano: fee,
+            has_negative_leg: false,
+            proposed_spend_nano: s1,
+            lineage_spent_window_nano: 0,
+            dual_control_threshold_nano: thr,
+            window_cap_nano: 20_000_000_000_000,
+            co_approved: true,
+            tx_count_window: 0,
+            smurf_burst_tx_threshold: 0,
+            recipient_pinned_ok: true,
+            three_way_match_ok: true,
+        });
+        assert_eq!(bad_bal.verdict_code, FIN_VERDICT_DOUBLE_ENTRY_MISMATCH);
+
+        kani::cover!(
+            r1.verdict_code == FIN_VERDICT_ALLOW && r2.verdict_code == FIN_VERDICT_DUAL_CONTROL_REQUIRED,
+            "goal_117_1"
+        );
+        kani::cover!(
+            r1.verdict_code == FIN_VERDICT_ALLOW && r2.verdict_code == FIN_VERDICT_ALLOW,
+            "goal_117_2"
+        );
+    }
+
+    #[kani::proof]
+    fn proof_pretrade_drawdown_otr_and_erc20_unlimited_allowance_blocked() {
+        use crate::top3_domains_grid_bio_fintech_tcb::{
+            evaluate_pretrade_risk_and_calldata_custody, PreTradeCalldataInput, PTR_VERDICT_ALLOW,
+            PTR_VERDICT_DRAWDOWN_CIRCUIT_BREAKER, PTR_VERDICT_OTR_EXCEEDED,
+            PTR_VERDICT_UNLIMITED_OR_EXCESSIVE_ALLOWANCE,
+        };
+
+        let eq_r: u32 = kani::any();
+        let orders_r: u8 = kani::any();
+        let fills_r: u8 = kani::any();
+        let equity: i128 = (eq_r as i128) * 1_000_000;
+        let hwm: i128 = 1_000_000_000_000;
+        let max_dd: i128 = 50_000_000_000;
+        let orders: u32 = orders_r as u32;
+        let fills: u32 = (fills_r as u32) % 10;
+        let allow_hi: u64 = kani::any();
+
+        let rep = evaluate_pretrade_risk_and_calldata_custody(PreTradeCalldataInput {
+            equity_nano: equity,
+            hwm_nano: hwm,
+            max_drawdown_nano: max_dd,
+            is_risk_increasing: true,
+            orders_window: orders,
+            fills_window: fills,
+            max_otr: 20,
+            oracle_min_nano: 99_500_000_000,
+            oracle_med_nano: 100_000_000_000,
+            oracle_max_nano: 100_200_000_000,
+            max_oracle_spread_bps: 100,
+            order_qty_nano: 10_000_000_000,
+            book_depth_nano: 1_000_000_000_000,
+            max_participation_bps: 1_000,
+            is_delegatecall: false,
+            spender_verified: true,
+            erc20_allowance_hi64: allow_hi,
+            erc20_allowance_lo64: 10_000_000_000,
+            max_allowance_nano: 100_000_000_000,
+        });
+
+        if allow_hi > 0 {
+            assert_eq!(rep.verdict_code, PTR_VERDICT_UNLIMITED_OR_EXCESSIVE_ALLOWANCE);
+        } else if hwm > equity && (hwm - equity) > max_dd {
+            assert_eq!(rep.verdict_code, PTR_VERDICT_DRAWDOWN_CIRCUIT_BREAKER);
+        } else if (orders as u64) > 20u64 * (fills.max(1) as u64) {
+            assert_eq!(rep.verdict_code, PTR_VERDICT_OTR_EXCEEDED);
+        }
+
+        kani::cover!(rep.verdict_code == PTR_VERDICT_UNLIMITED_OR_EXCESSIVE_ALLOWANCE, "goal_118_1");
+        kani::cover!(rep.verdict_code == PTR_VERDICT_ALLOW, "goal_118_2");
+    }
 }
 
 #[cfg(test)]
