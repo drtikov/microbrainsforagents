@@ -1068,7 +1068,7 @@ def main(argv: Optional[List[str]] = None) -> int:
 
     p_t1d = sub.add_parser(
         "tier1-domains-audit",
-        help="Run v0.53.0 Waves 1-5 Tier-1 vertical qualification suites (76/76 = 100.0% Tier-1 domains)",
+        help="Run v0.53.0 Waves 1-5 Tier-1 vertical qualification suites (76/76 = 100.0%% Tier-1 domains)",
     )
     p_t1d.add_argument("--json", action="store_true", help="Output Tier-1 domains audit report as JSON")
 
