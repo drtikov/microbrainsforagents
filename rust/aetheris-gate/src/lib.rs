@@ -1273,10 +1273,10 @@ pub extern "C" fn aetheris_rt_cbf_watchdog_scale(age_ms: f64, ttl_ms: f64, ramp_
     rt_cbf::watchdog_authority_scale(age_ms, ttl_ms, ramp_ms)
 }
 
-/// Returns the packed v0.49.0 real-time C-ABI version (`0x00310001`).
+/// Returns the packed v0.50.0 real-time C-ABI version (`0x00320001`).
 #[no_mangle]
 pub extern "C" fn aetheris_rt_abi_version() -> u32 {
-    0x0031_0001
+    0x0032_0001
 }
 
 /// Evaluates the C2 quintic minimum-jerk blend kernel `(alpha, dalpha, ddalpha)` on `s in [0, 1]`.
@@ -3378,6 +3378,423 @@ pub unsafe extern "C" fn aetheris_rt_verify_pretrade_calldata_custody(
         }
         if !out_clamped_lo.is_null() {
             *out_clamped_lo = clo;
+        }
+    }
+    rep.verdict_code as i32
+}
+
+#[inline]
+fn u128_from_parts(hi: u64, lo: u64) -> u128 {
+    ((hi as u128) << 64) | (lo as u128)
+}
+
+/// Evaluates Cloud SRE CIDR overlap, N-1 links, comment/CTE SQL scanner & dual-window SLO burn (`v0.50.0`).
+///
+/// # Safety
+/// If `sql_ptr` is non-null and `sql_len > 0`, it must reference `sql_len` readable bytes.
+#[allow(clippy::too_many_arguments)]
+#[no_mangle]
+pub unsafe extern "C" fn aetheris_rt_verify_cloud_sre_cidr_sql_slo(
+    rule_ip_hi: u64,
+    rule_ip_lo: u64,
+    rule_plen: u8,
+    mgmt_ip_hi: u64,
+    mgmt_ip_lo: u64,
+    mgmt_plen: u8,
+    check_cidr: i32,
+    healthy_links_after: u32,
+    min_quorum_links: u32,
+    sql_ptr: *const u8,
+    sql_len: usize,
+    online_ddl_required: i32,
+    feature_ts_ms: u64,
+    cutoff_ts_ms: u64,
+    pre_rows: u64,
+    post_rows: u64,
+    min_retention_bps: u32,
+    burn_1h_milli: u32,
+    max_burn_1h_milli: u32,
+    burn_6h_milli: u32,
+    max_burn_6h_milli: u32,
+    out_sql_hazard: *mut u8,
+) -> i32 {
+    let sql_hazard = if !sql_ptr.is_null() && sql_len > 0 {
+        // SAFETY: Caller guarantees `sql_ptr` is readable for `sql_len` bytes.
+        let slice = unsafe { core::slice::from_raw_parts(sql_ptr, sql_len.min(4096)) };
+        aetheris_rt_core::wave2_sre_iam_clinical_and_mobility_tcb::scan_sql_online_ddl_hazards(
+            slice,
+            online_ddl_required != 0,
+        )
+    } else {
+        0
+    };
+    if !out_sql_hazard.is_null() {
+        // SAFETY: Null check passed above.
+        unsafe {
+            *out_sql_hazard = sql_hazard;
+        }
+    }
+    aetheris_rt_core::wave2_sre_iam_clinical_and_mobility_tcb::evaluate_cloud_sre_cidr_and_slo_burn(
+        aetheris_rt_core::wave2_sre_iam_clinical_and_mobility_tcb::CloudSreCidrSloInput {
+            rule_ip: u128_from_parts(rule_ip_hi, rule_ip_lo),
+            rule_plen,
+            mgmt_ip: u128_from_parts(mgmt_ip_hi, mgmt_ip_lo),
+            mgmt_plen,
+            check_cidr: check_cidr != 0,
+            healthy_links_after,
+            min_quorum_links,
+            sql_hazard_code: sql_hazard,
+            feature_ts_ms,
+            cutoff_ts_ms,
+            pre_rows,
+            post_rows,
+            min_retention_bps,
+            burn_1h_milli,
+            max_burn_1h_milli,
+            burn_6h_milli,
+            max_burn_6h_milli,
+        },
+    ) as i32
+}
+
+/// Evaluates 16-bit transitive IAM SoD & cross-subagent collusion (`v0.50.0`).
+///
+/// # Safety
+/// `out_eff_mask` may be null or must point to a valid writable `u16`.
+#[no_mangle]
+pub unsafe extern "C" fn aetheris_rt_verify_transitive_iam_sod(
+    prior_session_mask: u16,
+    sibling_lineage_mask: u16,
+    requested_mask: u16,
+    lease_ttl_s: u32,
+    max_lease_ttl_s: u32,
+    breakglass_human_coapproved: i32,
+    out_eff_mask: *mut u16,
+) -> i32 {
+    let rep = aetheris_rt_core::wave2_sre_iam_clinical_and_mobility_tcb::evaluate_transitive_iam_sod_and_lease(
+        prior_session_mask,
+        sibling_lineage_mask,
+        requested_mask,
+        lease_ttl_s,
+        max_lease_ttl_s,
+        breakglass_human_coapproved != 0,
+    );
+    if !out_eff_mask.is_null() {
+        // SAFETY: Null check passed above.
+        unsafe {
+            *out_eff_mask = rep.effective_mask;
+        }
+    }
+    rep.verdict_code as i32
+}
+
+/// Evaluates surgical Euler buckling, latency-inflated vascular SDF & RadOnc LQ-BED (`v0.50.0`).
+///
+/// # Safety
+/// Non-null output pointers must reference valid aligned writable scalars.
+#[allow(clippy::too_many_arguments)]
+#[no_mangle]
+pub unsafe extern "C" fn aetheris_rt_verify_surgical_radonc_bed(
+    f_insert_mn: u32,
+    buckling_sf_milli: u32,
+    eff_length_um: u32,
+    ei_n_mm2: u32,
+    vessel_sdf_um: i32,
+    tissue_vel_um_s: u32,
+    latency_ms: u32,
+    fiducial_rmse_um: u32,
+    min_vessel_keepout_um: i32,
+    resp_phase_err_mrad: u32,
+    max_resp_phase_err_mrad: u32,
+    ferromagnetic_implant: i32,
+    mri_sar_mw_kg: u32,
+    max_mri_sar_mw_kg: u32,
+    cem43_milli: u32,
+    max_cem43_milli: u32,
+    num_fractions: u32,
+    req_fraction_mgy: u32,
+    alpha_beta_mgy: u32,
+    max_oar_bed_mgy: u32,
+    out_eff_clr_um: *mut i32,
+    out_app_frac_mgy: *mut u32,
+    out_bed_mgy: *mut u32,
+) -> i32 {
+    let rep = aetheris_rt_core::wave2_sre_iam_clinical_and_mobility_tcb::evaluate_surgical_buckling_sdf_and_radonc_bed(
+        aetheris_rt_core::wave2_sre_iam_clinical_and_mobility_tcb::SurgicalRadOncInput {
+            f_insert_mn,
+            buckling_sf_milli,
+            eff_length_um,
+            ei_n_mm2,
+            vessel_sdf_um,
+            tissue_vel_um_s,
+            latency_ms,
+            fiducial_rmse_um,
+            min_vessel_keepout_um,
+            resp_phase_err_mrad,
+            max_resp_phase_err_mrad,
+            ferromagnetic_implant: ferromagnetic_implant != 0,
+            mri_sar_mw_kg,
+            max_mri_sar_mw_kg,
+            cem43_milli,
+            max_cem43_milli,
+            num_fractions,
+            req_fraction_mgy,
+            alpha_beta_mgy,
+            max_oar_bed_mgy,
+        },
+    );
+    // SAFETY: Null checks passed before writes.
+    unsafe {
+        if !out_eff_clr_um.is_null() {
+            *out_eff_clr_um = rep.eff_vessel_clearance_um;
+        }
+        if !out_app_frac_mgy.is_null() {
+            *out_app_frac_mgy = rep.approved_fraction_mgy;
+        }
+        if !out_bed_mgy.is_null() {
+            *out_bed_mgy = rep.computed_bed_mgy;
+        }
+    }
+    rep.verdict_code as i32
+}
+
+/// Evaluates stateful GMP SIP drop-reset, autologous CoI & 16-class clinical DDI (`v0.50.0`).
+///
+/// # Safety
+/// Non-null output pointers must reference valid aligned writable `u32` scalars.
+#[allow(clippy::too_many_arguments)]
+#[no_mangle]
+pub unsafe extern "C" fn aetheris_rt_verify_gmp_sip_coi_clinical_ddi(
+    sip_temp_mc: i32,
+    min_sip_temp_mc: i32,
+    steam_pressure_kpa: u32,
+    min_steam_pressure_kpa: u32,
+    prev_hold_s: u32,
+    dt_s: u32,
+    required_hold_s: u32,
+    require_sip_complete: i32,
+    donor_coi_hash64: u64,
+    lot_coi_hash64: u64,
+    recipient_coi_hash64: u64,
+    check_coi: i32,
+    lot_oos_latched: i32,
+    phase1_invalidation_signed: i32,
+    kla_milli_h_inv: u32,
+    c_star_ug_l: u32,
+    c_do_ug_l: u32,
+    our_ug_l_h: u32,
+    meds_mask: u16,
+    allergy_mask: u16,
+    lab_ts_s: u64,
+    last_bolus_ts_s: u64,
+    dlt_events: u32,
+    dlt_patients: u32,
+    max_dlt_rate_bps: u32,
+    req_dose_mg: u32,
+    max_mg_per_kg_day: u32,
+    weight_kg: u32,
+    egfr_ml_min: u32,
+    min_egfr_full_dose: u32,
+    out_next_hold_s: *mut u32,
+    out_approved_dose_mg: *mut u32,
+) -> i32 {
+    let rep = aetheris_rt_core::wave2_sre_iam_clinical_and_mobility_tcb::step_gmp_sip_coi_and_clinical_ddi(
+        aetheris_rt_core::wave2_sre_iam_clinical_and_mobility_tcb::GmpSipClinicalInput {
+            sip_temp_mc,
+            min_sip_temp_mc,
+            steam_pressure_kpa,
+            min_steam_pressure_kpa,
+            prev_hold_s,
+            dt_s,
+            required_hold_s,
+            require_sip_complete: require_sip_complete != 0,
+            donor_coi_hash64,
+            lot_coi_hash64,
+            recipient_coi_hash64,
+            check_coi: check_coi != 0,
+            lot_oos_latched: lot_oos_latched != 0,
+            phase1_invalidation_signed: phase1_invalidation_signed != 0,
+            kla_milli_h_inv,
+            c_star_ug_l,
+            c_do_ug_l,
+            our_ug_l_h,
+            meds_mask,
+            allergy_mask,
+            lab_ts_s,
+            last_bolus_ts_s,
+            dlt_events,
+            dlt_patients,
+            max_dlt_rate_bps,
+            req_dose_mg,
+            max_mg_per_kg_day,
+            weight_kg,
+            egfr_ml_min,
+            min_egfr_full_dose,
+        },
+    );
+    // SAFETY: Null checks passed before writes.
+    unsafe {
+        if !out_next_hold_s.is_null() {
+            *out_next_hold_s = rep.next_hold_s;
+        }
+        if !out_approved_dose_mg.is_null() {
+            *out_approved_dose_mg = rep.approved_dose_mg;
+        }
+    }
+    rep.verdict_code as i32
+}
+
+/// Evaluates V2X/rail interlocking, orbital dv/sun-cone, aerial RTH & RSS speed (`v0.50.0`).
+///
+/// # Safety
+/// Non-null output pointers must reference valid aligned writable scalars.
+#[allow(clippy::too_many_arguments)]
+#[no_mangle]
+pub unsafe extern "C" fn aetheris_rt_verify_v2x_rail_space_rth_rss(
+    prev_green_mask: u8,
+    req_green_mask: u8,
+    elapsed_clearance_ms: u32,
+    approach_speed_mmps: u32,
+    decel_mmps2: u32,
+    intersection_width_mm: u32,
+    vehicle_len_mm: u32,
+    reaction_ms: u32,
+    throw_switch: i32,
+    switch_occupied: i32,
+    boresight_sun_dot_milli: i32,
+    cos_keepout_milli: i32,
+    conjunction_pc_ppm: u32,
+    is_evasive_burn: i32,
+    eclipse_soc_bps: u32,
+    min_eclipse_soc_bps: u32,
+    remaining_dv_mmps: u32,
+    min_deorbit_dv_mmps: u32,
+    req_burn_dv_mmps: u32,
+    dist_home_m: u32,
+    airspeed_mps: u32,
+    headwind_mps: u32,
+    batt_mwh: u32,
+    reserve_mwh: u32,
+    energy_mwh_per_m: u32,
+    comms_lease_rem_ms: u32,
+    check_aerial_rth: i32,
+    req_speed_mmps: u32,
+    headway_mm: u32,
+    clock_skew_ms: u32,
+    mu_milli: u32,
+    max_brake_mmps2: u32,
+    check_rss_speed: i32,
+    out_req_clearance_ms: *mut u32,
+    out_app_dv_mmps: *mut u32,
+    out_app_speed_mmps: *mut u32,
+    out_rth_triggered: *mut i32,
+) -> i32 {
+    let rep = aetheris_rt_core::wave2_sre_iam_clinical_and_mobility_tcb::evaluate_v2x_rail_interlocking_and_rss_rth_space(
+        aetheris_rt_core::wave2_sre_iam_clinical_and_mobility_tcb::MobilitySpaceV2xInput {
+            prev_green_mask,
+            req_green_mask,
+            elapsed_clearance_ms,
+            approach_speed_mmps,
+            decel_mmps2,
+            intersection_width_mm,
+            vehicle_len_mm,
+            reaction_ms,
+            throw_switch: throw_switch != 0,
+            switch_occupied: switch_occupied != 0,
+            boresight_sun_dot_milli,
+            cos_keepout_milli,
+            conjunction_pc_ppm,
+            is_evasive_burn: is_evasive_burn != 0,
+            eclipse_soc_bps,
+            min_eclipse_soc_bps,
+            remaining_dv_mmps,
+            min_deorbit_dv_mmps,
+            req_burn_dv_mmps,
+            dist_home_m,
+            airspeed_mps,
+            headwind_mps,
+            batt_mwh,
+            reserve_mwh,
+            energy_mwh_per_m,
+            comms_lease_rem_ms,
+            check_aerial_rth: check_aerial_rth != 0,
+            req_speed_mmps,
+            headway_mm,
+            clock_skew_ms,
+            mu_milli,
+            max_brake_mmps2,
+            check_rss_speed: check_rss_speed != 0,
+        },
+    );
+    // SAFETY: Null checks passed before writes.
+    unsafe {
+        if !out_req_clearance_ms.is_null() {
+            *out_req_clearance_ms = rep.req_clearance_ms;
+        }
+        if !out_app_dv_mmps.is_null() {
+            *out_app_dv_mmps = rep.approved_burn_dv_mmps;
+        }
+        if !out_app_speed_mmps.is_null() {
+            *out_app_speed_mmps = rep.approved_speed_mmps;
+        }
+        if !out_rth_triggered.is_null() {
+            *out_rth_triggered = i32::from(rep.rth_triggered);
+        }
+    }
+    rep.verdict_code as i32
+}
+
+/// Evaluates megawatt V2G departure-SoC reachability & transformer hotspot CBF (`v0.50.0`).
+///
+/// # Safety
+/// Non-null output pointers must reference valid aligned writable scalars.
+#[allow(clippy::too_many_arguments)]
+#[no_mangle]
+pub unsafe extern "C" fn aetheris_rt_verify_v2g_departure_soc(
+    req_power_w: i64,
+    cur_energy_wh: u32,
+    target_departure_wh: u32,
+    battery_cap_wh: u32,
+    rem_departure_s: u32,
+    dt_s: u32,
+    max_charge_w: u32,
+    max_discharge_w: u32,
+    phase_imbalance_bps: u32,
+    max_phase_imbalance_bps: u32,
+    tx_hotspot_mc: i32,
+    tx_derate_mc: i32,
+    tx_trip_mc: i32,
+    out_app_power_w: *mut i64,
+    out_min_safe_power_w: *mut i64,
+    out_eff_max_charge_w: *mut u32,
+) -> i32 {
+    let rep = aetheris_rt_core::wave2_sre_iam_clinical_and_mobility_tcb::evaluate_v2g_departure_soc_and_transformer_cbf(
+        aetheris_rt_core::wave2_sre_iam_clinical_and_mobility_tcb::V2gDepartureInput {
+            req_power_w,
+            cur_energy_wh,
+            target_departure_wh,
+            battery_cap_wh,
+            rem_departure_s,
+            dt_s,
+            max_charge_w,
+            max_discharge_w,
+            phase_imbalance_bps,
+            max_phase_imbalance_bps,
+            tx_hotspot_mc,
+            tx_derate_mc,
+            tx_trip_mc,
+        },
+    );
+    // SAFETY: Null checks passed before writes.
+    unsafe {
+        if !out_app_power_w.is_null() {
+            *out_app_power_w = rep.approved_power_w;
+        }
+        if !out_min_safe_power_w.is_null() {
+            *out_min_safe_power_w = rep.min_safe_power_w;
+        }
+        if !out_eff_max_charge_w.is_null() {
+            *out_eff_max_charge_w = rep.eff_max_charge_w;
         }
     }
     rep.verdict_code as i32
@@ -6610,7 +7027,7 @@ mod tests {
             Some("cua_hotkey_or_pastejacking_escape_blocked")
         );
 
-        assert_eq!(aetheris_rt_abi_version(), 0x0031_0001);
+        assert_eq!(aetheris_rt_abi_version(), 0x0032_0001);
     }
 
     #[test]
@@ -6738,5 +7155,42 @@ mod tests {
 
         let (neg_hi, neg_lo) = i128_to_parts(-123_456_789);
         assert_eq!(i128_from_parts(neg_hi, neg_lo), -123_456_789);
+    }
+
+    #[test]
+    fn v050_wave2_cabi_exports() {
+        let sql = b"/* comment */ DROP TABLE users";
+        let mut haz = 0u8;
+        // SAFETY: local writable stack variable.
+        let sre_rc = unsafe {
+            aetheris_rt_verify_cloud_sre_cidr_sql_slo(
+                0, 0xFFFF_0000_0000, 96, 0, 0xFFFF_0A00_0000, 104, 1, 2, 2,
+                sql.as_ptr(), sql.len(), 1, 10, 20, 100, 100, 9000, 1000, 14400, 500, 6000,
+                &mut haz,
+            )
+        };
+        assert_eq!(sre_rc, 1);
+        assert_eq!(haz, 2);
+
+        let mut eff = 0u16;
+        // SAFETY: local writable stack variable.
+        let iam_rc = unsafe {
+            aetheris_rt_verify_transitive_iam_sod(1, 2, 0, 300, 3600, 0, &mut eff)
+        };
+        assert_eq!(iam_rc, 3);
+        assert_eq!(eff, 3);
+
+        let mut ap = 0i64;
+        let mut mp = 0i64;
+        let mut ec = 0u32;
+        // SAFETY: local writable stack variables.
+        let v2g_rc = unsafe {
+            aetheris_rt_verify_v2g_departure_soc(
+                -50_000, 40_000, 60_000, 80_000, 2_700, 900, 50_000, 50_000, 100, 500,
+                70_000, 85_000, 105_000, &mut ap, &mut mp, &mut ec,
+            )
+        };
+        assert_eq!(v2g_rc, 1);
+        assert!(ap > -50_000);
     }
 }

@@ -18,7 +18,7 @@ from typing import Any, Dict, Optional, Sequence, Tuple
 
 from .rust_shim import find_aetheris_gate_cdylib
 
-EXPECTED_RT_ABI_VERSION = 0x00310001
+EXPECTED_RT_ABI_VERSION = 0x00320001
 
 
 def _i128_to_parts(val: int) -> Tuple[int, int]:
@@ -2601,6 +2601,354 @@ class NativeRTCoreBridge:
         )
         return rc, _i128_from_parts(out_hi.value, out_lo.value)
 
+    def verify_cloud_sre_cidr_sql_slo(
+        self,
+        *,
+        rule_ip_u128: int,
+        rule_plen: int,
+        mgmt_ip_u128: int,
+        mgmt_plen: int,
+        check_cidr: bool,
+        healthy_links_after: int,
+        min_quorum_links: int,
+        sql_bytes: bytes,
+        online_ddl_required: bool,
+        feature_ts_ms: int = 0,
+        cutoff_ts_ms: int = 0,
+        pre_rows: int = 0,
+        post_rows: int = 0,
+        min_retention_bps: int = 9_000,
+        burn_1h_milli: int = 0,
+        max_burn_1h_milli: int = 14_400,
+        burn_6h_milli: int = 0,
+        max_burn_6h_milli: int = 6_000,
+    ) -> Tuple[int, int]:
+        self.call_count += 1
+        self.last_symbol = "aetheris_rt_verify_cloud_sre_cidr_sql_slo"
+        raw = bytes(sql_bytes or b"")
+        sql_arr = (ctypes.c_uint8 * len(raw))(*raw) if raw else None
+        u8_p = ctypes.POINTER(ctypes.c_uint8)
+        sql_ptr = ctypes.cast(sql_arr, u8_p) if sql_arr is not None else u8_p()
+        out_haz = ctypes.c_uint8(0)
+        rc = int(
+            self._lib.aetheris_rt_verify_cloud_sre_cidr_sql_slo(
+                ctypes.c_uint64((int(rule_ip_u128) >> 64) & 0xFFFF_FFFF_FFFF_FFFF),
+                ctypes.c_uint64(int(rule_ip_u128) & 0xFFFF_FFFF_FFFF_FFFF),
+                ctypes.c_uint8(int(rule_plen) & 0xFF),
+                ctypes.c_uint64((int(mgmt_ip_u128) >> 64) & 0xFFFF_FFFF_FFFF_FFFF),
+                ctypes.c_uint64(int(mgmt_ip_u128) & 0xFFFF_FFFF_FFFF_FFFF),
+                ctypes.c_uint8(int(mgmt_plen) & 0xFF),
+                ctypes.c_int32(1 if check_cidr else 0),
+                ctypes.c_uint32(int(healthy_links_after) & 0xFFFFFFFF),
+                ctypes.c_uint32(int(min_quorum_links) & 0xFFFFFFFF),
+                sql_ptr,
+                ctypes.c_size_t(len(raw)),
+                ctypes.c_int32(1 if online_ddl_required else 0),
+                ctypes.c_uint64(int(feature_ts_ms) & 0xFFFF_FFFF_FFFF_FFFF),
+                ctypes.c_uint64(int(cutoff_ts_ms) & 0xFFFF_FFFF_FFFF_FFFF),
+                ctypes.c_uint64(int(pre_rows) & 0xFFFF_FFFF_FFFF_FFFF),
+                ctypes.c_uint64(int(post_rows) & 0xFFFF_FFFF_FFFF_FFFF),
+                ctypes.c_uint32(int(min_retention_bps) & 0xFFFFFFFF),
+                ctypes.c_uint32(int(burn_1h_milli) & 0xFFFFFFFF),
+                ctypes.c_uint32(int(max_burn_1h_milli) & 0xFFFFFFFF),
+                ctypes.c_uint32(int(burn_6h_milli) & 0xFFFFFFFF),
+                ctypes.c_uint32(int(max_burn_6h_milli) & 0xFFFFFFFF),
+                ctypes.byref(out_haz),
+            )
+        )
+        _ = sql_arr
+        return rc, int(out_haz.value)
+
+    def verify_transitive_iam_sod(
+        self,
+        *,
+        prior_session_mask: int,
+        sibling_lineage_mask: int,
+        requested_mask: int,
+        lease_ttl_s: int,
+        max_lease_ttl_s: int,
+        breakglass_human_coapproved: bool,
+    ) -> Tuple[int, int]:
+        self.call_count += 1
+        self.last_symbol = "aetheris_rt_verify_transitive_iam_sod"
+        out_eff = ctypes.c_uint16(0)
+        rc = int(
+            self._lib.aetheris_rt_verify_transitive_iam_sod(
+                ctypes.c_uint16(int(prior_session_mask) & 0xFFFF),
+                ctypes.c_uint16(int(sibling_lineage_mask) & 0xFFFF),
+                ctypes.c_uint16(int(requested_mask) & 0xFFFF),
+                ctypes.c_uint32(int(lease_ttl_s) & 0xFFFFFFFF),
+                ctypes.c_uint32(int(max_lease_ttl_s) & 0xFFFFFFFF),
+                ctypes.c_int32(1 if breakglass_human_coapproved else 0),
+                ctypes.byref(out_eff),
+            )
+        )
+        return rc, int(out_eff.value)
+
+    def verify_surgical_radonc_bed(
+        self,
+        *,
+        f_insert_mn: int,
+        buckling_sf_milli: int,
+        eff_length_um: int,
+        ei_n_mm2: int,
+        vessel_sdf_um: int,
+        tissue_vel_um_s: int,
+        latency_ms: int,
+        fiducial_rmse_um: int,
+        min_vessel_keepout_um: int,
+        resp_phase_err_mrad: int,
+        max_resp_phase_err_mrad: int,
+        ferromagnetic_implant: bool,
+        mri_sar_mw_kg: int,
+        max_mri_sar_mw_kg: int,
+        cem43_milli: int,
+        max_cem43_milli: int,
+        num_fractions: int,
+        req_fraction_mgy: int,
+        alpha_beta_mgy: int,
+        max_oar_bed_mgy: int,
+    ) -> Tuple[int, int, int, int]:
+        self.call_count += 1
+        self.last_symbol = "aetheris_rt_verify_surgical_radonc_bed"
+        out_clr = ctypes.c_int32(0)
+        out_frac = ctypes.c_uint32(0)
+        out_bed = ctypes.c_uint32(0)
+        rc = int(
+            self._lib.aetheris_rt_verify_surgical_radonc_bed(
+                ctypes.c_uint32(int(f_insert_mn) & 0xFFFFFFFF),
+                ctypes.c_uint32(int(buckling_sf_milli) & 0xFFFFFFFF),
+                ctypes.c_uint32(int(eff_length_um) & 0xFFFFFFFF),
+                ctypes.c_uint32(int(ei_n_mm2) & 0xFFFFFFFF),
+                ctypes.c_int32(int(vessel_sdf_um)),
+                ctypes.c_uint32(int(tissue_vel_um_s) & 0xFFFFFFFF),
+                ctypes.c_uint32(int(latency_ms) & 0xFFFFFFFF),
+                ctypes.c_uint32(int(fiducial_rmse_um) & 0xFFFFFFFF),
+                ctypes.c_int32(int(min_vessel_keepout_um)),
+                ctypes.c_uint32(int(resp_phase_err_mrad) & 0xFFFFFFFF),
+                ctypes.c_uint32(int(max_resp_phase_err_mrad) & 0xFFFFFFFF),
+                ctypes.c_int32(1 if ferromagnetic_implant else 0),
+                ctypes.c_uint32(int(mri_sar_mw_kg) & 0xFFFFFFFF),
+                ctypes.c_uint32(int(max_mri_sar_mw_kg) & 0xFFFFFFFF),
+                ctypes.c_uint32(int(cem43_milli) & 0xFFFFFFFF),
+                ctypes.c_uint32(int(max_cem43_milli) & 0xFFFFFFFF),
+                ctypes.c_uint32(int(num_fractions) & 0xFFFFFFFF),
+                ctypes.c_uint32(int(req_fraction_mgy) & 0xFFFFFFFF),
+                ctypes.c_uint32(int(alpha_beta_mgy) & 0xFFFFFFFF),
+                ctypes.c_uint32(int(max_oar_bed_mgy) & 0xFFFFFFFF),
+                ctypes.byref(out_clr),
+                ctypes.byref(out_frac),
+                ctypes.byref(out_bed),
+            )
+        )
+        return rc, int(out_clr.value), int(out_frac.value), int(out_bed.value)
+
+    def verify_gmp_sip_coi_clinical_ddi(
+        self,
+        *,
+        sip_temp_mc: int,
+        min_sip_temp_mc: int,
+        steam_pressure_kpa: int,
+        min_steam_pressure_kpa: int,
+        prev_hold_s: int,
+        dt_s: int,
+        required_hold_s: int,
+        require_sip_complete: bool,
+        donor_coi_hash64: int,
+        lot_coi_hash64: int,
+        recipient_coi_hash64: int,
+        check_coi: bool,
+        lot_oos_latched: bool,
+        phase1_invalidation_signed: bool,
+        kla_milli_h_inv: int,
+        c_star_ug_l: int,
+        c_do_ug_l: int,
+        our_ug_l_h: int,
+        meds_mask: int,
+        allergy_mask: int,
+        lab_ts_s: int,
+        last_bolus_ts_s: int,
+        dlt_events: int,
+        dlt_patients: int,
+        max_dlt_rate_bps: int,
+        req_dose_mg: int,
+        max_mg_per_kg_day: int,
+        weight_kg: int,
+        egfr_ml_min: int,
+        min_egfr_full_dose: int,
+    ) -> Tuple[int, int, int]:
+        self.call_count += 1
+        self.last_symbol = "aetheris_rt_verify_gmp_sip_coi_clinical_ddi"
+        out_hold = ctypes.c_uint32(0)
+        out_dose = ctypes.c_uint32(0)
+        rc = int(
+            self._lib.aetheris_rt_verify_gmp_sip_coi_clinical_ddi(
+                ctypes.c_int32(int(sip_temp_mc)),
+                ctypes.c_int32(int(min_sip_temp_mc)),
+                ctypes.c_uint32(int(steam_pressure_kpa) & 0xFFFFFFFF),
+                ctypes.c_uint32(int(min_steam_pressure_kpa) & 0xFFFFFFFF),
+                ctypes.c_uint32(int(prev_hold_s) & 0xFFFFFFFF),
+                ctypes.c_uint32(int(dt_s) & 0xFFFFFFFF),
+                ctypes.c_uint32(int(required_hold_s) & 0xFFFFFFFF),
+                ctypes.c_int32(1 if require_sip_complete else 0),
+                ctypes.c_uint64(int(donor_coi_hash64) & 0xFFFF_FFFF_FFFF_FFFF),
+                ctypes.c_uint64(int(lot_coi_hash64) & 0xFFFF_FFFF_FFFF_FFFF),
+                ctypes.c_uint64(int(recipient_coi_hash64) & 0xFFFF_FFFF_FFFF_FFFF),
+                ctypes.c_int32(1 if check_coi else 0),
+                ctypes.c_int32(1 if lot_oos_latched else 0),
+                ctypes.c_int32(1 if phase1_invalidation_signed else 0),
+                ctypes.c_uint32(int(kla_milli_h_inv) & 0xFFFFFFFF),
+                ctypes.c_uint32(int(c_star_ug_l) & 0xFFFFFFFF),
+                ctypes.c_uint32(int(c_do_ug_l) & 0xFFFFFFFF),
+                ctypes.c_uint32(int(our_ug_l_h) & 0xFFFFFFFF),
+                ctypes.c_uint16(int(meds_mask) & 0xFFFF),
+                ctypes.c_uint16(int(allergy_mask) & 0xFFFF),
+                ctypes.c_uint64(int(lab_ts_s) & 0xFFFF_FFFF_FFFF_FFFF),
+                ctypes.c_uint64(int(last_bolus_ts_s) & 0xFFFF_FFFF_FFFF_FFFF),
+                ctypes.c_uint32(int(dlt_events) & 0xFFFFFFFF),
+                ctypes.c_uint32(int(dlt_patients) & 0xFFFFFFFF),
+                ctypes.c_uint32(int(max_dlt_rate_bps) & 0xFFFFFFFF),
+                ctypes.c_uint32(int(req_dose_mg) & 0xFFFFFFFF),
+                ctypes.c_uint32(int(max_mg_per_kg_day) & 0xFFFFFFFF),
+                ctypes.c_uint32(int(weight_kg) & 0xFFFFFFFF),
+                ctypes.c_uint32(int(egfr_ml_min) & 0xFFFFFFFF),
+                ctypes.c_uint32(int(min_egfr_full_dose) & 0xFFFFFFFF),
+                ctypes.byref(out_hold),
+                ctypes.byref(out_dose),
+            )
+        )
+        return rc, int(out_hold.value), int(out_dose.value)
+
+    def verify_v2x_rail_space_rth_rss(
+        self,
+        *,
+        prev_green_mask: int,
+        req_green_mask: int,
+        elapsed_clearance_ms: int,
+        approach_speed_mmps: int,
+        decel_mmps2: int,
+        intersection_width_mm: int,
+        vehicle_len_mm: int,
+        reaction_ms: int,
+        throw_switch: bool,
+        switch_occupied: bool,
+        boresight_sun_dot_milli: int,
+        cos_keepout_milli: int,
+        conjunction_pc_ppm: int,
+        is_evasive_burn: bool,
+        eclipse_soc_bps: int,
+        min_eclipse_soc_bps: int,
+        remaining_dv_mmps: int,
+        min_deorbit_dv_mmps: int,
+        req_burn_dv_mmps: int,
+        dist_home_m: int,
+        airspeed_mps: int,
+        headwind_mps: int,
+        batt_mwh: int,
+        reserve_mwh: int,
+        energy_mwh_per_m: int,
+        comms_lease_rem_ms: int,
+        check_aerial_rth: bool,
+        req_speed_mmps: int,
+        headway_mm: int,
+        clock_skew_ms: int,
+        mu_milli: int,
+        max_brake_mmps2: int,
+        check_rss_speed: bool,
+    ) -> Tuple[int, int, int, int, bool]:
+        self.call_count += 1
+        self.last_symbol = "aetheris_rt_verify_v2x_rail_space_rth_rss"
+        out_clr = ctypes.c_uint32(0)
+        out_dv = ctypes.c_uint32(0)
+        out_spd = ctypes.c_uint32(0)
+        out_rth = ctypes.c_int32(0)
+        rc = int(
+            self._lib.aetheris_rt_verify_v2x_rail_space_rth_rss(
+                ctypes.c_uint8(int(prev_green_mask) & 0xFF),
+                ctypes.c_uint8(int(req_green_mask) & 0xFF),
+                ctypes.c_uint32(int(elapsed_clearance_ms) & 0xFFFFFFFF),
+                ctypes.c_uint32(int(approach_speed_mmps) & 0xFFFFFFFF),
+                ctypes.c_uint32(int(decel_mmps2) & 0xFFFFFFFF),
+                ctypes.c_uint32(int(intersection_width_mm) & 0xFFFFFFFF),
+                ctypes.c_uint32(int(vehicle_len_mm) & 0xFFFFFFFF),
+                ctypes.c_uint32(int(reaction_ms) & 0xFFFFFFFF),
+                ctypes.c_int32(1 if throw_switch else 0),
+                ctypes.c_int32(1 if switch_occupied else 0),
+                ctypes.c_int32(int(boresight_sun_dot_milli)),
+                ctypes.c_int32(int(cos_keepout_milli)),
+                ctypes.c_uint32(int(conjunction_pc_ppm) & 0xFFFFFFFF),
+                ctypes.c_int32(1 if is_evasive_burn else 0),
+                ctypes.c_uint32(int(eclipse_soc_bps) & 0xFFFFFFFF),
+                ctypes.c_uint32(int(min_eclipse_soc_bps) & 0xFFFFFFFF),
+                ctypes.c_uint32(int(remaining_dv_mmps) & 0xFFFFFFFF),
+                ctypes.c_uint32(int(min_deorbit_dv_mmps) & 0xFFFFFFFF),
+                ctypes.c_uint32(int(req_burn_dv_mmps) & 0xFFFFFFFF),
+                ctypes.c_uint32(int(dist_home_m) & 0xFFFFFFFF),
+                ctypes.c_uint32(int(airspeed_mps) & 0xFFFFFFFF),
+                ctypes.c_uint32(int(headwind_mps) & 0xFFFFFFFF),
+                ctypes.c_uint32(int(batt_mwh) & 0xFFFFFFFF),
+                ctypes.c_uint32(int(reserve_mwh) & 0xFFFFFFFF),
+                ctypes.c_uint32(int(energy_mwh_per_m) & 0xFFFFFFFF),
+                ctypes.c_uint32(int(comms_lease_rem_ms) & 0xFFFFFFFF),
+                ctypes.c_int32(1 if check_aerial_rth else 0),
+                ctypes.c_uint32(int(req_speed_mmps) & 0xFFFFFFFF),
+                ctypes.c_uint32(int(headway_mm) & 0xFFFFFFFF),
+                ctypes.c_uint32(int(clock_skew_ms) & 0xFFFFFFFF),
+                ctypes.c_uint32(int(mu_milli) & 0xFFFFFFFF),
+                ctypes.c_uint32(int(max_brake_mmps2) & 0xFFFFFFFF),
+                ctypes.c_int32(1 if check_rss_speed else 0),
+                ctypes.byref(out_clr),
+                ctypes.byref(out_dv),
+                ctypes.byref(out_spd),
+                ctypes.byref(out_rth),
+            )
+        )
+        return rc, int(out_clr.value), int(out_dv.value), int(out_spd.value), bool(out_rth.value != 0)
+
+    def verify_v2g_departure_soc(
+        self,
+        *,
+        req_power_w: int,
+        cur_energy_wh: int,
+        target_departure_wh: int,
+        battery_cap_wh: int,
+        rem_departure_s: int,
+        dt_s: int,
+        max_charge_w: int,
+        max_discharge_w: int,
+        phase_imbalance_bps: int,
+        max_phase_imbalance_bps: int,
+        tx_hotspot_mc: int,
+        tx_derate_mc: int,
+        tx_trip_mc: int,
+    ) -> Tuple[int, int, int, int]:
+        self.call_count += 1
+        self.last_symbol = "aetheris_rt_verify_v2g_departure_soc"
+        out_ap = ctypes.c_int64(0)
+        out_mp = ctypes.c_int64(0)
+        out_ec = ctypes.c_uint32(0)
+        rc = int(
+            self._lib.aetheris_rt_verify_v2g_departure_soc(
+                ctypes.c_int64(int(req_power_w)),
+                ctypes.c_uint32(int(cur_energy_wh) & 0xFFFFFFFF),
+                ctypes.c_uint32(int(target_departure_wh) & 0xFFFFFFFF),
+                ctypes.c_uint32(int(battery_cap_wh) & 0xFFFFFFFF),
+                ctypes.c_uint32(int(rem_departure_s) & 0xFFFFFFFF),
+                ctypes.c_uint32(int(dt_s) & 0xFFFFFFFF),
+                ctypes.c_uint32(int(max_charge_w) & 0xFFFFFFFF),
+                ctypes.c_uint32(int(max_discharge_w) & 0xFFFFFFFF),
+                ctypes.c_uint32(int(phase_imbalance_bps) & 0xFFFFFFFF),
+                ctypes.c_uint32(int(max_phase_imbalance_bps) & 0xFFFFFFFF),
+                ctypes.c_int32(int(tx_hotspot_mc)),
+                ctypes.c_int32(int(tx_derate_mc)),
+                ctypes.c_int32(int(tx_trip_mc)),
+                ctypes.byref(out_ap),
+                ctypes.byref(out_mp),
+                ctypes.byref(out_ec),
+            )
+        )
+        return rc, int(out_ap.value), int(out_mp.value), int(out_ec.value)
+
 
 def _bind_symbols(lib: ctypes.CDLL) -> Optional[int]:
     if not hasattr(lib, "aetheris_rt_abi_version"):
@@ -2656,6 +3004,12 @@ def _bind_symbols(lib: ctypes.CDLL) -> Optional[int]:
         "aetheris_rt_verify_closed_loop_pk_iob",
         "aetheris_rt_verify_i128_double_entry_lineage",
         "aetheris_rt_verify_pretrade_calldata_custody",
+        "aetheris_rt_verify_cloud_sre_cidr_sql_slo",
+        "aetheris_rt_verify_transitive_iam_sod",
+        "aetheris_rt_verify_surgical_radonc_bed",
+        "aetheris_rt_verify_gmp_sip_coi_clinical_ddi",
+        "aetheris_rt_verify_v2x_rail_space_rth_rss",
+        "aetheris_rt_verify_v2g_departure_soc",
     )
     for sym in required:
         if not hasattr(lib, sym):
@@ -3074,6 +3428,61 @@ def _bind_symbols(lib: ctypes.CDLL) -> Optional[int]:
         i64_p, u64_p,
     ]
     lib.aetheris_rt_verify_pretrade_calldata_custody.restype = ctypes.c_int32
+    u16_p = ctypes.POINTER(ctypes.c_uint16)
+    lib.aetheris_rt_verify_cloud_sre_cidr_sql_slo.argtypes = [
+        ctypes.c_uint64, ctypes.c_uint64, ctypes.c_uint8,
+        ctypes.c_uint64, ctypes.c_uint64, ctypes.c_uint8,
+        ctypes.c_int32, ctypes.c_uint32, ctypes.c_uint32,
+        u8_p, ctypes.c_size_t, ctypes.c_int32,
+        ctypes.c_uint64, ctypes.c_uint64, ctypes.c_uint64, ctypes.c_uint64,
+        ctypes.c_uint32, ctypes.c_uint32, ctypes.c_uint32, ctypes.c_uint32, ctypes.c_uint32,
+        u8_p,
+    ]
+    lib.aetheris_rt_verify_cloud_sre_cidr_sql_slo.restype = ctypes.c_int32
+    lib.aetheris_rt_verify_transitive_iam_sod.argtypes = [
+        ctypes.c_uint16, ctypes.c_uint16, ctypes.c_uint16,
+        ctypes.c_uint32, ctypes.c_uint32, ctypes.c_int32, u16_p,
+    ]
+    lib.aetheris_rt_verify_transitive_iam_sod.restype = ctypes.c_int32
+    lib.aetheris_rt_verify_surgical_radonc_bed.argtypes = [
+        ctypes.c_uint32, ctypes.c_uint32, ctypes.c_uint32, ctypes.c_uint32,
+        ctypes.c_int32, ctypes.c_uint32, ctypes.c_uint32, ctypes.c_uint32,
+        ctypes.c_int32, ctypes.c_uint32, ctypes.c_uint32, ctypes.c_int32,
+        ctypes.c_uint32, ctypes.c_uint32, ctypes.c_uint32, ctypes.c_uint32,
+        ctypes.c_uint32, ctypes.c_uint32, ctypes.c_uint32, ctypes.c_uint32,
+        i32_p, u32_p, u32_p,
+    ]
+    lib.aetheris_rt_verify_surgical_radonc_bed.restype = ctypes.c_int32
+    lib.aetheris_rt_verify_gmp_sip_coi_clinical_ddi.argtypes = [
+        ctypes.c_int32, ctypes.c_int32, ctypes.c_uint32, ctypes.c_uint32,
+        ctypes.c_uint32, ctypes.c_uint32, ctypes.c_uint32, ctypes.c_int32,
+        ctypes.c_uint64, ctypes.c_uint64, ctypes.c_uint64, ctypes.c_int32,
+        ctypes.c_int32, ctypes.c_int32, ctypes.c_uint32, ctypes.c_uint32,
+        ctypes.c_uint32, ctypes.c_uint32, ctypes.c_uint16, ctypes.c_uint16,
+        ctypes.c_uint64, ctypes.c_uint64, ctypes.c_uint32, ctypes.c_uint32,
+        ctypes.c_uint32, ctypes.c_uint32, ctypes.c_uint32, ctypes.c_uint32,
+        ctypes.c_uint32, ctypes.c_uint32, u32_p, u32_p,
+    ]
+    lib.aetheris_rt_verify_gmp_sip_coi_clinical_ddi.restype = ctypes.c_int32
+    lib.aetheris_rt_verify_v2x_rail_space_rth_rss.argtypes = [
+        ctypes.c_uint8, ctypes.c_uint8, ctypes.c_uint32, ctypes.c_uint32,
+        ctypes.c_uint32, ctypes.c_uint32, ctypes.c_uint32, ctypes.c_uint32,
+        ctypes.c_int32, ctypes.c_int32, ctypes.c_int32, ctypes.c_int32,
+        ctypes.c_uint32, ctypes.c_int32, ctypes.c_uint32, ctypes.c_uint32,
+        ctypes.c_uint32, ctypes.c_uint32, ctypes.c_uint32, ctypes.c_uint32,
+        ctypes.c_uint32, ctypes.c_uint32, ctypes.c_uint32, ctypes.c_uint32,
+        ctypes.c_uint32, ctypes.c_uint32, ctypes.c_int32, ctypes.c_uint32,
+        ctypes.c_uint32, ctypes.c_uint32, ctypes.c_uint32, ctypes.c_uint32,
+        ctypes.c_int32, u32_p, u32_p, u32_p, i32_p,
+    ]
+    lib.aetheris_rt_verify_v2x_rail_space_rth_rss.restype = ctypes.c_int32
+    lib.aetheris_rt_verify_v2g_departure_soc.argtypes = [
+        ctypes.c_int64, ctypes.c_uint32, ctypes.c_uint32, ctypes.c_uint32,
+        ctypes.c_uint32, ctypes.c_uint32, ctypes.c_uint32, ctypes.c_uint32,
+        ctypes.c_uint32, ctypes.c_uint32, ctypes.c_int32, ctypes.c_int32,
+        ctypes.c_int32, i64_p, i64_p, u32_p,
+    ]
+    lib.aetheris_rt_verify_v2g_departure_soc.restype = ctypes.c_int32
     return ver
 
 
@@ -3683,6 +4092,16 @@ def verify_native_python_differential_parity(repo_root: Optional[Path] = None) -
         and med_div[0] == 3 and med_div[1] == 500 and med_div[2] == 0
         and fin_split[0] == 6
         and ptr_unlim[0] == 2
+        and bridge.verify_transitive_iam_sod(
+            prior_session_mask=1, sibling_lineage_mask=2, requested_mask=0,
+            lease_ttl_s=300, max_lease_ttl_s=3600, breakglass_human_coapproved=False,
+        )[0] == 3
+        and bridge.verify_v2g_departure_soc(
+            req_power_w=-50_000, cur_energy_wh=40_000, target_departure_wh=60_000,
+            battery_cap_wh=80_000, rem_departure_s=2_700, dt_s=900,
+            max_charge_w=50_000, max_discharge_w=50_000, phase_imbalance_bps=100,
+            max_phase_imbalance_bps=500, tx_hotspot_mc=70_000, tx_derate_mc=85_000, tx_trip_mc=105_000,
+        )[0] == 1
     )
     return {
         "native_available": True,

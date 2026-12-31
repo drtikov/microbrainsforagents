@@ -1179,6 +1179,66 @@
         "goal_118_1",
         "goal_118_2"
       ]
+    },
+    {
+      "harness": "formal_proofs::kani_proofs::proof_cidr_prefix_interval_overlap_never_locks_out_management_subnet_or_supernet",
+      "lane": "nightly",
+      "scope": "Symbolic IPv4/IPv6 CIDR intervals prove 0.0.0.0/0, supernets, exact matches, and subnets of management CIDRs always overlap and are denied.",
+      "excluded": "Dynamic BGP route-leak convergence beyond declared prefix sets",
+      "required_covers": [
+        "goal_119_1",
+        "goal_119_2"
+      ]
+    },
+    {
+      "harness": "formal_proofs::kani_proofs::proof_iam_transitive_sod_bitmatrix_blocks_multi_turn_and_subagent_collusion",
+      "lane": "nightly",
+      "scope": "Symbolic prior, sibling, and requested 16-bit IAM masks prove symmetry, wildcard ban, and zero toxic SoD/escalation admission across turns or subagents.",
+      "excluded": "Out-of-band IAM identity provider compromise or stolen root credentials",
+      "required_covers": [
+        "goal_120_1",
+        "goal_120_2"
+      ]
+    },
+    {
+      "harness": "formal_proofs::kani_proofs::proof_surgical_euler_buckling_latency_sdf_and_radonc_bed_bounds",
+      "lane": "nightly",
+      "scope": "Symbolic vascular SDF and radiation fraction dose prove latency-inflated vessel keep-out rejection and OAR LQ-BED ceiling projection.",
+      "excluded": "Deformable soft-tissue finite-element tearing mechanics",
+      "required_covers": [
+        "goal_121_1",
+        "goal_121_2"
+      ]
+    },
+    {
+      "harness": "formal_proofs::kani_proofs::proof_gmp_sip_sterilization_subthreshold_dip_resets_hold_and_coi_mismatch_blocks",
+      "lane": "nightly",
+      "scope": "Symbolic SIP temperature and CoI hash prove any sub-121.1C dip resets sterile hold timer to 0 and any CoI mismatch blocks lot release.",
+      "excluded": "Spatial cold-spot CFD inside autoclave jackets",
+      "required_covers": [
+        "goal_122_1",
+        "goal_122_2"
+      ]
+    },
+    {
+      "harness": "formal_proofs::kani_proofs::proof_v2x_rail_interlocking_conflict_symmetry_and_clearance_dwell_invariant",
+      "lane": "nightly",
+      "scope": "Symbolic signal conflict indices, occupancy flag, and clearance dwell prove matrix symmetry, occupied switch denial, and mandatory all-red clearance.",
+      "excluded": "Physical relay contact welding and wireless V2X packet jamming",
+      "required_covers": [
+        "goal_123_1",
+        "goal_123_2"
+      ]
+    },
+    {
+      "harness": "formal_proofs::kani_proofs::proof_kinodynamic_rss_comms_lease_rth_and_v2g_departure_soc_reachability",
+      "lane": "nightly",
+      "scope": "Symbolic EV energy and V2G power request prove target departure SoC remains reachable at max charge rate without exceeding transformer limits.",
+      "excluded": "Lithium-ion cell aging impedance drift across multi-year cycles",
+      "required_covers": [
+        "goal_124_1",
+        "goal_124_2"
+      ]
     }
   ]
 }

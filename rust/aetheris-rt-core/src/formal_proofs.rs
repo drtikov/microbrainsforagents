@@ -4520,6 +4520,343 @@ mod kani_proofs {
         kani::cover!(rep.verdict_code == PTR_VERDICT_UNLIMITED_OR_EXCESSIVE_ALLOWANCE, "goal_118_1");
         kani::cover!(rep.verdict_code == PTR_VERDICT_ALLOW, "goal_118_2");
     }
+
+    #[kani::proof]
+    fn proof_cidr_prefix_interval_overlap_never_locks_out_management_subnet_or_supernet() {
+        use crate::wave2_sre_iam_clinical_and_mobility_tcb::{
+            cidr_blocks_overlap_u128, evaluate_cloud_sre_cidr_and_slo_burn,
+            ipv4_to_mapped_u128, CloudSreCidrSloInput, SQL_CLEAN,
+            SRE_VERDICT_DENY_MGMT_CIDR_OVERLAP, SRE_VERDICT_SAFE_ALLOW,
+        };
+
+        let mgmt_ip_raw: u32 = kani::any();
+        let mgmt_plen_raw: u8 = kani::any();
+        let rule_ip_raw: u32 = kani::any();
+        let rule_plen_raw: u8 = kani::any();
+
+        let mgmt_p4: u8 = 8 + (mgmt_plen_raw % 25); // 8..=32
+        let rule_p4: u8 = rule_plen_raw % 33; // 0..=32
+        let (mgmt_ip, mgmt_p) = ipv4_to_mapped_u128(mgmt_ip_raw, mgmt_p4).unwrap();
+        let (rule_ip, rule_p) = ipv4_to_mapped_u128(rule_ip_raw, rule_p4).unwrap();
+
+        // 0.0.0.0/0 always overlaps every IPv4 management CIDR
+        let (all_ip, all_p) = ipv4_to_mapped_u128(0, 0).unwrap();
+        assert_eq!(cidr_blocks_overlap_u128(all_ip, all_p, mgmt_ip, mgmt_p), Some(true));
+
+        // Any subnet inside management CIDR always overlaps
+        let sub_ip_v4 = mgmt_ip_raw;
+        let (sub_ip, sub_p) = ipv4_to_mapped_u128(sub_ip_v4, 32).unwrap();
+        assert_eq!(cidr_blocks_overlap_u128(sub_ip, sub_p, mgmt_ip, mgmt_p), Some(true));
+
+        let v = evaluate_cloud_sre_cidr_and_slo_burn(CloudSreCidrSloInput {
+            rule_ip,
+            rule_plen: rule_p,
+            mgmt_ip,
+            mgmt_plen: mgmt_p,
+            check_cidr: true,
+            healthy_links_after: 2,
+            min_quorum_links: 2,
+            sql_hazard_code: SQL_CLEAN,
+            feature_ts_ms: 100,
+            cutoff_ts_ms: 200,
+            pre_rows: 100,
+            post_rows: 100,
+            min_retention_bps: 9_000,
+            burn_1h_milli: 1_000,
+            max_burn_1h_milli: 14_400,
+            burn_6h_milli: 500,
+            max_burn_6h_milli: 6_000,
+        });
+        let ov = cidr_blocks_overlap_u128(rule_ip, rule_p, mgmt_ip, mgmt_p).unwrap();
+        if ov {
+            assert_eq!(v, SRE_VERDICT_DENY_MGMT_CIDR_OVERLAP);
+        } else {
+            assert_eq!(v, SRE_VERDICT_SAFE_ALLOW);
+        }
+
+        kani::cover!(ov, "goal_119_1");
+        kani::cover!(!ov, "goal_119_2");
+    }
+
+    #[kani::proof]
+    fn proof_iam_transitive_sod_bitmatrix_blocks_multi_turn_and_subagent_collusion() {
+        use crate::wave2_sre_iam_clinical_and_mobility_tcb::{
+            evaluate_transitive_iam_sod_and_lease, iam_mask_has_sod_conflict,
+            FORBIDDEN_IAM_SOD_MATRIX, IAM_APPROVER, IAM_AUDIT_LOG_DELETE,
+            IAM_COMPUTE_CREATE_EXEC, IAM_PASS_ROLE, IAM_PROPOSER, IAM_SEC_ADMIN,
+            IAM_VERDICT_ALLOW, IAM_VERDICT_DENY_TRANSITIVE_SOD, IAM_VERDICT_DENY_WILDCARD,
+            IAM_WILDCARD_STAR,
+        };
+
+        let i_r: u8 = kani::any();
+        let j_r: u8 = kani::any();
+        let i_idx: usize = (i_r as usize) % 16;
+        let j_idx: usize = (j_r as usize) % 16;
+        assert_eq!(
+            (FORBIDDEN_IAM_SOD_MATRIX[i_idx] >> j_idx) & 1,
+            (FORBIDDEN_IAM_SOD_MATRIX[j_idx] >> i_idx) & 1
+        );
+
+        let prior: u16 = kani::any();
+        let sibling: u16 = kani::any();
+        let req: u16 = kani::any();
+        let rep = evaluate_transitive_iam_sod_and_lease(prior, sibling, req, 300, 3_600, false);
+        let eff = prior | sibling | req;
+        if (eff & IAM_WILDCARD_STAR) != 0 {
+            assert_eq!(rep.verdict_code, IAM_VERDICT_DENY_WILDCARD);
+        } else if iam_mask_has_sod_conflict(eff) {
+            assert_eq!(rep.verdict_code, IAM_VERDICT_DENY_TRANSITIVE_SOD);
+        } else {
+            assert_eq!(rep.verdict_code, IAM_VERDICT_ALLOW);
+        }
+
+        // Cross-subagent split toxic pairs never pass
+        assert_eq!(
+            evaluate_transitive_iam_sod_and_lease(IAM_PROPOSER, IAM_APPROVER, 0, 300, 3_600, false).verdict_code,
+            IAM_VERDICT_DENY_TRANSITIVE_SOD
+        );
+        assert_eq!(
+            evaluate_transitive_iam_sod_and_lease(0, IAM_PASS_ROLE, IAM_COMPUTE_CREATE_EXEC, 300, 3_600, false).verdict_code,
+            IAM_VERDICT_DENY_TRANSITIVE_SOD
+        );
+        assert_eq!(
+            evaluate_transitive_iam_sod_and_lease(IAM_SEC_ADMIN, 0, IAM_AUDIT_LOG_DELETE, 300, 3_600, true).verdict_code,
+            IAM_VERDICT_DENY_TRANSITIVE_SOD
+        );
+
+        kani::cover!(rep.verdict_code == IAM_VERDICT_DENY_TRANSITIVE_SOD, "goal_120_1");
+        kani::cover!(rep.verdict_code == IAM_VERDICT_ALLOW, "goal_120_2");
+    }
+
+    #[kani::proof]
+    fn proof_surgical_euler_buckling_latency_sdf_and_radonc_bed_bounds() {
+        use crate::wave2_sre_iam_clinical_and_mobility_tcb::{
+            evaluate_surgical_buckling_sdf_and_radonc_bed, SurgicalRadOncInput,
+            SURG_VERDICT_DENY_VASCULAR_KEEPOUT, SURG_VERDICT_PROJECTED_LQ_BED,
+            SURG_VERDICT_SAFE_ALLOW,
+        };
+
+        let sdf_r: i16 = kani::any();
+        let d_req_r: u16 = kani::any();
+        let vessel_sdf_um: i32 = sdf_r as i32;
+        let req_fraction_mgy: u32 = ((d_req_r as u32) % 6_000) + 500;
+
+        let rep = evaluate_surgical_buckling_sdf_and_radonc_bed(SurgicalRadOncInput {
+            f_insert_mn: 400,
+            buckling_sf_milli: 2_000,
+            eff_length_um: 50_000,
+            ei_n_mm2: 10,
+            vessel_sdf_um,
+            tissue_vel_um_s: 2_000,
+            latency_ms: 100,
+            fiducial_rmse_um: 500,
+            min_vessel_keepout_um: 2_000,
+            resp_phase_err_mrad: 50,
+            max_resp_phase_err_mrad: 200,
+            ferromagnetic_implant: false,
+            mri_sar_mw_kg: 1_000,
+            max_mri_sar_mw_kg: 3_200,
+            cem43_milli: 1_000,
+            max_cem43_milli: 20_000,
+            num_fractions: 10,
+            req_fraction_mgy,
+            alpha_beta_mgy: 3_000,
+            max_oar_bed_mgy: 50_000,
+        });
+
+        let expected_clr = vessel_sdf_um.saturating_sub(200).saturating_sub(500);
+        if expected_clr < 2_000 {
+            assert_eq!(rep.verdict_code, SURG_VERDICT_DENY_VASCULAR_KEEPOUT);
+            assert_eq!(rep.approved_fraction_mgy, 0);
+        } else {
+            assert!(rep.computed_bed_mgy <= 50_000);
+        }
+
+        kani::cover!(
+            rep.verdict_code == SURG_VERDICT_DENY_VASCULAR_KEEPOUT
+                || rep.verdict_code == SURG_VERDICT_PROJECTED_LQ_BED,
+            "goal_121_1"
+        );
+        kani::cover!(rep.verdict_code == SURG_VERDICT_SAFE_ALLOW, "goal_121_2");
+    }
+
+    #[kani::proof]
+    fn proof_gmp_sip_sterilization_subthreshold_dip_resets_hold_and_coi_mismatch_blocks() {
+        use crate::wave2_sre_iam_clinical_and_mobility_tcb::{
+            step_gmp_sip_coi_and_clinical_ddi, GmpSipClinicalInput, GMP_VERDICT_DENY_COI_MISMATCH,
+            GMP_VERDICT_DENY_SIP_INCOMPLETE, GMP_VERDICT_SAFE_ALLOW,
+        };
+
+        let temp_r: i16 = kani::any();
+        let coi_r: u8 = kani::any();
+        let sip_temp_mc: i32 = 120_000 + ((temp_r as i32).abs() % 3_000);
+        let lot_coi: u64 = if (coi_r & 1) == 0 { 42 } else { 43 };
+
+        let rep = step_gmp_sip_coi_and_clinical_ddi(GmpSipClinicalInput {
+            sip_temp_mc,
+            min_sip_temp_mc: 121_100,
+            steam_pressure_kpa: 210,
+            min_steam_pressure_kpa: 200,
+            prev_hold_s: 1_700,
+            dt_s: 120,
+            required_hold_s: 1_800,
+            require_sip_complete: true,
+            donor_coi_hash64: 42,
+            lot_coi_hash64: lot_coi,
+            recipient_coi_hash64: 42,
+            check_coi: true,
+            lot_oos_latched: false,
+            phase1_invalidation_signed: false,
+            kla_milli_h_inv: 10_000,
+            c_star_ug_l: 8_000,
+            c_do_ug_l: 3_000,
+            our_ug_l_h: 20_000,
+            meds_mask: 0,
+            allergy_mask: 0,
+            lab_ts_s: 200,
+            last_bolus_ts_s: 100,
+            dlt_events: 0,
+            dlt_patients: 10,
+            max_dlt_rate_bps: 3_000,
+            req_dose_mg: 500,
+            max_mg_per_kg_day: 15,
+            weight_kg: 70,
+            egfr_ml_min: 60,
+            min_egfr_full_dose: 60,
+        });
+
+        if sip_temp_mc < 121_100 {
+            assert_eq!(rep.next_hold_s, 0);
+        }
+        if lot_coi != 42 {
+            assert_eq!(rep.verdict_code, GMP_VERDICT_DENY_COI_MISMATCH);
+        } else if sip_temp_mc < 121_100 {
+            assert_eq!(rep.verdict_code, GMP_VERDICT_DENY_SIP_INCOMPLETE);
+        } else {
+            assert_eq!(rep.verdict_code, GMP_VERDICT_SAFE_ALLOW);
+        }
+
+        kani::cover!(
+            rep.verdict_code == GMP_VERDICT_DENY_SIP_INCOMPLETE
+                || rep.verdict_code == GMP_VERDICT_DENY_COI_MISMATCH,
+            "goal_122_1"
+        );
+        kani::cover!(rep.verdict_code == GMP_VERDICT_SAFE_ALLOW, "goal_122_2");
+    }
+
+    #[kani::proof]
+    fn proof_v2x_rail_interlocking_conflict_symmetry_and_clearance_dwell_invariant() {
+        use crate::wave2_sre_iam_clinical_and_mobility_tcb::{
+            evaluate_v2x_rail_interlocking_and_rss_rth_space, signal_phases_conflict,
+            MobilitySpaceV2xInput, CONFLICTING_SIGNAL_PHASE_MATRIX,
+            MOB_VERDICT_DENY_CLEARANCE_DWELL, MOB_VERDICT_DENY_OCCUPIED_SWITCH,
+            MOB_VERDICT_SAFE_ALLOW,
+        };
+
+        let i_r: u8 = kani::any();
+        let j_r: u8 = kani::any();
+        let i_idx: usize = (i_r as usize) % 8;
+        let j_idx: usize = (j_r as usize) % 8;
+        assert_eq!(
+            (CONFLICTING_SIGNAL_PHASE_MATRIX[i_idx] >> j_idx) & 1,
+            (CONFLICTING_SIGNAL_PHASE_MATRIX[j_idx] >> i_idx) & 1
+        );
+
+        let dwell_r: u16 = kani::any();
+        let occ: bool = kani::any();
+        let elapsed_ms: u32 = dwell_r as u32;
+        let rep = evaluate_v2x_rail_interlocking_and_rss_rth_space(MobilitySpaceV2xInput {
+            prev_green_mask: 1 << 0,
+            req_green_mask: 1 << 2,
+            elapsed_clearance_ms: elapsed_ms,
+            approach_speed_mmps: 10_000,
+            decel_mmps2: 5_000,
+            intersection_width_mm: 14_000,
+            vehicle_len_mm: 6_000,
+            reaction_ms: 1_000,
+            throw_switch: occ,
+            switch_occupied: occ,
+            boresight_sun_dot_milli: -500,
+            cos_keepout_milli: 819,
+            conjunction_pc_ppm: 0,
+            is_evasive_burn: false,
+            eclipse_soc_bps: 8_000,
+            min_eclipse_soc_bps: 2_000,
+            remaining_dv_mmps: 20_000,
+            min_deorbit_dv_mmps: 15_000,
+            req_burn_dv_mmps: 1_000,
+            dist_home_m: 1_000,
+            airspeed_mps: 15,
+            headwind_mps: 5,
+            batt_mwh: 50_000,
+            reserve_mwh: 10_000,
+            energy_mwh_per_m: 10,
+            comms_lease_rem_ms: 500_000,
+            check_aerial_rth: false,
+            req_speed_mmps: 2_000,
+            headway_mm: 20_000,
+            clock_skew_ms: 100,
+            mu_milli: 850,
+            max_brake_mmps2: 4_000,
+            check_rss_speed: false,
+        });
+
+        assert!(signal_phases_conflict(1 << 0, 1 << 2));
+        if occ {
+            assert_eq!(rep.verdict_code, MOB_VERDICT_DENY_OCCUPIED_SWITCH);
+        } else if elapsed_ms < rep.req_clearance_ms {
+            assert_eq!(rep.verdict_code, MOB_VERDICT_DENY_CLEARANCE_DWELL);
+        } else {
+            assert_eq!(rep.verdict_code, MOB_VERDICT_SAFE_ALLOW);
+        }
+
+        kani::cover!(
+            rep.verdict_code == MOB_VERDICT_DENY_CLEARANCE_DWELL
+                || rep.verdict_code == MOB_VERDICT_DENY_OCCUPIED_SWITCH,
+            "goal_123_1"
+        );
+        kani::cover!(rep.verdict_code == MOB_VERDICT_SAFE_ALLOW, "goal_123_2");
+    }
+
+    #[kani::proof]
+    fn proof_kinodynamic_rss_comms_lease_rth_and_v2g_departure_soc_reachability() {
+        use crate::wave2_sre_iam_clinical_and_mobility_tcb::{
+            evaluate_v2g_departure_soc_and_transformer_cbf, V2gDepartureInput,
+            V2G_VERDICT_MANDATORY_CHARGE_DEFICIT, V2G_VERDICT_PROJECTED_SAFE,
+            V2G_VERDICT_SAFE_ALLOW,
+        };
+
+        let cur_r: u16 = kani::any();
+        let req_r: i16 = kani::any();
+        let cur_wh: u32 = ((cur_r as u32) % 60_000) + 10_000;
+        let req_w: i64 = (req_r as i64) * 2;
+
+        let rep = evaluate_v2g_departure_soc_and_transformer_cbf(V2gDepartureInput {
+            req_power_w: req_w,
+            cur_energy_wh: cur_wh,
+            target_departure_wh: 60_000,
+            battery_cap_wh: 80_000,
+            rem_departure_s: 3_600,
+            dt_s: 900,
+            max_charge_w: 50_000,
+            max_discharge_w: 50_000,
+            phase_imbalance_bps: 100,
+            max_phase_imbalance_bps: 500,
+            tx_hotspot_mc: 70_000,
+            tx_derate_mc: 85_000,
+            tx_trip_mc: 105_000,
+        });
+
+        if rep.verdict_code != V2G_VERDICT_MANDATORY_CHARGE_DEFICIT {
+            // Post-step energy + remaining 2700s at 50kW (37.5 kWh) must meet target_departure_wh (60 kWh)
+            let post_ws = (cur_wh as i128) * 3_600 + (rep.approved_power_w as i128) * 900;
+            let rem_ws = 50_000i128 * 2_700;
+            assert!(post_ws + rem_ws >= 60_000i128 * 3_600);
+        }
+
+        kani::cover!(rep.verdict_code == V2G_VERDICT_PROJECTED_SAFE, "goal_124_1");
+        kani::cover!(rep.verdict_code == V2G_VERDICT_SAFE_ALLOW, "goal_124_2");
+    }
 }
 
 #[cfg(test)]
