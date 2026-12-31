@@ -109,14 +109,14 @@ def _raw_http_request(port: int, raw: bytes) -> tuple[int, str]:
 
 
 def test_version_and_native_c_abi_v040_parity():
-    assert __version__ == "0.50.0"
-    assert EXPECTED_RT_ABI_VERSION == 0x00320001
+    assert __version__ == "0.51.0"
+    assert EXPECTED_RT_ABI_VERSION == 0x00330001
     parity = verify_native_python_differential_parity()
     assert parity["ok"] is True
 
     bridge = get_native_rt_bridge()
     if bridge is not None:
-        assert bridge.abi_version == 0x00320001
+        assert bridge.abi_version == 0x00330001
         before = bridge.call_count
         ch = _build_tls_client_hello(b"api.example.com", alpn=b"h2")
         assert bridge.verify_tls_client_hello_sni(ch, "api.example.com") == 0

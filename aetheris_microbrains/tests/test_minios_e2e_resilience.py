@@ -289,6 +289,11 @@ def test_docs_module_counts_match_packaging_manifest():
 
     for doc_name in ("README.md", "WHITEPAPER.md"):
         text = (REPO_ROOT / doc_name).read_text(encoding="utf-8")
+        text = re.sub(
+            r"<!-- AETHERIS_HISTORICAL_SECTIONS_START -->[\s\S]*?<!-- AETHERIS_HISTORICAL_SECTIONS_END -->",
+            "",
+            text,
+        )
         core_hits = [int(m.group(1)) for pat in core_patterns for m in pat.finditer(text)]
         lab_hits = [int(m.group(1)) for pat in lab_patterns for m in pat.finditer(text)]
         assert core_hits, f"Expected core module count references in {doc_name}"
@@ -319,9 +324,9 @@ def test_docs_domain_counts_and_whitepaper_sync():
     assert "NIR-dialect JSON graph export (*not NIR-certified*)" in readme
     assert "integer `MatMulInteger` ONNX is future work" in readme
 
-    # WHITEPAPER date/version & Beta readiness posture must reflect December 6, 2026 updates
-    assert "**Technical White Paper — Version 3.3 (`v0.50.0`, Beta)**" in whitepaper
-    assert "**Date:** December 29, 2026" in whitepaper
+    # WHITEPAPER date/version & Beta readiness posture must reflect latest milestone
+    assert "**Technical White Paper — Version 3.3 (`v0.51.0`, Beta)**" in whitepaper
+    assert "**Date:** December 31, 2026" in whitepaper
     assert "Production hypervisor" not in whitepaper
     assert f"{expected_domains} cross-domain" in whitepaper
     assert f"{expected_domains}-Domain Envelope Gateway" in whitepaper

@@ -66,10 +66,22 @@ def _patterns(core: int, lab: int) -> List[Tuple[Pattern[str], str]]:
     ]
 
 
+_HIST_START = "<!-- AETHERIS_HISTORICAL_SECTIONS_START -->"
+_HIST_END = "<!-- AETHERIS_HISTORICAL_SECTIONS_END -->"
+
+
 def sync_text(
     text: str, patterns: List[Tuple[Pattern[str], str]]
 ) -> Tuple[str, List[str]]:
+    """Apply count patterns while preserving historical evolution sections verbatim (F4)."""
     changes: List[str] = []
+    if _HIST_START in text and _HIST_END in text:
+        s_idx = text.index(_HIST_START)
+        e_idx = text.index(_HIST_END, s_idx) + len(_HIST_END)
+        head, mid, tail = text[:s_idx], text[s_idx:e_idx], text[e_idx:]
+        head_u, ch_h = sync_text(head, patterns)
+        tail_u, ch_t = sync_text(tail, patterns)
+        return head_u + mid + tail_u, ch_h + ch_t
     for pattern, replacement in patterns:
 
         def _sub(match: re.Match[str], replacement: str = replacement) -> str:
