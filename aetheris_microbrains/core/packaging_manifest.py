@@ -298,6 +298,9 @@ CORE_SECURITY_MODULES: Tuple[str, ...] = (
     "core/dexterous_thermal_and_fleet_cbf_supervisor",
     "core/cemcs_policy_synthesizer_and_killchain_capacity",
     "core/nonrigid_slosh_snag_and_traversability_cbf",
+    "core/ai_datacenter_grid_and_liquid_cooling_supervisor",
+    "core/biofoundry_calorimetry_and_closed_loop_medtech_guard",
+    "core/exact_i128_treasury_onchain_and_pretrade_guard",
 )
 
 LAB_RESEARCH_MODULES: Tuple[str, ...] = (

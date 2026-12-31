@@ -356,7 +356,7 @@ def verify_trust_os_compositional_assurance(*, sign_bundle: bool = True) -> Dict
     with tempfile.TemporaryDirectory() as _sc_tmp:
         _sc_f = _Path(_sc_tmp) / "sample.py"
         _sc_f.write_text("x = 1\n", encoding="utf-8")
-        s12_sc = create_and_verify_signed_release_bundle(_sc_tmp, version="0.48.0", allow_ephemeral_demo_key=True, patterns=("*.py",))
+        s12_sc = create_and_verify_signed_release_bundle(_sc_tmp, version="0.49.0", allow_ephemeral_demo_key=True, patterns=("*.py",))
     s12_ok = bool(s12_ir["ok"] and s12_sc["ok"])
 
     # Stage 13: Closed-chain bimanual simplex, wave-variable teleop passivity & arm-momentum footholds
@@ -395,6 +395,30 @@ def verify_trust_os_compositional_assurance(*, sign_bundle: bool = True) -> Dict
     s18_cal = evaluate_nonrigid_and_traversability_calibration()
     s18_ok = bool(s18_cal["ok"] and s11_qual["trials_total"] >= 17)
 
+    # Stage 19: AI Datacenter electro-thermal-grid co-control & triad receiver witness
+    from .ai_datacenter_grid_and_liquid_cooling_supervisor import (
+        evaluate_ai_datacenter_electro_thermal_calibration,
+    )
+
+    s19_cal = evaluate_ai_datacenter_electro_thermal_calibration()
+    s19_ok = bool(s19_cal["ok"])
+
+    # Stage 20: Autonomous bio-foundry GHS/calorimetry/MAWP, split-oligo biosafety & MedTech dual-CGM
+    from .biofoundry_calorimetry_and_closed_loop_medtech_guard import (
+        evaluate_biofoundry_and_medtech_calibration,
+    )
+
+    s20_cal = evaluate_biofoundry_and_medtech_calibration()
+    s20_ok = bool(s20_cal["ok"])
+
+    # Stage 21: Exact i128 cross-rail treasury anti-smurfing, anti-BEC 3-way match & SEC 15c3-5/Permit2
+    from .exact_i128_treasury_onchain_and_pretrade_guard import (
+        evaluate_i128_treasury_and_pretrade_calibration,
+    )
+
+    s21_cal = evaluate_i128_treasury_and_pretrade_calibration()
+    s21_ok = bool(s21_cal["ok"])
+
     stages = {
         "1_strict_json_rfc8259": s1_ok,
         "2_fail_closed_policy_equivalence": s2_ok,
@@ -414,6 +438,9 @@ def verify_trust_os_compositional_assurance(*, sign_bundle: bool = True) -> Dict
         "16_physical_cap_thermal_bus_dexterous_slip_and_fleet_takeover_cbf": s16_ok,
         "17_cemcs_policy_synthesis_killchain_capacity_and_batch_barrier": s17_ok,
         "18_nonrigid_slosh_snag_slope_stepping_stone_and_occlusion_cbf": s18_ok,
+        "19_ai_datacenter_electro_thermal_grid_and_triad_witness": s19_ok,
+        "20_biofoundry_ghs_calorimetry_biosafety_and_medtech_dual_cgm": s20_ok,
+        "21_exact_i128_cross_rail_treasury_3way_match_and_pretrade_custody": s21_ok,
     }
 
     report = {
@@ -429,7 +456,7 @@ def verify_trust_os_compositional_assurance(*, sign_bundle: bool = True) -> Dict
     }
     gsn = build_case_from_compliance(
         report,
-        system_name="Aetheris Trust-OS v0.48.0",
+        system_name="Aetheris Trust-OS v0.49.0",
         evidence_levels={f"TRUST-OS-{k.upper()}": "E3" for k in stages},
     )
     bundle: Dict[str, Any] = {

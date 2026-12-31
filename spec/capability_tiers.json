@@ -1,9 +1,9 @@
 {
   "schema": "capability-tiers/1",
-  "version": "0.48.0",
+  "version": "0.49.0",
   "tiers": {
     "tier_1_fault_and_service_verified": {
-      "label": "Tier 1 — Fault & Service Verified (2PCEC / Receiver Witness / Negative Controls)",
+      "label": "Tier 1 \u2014 Fault & Service Verified (2PCEC / Receiver Witness / Negative Controls)",
       "domains": [
         "autonomous_coding_ci",
         "finops",
@@ -12,11 +12,21 @@
         "sci_discovery",
         "ics_ot_historian_integrity",
         "autonomous_verifier_integrity",
-        "autonomous_breach_containment"
+        "autonomous_breach_containment",
+        "gpu",
+        "energy",
+        "datacenter_cooling",
+        "wetlab",
+        "medical",
+        "genomics_biosafety_screening",
+        "materials_battery_synthesis",
+        "onchain",
+        "quant",
+        "supply_chain"
       ]
     },
     "tier_2_sim_and_replay_verified": {
-      "label": "Tier 2 — Simulation / Replay Verified (MuJoCo / HIL / Paired Benchmarks)",
+      "label": "Tier 2 \u2014 Simulation / Replay Verified (MuJoCo / HIL / Paired Benchmarks)",
       "domains": [
         "aerial",
         "mobility",
@@ -35,30 +45,23 @@
       ]
     },
     "tier_3_stateful_contract_verified": {
-      "label": "Tier 3 — Stateful Envelope Contract Verified (Dedicated Freshness & Bounds)",
+      "label": "Tier 3 \u2014 Stateful Envelope Contract Verified (Dedicated Freshness & Bounds)",
       "domains": [
         "agtech",
         "bms",
         "clinical",
         "coldchain",
-        "energy",
-        "gpu",
-        "medical",
         "netops",
-        "onchain",
-        "quant",
         "rf_spectrum",
         "secops",
         "space",
         "sre",
-        "supply_chain",
         "telecom",
-        "water",
-        "wetlab"
+        "water"
       ]
     },
     "tier_4_declarative_polytope_spec": {
-      "label": "Tier 4 — Declarative Polytope Cartridge (Contract-Only Until Paired with Receiver Witness)",
+      "label": "Tier 4 \u2014 Declarative Polytope Cartridge (Contract-Only Until Paired with Receiver Witness)",
       "domains": [
         "additive_manufacturing",
         "aquaculture_recirculating_ras",
@@ -66,7 +69,6 @@
         "biomanufacturing_gmp",
         "construction_heavy_machinery",
         "database_data_eng",
-        "datacenter_cooling",
         "district_heating_chp_steam",
         "earth_climate_geoengineering",
         "elevator_ropeway_vertical_transit",
@@ -74,7 +76,6 @@
         "enterprise_commerce_support",
         "ev_charging_v2g",
         "food_haccp_pasteurization",
-        "genomics_biosafety_screening",
         "geothermal_ccs_subsurface",
         "heritage_archival_conservation",
         "hydrogen_process_refining",
@@ -82,7 +83,6 @@
         "legal_contract_compliance",
         "lng_cryogenic_boiloff_terminal",
         "maritime_aviation",
-        "materials_battery_synthesis",
         "metallurgy_foundry_molten",
         "mining_geotech",
         "nuclear_fusion",

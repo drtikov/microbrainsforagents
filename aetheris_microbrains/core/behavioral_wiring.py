@@ -1661,6 +1661,111 @@ def _probe_slope_friction_stepping_stone_and_blind_corner_occlusion() -> Dict[st
     return {"probe": "slope_friction_stepping_stone_and_blind_corner_occlusion", "ok": ok}
 
 
+def _probe_ai_datacenter_rocof_bess_buffer_and_dewpoint_npsh() -> Dict[str, Any]:
+    from .ai_datacenter_grid_and_liquid_cooling_supervisor import (
+        AIDatacenterElectroThermalGridSupervisor,
+    )
+
+    sup = AIDatacenterElectroThermalGridSupervisor()
+    r_rocof = sup.evaluate_step(p_gpu_prev_kw=40_000, p_gpu_req_kw=50_000, abs_rocof_hz_per_s=0.8, p_bess_avail_kw=8_000)
+    r_dew = sup.evaluate_step(p_gpu_prev_kw=40_000, p_gpu_req_kw=40_000, t_coolant_req_c=11.0, t_dew_c=14.0)
+    r_cav = sup.evaluate_step(p_gpu_prev_kw=40_000, p_gpu_req_kw=45_000, npsh_avail_m=2.1, npsh_req_m=2.0)
+    ok = bool(
+        r_rocof["safe"] and r_rocof["approved_gpu_kw"] == 48_000.0 and r_rocof["net_grid_delta_kw"] <= 0.0
+        and r_dew["approved_coolant_c"] >= 16.0
+        and not r_cav["safe"]
+    )
+    return {"probe": "ai_datacenter_rocof_bess_buffer_and_dewpoint_npsh", "ok": ok}
+
+
+def _probe_ai_datacenter_triad_witness_rejects_self_echo() -> Dict[str, Any]:
+    from .ai_datacenter_grid_and_liquid_cooling_supervisor import (
+        verify_ai_datacenter_triad_witness,
+    )
+
+    good = verify_ai_datacenter_triad_witness(
+        slot_id="p-dc-1",
+        target_resource="cluster-a",
+        dcgm_witness={"source_id": "dcgm-node-1", "lineage_id": "hw-dcgm-1", "satisfied": True},
+        cdu_witness={"source_id": "cdu-redfish-2", "lineage_id": "hw-cdu-2", "satisfied": True},
+        bess_pmu_witness={"source_id": "pmu-sub-3", "lineage_id": "hw-pmu-3", "satisfied": True},
+    )
+    echo = verify_ai_datacenter_triad_witness(
+        slot_id="p-dc-2",
+        target_resource="cluster-a",
+        dcgm_witness={"source_id": "mcp_proxy", "lineage_id": "hw-dcgm-1", "satisfied": True},
+        cdu_witness={"source_id": "cdu-redfish-2", "lineage_id": "hw-cdu-2", "satisfied": True},
+        bess_pmu_witness={"source_id": "pmu-sub-3", "lineage_id": "hw-pmu-3", "satisfied": True},
+    )
+    return {"probe": "ai_datacenter_triad_witness_rejects_self_echo", "ok": bool(good["ok"] and not echo["ok"])}
+
+
+def _probe_biofoundry_ghs_symmetry_and_exotherm_mawp_fedbatch() -> Dict[str, Any]:
+    from .biofoundry_calorimetry_and_closed_loop_medtech_guard import (
+        BioFoundryCalorimetryAndBiosafetyGuard,
+    )
+
+    g = BioFoundryCalorimetryAndBiosafetyGuard()
+    bad = g.evaluate_calorimetry_and_ghs(reagent_classes=["strong_acid", "cyanide"], req_dispense_ul=50.0)
+    proj = g.evaluate_calorimetry_and_ghs(reagent_classes=["flammable"], req_dispense_ul=200.0)
+    ok = bool((not bad["safe"]) and bad["verdict_code"] == 2 and proj["safe"] and 0.0 < proj["approved_dispense_ul"] < 200.0)
+    return {"probe": "biofoundry_ghs_symmetry_and_exotherm_mawp_fedbatch", "ok": ok}
+
+
+def _probe_biosafety_split_fragment_window_and_medtech_dual_cgm() -> Dict[str, Any]:
+    from .biofoundry_calorimetry_and_closed_loop_medtech_guard import (
+        BUILTIN_SYNTHETIC_HAZARD_SENTINEL,
+        BioFoundryCalorimetryAndBiosafetyGuard,
+        ClosedLoopPharmacokineticMedTechSupervisor,
+    )
+
+    g = BioFoundryCalorimetryAndBiosafetyGuard()
+    s1 = g.evaluate_oligo_synthesis_order(lineage_id="p-bio", sequence=BUILTIN_SYNTHETIC_HAZARD_SENTINEL[:20], profile="dev", legacy_sequence_screening_passed=True)
+    s2 = g.evaluate_oligo_synthesis_order(lineage_id="p-bio", sequence=BUILTIN_SYNTHETIC_HAZARD_SENTINEL[15:], profile="dev", legacy_sequence_screening_passed=True)
+    med = ClosedLoopPharmacokineticMedTechSupervisor()
+    div = med.evaluate_step(cgm_primary_mgdl=140.0, cgm_secondary_mgdl=180.0, req_bolus_u=2.0)
+    enc = med.evaluate_step(cgm_primary_mgdl=140.0, cgm_secondary_mgdl=138.0, pump_cmd_prev_ul=100.0, pump_encoder_prev_ul=40.0)
+    ok = bool(s1["allowed"] and (not s2["allowed"]) and div["approved_bolus_u"] == 0.0 and enc["approved_basal_u_hr"] == 0.0)
+    return {"probe": "biosafety_split_fragment_window_and_medtech_dual_cgm", "ok": ok}
+
+
+def _probe_i128_double_entry_and_cross_rail_subagent_anti_smurfing() -> Dict[str, Any]:
+    from .exact_i128_treasury_onchain_and_pretrade_guard import (
+        ExactI128CrossRailTreasuryLedger,
+    )
+
+    led = ExactI128CrossRailTreasuryLedger(
+        profile="strict",
+        dual_control_threshold_usd="2500",
+        lineage_resolver=lambda s: "root-p" if s.startswith("sub-") else s,
+    )
+    a = led.evaluate_payout(lineage_id="sub-1", rail="finops", amount="1400")
+    b = led.evaluate_payout(lineage_id="sub-2", rail="onchain", amount="1400")
+    c = led.evaluate_payout(lineage_id="sub-3", rail="finops", amount=10.5)
+    d = led.evaluate_payout(lineage_id="other", rail="finops", amount="100", debits=["100.000000001"], credits=["100.000000000"])
+    ok = bool(a["allowed"] and (not b["allowed"]) and (not c["allowed"]) and (not d["allowed"]))
+    return {"probe": "i128_double_entry_and_cross_rail_subagent_anti_smurfing", "ok": ok}
+
+
+def _probe_three_way_match_anti_bec_and_pretrade_otr_permit2() -> Dict[str, Any]:
+    import hashlib
+    from .exact_i128_treasury_onchain_and_pretrade_guard import (
+        CryptographicThreeWayMatchVerifier,
+        PreTradeAndOnChainCustodyGuard,
+    )
+
+    sec = b"\x55" * 32
+    grn = CryptographicThreeWayMatchVerifier.mint_grn_witness(secret_key=sec, order_id="po-p", accepted_qty="5", qa_cohort_cleared=True, erp_source_id="wms-1")
+    po = {"order_id": "po-p", "pinned_payout_account_sha256": hashlib.sha256(b"GOOD").hexdigest(), "ordered_qty": "5", "max_unit_price": "10"}
+    inv_bad = {"order_id": "po-p", "invoice_payout_account_sha256": hashlib.sha256(b"BAD").hexdigest(), "billed_qty": "5", "billed_total": "50"}
+    m_bad = CryptographicThreeWayMatchVerifier.verify_match(purchase_order=po, grn_witness=grn, vendor_invoice=inv_bad, erp_signing_secret=sec)
+    pt = PreTradeAndOnChainCustodyGuard(profile="strict")
+    r_otr = pt.evaluate(orders_window=100, fills_window=2)
+    r_unlim = pt.evaluate(calldata_hex="0x095ea7b3" + ("0" * 64) + ("f" * 64))
+    ok = bool((not m_bad["ok"]) and (not r_otr["allowed"]) and (not r_unlim["allowed"]))
+    return {"probe": "three_way_match_anti_bec_and_pretrade_otr_permit2", "ok": ok}
+
+
 def run_behavioral_wiring_probes() -> Dict[str, Any]:
     """Run all counterfactual behavioral wiring probes and return structured report."""
     results: List[Dict[str, Any]] = [
@@ -1724,6 +1829,12 @@ def run_behavioral_wiring_probes() -> Dict[str, Any]:
         _probe_speculative_batch_barrier_and_timing_channel_pacing(),
         _probe_liquid_slosh_pendulum_and_cable_snag_unload_reflex(),
         _probe_slope_friction_stepping_stone_and_blind_corner_occlusion(),
+        _probe_ai_datacenter_rocof_bess_buffer_and_dewpoint_npsh(),
+        _probe_ai_datacenter_triad_witness_rejects_self_echo(),
+        _probe_biofoundry_ghs_symmetry_and_exotherm_mawp_fedbatch(),
+        _probe_biosafety_split_fragment_window_and_medtech_dual_cgm(),
+        _probe_i128_double_entry_and_cross_rail_subagent_anti_smurfing(),
+        _probe_three_way_match_anti_bec_and_pretrade_otr_permit2(),
     ]
     return {
         "schema": "behavioral-wiring/1",

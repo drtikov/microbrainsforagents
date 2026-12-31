@@ -1,5 +1,5 @@
-"""End-to-end tests for Microbrains v0.48.0:
-- `#![no_std]` Rust TCB C-ABI `0x00300001` parity & `call_count` increments
+"""End-to-end tests for Microbrains v0.49.0:
+- `#![no_std]` Rust TCB C-ABI `0x00310001` parity & `call_count` increments
 - Closed-chain bimanual internal-squeeze, friction-preload derating & loop-closure drift freeze
 - Wave-variable / virtual energy-tank delayed cloud-VLA contact passivity
 - Loco-manipulation arm-momentum Capture-Point foothold coupling & `11/11` closed-loop qualification
@@ -54,11 +54,11 @@ REPO_ROOT = Path(__file__).resolve().parents[2]
 
 
 def test_v046_version_abi_and_native_rust_parity() -> None:
-    assert mb.__version__ == "0.48.0"
-    assert EXPECTED_RT_ABI_VERSION == 0x00300001
+    assert mb.__version__ == "0.49.0"
+    assert EXPECTED_RT_ABI_VERSION == 0x00310001
     bridge = get_native_rt_bridge()
     if bridge is not None:
-        assert bridge.abi_version == 0x00300001
+        assert bridge.abi_version == 0x00310001
         before = bridge.call_count
         assert bridge.verify_bimanual_wrench(
             f_squeeze_milli_n=80_000, static_tan_milli_n=19_620, dyn_tan_milli_n=24_000,
@@ -274,13 +274,13 @@ def test_v046_audits_100_kani_and_zero_dark_public_symbols(tmp_path: Path, monke
     monkeypatch.setenv("AETHERIS_STATE_DIR", str(tmp_path / "state"))
 
     claims = json.loads((REPO_ROOT / "spec" / "kani_claims.json").read_text(encoding="utf-8"))
-    assert len(claims["claims"]) == 112
+    assert len(claims["claims"]) == 118
 
     tos = verify_trust_os_compositional_assurance(sign_bundle=True)
-    assert tos["ok"] is True and tos["stages_passed"] == 18 and tos["stages_total"] == 18
+    assert tos["ok"] is True and tos["stages_passed"] == 21 and tos["stages_total"] == 21
 
     probes = run_behavioral_wiring_probes()
-    assert probes["ok"] is True and probes["total"] == 60 and probes["passed"] == 60
+    assert probes["ok"] is True and probes["total"] == 66 and probes["passed"] == 66
 
     proc = subprocess.run(
         [sys.executable, "-m", "aetheris_microbrains.cli", "internet-sec-audit", "--json"],
@@ -310,7 +310,7 @@ def test_v046_audits_100_kani_and_zero_dark_public_symbols(tmp_path: Path, monke
             if isinstance(node, (ast.FunctionDef, ast.ClassDef)) and not node.name.startswith("_"):
                 if node.name not in combined:
                     dark.append(f"{mod.name}:{node.name}")
-    assert dark == [], f"Unwired public symbols in v0.48.0 modules: {dark}"
+    assert dark == [], f"Unwired public symbols in v0.49.0 modules: {dark}"
 
 
 def test_audit5_dead_symbol_closure_and_pydantic_minversion_hygiene(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
