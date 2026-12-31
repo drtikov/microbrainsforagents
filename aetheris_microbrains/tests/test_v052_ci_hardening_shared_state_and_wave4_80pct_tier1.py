@@ -106,7 +106,7 @@ def test_wave4_maritime_water_bms_rf_exo_ui_and_native_parity() -> None:
 
 
 def test_v052_tiers_82pct_probes_trust_os_kani_and_zero_dark_symbols() -> None:
-    assert __version__ == "0.53.0"
+    assert __version__ == "0.54.0"
     tiers = load_and_verify_capability_tiers()
     assert tiers["ok"] is True and tiers["spec_core_parity_ok"] is True
     assert tiers["tier_counts"]["tier_1_fault_and_service_verified"] == 76
@@ -116,10 +116,10 @@ def test_v052_tiers_82pct_probes_trust_os_kani_and_zero_dark_symbols() -> None:
     assert sum(tiers["tier_counts"].values()) == 76
 
     probes = run_behavioral_wiring_probes()
-    assert probes["ok"] is True and (probes["passed"], probes["total"]) == (96, 96)
+    assert probes["ok"] is True and (probes["passed"], probes["total"]) == (100, 100)
 
     tos = verify_trust_os_compositional_assurance(sign_bundle=False)
-    assert tos["ok"] is True and (tos["stages_passed"], tos["stages_total"]) == (33, 33)
+    assert tos["ok"] is True and (tos["stages_passed"], tos["stages_total"]) == (35, 35)
 
     kani = json.loads((REPO_ROOT / "spec" / "kani_claims.json").read_text(encoding="utf-8"))
     assert len(kani["claims"]) == 144

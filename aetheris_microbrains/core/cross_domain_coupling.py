@@ -654,8 +654,106 @@ class CrossDomainCouplingBus:
                 "magnet_quench_or_pyrophoric_alarm_active": self._magnet_quench_or_pyrophoric_alarm_active,
                 "ashrae_smoke_or_bms_runaway_active": self._ashrae_smoke_or_bms_runaway_active,
                 "rpki_or_dfs_emergency_active": self._rpki_or_dfs_emergency_active,
+                "legal_hold_active": self._legal_hold_active,
+                "adsb_lgs_airspace_intrusion": self._adsb_lgs_airspace_intrusion,
                 "integrity_events_count": len(self._integrity_events),
             }
+
+    def restore(self, data: Optional[Mapping[str, Any]]) -> None:
+        """Two-phase validated restore of all cross-domain interlock latches and sets (`v0.54.0`)."""
+        if data is None:
+            return
+        if not isinstance(data, Mapping):
+            raise ValueError("coupling_bus snapshot must be a mapping")
+
+        bool_attrs = (
+            ("thermal_headroom_ok", "_thermal_headroom_ok"),
+            ("grid_reserve_ok", "_grid_reserve_ok"),
+            ("sci_holdout_contaminated", "_sci_holdout_contaminated"),
+            ("sci_harking_detected", "_sci_harking_detected"),
+            ("biosafety_hold_active", "_biosafety_hold_active"),
+            ("cryo_quench_odh_active", "_cryo_quench_odh_active"),
+            ("pyrophoric_transport_active", "_pyrophoric_transport_active"),
+            ("subsurface_seismic_red_alert_active", "_subsurface_seismic_red_alert_active"),
+            ("industrial_thermal_or_lel_evacuation_latch", "_industrial_thermal_or_lel_evacuation_latch"),
+            ("offshore_hvdc_curtailment_active", "_offshore_hvdc_curtailment_active"),
+            ("numerical_instability_detected", "_numerical_instability_detected"),
+            ("ot_telemetry_spoofing_lockdown_active", "_ot_telemetry_spoofing_lockdown_active"),
+            ("civil_structural_load_restriction_active", "_civil_structural_load_restriction_active"),
+            ("unverified_fault_window_lot_quarantined", "_unverified_fault_window_lot_quarantined"),
+            ("lng_esd_cryo_vapor_exclusion_active", "_lng_esd_cryo_vapor_exclusion_active"),
+            ("swarm_oversight_subversion_lockdown_active", "_swarm_oversight_subversion_lockdown_active"),
+            ("verifier_leak_or_cheat_quarantine_active", "_verifier_leak_or_cheat_quarantine_active"),
+            ("deceptive_checkpoint_deployment_blocked", "_deceptive_checkpoint_deployment_blocked"),
+            ("autonomous_breach_containment_freeze_active", "_autonomous_breach_containment_freeze_active"),
+            ("bess_runaway_isolated", "_bess_runaway_isolated"),
+            ("grid_rocof_disturbance_active", "_grid_rocof_disturbance_active"),
+            ("sis_2oo3_esd_active", "_sis_2oo3_esd_active"),
+            ("magnet_quench_or_pyrophoric_alarm_active", "_magnet_quench_or_pyrophoric_alarm_active"),
+            ("ashrae_smoke_or_bms_runaway_active", "_ashrae_smoke_or_bms_runaway_active"),
+            ("rpki_or_dfs_emergency_active", "_rpki_or_dfs_emergency_active"),
+            ("legal_hold_active", "_legal_hold_active"),
+            ("adsb_lgs_airspace_intrusion", "_adsb_lgs_airspace_intrusion"),
+        )
+        set_attrs = (
+            ("open_qa_cohorts", "_open_qa_cohorts"),
+            ("retracted_sci_claims", "_retracted_sci_claims"),
+            ("tainted_splits", "_tainted_splits"),
+            ("tainted_lots", "_tainted_lots"),
+            ("gmp_coi_or_oos_latched_lots", "_gmp_coi_or_oos_latched_lots"),
+        )
+
+        # Phase 1: validate every field before mutating any state.
+        staged_bools: Dict[str, bool] = {}
+        for key, attr in bool_attrs:
+            if key in data:
+                val = data[key]
+                if not isinstance(val, bool):
+                    raise ValueError(f"coupling_bus.{key} must be bool, got {type(val).__name__}")
+                staged_bools[attr] = val
+
+        staged_sets: Dict[str, Set[str]] = {}
+        for key, attr in set_attrs:
+            if key in data:
+                raw_seq = data[key]
+                if not isinstance(raw_seq, (list, tuple, set, frozenset)):
+                    raise ValueError(f"coupling_bus.{key} must be a sequence/set")
+                staged_sets[attr] = {str(x).strip().lower() for x in raw_seq if str(x).strip()}
+
+        staged_twm: Optional[Dict[str, bool]] = None
+        if "three_way_match" in data:
+            raw_twm = data["three_way_match"]
+            if not isinstance(raw_twm, Mapping):
+                raise ValueError("coupling_bus.three_way_match must be a mapping")
+            staged_twm = {}
+            for k, v in raw_twm.items():
+                if not isinstance(v, bool):
+                    raise ValueError(f"coupling_bus.three_way_match[{k!r}] must be bool")
+                staged_twm[str(k).strip().lower()] = v
+
+        staged_assets: Optional[Dict[str, Set[str]]] = None
+        if "protected_assets" in data:
+            raw_pa = data["protected_assets"]
+            if not isinstance(raw_pa, Mapping):
+                raise ValueError("coupling_bus.protected_assets must be a mapping")
+            staged_assets = {}
+            for k, v in raw_pa.items():
+                if not isinstance(v, (list, tuple, set, frozenset)):
+                    raise ValueError(f"coupling_bus.protected_assets[{k!r}] must be a sequence/set")
+                staged_assets[str(k).strip().lower()] = {
+                    str(d).strip().lower() for d in v if str(d).strip()
+                }
+
+        # Phase 2: atomic commit under lock.
+        with self._lock:
+            for attr, val in staged_bools.items():
+                setattr(self, attr, val)
+            for attr, val_set in staged_sets.items():
+                setattr(self, attr, val_set)
+            if staged_twm is not None:
+                self._three_way_match = staged_twm
+            if staged_assets is not None:
+                self._protected_assets = staged_assets
 
 
 def compile_domain_spec_to_apir_v2(

@@ -913,6 +913,33 @@ def decide(
                 1,
             )
 
+        # Layer 1 canonical URL / SSRF / IMDS screening for fetch/network tool calls (v0.54.0)
+        if isinstance(input_data, dict):
+            raw_url = input_data.get("url")
+            if raw_url is None and isinstance(input_data.get("tool_input"), dict):
+                raw_url = input_data["tool_input"].get("url")
+            if isinstance(raw_url, str) and raw_url.strip() and (
+                clean_tool in {"webfetch", "web_fetch", "fetch", "http_get", "http_post", "curl"}
+                or "fetch" in clean_tool
+                or "http" in clean_tool
+            ):
+                from .net_canonical_authority import check_host_or_url_canonical
+
+                url_ok, url_reason = check_host_or_url_canonical(
+                    raw_url,
+                    allow_loopback=False,
+                    allow_private=False,
+                    resolve_dns=False,
+                )
+                if not url_ok:
+                    return _finish(
+                        "deny",
+                        url_reason,
+                        ["deny"],
+                        "layer1_url_ssrf_veto",
+                        1,
+                    )
+
         if cmd_str:
             _is_ps_tool = raw_tool in {"powershell", "pwsh"} or clean_tool in {"powershell", "pwsh"}
             sh_res = analyze_shell_command(cmd_str, policy=cfg, force_powershell=_is_ps_tool)

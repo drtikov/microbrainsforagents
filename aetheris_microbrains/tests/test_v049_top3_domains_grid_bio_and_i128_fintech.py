@@ -46,7 +46,7 @@ from aetheris_microbrains.core.native_rt_bridge import (
 
 
 def test_v049_version_abi_and_18_tier1_domains():
-    assert __version__ == "0.53.0"
+    assert __version__ == "0.54.0"
     assert EXPECTED_RT_ABI_VERSION == 0x00350001
     tiers = load_and_verify_capability_tiers()
     assert tiers["ok"] is True
@@ -259,11 +259,11 @@ def test_v049_gateway_wiring_probes_trust_os_and_cli(tmp_path, monkeypatch):
 
     probes = run_behavioral_wiring_probes()
     assert probes["ok"] is True
-    assert (probes["passed"], probes["total"]) == (96, 96)
+    assert (probes["passed"], probes["total"]) == (100, 100)
 
     tos = verify_trust_os_compositional_assurance(sign_bundle=True)
     assert tos["ok"] is True
-    assert (tos["stages_passed"], tos["stages_total"]) == (33, 33)
+    assert (tos["stages_passed"], tos["stages_total"]) == (35, 35)
 
     cp = subprocess.run(
         [sys.executable, "-m", "aetheris_microbrains.cli", "tier1-domains-audit", "--json"],

@@ -28,6 +28,9 @@ from typing import Any, Dict, Mapping, Optional
 _IDENT_RE = re.compile(r"^[A-Za-z_][A-Za-z0-9_]{0,63}$")
 _MAX_ROWS_PER_TABLE = 4096
 _DEFAULT_TTL_S = 900.0
+STRICT_PERSISTENCE_PROFILES: frozenset[str] = frozenset(
+    {"strict", "prod", "embodied", "production", "safety_critical"}
+)
 _EXCEPTION_TELEMETRY_LOCK = threading.Lock()
 _RECENT_SECURITY_EXCEPTIONS: list[Dict[str, Any]] = []
 
@@ -112,16 +115,30 @@ class SharedSecurityStateStore:
 
     _TABLES = frozenset({"channel_capacity", "dns_pins", "capability_decay"})
 
-    def __init__(self, state_dir: Optional[Path | str] = None, *, max_rows: int = _MAX_ROWS_PER_TABLE) -> None:
+    def __init__(
+        self,
+        state_dir: Optional[Path | str] = None,
+        *,
+        max_rows: int = _MAX_ROWS_PER_TABLE,
+        require_persistence: bool = False,
+        profile: Optional[str] = None,
+    ) -> None:
         self.state_dir = Path(state_dir) if state_dir is not None else _resolve_default_state_dir()
         self.db_path = self.state_dir / "shared_security_state.sqlite3"
         self.max_rows = max(64, int(max_rows))
+        prof = str(profile or "").strip().lower()
+        self.profile = prof or "dev"
+        self.require_persistence = bool(require_persistence or prof in STRICT_PERSISTENCE_PROFILES)
         self._lock = threading.Lock()
         self._mem_channel: Dict[str, Dict[str, Any]] = {}
         self._mem_dns: Dict[str, Dict[str, Any]] = {}
         self._mem_decay: Dict[str, Dict[str, Any]] = {}
         self._sqlite_ok = False
         self._init_db()
+
+    def is_persistent_ready(self) -> bool:
+        """Return True iff the backing SQLite-WAL store initialized cleanly."""
+        return bool(self._sqlite_ok)
 
     def _connect(self) -> sqlite3.Connection:
         conn = sqlite3.connect(str(self.db_path), timeout=2.5, isolation_level=None)
@@ -164,7 +181,12 @@ class SharedSecurityStateStore:
                 os.chmod(self.db_path, 0o600)
             self._sqlite_ok = True
         except Exception as exc:
-            record_security_exception_telemetry("shared_security_state", "init_db", exc, fail_closed=False)
+            record_security_exception_telemetry(
+                "shared_security_state",
+                "init_db",
+                exc,
+                fail_closed=self.require_persistence,
+            )
             self._sqlite_ok = False
 
     def _prune_table_unlocked(
@@ -237,6 +259,22 @@ class SharedSecurityStateStore:
 
         with self._lock:
             if not self._sqlite_ok:
+                if self.require_persistence:
+                    record_security_exception_telemetry(
+                        "shared_security_state",
+                        "step_channel_capacity_unavailable",
+                        RuntimeError("shared_security_state_persistence_unavailable"),
+                        fail_closed=True,
+                    )
+                    return {
+                        "allow": False,
+                        "bits_milli": max_bits_milli + 1,
+                        "max_bits_milli": max_bits_milli,
+                        "strikes": 1,
+                        "persisted": False,
+                        "fail_closed": True,
+                        "reason": "shared_security_state_persistence_unavailable",
+                    }
                 rec = self._mem_channel.get(sid)
                 if rec is None or (now - rec["window_start_s"]) > window_s:
                     rec = {"bits_milli": 0, "strikes": 0, "window_start_s": now}
@@ -312,6 +350,14 @@ class SharedSecurityStateStore:
         payload = json.dumps(list(ips), ensure_ascii=True)
         with self._lock:
             if not self._sqlite_ok:
+                if self.require_persistence:
+                    record_security_exception_telemetry(
+                        "shared_security_state",
+                        "record_dns_pin_unavailable",
+                        RuntimeError("shared_security_state_persistence_unavailable"),
+                        fail_closed=True,
+                    )
+                    return
                 self._mem_dns[cache_key] = {"ips": list(ips), "quarantine_reason": quarantine_reason, "expires_at": exp}
                 return
             conn = self._connect()
@@ -338,6 +384,19 @@ class SharedSecurityStateStore:
         now = float(time.time() if now_s is None else now_s)
         with self._lock:
             if not self._sqlite_ok:
+                if self.require_persistence:
+                    record_security_exception_telemetry(
+                        "shared_security_state",
+                        "get_dns_pin_unavailable",
+                        RuntimeError("shared_security_state_persistence_unavailable"),
+                        fail_closed=True,
+                    )
+                    return {
+                        "ips": [],
+                        "quarantine_reason": "shared_security_state_persistence_unavailable",
+                        "expires_at": now + 60.0,
+                        "fail_closed": True,
+                    }
                 rec = self._mem_dns.get(cache_key)
                 if rec and float(rec["expires_at"]) > now:
                     return dict(rec)
@@ -375,6 +434,20 @@ class SharedSecurityStateStore:
         exp_default = now + float(ttl_s) if ttl_s is not None else (now + _DEFAULT_TTL_S)
         with self._lock:
             if not self._sqlite_ok:
+                if self.require_persistence:
+                    record_security_exception_telemetry(
+                        "shared_security_state",
+                        "step_capability_decay_unavailable",
+                        RuntimeError("shared_security_state_persistence_unavailable"),
+                        fail_closed=True,
+                    )
+                    return {
+                        "allow": False,
+                        "uses": 0,
+                        "persisted": False,
+                        "fail_closed": True,
+                        "reason": "shared_security_state_persistence_unavailable",
+                    }
                 rec = self._mem_decay.get(key)
                 if rec is None or (ttl_s is not None and float(rec["expires_at"]) <= now):
                     rec = {"uses": 0, "expires_at": exp_default}
@@ -426,10 +499,29 @@ _DEFAULT_SHARED_STATE_STORE: Optional[SharedSecurityStateStore] = None
 _DEFAULT_STORE_LOCK = threading.Lock()
 
 
-def get_shared_security_state_store() -> SharedSecurityStateStore:
+def get_shared_security_state_store(
+    *,
+    profile: Optional[str] = None,
+    require_persistence: Optional[bool] = None,
+) -> SharedSecurityStateStore:
     global _DEFAULT_SHARED_STATE_STORE
     with _DEFAULT_STORE_LOCK:
         env_dir = str(os.environ.get("AETHERIS_STATE_DIR", "")).strip()
-        if _DEFAULT_SHARED_STATE_STORE is None or (env_dir and str(_DEFAULT_SHARED_STATE_STORE.state_dir) != env_dir):
-            _DEFAULT_SHARED_STATE_STORE = SharedSecurityStateStore()
+        eff_profile = str(
+            profile if profile is not None else os.environ.get("AETHERIS_PROFILE", "dev")
+        ).strip().lower()
+        eff_req = (
+            bool(require_persistence)
+            if require_persistence is not None
+            else (eff_profile in STRICT_PERSISTENCE_PROFILES)
+        )
+        if (
+            _DEFAULT_SHARED_STATE_STORE is None
+            or (env_dir and str(_DEFAULT_SHARED_STATE_STORE.state_dir) != env_dir)
+            or _DEFAULT_SHARED_STATE_STORE.require_persistence != eff_req
+        ):
+            _DEFAULT_SHARED_STATE_STORE = SharedSecurityStateStore(
+                profile=eff_profile,
+                require_persistence=eff_req,
+            )
         return _DEFAULT_SHARED_STATE_STORE

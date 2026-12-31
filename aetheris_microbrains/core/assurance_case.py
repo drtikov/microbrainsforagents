@@ -544,6 +544,38 @@ def verify_trust_os_compositional_assurance(*, sign_bundle: bool = True) -> Dict
         and isinstance(_exc33, list)
     )
 
+    # Stage 34: Strict fail-closed persistence & crash-safe CrossDomainCouplingBus v3 restore
+    from .domain_gateway import DomainEnvelopeGateway
+
+    with _tf28.TemporaryDirectory() as _td34:
+        _st34 = SharedSecurityStateStore(_td34, profile="strict")
+        _st34._sqlite_ok = False
+        _r34 = _st34.step_persistent_channel_capacity("tos-34", added_bits_milli=10)
+    _gw34_a = DomainEnvelopeGateway()
+    _gw34_a.coupling_bus.set_wave5_governance_and_airspace_alarms(legal_hold_active=True)
+    _snap34 = _gw34_a.export_state()
+    _gw34_b = DomainEnvelopeGateway()
+    _gw34_b.load_state(_snap34)
+    _v34 = _gw34_b.coupling_bus.check_coupling("cloud_sre", "delete_bucket", {})
+    s34_ok = bool(
+        not _r34["allow"]
+        and _r34.get("fail_closed") is True
+        and _snap34.get("snapshot_version") == 3
+        and _v34 is not None
+        and not _v34.allowed
+    )
+
+    # Stage 35: Per-domain 76/76 evidence matrix with explicit not_claimed field validation
+    from .domain_evidence_matrix import build_domain_evidence_matrix
+
+    _mat35 = build_domain_evidence_matrix()
+    s35_ok = bool(
+        _mat35["ok"]
+        and _mat35["total_domains"] == 76
+        and _mat35["verified_domains"] == 76
+        and _mat35["operational_field_validation"] == "not_claimed"
+    )
+
     stages = {
         "1_strict_json_rfc8259": s1_ok,
         "2_fail_closed_policy_equivalence": s2_ok,
@@ -578,6 +610,8 @@ def verify_trust_os_compositional_assurance(*, sign_bundle: bool = True) -> Dict
         "31_wave5_autonomy_rl_swarm_commerce_legal": s31_ok,
         "32_wave5_sterile_haccp_lpbf_optics_ag_ras_heritage_geo": s32_ok,
         "33_100pct_tier1_quarantine_eviction_and_telemetry": s33_ok,
+        "34_strict_persistence_and_coupling_bus_v3_restore": s34_ok,
+        "35_per_domain_76_evidence_matrix_epistemic_honesty": s35_ok,
     }
 
     report = {
@@ -593,7 +627,7 @@ def verify_trust_os_compositional_assurance(*, sign_bundle: bool = True) -> Dict
     }
     gsn = build_case_from_compliance(
         report,
-        system_name="Aetheris Trust-OS v0.53.0",
+        system_name="Aetheris Trust-OS v0.54.0",
         evidence_levels={f"TRUST-OS-{k.upper()}": "E3" for k in stages},
     )
     bundle: Dict[str, Any] = {

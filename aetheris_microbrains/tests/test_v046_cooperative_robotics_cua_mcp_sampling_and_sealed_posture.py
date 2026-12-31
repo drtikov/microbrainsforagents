@@ -54,7 +54,7 @@ REPO_ROOT = Path(__file__).resolve().parents[2]
 
 
 def test_v046_version_abi_and_native_rust_parity() -> None:
-    assert mb.__version__ == "0.53.0"
+    assert mb.__version__ == "0.54.0"
     assert EXPECTED_RT_ABI_VERSION == 0x00350001
     bridge = get_native_rt_bridge()
     if bridge is not None:
@@ -277,10 +277,10 @@ def test_v046_audits_100_kani_and_zero_dark_public_symbols(tmp_path: Path, monke
     assert len(claims["claims"]) == 144
 
     tos = verify_trust_os_compositional_assurance(sign_bundle=True)
-    assert tos["ok"] is True and tos["stages_passed"] == 33 and tos["stages_total"] == 33
+    assert tos["ok"] is True and tos["stages_passed"] == 35 and tos["stages_total"] == 35
 
     probes = run_behavioral_wiring_probes()
-    assert probes["ok"] is True and probes["total"] == 96 and probes["passed"] == 96
+    assert probes["ok"] is True and probes["total"] == 100 and probes["passed"] == 100
 
     proc = subprocess.run(
         [sys.executable, "-m", "aetheris_microbrains.cli", "internet-sec-audit", "--json"],

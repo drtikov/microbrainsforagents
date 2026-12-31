@@ -1068,7 +1068,7 @@ def main(argv: Optional[List[str]] = None) -> int:
 
     p_t1d = sub.add_parser(
         "tier1-domains-audit",
-        help="Run v0.53.0 Waves 1-5 Tier-1 vertical qualification suites (76/76 = 100.0%% Tier-1 domains)",
+        help="Run v0.54.0 Waves 1-5 Tier-1 vertical qualification suites (76/76 = 100.0%% Tier-1 domains)",
     )
     p_t1d.add_argument("--json", action="store_true", help="Output Tier-1 domains audit report as JSON")
 
@@ -1462,6 +1462,13 @@ def main(argv: Optional[List[str]] = None) -> int:
         page.add_argument("--previous", type=Path, help="Compare prior domain inventory JSON")
         if view == "doctor":
             page.add_argument("domain")
+
+    p_dem = sub.add_parser(
+        "domain-evidence-matrix",
+        help="Emit per-domain 76/76 machine-readable evidence matrix (operational field validation marked not_claimed)",
+    )
+    p_dem.add_argument("--json", action="store_true", help="Output evidence matrix as JSON")
+    p_dem.add_argument("--output", default=None, help="Optional path to write JSON matrix")
 
     p_vd = sub.add_parser("verify-domains", help="Statically verify declarative domain cartridges (Mini-OS 21)")
     p_vd.add_argument("--json", action="store_true", help="Output domain verification report as JSON")
@@ -2099,7 +2106,7 @@ def main(argv: Optional[List[str]] = None) -> int:
             pub32 = ed25519_public_key_from_seed(seed32)
             stmt = {
                 "_type": "https://in-toto.io/Statement/v1",
-                "subject": [{"name": "aetheris_microbrains-0.53.0.whl", "digest": {"sha256": demo_sha}}],
+                "subject": [{"name": "aetheris_microbrains-0.54.0.whl", "digest": {"sha256": demo_sha}}],
                 "predicateType": "https://slsa.dev/provenance/v1",
                 "predicate": {
                     "buildDefinition": {
@@ -3703,6 +3710,19 @@ def main(argv: Optional[List[str]] = None) -> int:
                 print(row["domain"], row["readiness"], row["checks"], row["validator"],
                       row.get("optional_dependencies", {}))
         return 0 if report["ok"] else 2
+
+    if known.command == "domain-evidence-matrix":
+        from .core.domain_evidence_matrix import build_domain_evidence_matrix
+
+        mat = build_domain_evidence_matrix()
+        out_path = getattr(known, "output", None)
+        if out_path:
+            Path(out_path).write_text(json.dumps(mat, indent=2, ensure_ascii=False), encoding="utf-8")
+        if known.json or not out_path:
+            print(json.dumps(mat, indent=2, ensure_ascii=False))
+        else:
+            print(f"domain_evidence_matrix_ok={mat['ok']} verified={mat['verified_domains']}/{mat['total_domains']} field_validation={mat['operational_field_validation']}")
+        return 0 if mat["ok"] else 2
 
     if known.command == "verify-domains":
         from .core.domain_cartridges import build_builtin_domain_specs

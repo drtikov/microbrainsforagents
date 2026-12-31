@@ -1,6 +1,6 @@
 {
   "schema": "capability-tiers/1",
-  "version": "0.53.0",
+  "version": "0.54.0",
   "tiers": {
     "tier_1_fault_and_service_verified": {
       "label": "Tier 1 \u2014 Fault & Service Verified (2PCEC / Receiver Witness / Negative Controls)",

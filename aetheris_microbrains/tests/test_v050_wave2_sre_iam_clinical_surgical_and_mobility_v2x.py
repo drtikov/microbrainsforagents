@@ -346,10 +346,10 @@ def test_v050_tiers_probes_trust_os_and_kani_claims() -> None:
     assert sum(tiers["tier_counts"].values()) == 76
 
     probes = run_behavioral_wiring_probes()
-    assert probes["ok"] is True and probes["total"] == 96 and probes["passed"] == 96
+    assert probes["ok"] is True and probes["total"] == 100 and probes["passed"] == 100
 
     tos = verify_trust_os_compositional_assurance(sign_bundle=False)
-    assert tos["ok"] is True and tos["stages_total"] == 33 and tos["stages_passed"] == 33
+    assert tos["ok"] is True and tos["stages_total"] == 35 and tos["stages_passed"] == 35
 
     kani = json.loads((REPO_ROOT / "spec" / "kani_claims.json").read_text(encoding="utf-8"))
     assert len(kani["claims"]) == 144

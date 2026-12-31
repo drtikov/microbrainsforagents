@@ -1190,7 +1190,7 @@ class DomainEnvelopeGateway:
                     "fsm_entered_at_s": float(eng.fsm.entered_at_s) if eng.fsm is not None else None,
                 }
         return {
-            "snapshot_version": 2,
+            "snapshot_version": 3,
             "quant_vol_q_hat": float(self.envelopes["quant"].vol_monitor.q_hat),
             "quant_vol_steps": int(self.envelopes["quant"].vol_monitor.steps),
             "quant_vol_aborts": int(self.envelopes["quant"].vol_monitor.aborts),
@@ -1198,15 +1198,16 @@ class DomainEnvelopeGateway:
             "gpu_loss_steps": int(self.envelopes["gpu"].loss_monitor.steps),
             "gpu_loss_aborts": int(self.envelopes["gpu"].loss_monitor.aborts),
             "universal_domains": univ_state,
+            "coupling_bus": self.coupling_bus.snapshot(),
         }
 
     def load_state(self, state: Optional[Mapping[str, Any]]) -> None:
-        """Two-phase atomic restore of drift-monitor quantiles and UniversalDomainEngine states."""
+        """Two-phase atomic restore of drift-monitor quantiles, UniversalDomainEngine states, and CrossDomainCouplingBus."""
         if not isinstance(state, Mapping):
             return
         if "snapshot_version" in state:
             ver = state["snapshot_version"]
-            if ver not in (1, 2):
+            if ver not in (1, 2, 3):
                 raise ValueError(f"Unsupported gateway state snapshot_version: {ver!r}")
 
         def _parse_finite_float(val: Any, field_name: str) -> float:
@@ -1277,7 +1278,16 @@ class DomainEnvelopeGateway:
                         )
                 staged_univ.append((eng, parsed_dom))
 
+        staged_coupling: Optional[Mapping[str, Any]] = None
+        if "coupling_bus" in state and state["coupling_bus"] is not None:
+            cb_raw = state["coupling_bus"]
+            if not isinstance(cb_raw, Mapping):
+                raise ValueError("coupling_bus must be a mapping")
+            staged_coupling = cb_raw
+
         # Phase 2: apply validated updates.
+        if staged_coupling is not None:
+            self.coupling_bus.restore(staged_coupling)
         q_mon = self.envelopes["quant"].vol_monitor
         for attr, val in staged_q.items():
             setattr(q_mon, attr, val)
