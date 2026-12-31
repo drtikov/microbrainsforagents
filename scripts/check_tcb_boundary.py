@@ -134,6 +134,9 @@ TIER0_STRICT_FIREWALL_MODULES: Set[str] = set(MINIMAL_TCB_MODULES) | {
     "core/cemcs_policy_synthesizer_and_killchain_capacity",
     "core/nonrigid_slosh_snag_and_traversability_cbf",
     "core/ai_datacenter_grid_and_liquid_cooling_supervisor",
+    "core/cloud_sre_db_iam_and_netops_supervisor",
+    "core/clinical_surgical_radonc_and_gmp_supervisor",
+    "core/autonomous_mobility_space_v2x_and_v2g_supervisor",
     "core/biofoundry_calorimetry_and_closed_loop_medtech_guard",
     "core/exact_i128_treasury_onchain_and_pretrade_guard",
 }
