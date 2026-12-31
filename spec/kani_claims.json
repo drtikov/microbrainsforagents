@@ -1239,6 +1239,66 @@
         "goal_124_1",
         "goal_124_2"
       ]
+    },
+    {
+      "harness": "formal_proofs::kani_proofs::proof_strict_profile_env_downgrade_lockdown_blocks_unleashed_bypass",
+      "lane": "nightly",
+      "scope": "Symbolic profile tiers, 16-bit env masks, loopback flags, and lease bits prove strict/prod/embodied profiles never accept downgrade env vars without verified break-glass leases and non-loopback unauth is always denied.",
+      "excluded": "Out-of-band OS root compromise modifying process memory or binary",
+      "required_covers": [
+        "goal_125_1",
+        "goal_125_2"
+      ]
+    },
+    {
+      "harness": "formal_proofs::kani_proofs::proof_iec61511_2oo3_voter_trips_on_dual_breach_fault_or_spread_masking",
+      "lane": "nightly",
+      "scope": "Symbolic 3-channel sensor readings, fault bitmasks, and dwell times prove dual faults, dual breaches, single-fault+breach, and persistent spread discrepancies trip fail-safe ESD.",
+      "excluded": "Common-cause physical destruction of all 3 analog sensors simultaneously",
+      "required_covers": [
+        "goal_126_1",
+        "goal_126_2"
+      ]
+    },
+    {
+      "harness": "formal_proofs::kani_proofs::proof_semenov_exotherm_joukowsky_water_hammer_and_molten_moisture_bounds",
+      "lane": "nightly",
+      "scope": "Symbolic heat generation, charge moisture, and valve closure delta prove Semenov runaway ESD, steam-explosion denial, and Joukowsky water-hammer surge clamping within MAWP headroom.",
+      "excluded": "Transient two-phase cavitation wave reflection beyond 1D Joukowsky model",
+      "required_covers": [
+        "goal_127_1",
+        "goal_127_2"
+      ]
+    },
+    {
+      "harness": "formal_proofs::kani_proofs::proof_h2_crossover_lel_lng_rollover_density_and_seismic_traffic_light",
+      "lane": "nightly",
+      "scope": "Symbolic H2-in-O2 ppm, LNG bottom density, and seismic magnitude prove inert purge trip >= 2% LEL, rollover denial on inversion, and red-zone injection halt.",
+      "excluded": "Multi-tank vapor dispersion plume fluid dynamics",
+      "required_covers": [
+        "goal_128_1",
+        "goal_128_2"
+      ]
+    },
+    {
+      "harness": "formal_proofs::kani_proofs::proof_semiconductor_pyrophoric_n2_purge_automaton_blocks_unpurged_vent",
+      "lane": "nightly",
+      "scope": "Symbolic purge cycle history, completion/abort flags, and hydride concentration prove aborted purges reset to 0 and unpurged chambers never vent or open.",
+      "excluded": "Physical gasket permeability drift and sensor calibration lag",
+      "required_covers": [
+        "goal_129_1",
+        "goal_129_2"
+      ]
+    },
+    {
+      "harness": "formal_proofs::kani_proofs::proof_superconducting_quench_resistive_voltage_and_mk_cryo_thermal_budget",
+      "lane": "nightly",
+      "scope": "Symbolic magnet voltage, dI/dt, and microwave pulse power prove dump-resistor trip on resistive voltage quench and dilution-fridge mK cooling-power clamping.",
+      "excluded": "3D eddy-current quench propagation inside copper stabilizer matrix",
+      "required_covers": [
+        "goal_130_1",
+        "goal_130_2"
+      ]
     }
   ]
 }

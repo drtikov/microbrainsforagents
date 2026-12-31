@@ -46,7 +46,52 @@ def run(root):
     )
 
 
+def verify_symbolic_harness_adequacy(core_src_dir: Path) -> int:
+    """Reject any `#[kani::proof]` harness with zero `kani::any` bindings or bool-only selectors."""
+    offenders = []
+    checked = 0
+    for src in sorted(core_src_dir.rglob("*.rs")):
+        text = src.read_text(encoding="utf8")
+        if "#[kani::proof]" not in text:
+            continue
+        parts = text.split("#[kani::proof]")
+        for blk in parts[1:]:
+            fn_m = re.search(r"fn\s+([A-Za-z0-9_]+)\s*\(", blk)
+            if not fn_m:
+                continue
+            name = fn_m.group(1)
+            checked += 1
+            # Extract up to matching brace of the proof function
+            open_idx = blk.find("{", fn_m.end())
+            if open_idx == -1:
+                offenders.append(f"{name}:missing_body")
+                continue
+            depth = 0
+            end_idx = open_idx
+            for pos in range(open_idx, len(blk)):
+                ch = blk[pos]
+                if ch == "{":
+                    depth += 1
+                elif ch == "}":
+                    depth -= 1
+                    if depth == 0:
+                        end_idx = pos
+                        break
+            body = blk[open_idx:end_idx]
+            typed_anys = re.findall(r"let\s+[^=;]+:\s*([A-Za-z0-9_\[\];\s]+)=\s*kani::any", body)
+            raw_any_count = body.count("kani::any")
+            if raw_any_count == 0:
+                offenders.append(f"{name}:zero_symbolic_inputs")
+            elif typed_anys and len(typed_anys) == raw_any_count and all(t.strip() == "bool" for t in typed_anys):
+                offenders.append(f"{name}:bool_only_symbolic_inputs")
+    if offenders:
+        raise RuntimeError("Non-symbolic Kani harness(es) rejected: " + ", ".join(offenders))
+    return checked
+
+
 def main():
+    adequate = verify_symbolic_harness_adequacy(CORE / "src")
+    print(adequate, "Kani harnesses passed symbolic adequacy check")
     with tempfile.TemporaryDirectory() as tmp:
         root = Path(tmp)
         n = native_copy(root)

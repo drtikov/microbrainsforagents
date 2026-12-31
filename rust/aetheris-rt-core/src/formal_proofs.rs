@@ -282,14 +282,31 @@ mod kani_proofs {
     #[kani::unwind(66)]
     fn proof_revocation_ring_deterministic_and_complete() {
         use crate::micro_os::RevocationRing;
+        let raw_t0: u16 = kani::any();
+        let raw_short: u8 = kani::any();
+        let raw_gap: u8 = kani::any();
+        let raw_long: u16 = kani::any();
+        let raw_id_a: u8 = kani::any();
+        let raw_id_b: u8 = kani::any();
+        let raw_id_c: u8 = kani::any();
+
+        let t0 = 100u64 + (raw_t0 % 400) as u64;
+        let t_exp = t0 + 10u64 + (raw_short % 40) as u64;
+        let t_now = t_exp + 1u64 + (raw_gap % 50) as u64;
+        let t_long = t_now + 500u64 + (raw_long % 1_000) as u64;
+
+        let tok_exp = [b'e', raw_id_a, 1, 1];
+        let tok_long = [b'l', raw_id_b, 2, 2];
+        let tok_new = [b'n', raw_id_c, 3, 3];
+
         let mut ring = RevocationRing::<2>::new();
-        ring.revoke(b"tok_exp", 100, 150);
-        ring.revoke(b"tok_long", 100, 5000);
-        // At t=200, tok_exp is expired and must be evicted before tok_long.
-        ring.revoke(b"tok_new", 200, 6000);
-        assert!(ring.is_revoked(b"tok_long"));
-        assert!(ring.is_revoked(b"tok_new"));
-        assert!(!ring.is_revoked(b"tok_exp"));
+        ring.revoke(&tok_exp, t0, t_exp);
+        ring.revoke(&tok_long, t0, t_long);
+        // At `t_now > t_exp`, `tok_exp` is expired and MUST be evicted before live `tok_long`.
+        ring.revoke(&tok_new, t_now, t_long + 100u64);
+        assert!(ring.is_revoked(&tok_long));
+        assert!(ring.is_revoked(&tok_new));
+        assert!(!ring.is_revoked(&tok_exp));
     }
 
     #[kani::proof]
@@ -1527,16 +1544,27 @@ mod kani_proofs {
         assert!(z.0 == 0.0 && z.1 == 0.0 && z.2 == 0.0);
         let one = quintic_blend_c2(1.0).unwrap();
         assert!(one.0 == 1.0 && one.1 == 0.0 && one.2 == 0.0);
-        let mid = quintic_blend_c2(0.5).unwrap();
-        assert!(mid.0 == 0.5 && mid.1 > 0.0 && mid.2 == 0.0);
 
+        let raw_u1: u16 = kani::any();
+        let raw_u2: u16 = kani::any();
+        let raw_oob: u16 = kani::any();
         let neg: bool = kani::any();
-        let bad_s = if neg { -0.25 } else { 1.25 };
+
+        let u1 = raw_u1 % 1_001;
+        let u2 = raw_u2 % 1_001;
+        let (lo, hi) = if u1 <= u2 { (u1, u2) } else { (u2, u1) };
+        let b1 = quintic_blend_c2((lo as f64) / 1_000.0).unwrap();
+        let b2 = quintic_blend_c2((hi as f64) / 1_000.0).unwrap();
+        assert!(0.0 <= b1.0 && b1.0 <= b2.0 && b2.0 <= 1.0);
+        assert!(b1.1 >= -1e-12 && b2.1 >= -1e-12);
+
+        let oob = 1.001 + ((raw_oob % 5_000) as f64) / 1_000.0;
+        let bad_s = if neg { -oob } else { oob };
         assert!(quintic_blend_c2(bad_s).is_none());
         assert!(quintic_blend_c2(f64::NAN).is_none());
 
         kani::cover!(neg, "goal_47_1");
-        kani::cover!(!neg, "goal_47_2");
+        kani::cover!(hi > lo, "goal_47_2");
     }
 
     #[kani::proof]
@@ -4856,6 +4884,271 @@ mod kani_proofs {
 
         kani::cover!(rep.verdict_code == V2G_VERDICT_PROJECTED_SAFE, "goal_124_1");
         kani::cover!(rep.verdict_code == V2G_VERDICT_SAFE_ALLOW, "goal_124_2");
+    }
+
+    #[kani::proof]
+    fn proof_strict_profile_env_downgrade_lockdown_blocks_unleashed_bypass() {
+        use crate::wave3_industrial_sis_cryo_fab_and_env_lockdown_tcb::{
+            evaluate_profile_env_downgrade_lockdown, ENV_BIT_ALLOW_UNAUTHENTICATED,
+            ENV_LOCKDOWN_ALLOW_BREAKGLASS_LEASE, ENV_LOCKDOWN_DENY_NON_LOOPBACK_UNAUTH,
+            ENV_LOCKDOWN_DENY_STRICT_ENV_DOWNGRADE,
+        };
+        let raw_tier: u8 = kani::any();
+        let mask: u16 = kani::any();
+        let is_loopback: bool = kani::any();
+        let lease_ok: bool = kani::any();
+        let tier = raw_tier % 4;
+
+        let rc = evaluate_profile_env_downgrade_lockdown(tier, mask, is_loopback, lease_ok);
+        if (mask & ENV_BIT_ALLOW_UNAUTHENTICATED) != 0 && !is_loopback {
+            assert_eq!(rc, ENV_LOCKDOWN_DENY_NON_LOOPBACK_UNAUTH);
+        } else if tier >= 1 && mask != 0 && !lease_ok {
+            assert_eq!(rc, ENV_LOCKDOWN_DENY_STRICT_ENV_DOWNGRADE);
+        } else if tier >= 1 && mask != 0 && lease_ok {
+            assert_eq!(rc, ENV_LOCKDOWN_ALLOW_BREAKGLASS_LEASE);
+        }
+
+        // Non-triviality anchor: clean strict profile without downgrade env bits allows.
+        let clean = evaluate_profile_env_downgrade_lockdown(1, 0, true, false);
+        assert_eq!(clean, 0);
+        kani::cover!(rc == ENV_LOCKDOWN_DENY_STRICT_ENV_DOWNGRADE, "goal_125_1");
+        kani::cover!(rc == ENV_LOCKDOWN_DENY_NON_LOOPBACK_UNAUTH, "goal_125_2");
+    }
+
+    #[kani::proof]
+    fn proof_iec61511_2oo3_voter_trips_on_dual_breach_fault_or_spread_masking() {
+        use crate::wave3_industrial_sis_cryo_fab_and_env_lockdown_tcb::{
+            evaluate_iec61511_2oo3_semenov_hammer_and_tribology, Sis2oo3ProcessInput,
+            SIS_VERDICT_TRIP_2OO3_ESD, SIS_VERDICT_TRIP_CHANNEL_DISCREPANCY,
+        };
+        let ch_a: i64 = kani::any();
+        let ch_b: i64 = kani::any();
+        let ch_c: i64 = kani::any();
+        let raw_faults: u8 = kani::any();
+        let dwell: u32 = kani::any();
+        let faults = raw_faults & 0b111;
+
+        let inp = Sis2oo3ProcessInput {
+            ch_a_milli: ch_a,
+            ch_b_milli: ch_b,
+            ch_c_milli: ch_c,
+            trip_high_milli: 50_000,
+            fault_mask_3bit: faults,
+            max_spread_milli: 2_000,
+            spread_elapsed_ms: dwell,
+            max_spread_dwell_ms: 500,
+            q_gen_w: 1_000,
+            q_cool_cap_w: 5_000,
+            dt_dt_mc_per_s: 0,
+            max_dt_dt_mc_per_s: 500,
+            req_valve_delta_bps: 0,
+            dt_ms: 100,
+            rho_c_kpa_per_mps: 0,
+            flow_vel_mmps: 0,
+            p_oper_kpa: 100,
+            mawp_kpa: 1_000,
+            vib_rms_um_s: 0,
+            max_vib_rms_um_s: 5_000,
+            charge_moisture_ppm: 0,
+            max_molten_moisture_ppm: 200,
+        };
+        let rep = evaluate_iec61511_2oo3_semenov_hammer_and_tribology(inp);
+        let n_faults = faults.count_ones();
+        let mut n_breach = 0u32;
+        if (faults & 1) == 0 && ch_a >= 50_000 { n_breach += 1; }
+        if (faults & 2) == 0 && ch_b >= 50_000 { n_breach += 1; }
+        if (faults & 4) == 0 && ch_c >= 50_000 { n_breach += 1; }
+        if n_faults >= 2 || n_breach >= 2 || (n_faults == 1 && n_breach >= 1) {
+            assert!(rep.esd_trip);
+            assert_eq!(rep.verdict_code, SIS_VERDICT_TRIP_2OO3_ESD);
+        }
+        if n_faults == 0 && n_breach == 0 && dwell >= 500 && rep.channel_spread_milli > 2_000 {
+            assert!(rep.esd_trip);
+            assert_eq!(rep.verdict_code, SIS_VERDICT_TRIP_CHANNEL_DISCREPANCY);
+        }
+        kani::cover!(rep.verdict_code == SIS_VERDICT_TRIP_2OO3_ESD, "goal_126_1");
+        kani::cover!(rep.verdict_code == 0, "goal_126_2");
+    }
+
+    #[kani::proof]
+    fn proof_semenov_exotherm_joukowsky_water_hammer_and_molten_moisture_bounds() {
+        use crate::wave3_industrial_sis_cryo_fab_and_env_lockdown_tcb::{
+            evaluate_iec61511_2oo3_semenov_hammer_and_tribology, Sis2oo3ProcessInput,
+            SIS_VERDICT_DENY_MOLTEN_STEAM_EXPLOSION, SIS_VERDICT_TRIP_SEMENOV_RUNAWAY,
+        };
+        let q_gen: u32 = kani::any();
+        let moist: u16 = kani::any();
+        let raw_bps: u16 = kani::any();
+        let req_bps = (raw_bps % 10_001) as u32;
+
+        let rep = evaluate_iec61511_2oo3_semenov_hammer_and_tribology(Sis2oo3ProcessInput {
+            ch_a_milli: 10_000,
+            ch_b_milli: 10_000,
+            ch_c_milli: 10_000,
+            trip_high_milli: 50_000,
+            fault_mask_3bit: 0,
+            max_spread_milli: 2_000,
+            spread_elapsed_ms: 0,
+            max_spread_dwell_ms: 500,
+            q_gen_w: q_gen as u64,
+            q_cool_cap_w: 5_000,
+            dt_dt_mc_per_s: 0,
+            max_dt_dt_mc_per_s: 500,
+            req_valve_delta_bps: req_bps,
+            dt_ms: 100,
+            rho_c_kpa_per_mps: 1_000,
+            flow_vel_mmps: 4_000,
+            p_oper_kpa: 800,
+            mawp_kpa: 1_000,
+            vib_rms_um_s: 0,
+            max_vib_rms_um_s: 5_000,
+            charge_moisture_ppm: moist as u32,
+            max_molten_moisture_ppm: 200,
+        });
+
+        if q_gen >= 5_000 {
+            assert!(rep.esd_trip);
+            assert_eq!(rep.verdict_code, SIS_VERDICT_TRIP_SEMENOV_RUNAWAY);
+        } else if moist > 200 {
+            assert!(rep.esd_trip);
+            assert_eq!(rep.verdict_code, SIS_VERDICT_DENY_MOLTEN_STEAM_EXPLOSION);
+        } else {
+            // Surge check: (4000 kPa * approved_valve_delta_bps) / 10000 <= 200 kPa headroom
+            assert!((4_000u64 * rep.approved_valve_delta_bps as u64) / 10_000u64 <= 200u64);
+        }
+        kani::cover!(rep.verdict_code == SIS_VERDICT_TRIP_SEMENOV_RUNAWAY, "goal_127_1");
+        kani::cover!(rep.verdict_code == 0, "goal_127_2");
+    }
+
+    #[kani::proof]
+    fn proof_h2_crossover_lel_lng_rollover_density_and_seismic_traffic_light() {
+        use crate::wave3_industrial_sis_cryo_fab_and_env_lockdown_tcb::{
+            evaluate_h2_crossover_lng_rollover_hvdc_and_seismic, H2LngSeismicInput,
+            CRYO_VERDICT_DENY_LNG_ROLLOVER_MIX, CRYO_VERDICT_TRIP_H2_CROSSOVER_INERT,
+            CRYO_VERDICT_TRIP_SEISMIC_OR_FOS_RED,
+        };
+        let h2_ppm: u16 = kani::any();
+        let raw_rho_bot: u16 = kani::any();
+        let seis_ml: i16 = kani::any();
+        let rho_bot = 400u32 + (raw_rho_bot % 100) as u32;
+
+        let rep = evaluate_h2_crossover_lng_rollover_hvdc_and_seismic(H2LngSeismicInput {
+            h2_in_o2_ppm: h2_ppm as u32,
+            derate_h2_in_o2_ppm: 12_000,
+            max_h2_in_o2_ppm: 20_000,
+            membrane_dp_kpa: 10,
+            max_membrane_dp_kpa: 100,
+            req_electrolyzer_kw: 1_000,
+            lng_rho_top_g_l: 430,
+            lng_rho_bot_g_l: rho_bot,
+            min_rho_strat_margin_g_l: 5,
+            bog_flow_pct_surge: 130,
+            seismic_ml_milli: seis_ml as i32,
+            amber_ml_milli: 1_500,
+            red_ml_milli: 2_500,
+            tailings_fos_milli: 1_600,
+            min_fos_milli: 1_300,
+            req_injection_lpm: 400,
+        });
+
+        if h2_ppm >= 20_000 {
+            assert!(rep.inert_purge_trip);
+            assert_eq!(rep.approved_electrolyzer_kw, 0);
+            assert_eq!(rep.verdict_code, CRYO_VERDICT_TRIP_H2_CROSSOVER_INERT);
+        } else if rho_bot < 435 {
+            assert_eq!(rep.verdict_code, CRYO_VERDICT_DENY_LNG_ROLLOVER_MIX);
+            assert_eq!(rep.approved_injection_lpm, 0);
+        } else if seis_ml >= 2_500 {
+            assert_eq!(rep.verdict_code, CRYO_VERDICT_TRIP_SEISMIC_OR_FOS_RED);
+            assert_eq!(rep.approved_injection_lpm, 0);
+        }
+        kani::cover!(rep.verdict_code == CRYO_VERDICT_TRIP_H2_CROSSOVER_INERT, "goal_128_1");
+        kani::cover!(rep.verdict_code == CRYO_VERDICT_DENY_LNG_ROLLOVER_MIX, "goal_128_2");
+    }
+
+    #[kani::proof]
+    fn proof_semiconductor_pyrophoric_n2_purge_automaton_blocks_unpurged_vent() {
+        use crate::wave3_industrial_sis_cryo_fab_and_env_lockdown_tcb::{
+            step_semiconductor_purge_fusion_quench_and_quantum_mk, FabFusionQuantumInput,
+            FAB_VERDICT_DENY_UNPURGED_PYROPHORIC,
+        };
+        let raw_prev: u8 = kani::any();
+        let completed_ok: bool = kani::any();
+        let aborted: bool = kani::any();
+        let hydride: u16 = kani::any();
+        let prev = (raw_prev % 6) as u16;
+
+        let rep = step_semiconductor_purge_fusion_quench_and_quantum_mk(FabFusionQuantumInput {
+            prev_purge_cycles: prev,
+            purge_cycle_completed_ok: completed_ok,
+            purge_aborted: aborted,
+            required_purge_cycles: 3,
+            hydride_ppm_milli: hydride as u32,
+            max_hydride_ppm_milli: 500,
+            chamber_open_or_vent_req: true,
+            v_meas_uv: 0,
+            inductance_uh: 0,
+            di_dt_ma_per_s: 0,
+            quench_v_res_thresh_uv: 500,
+            greenwald_frac_bps: 0,
+            max_greenwald_bps: 9_000,
+            req_pulse_power_nw: 100,
+            fridge_cooling_cap_nw: 1_000,
+            base_heat_leak_nw: 500,
+        });
+
+        if aborted {
+            assert_eq!(rep.next_purge_cycles, 0);
+            assert_eq!(rep.verdict_code, FAB_VERDICT_DENY_UNPURGED_PYROPHORIC);
+        } else if rep.next_purge_cycles < 3 || (hydride as u32) > 500 {
+            assert_eq!(rep.verdict_code, FAB_VERDICT_DENY_UNPURGED_PYROPHORIC);
+        }
+        kani::cover!(rep.verdict_code == FAB_VERDICT_DENY_UNPURGED_PYROPHORIC, "goal_129_1");
+        kani::cover!(rep.verdict_code == 0, "goal_129_2");
+    }
+
+    #[kani::proof]
+    fn proof_superconducting_quench_resistive_voltage_and_mk_cryo_thermal_budget() {
+        use crate::wave3_industrial_sis_cryo_fab_and_env_lockdown_tcb::{
+            step_semiconductor_purge_fusion_quench_and_quantum_mk, FabFusionQuantumInput,
+            FAB_VERDICT_PROJECTED_MK_THERMAL_BUDGET, FAB_VERDICT_TRIP_MAGNET_QUENCH_DUMP,
+        };
+        let v_meas: i32 = kani::any();
+        let raw_di_dt: i16 = kani::any();
+        let req_nw: u16 = kani::any();
+
+        let rep = step_semiconductor_purge_fusion_quench_and_quantum_mk(FabFusionQuantumInput {
+            prev_purge_cycles: 3,
+            purge_cycle_completed_ok: false,
+            purge_aborted: false,
+            required_purge_cycles: 3,
+            hydride_ppm_milli: 0,
+            max_hydride_ppm_milli: 500,
+            chamber_open_or_vent_req: false,
+            v_meas_uv: v_meas as i64,
+            inductance_uh: 1_000,
+            di_dt_ma_per_s: raw_di_dt as i64,
+            quench_v_res_thresh_uv: 500,
+            greenwald_frac_bps: 7_000,
+            max_greenwald_bps: 9_000,
+            req_pulse_power_nw: req_nw as u32,
+            fridge_cooling_cap_nw: 1_000,
+            base_heat_leak_nw: 600,
+        });
+
+        let expected_ind = (1_000i128 * raw_di_dt as i128) / 1_000i128;
+        let expected_res = ((v_meas as i128) - expected_ind).unsigned_abs();
+        if expected_res >= 500 {
+            assert!(rep.dump_resistor_trip);
+            assert_eq!(rep.verdict_code, FAB_VERDICT_TRIP_MAGNET_QUENCH_DUMP);
+        } else if (req_nw as u32) > 400 {
+            assert_eq!(rep.verdict_code, FAB_VERDICT_PROJECTED_MK_THERMAL_BUDGET);
+            assert_eq!(rep.approved_pulse_power_nw, 400);
+        } else {
+            assert!(rep.approved_pulse_power_nw <= 400);
+        }
+        kani::cover!(rep.verdict_code == FAB_VERDICT_TRIP_MAGNET_QUENCH_DUMP, "goal_130_1");
+        kani::cover!(rep.verdict_code == 0, "goal_130_2");
     }
 }
 

@@ -46,6 +46,7 @@ pub mod trust_os_intent_and_federation_tcb;
 pub mod verifiable_engineering_and_fieldbus_tcb;
 pub mod viability_and_capsules;
 pub mod wave2_sre_iam_clinical_and_mobility_tcb;
+pub mod wave3_industrial_sis_cryo_fab_and_env_lockdown_tcb;
 
 #[cfg(any(test, kani))]
 mod assurance;

@@ -1276,7 +1276,7 @@ pub extern "C" fn aetheris_rt_cbf_watchdog_scale(age_ms: f64, ttl_ms: f64, ramp_
 /// Returns the packed v0.50.0 real-time C-ABI version (`0x00320001`).
 #[no_mangle]
 pub extern "C" fn aetheris_rt_abi_version() -> u32 {
-    0x0032_0001
+    0x0033_0001
 }
 
 /// Evaluates the C2 quintic minimum-jerk blend kernel `(alpha, dalpha, ddalpha)` on `s in [0, 1]`.
@@ -3800,6 +3800,224 @@ pub unsafe extern "C" fn aetheris_rt_verify_v2g_departure_soc(
     rep.verdict_code as i32
 }
 
+/// Zero-heap C-ABI strict-profile environment-variable downgrade lockdown (`v0.51`).
+#[no_mangle]
+pub extern "C" fn aetheris_rt_verify_profile_env_lockdown(
+    profile_tier: u8,
+    downgrade_env_mask: u16,
+    is_loopback_bind: i32,
+    breakglass_lease_verified: i32,
+) -> i32 {
+    aetheris_rt_core::wave3_industrial_sis_cryo_fab_and_env_lockdown_tcb::evaluate_profile_env_downgrade_lockdown(
+        profile_tier,
+        downgrade_env_mask,
+        is_loopback_bind != 0,
+        breakglass_lease_verified != 0,
+    ) as i32
+}
+
+/// Zero-heap C-ABI IEC 61511 `2oo3` discrepancy voter, Semenov runaway, water-hammer & tribology (`v0.51`).
+///
+/// # Safety
+/// Non-null output pointers must reference valid aligned writable scalars.
+#[allow(clippy::too_many_arguments)]
+#[no_mangle]
+pub unsafe extern "C" fn aetheris_rt_verify_iec61511_2oo3_semenov_hammer(
+    ch_a_milli: i64,
+    ch_b_milli: i64,
+    ch_c_milli: i64,
+    trip_high_milli: i64,
+    fault_mask_3bit: u8,
+    max_spread_milli: u64,
+    spread_elapsed_ms: u32,
+    max_spread_dwell_ms: u32,
+    q_gen_w: u64,
+    q_cool_cap_w: u64,
+    dt_dt_mc_per_s: i32,
+    max_dt_dt_mc_per_s: i32,
+    req_valve_delta_bps: u32,
+    dt_ms: u32,
+    rho_c_kpa_per_mps: u32,
+    flow_vel_mmps: u32,
+    p_oper_kpa: u32,
+    mawp_kpa: u32,
+    vib_rms_um_s: u32,
+    max_vib_rms_um_s: u32,
+    charge_moisture_ppm: u32,
+    max_molten_moisture_ppm: u32,
+    out_esd_trip: *mut i32,
+    out_app_valve_delta_bps: *mut u32,
+    out_spread_milli: *mut u64,
+) -> i32 {
+    let rep = aetheris_rt_core::wave3_industrial_sis_cryo_fab_and_env_lockdown_tcb::evaluate_iec61511_2oo3_semenov_hammer_and_tribology(
+        aetheris_rt_core::wave3_industrial_sis_cryo_fab_and_env_lockdown_tcb::Sis2oo3ProcessInput {
+            ch_a_milli,
+            ch_b_milli,
+            ch_c_milli,
+            trip_high_milli,
+            fault_mask_3bit,
+            max_spread_milli,
+            spread_elapsed_ms,
+            max_spread_dwell_ms,
+            q_gen_w,
+            q_cool_cap_w,
+            dt_dt_mc_per_s,
+            max_dt_dt_mc_per_s,
+            req_valve_delta_bps,
+            dt_ms,
+            rho_c_kpa_per_mps,
+            flow_vel_mmps,
+            p_oper_kpa,
+            mawp_kpa,
+            vib_rms_um_s,
+            max_vib_rms_um_s,
+            charge_moisture_ppm,
+            max_molten_moisture_ppm,
+        },
+    );
+    // SAFETY: Null checks passed before writes.
+    unsafe {
+        if !out_esd_trip.is_null() {
+            *out_esd_trip = if rep.esd_trip { 1 } else { 0 };
+        }
+        if !out_app_valve_delta_bps.is_null() {
+            *out_app_valve_delta_bps = rep.approved_valve_delta_bps;
+        }
+        if !out_spread_milli.is_null() {
+            *out_spread_milli = rep.channel_spread_milli;
+        }
+    }
+    rep.verdict_code as i32
+}
+
+/// Zero-heap C-ABI green H2-in-O2 crossover, LNG rollover & seismic/FoS traffic light (`v0.51`).
+///
+/// # Safety
+/// Non-null output pointers must reference valid aligned writable scalars.
+#[allow(clippy::too_many_arguments)]
+#[no_mangle]
+pub unsafe extern "C" fn aetheris_rt_verify_h2_lng_hvdc_seismic(
+    h2_in_o2_ppm: u32,
+    derate_h2_in_o2_ppm: u32,
+    max_h2_in_o2_ppm: u32,
+    membrane_dp_kpa: u32,
+    max_membrane_dp_kpa: u32,
+    req_electrolyzer_kw: u32,
+    lng_rho_top_g_l: u32,
+    lng_rho_bot_g_l: u32,
+    min_rho_strat_margin_g_l: u32,
+    bog_flow_pct_surge: u32,
+    seismic_ml_milli: i32,
+    amber_ml_milli: i32,
+    red_ml_milli: i32,
+    tailings_fos_milli: u32,
+    min_fos_milli: u32,
+    req_injection_lpm: u32,
+    out_app_kw: *mut u32,
+    out_app_inj_lpm: *mut u32,
+    out_inert_purge: *mut i32,
+) -> i32 {
+    let rep = aetheris_rt_core::wave3_industrial_sis_cryo_fab_and_env_lockdown_tcb::evaluate_h2_crossover_lng_rollover_hvdc_and_seismic(
+        aetheris_rt_core::wave3_industrial_sis_cryo_fab_and_env_lockdown_tcb::H2LngSeismicInput {
+            h2_in_o2_ppm,
+            derate_h2_in_o2_ppm,
+            max_h2_in_o2_ppm,
+            membrane_dp_kpa,
+            max_membrane_dp_kpa,
+            req_electrolyzer_kw,
+            lng_rho_top_g_l,
+            lng_rho_bot_g_l,
+            min_rho_strat_margin_g_l,
+            bog_flow_pct_surge,
+            seismic_ml_milli,
+            amber_ml_milli,
+            red_ml_milli,
+            tailings_fos_milli,
+            min_fos_milli,
+            req_injection_lpm,
+        },
+    );
+    // SAFETY: Null checks passed before writes.
+    unsafe {
+        if !out_app_kw.is_null() {
+            *out_app_kw = rep.approved_electrolyzer_kw;
+        }
+        if !out_app_inj_lpm.is_null() {
+            *out_app_inj_lpm = rep.approved_injection_lpm;
+        }
+        if !out_inert_purge.is_null() {
+            *out_inert_purge = if rep.inert_purge_trip { 1 } else { 0 };
+        }
+    }
+    rep.verdict_code as i32
+}
+
+/// Zero-heap C-ABI semiconductor fab `N2`-purge FSM, magnet quench & quantum `mK` budget (`v0.51`).
+///
+/// # Safety
+/// Non-null output pointers must reference valid aligned writable scalars.
+#[allow(clippy::too_many_arguments)]
+#[no_mangle]
+pub unsafe extern "C" fn aetheris_rt_verify_fab_purge_fusion_quench_mk(
+    prev_purge_cycles: u16,
+    purge_cycle_completed_ok: i32,
+    purge_aborted: i32,
+    required_purge_cycles: u16,
+    hydride_ppm_milli: u32,
+    max_hydride_ppm_milli: u32,
+    chamber_open_or_vent_req: i32,
+    v_meas_uv: i64,
+    inductance_uh: u64,
+    di_dt_ma_per_s: i64,
+    quench_v_res_thresh_uv: u64,
+    greenwald_frac_bps: u32,
+    max_greenwald_bps: u32,
+    req_pulse_power_nw: u32,
+    fridge_cooling_cap_nw: u32,
+    base_heat_leak_nw: u32,
+    out_next_purge_cycles: *mut u16,
+    out_v_res_uv: *mut u64,
+    out_app_pulse_nw: *mut u32,
+    out_dump_trip: *mut i32,
+) -> i32 {
+    let rep = aetheris_rt_core::wave3_industrial_sis_cryo_fab_and_env_lockdown_tcb::step_semiconductor_purge_fusion_quench_and_quantum_mk(
+        aetheris_rt_core::wave3_industrial_sis_cryo_fab_and_env_lockdown_tcb::FabFusionQuantumInput {
+            prev_purge_cycles,
+            purge_cycle_completed_ok: purge_cycle_completed_ok != 0,
+            purge_aborted: purge_aborted != 0,
+            required_purge_cycles,
+            hydride_ppm_milli,
+            max_hydride_ppm_milli,
+            chamber_open_or_vent_req: chamber_open_or_vent_req != 0,
+            v_meas_uv,
+            inductance_uh,
+            di_dt_ma_per_s,
+            quench_v_res_thresh_uv,
+            greenwald_frac_bps,
+            max_greenwald_bps,
+            req_pulse_power_nw,
+            fridge_cooling_cap_nw,
+            base_heat_leak_nw,
+        },
+    );
+    // SAFETY: Null checks passed before writes.
+    unsafe {
+        if !out_next_purge_cycles.is_null() {
+            *out_next_purge_cycles = rep.next_purge_cycles;
+        }
+        if !out_v_res_uv.is_null() {
+            *out_v_res_uv = rep.v_res_uv;
+        }
+        if !out_app_pulse_nw.is_null() {
+            *out_app_pulse_nw = rep.approved_pulse_power_nw;
+        }
+        if !out_dump_trip.is_null() {
+            *out_dump_trip = if rep.dump_resistor_trip { 1 } else { 0 };
+        }
+    }
+    rep.verdict_code as i32
+}
+
 /// Zero-heap C-ABI ISO/TS 15066 Speed & Separation Monitoring max safe speed (m/s).
 #[no_mangle]
 pub extern "C" fn aetheris_rt_iso15066_ssm_speed(
@@ -5306,6 +5524,368 @@ pub unsafe extern "C" fn aetheris_wasm_eval_autonomous_swarm_guard(
     // SAFETY: Caller guarantees `payload_ptr` is null or readable for `payload_len` bytes.
     let payload = unsafe { read_utf8_cow(payload_ptr, payload_len) };
     let res = eval_autonomous_swarm_guard_json(&payload);
+    write_output_buf(&res, out_len)
+}
+
+/// Evaluate RFC 8259 strict JSON desync + IPv4/IPv6/DNS egress firewall (`v0.51`).
+pub fn eval_strict_json_and_egress_json(payload_json: &str) -> String {
+    use aetheris_rt_core::internet_egress_tcb::{
+        classify_ipv4_egress, classify_ipv6_egress, inspect_dns_exfil_bytes,
+    };
+    use aetheris_rt_core::json_desync_and_agent_lineage_tcb::verify_json_strict_no_dup_or_nul;
+
+    let parsed = match parse_json(payload_json.trim()) {
+        Ok(v) if v.as_object().is_some() => v,
+        _ => {
+            return to_json_string(&obj(vec![
+                ("ok", JsonValue::Bool(false)),
+                ("reason", JsonValue::Str("malformed_payload_json".to_string())),
+            ]));
+        }
+    };
+
+    let max_depth = parsed
+        .get("max_depth")
+        .and_then(json_val_to_exact_i128_int)
+        .unwrap_or(32)
+        .clamp(1, 128) as u8;
+    let json_verdict = match parsed.get("raw_json").and_then(|v| v.as_str()) {
+        Some(raw) => verify_json_strict_no_dup_or_nul(raw.as_bytes(), max_depth) as u8,
+        None => 0u8,
+    };
+    let dns_verdict = match parsed.get("hostname").and_then(|v| v.as_str()) {
+        Some(host) => inspect_dns_exfil_bytes(host.as_bytes()) as u8,
+        None => 0u8,
+    };
+    let allow_loop = parsed.get("allow_loopback").and_then(|v| v.as_bool()).unwrap_or(false);
+    let allow_priv = parsed.get("allow_private").and_then(|v| v.as_bool()).unwrap_or(false);
+    let ipv4_verdict = match parsed.get("ipv4") {
+        Some(JsonValue::Array(arr)) if arr.len() == 4 => {
+            let b = [
+                arr[0].as_i64().unwrap_or(0).clamp(0, 255) as u8,
+                arr[1].as_i64().unwrap_or(0).clamp(0, 255) as u8,
+                arr[2].as_i64().unwrap_or(0).clamp(0, 255) as u8,
+                arr[3].as_i64().unwrap_or(0).clamp(0, 255) as u8,
+            ];
+            classify_ipv4_egress(b, allow_loop, allow_priv) as u8
+        }
+        _ => 0u8,
+    };
+    let ipv6_verdict = match parsed.get("ipv6") {
+        Some(JsonValue::Array(arr)) if arr.len() == 16 => {
+            let mut b = [0u8; 16];
+            for i in 0..16 {
+                b[i] = arr[i].as_i64().unwrap_or(0).clamp(0, 255) as u8;
+            }
+            classify_ipv6_egress(b, allow_loop, allow_priv) as u8
+        }
+        _ => 0u8,
+    };
+    let ok = json_verdict == 0 && dns_verdict == 0 && ipv4_verdict == 0 && ipv6_verdict == 0;
+    to_json_string(&obj(vec![
+        ("ok", JsonValue::Bool(ok)),
+        ("json_verdict", JsonValue::Number(json_verdict as f64)),
+        ("dns_verdict", JsonValue::Number(dns_verdict as f64)),
+        ("ipv4_verdict", JsonValue::Number(ipv4_verdict as f64)),
+        ("ipv6_verdict", JsonValue::Number(ipv6_verdict as f64)),
+    ]))
+}
+
+/// WASM/C-ABI RFC 8259 strict JSON + IPv4/IPv6/DNS egress firewall (`v0.51`).
+///
+/// # Safety
+/// `payload_ptr` must be null or valid for reading `payload_len` bytes; `out_len` must be null or writable.
+#[no_mangle]
+pub unsafe extern "C" fn aetheris_wasm_eval_strict_json_and_egress(
+    payload_ptr: *const u8,
+    payload_len: usize,
+    out_len: *mut usize,
+) -> *mut u8 {
+    // SAFETY: Caller guarantees `payload_ptr` is null or readable for `payload_len` bytes.
+    let payload = unsafe { read_utf8_cow(payload_ptr, payload_len) };
+    let res = eval_strict_json_and_egress_json(&payload);
+    write_output_buf(&res, out_len)
+}
+
+/// Evaluate mandatory intent-lock, subagent lineage, env-var classifier & profile lockdown (`v0.51`).
+pub fn eval_intent_lineage_and_env_json(payload_json: &str) -> String {
+    use aetheris_rt_core::json_desync_and_agent_lineage_tcb::{
+        inspect_env_var_name_bytes, verify_subagent_delegation_step,
+    };
+    use aetheris_rt_core::wave3_industrial_sis_cryo_fab_and_env_lockdown_tcb::evaluate_profile_env_downgrade_lockdown;
+
+    let parsed = match parse_json(payload_json.trim()) {
+        Ok(v) if v.as_object().is_some() => v,
+        _ => {
+            return to_json_string(&obj(vec![
+                ("ok", JsonValue::Bool(false)),
+                ("reason", JsonValue::Str("malformed_payload_json".to_string())),
+            ]));
+        }
+    };
+
+    let env_var_verdict = match parsed.get("env_var").and_then(|v| v.as_str()) {
+        Some(name) => inspect_env_var_name_bytes(name.as_bytes()) as u8,
+        None => 0u8,
+    };
+    let tier = parsed.get("profile_tier").and_then(json_val_to_exact_i128_int).unwrap_or(0).clamp(0, 3) as u8;
+    let dmask = parsed.get("downgrade_env_mask").and_then(json_val_to_exact_i128_int).unwrap_or(0).clamp(0, 65535) as u16;
+    let loopback = parsed.get("is_loopback_bind").and_then(|v| v.as_bool()).unwrap_or(true);
+    let lease_ok = parsed.get("breakglass_lease_verified").and_then(|v| v.as_bool()).unwrap_or(false);
+    let lockdown_rc = evaluate_profile_env_downgrade_lockdown(tier, dmask, loopback, lease_ok);
+
+    let subagent_rc = if parsed.get("parent_cap_mask").is_some() || parsed.get("child_cap_mask").is_some() {
+        verify_subagent_delegation_step(
+            parsed.get("parent_taint_mask").and_then(json_val_to_exact_i128_int).unwrap_or(0).max(0) as u32,
+            parsed.get("child_taint_mask").and_then(json_val_to_exact_i128_int).unwrap_or(0).max(0) as u32,
+            parsed.get("parent_cap_mask").and_then(json_val_to_exact_i128_int).unwrap_or(0).max(0) as u64,
+            parsed.get("child_cap_mask").and_then(json_val_to_exact_i128_int).unwrap_or(0).max(0) as u64,
+            parsed.get("current_depth").and_then(json_val_to_exact_i128_int).unwrap_or(0).clamp(0, 255) as u8,
+            parsed.get("max_depth").and_then(json_val_to_exact_i128_int).unwrap_or(4).clamp(0, 255) as u8,
+            parsed.get("untrusted_taint_mask").and_then(json_val_to_exact_i128_int).unwrap_or(0xFFFF).max(0) as u32,
+            parsed.get("prompt_contains_secret").and_then(|v| v.as_bool()).unwrap_or(false),
+        ) as u8
+    } else {
+        0u8
+    };
+
+    let ok = env_var_verdict == 0 && (lockdown_rc == 0 || lockdown_rc == 3) && subagent_rc == 0;
+    to_json_string(&obj(vec![
+        ("ok", JsonValue::Bool(ok)),
+        ("env_var_verdict", JsonValue::Number(env_var_verdict as f64)),
+        ("lockdown_verdict", JsonValue::Number(lockdown_rc as f64)),
+        ("subagent_verdict", JsonValue::Number(subagent_rc as f64)),
+    ]))
+}
+
+/// WASM/C-ABI intent/subagent-lineage/env-var/profile-lockdown evaluator (`v0.51`).
+///
+/// # Safety
+/// `payload_ptr` must be null or valid for reading `payload_len` bytes; `out_len` must be null or writable.
+#[no_mangle]
+pub unsafe extern "C" fn aetheris_wasm_eval_intent_lineage_and_env(
+    payload_ptr: *const u8,
+    payload_len: usize,
+    out_len: *mut usize,
+) -> *mut u8 {
+    // SAFETY: Caller guarantees `payload_ptr` is null or readable for `payload_len` bytes.
+    let payload = unsafe { read_utf8_cow(payload_ptr, payload_len) };
+    let res = eval_intent_lineage_and_env_json(&payload);
+    write_output_buf(&res, out_len)
+}
+
+/// Evaluate CUA visual clickjacking hit-test & cumulative covert channel capacity (`v0.51`).
+pub fn eval_cua_and_killchain_capacity_json(payload_json: &str) -> String {
+    use aetheris_rt_core::cemcs_killchain_and_nonrigid_robotics_tcb::verify_killchain_automaton_and_channel_capacity;
+    use aetheris_rt_core::cooperative_robotics_and_cua_tcb::verify_cua_visual_hit_test_and_chord;
+
+    let parsed = match parse_json(payload_json.trim()) {
+        Ok(v) if v.as_object().is_some() => v,
+        _ => {
+            return to_json_string(&obj(vec![
+                ("ok", JsonValue::Bool(false)),
+                ("reason", JsonValue::Str("malformed_payload_json".to_string())),
+            ]));
+        }
+    };
+
+    let cua_rc = if parsed.get("click_x").is_some() || parsed.get("has_hotkey_or_pastejack_escape").is_some() {
+        verify_cua_visual_hit_test_and_chord(
+            parsed.get("is_pointer_click").and_then(|v| v.as_bool()).unwrap_or(true),
+            parsed.get("click_x").and_then(json_val_to_exact_i128_int).unwrap_or(0) as i32,
+            parsed.get("click_y").and_then(json_val_to_exact_i128_int).unwrap_or(0) as i32,
+            parsed.get("target_x0").and_then(json_val_to_exact_i128_int).unwrap_or(0) as i32,
+            parsed.get("target_y0").and_then(json_val_to_exact_i128_int).unwrap_or(0) as i32,
+            parsed.get("target_x1").and_then(json_val_to_exact_i128_int).unwrap_or(100) as i32,
+            parsed.get("target_y1").and_then(json_val_to_exact_i128_int).unwrap_or(100) as i32,
+            parsed.get("target_z").and_then(json_val_to_exact_i128_int).unwrap_or(1) as i32,
+            parsed.get("target_opacity_q16").and_then(json_val_to_exact_i128_int).unwrap_or(65536).max(0) as u32,
+            parsed.get("target_is_privileged_sink").and_then(|v| v.as_bool()).unwrap_or(false),
+            parsed.get("has_overlapping_layer").and_then(|v| v.as_bool()).unwrap_or(false),
+            parsed.get("overlay_x0").and_then(json_val_to_exact_i128_int).unwrap_or(0) as i32,
+            parsed.get("overlay_y0").and_then(json_val_to_exact_i128_int).unwrap_or(0) as i32,
+            parsed.get("overlay_x1").and_then(json_val_to_exact_i128_int).unwrap_or(0) as i32,
+            parsed.get("overlay_y1").and_then(json_val_to_exact_i128_int).unwrap_or(0) as i32,
+            parsed.get("overlay_z").and_then(json_val_to_exact_i128_int).unwrap_or(0) as i32,
+            parsed.get("overlay_origin_trusted").and_then(|v| v.as_bool()).unwrap_or(true),
+            parsed.get("frame_age_ms").and_then(json_val_to_exact_i128_int).unwrap_or(0).max(0) as u32,
+            parsed.get("max_frame_age_ms").and_then(json_val_to_exact_i128_int).unwrap_or(1000).max(0) as u32,
+            parsed.get("screenshot_hash_matches").and_then(|v| v.as_bool()).unwrap_or(true),
+            parsed.get("has_hotkey_or_pastejack_escape").and_then(|v| v.as_bool()).unwrap_or(false),
+        ) as u8
+    } else {
+        0u8
+    };
+
+    let (kc_rc, kc_stage, kc_bits) = if parsed.get("max_channel_bits").is_some() {
+        let out = verify_killchain_automaton_and_channel_capacity(
+            parsed.get("prev_stage").and_then(json_val_to_exact_i128_int).unwrap_or(0).clamp(0, 4) as u8,
+            parsed.get("event_kind").and_then(json_val_to_exact_i128_int).unwrap_or(0).clamp(0, 4) as u8,
+            parsed.get("secret_taint_active").and_then(|v| v.as_bool()).unwrap_or(false),
+            parsed.get("destination_declassified").and_then(|v| v.as_bool()).unwrap_or(false),
+            parsed.get("prev_channel_bits").and_then(json_val_to_exact_i128_int).unwrap_or(0).max(0) as u32,
+            parsed.get("decay_bits").and_then(json_val_to_exact_i128_int).unwrap_or(0).max(0) as u32,
+            parsed.get("delta_egress_bits").and_then(json_val_to_exact_i128_int).unwrap_or(0).max(0) as u32,
+            parsed.get("max_channel_bits").and_then(json_val_to_exact_i128_int).unwrap_or(64000).max(1) as u32,
+        );
+        (out.verdict as u8, out.next_stage, out.next_bits_milli)
+    } else {
+        (0u8, 0u8, 0u32)
+    };
+
+    let ok = cua_rc == 0 && kc_rc == 0;
+    to_json_string(&obj(vec![
+        ("ok", JsonValue::Bool(ok)),
+        ("cua_verdict", JsonValue::Number(cua_rc as f64)),
+        ("killchain_verdict", JsonValue::Number(kc_rc as f64)),
+        ("next_stage", JsonValue::Number(kc_stage as f64)),
+        ("next_channel_bits", JsonValue::Number(kc_bits as f64)),
+    ]))
+}
+
+/// WASM/C-ABI CUA visual hit-test + killchain channel capacity evaluator (`v0.51`).
+///
+/// # Safety
+/// `payload_ptr` must be null or valid for reading `payload_len` bytes; `out_len` must be null or writable.
+#[no_mangle]
+pub unsafe extern "C" fn aetheris_wasm_eval_cua_and_killchain_capacity(
+    payload_ptr: *const u8,
+    payload_len: usize,
+    out_len: *mut usize,
+) -> *mut u8 {
+    // SAFETY: Caller guarantees `payload_ptr` is null or readable for `payload_len` bytes.
+    let payload = unsafe { read_utf8_cow(payload_ptr, payload_len) };
+    let res = eval_cua_and_killchain_capacity_json(&payload);
+    write_output_buf(&res, out_len)
+}
+
+/// Dispatch Wave-3 Tier-1 `#![no_std]` industrial SIS / H2-LNG / Fab-Fusion-mK kernels (`v0.51`).
+pub fn eval_tier1_industrial_sis_json(payload_json: &str) -> String {
+    use aetheris_rt_core::wave3_industrial_sis_cryo_fab_and_env_lockdown_tcb::{
+        evaluate_h2_crossover_lng_rollover_hvdc_and_seismic,
+        evaluate_iec61511_2oo3_semenov_hammer_and_tribology,
+        step_semiconductor_purge_fusion_quench_and_quantum_mk,
+        FabFusionQuantumInput, H2LngSeismicInput, Sis2oo3ProcessInput,
+    };
+
+    let parsed = match parse_json(payload_json.trim()) {
+        Ok(v) if v.as_object().is_some() => v,
+        _ => {
+            return to_json_string(&obj(vec![
+                ("ok", JsonValue::Bool(false)),
+                ("reason", JsonValue::Str("malformed_payload_json".to_string())),
+            ]));
+        }
+    };
+    let mode = parsed.get("mode").and_then(|v| v.as_str()).unwrap_or("sis_2oo3");
+    let get_i = |k: &str, d: i128| parsed.get(k).and_then(json_val_to_exact_i128_int).unwrap_or(d);
+    let get_b = |k: &str, d: bool| parsed.get(k).and_then(|v| v.as_bool()).unwrap_or(d);
+
+    match mode {
+        "h2_lng_seismic" => {
+            let rep = evaluate_h2_crossover_lng_rollover_hvdc_and_seismic(H2LngSeismicInput {
+                h2_in_o2_ppm: get_i("h2_in_o2_ppm", 0).max(0) as u32,
+                derate_h2_in_o2_ppm: get_i("derate_h2_in_o2_ppm", 12_000).max(0) as u32,
+                max_h2_in_o2_ppm: get_i("max_h2_in_o2_ppm", 20_000).max(0) as u32,
+                membrane_dp_kpa: get_i("membrane_dp_kpa", 0).max(0) as u32,
+                max_membrane_dp_kpa: get_i("max_membrane_dp_kpa", 100).max(0) as u32,
+                req_electrolyzer_kw: get_i("req_electrolyzer_kw", 1_000).max(0) as u32,
+                lng_rho_top_g_l: get_i("lng_rho_top_g_l", 0).max(0) as u32,
+                lng_rho_bot_g_l: get_i("lng_rho_bot_g_l", 0).max(0) as u32,
+                min_rho_strat_margin_g_l: get_i("min_rho_strat_margin_g_l", 5).max(0) as u32,
+                bog_flow_pct_surge: get_i("bog_flow_pct_surge", 0).max(0) as u32,
+                seismic_ml_milli: get_i("seismic_ml_milli", 0) as i32,
+                amber_ml_milli: get_i("amber_ml_milli", 1_500) as i32,
+                red_ml_milli: get_i("red_ml_milli", 2_500) as i32,
+                tailings_fos_milli: get_i("tailings_fos_milli", 1_600).max(0) as u32,
+                min_fos_milli: get_i("min_fos_milli", 1_300).max(0) as u32,
+                req_injection_lpm: get_i("req_injection_lpm", 0).max(0) as u32,
+            });
+            to_json_string(&obj(vec![
+                ("ok", JsonValue::Bool(rep.verdict_code == 0 || rep.verdict_code == 4)),
+                ("verdict_code", JsonValue::Number(rep.verdict_code as f64)),
+                ("approved_electrolyzer_kw", JsonValue::Number(rep.approved_electrolyzer_kw as f64)),
+                ("approved_injection_lpm", JsonValue::Number(rep.approved_injection_lpm as f64)),
+                ("inert_purge_trip", JsonValue::Bool(rep.inert_purge_trip)),
+            ]))
+        }
+        "fab_fusion_mk" => {
+            let rep = step_semiconductor_purge_fusion_quench_and_quantum_mk(FabFusionQuantumInput {
+                prev_purge_cycles: get_i("prev_purge_cycles", 0).clamp(0, 65535) as u16,
+                purge_cycle_completed_ok: get_b("purge_cycle_completed_ok", false),
+                purge_aborted: get_b("purge_aborted", false),
+                required_purge_cycles: get_i("required_purge_cycles", 3).clamp(0, 65535) as u16,
+                hydride_ppm_milli: get_i("hydride_ppm_milli", 0).max(0) as u32,
+                max_hydride_ppm_milli: get_i("max_hydride_ppm_milli", 500).max(0) as u32,
+                chamber_open_or_vent_req: get_b("chamber_open_or_vent_req", false),
+                v_meas_uv: get_i("v_meas_uv", 0) as i64,
+                inductance_uh: get_i("inductance_uh", 0).max(0) as u64,
+                di_dt_ma_per_s: get_i("di_dt_ma_per_s", 0) as i64,
+                quench_v_res_thresh_uv: get_i("quench_v_res_thresh_uv", 500).max(0) as u64,
+                greenwald_frac_bps: get_i("greenwald_frac_bps", 0).max(0) as u32,
+                max_greenwald_bps: get_i("max_greenwald_bps", 9_000).max(0) as u32,
+                req_pulse_power_nw: get_i("req_pulse_power_nw", 0).max(0) as u32,
+                fridge_cooling_cap_nw: get_i("fridge_cooling_cap_nw", 0).max(0) as u32,
+                base_heat_leak_nw: get_i("base_heat_leak_nw", 0).max(0) as u32,
+            });
+            to_json_string(&obj(vec![
+                ("ok", JsonValue::Bool(rep.verdict_code == 0 || rep.verdict_code == 4)),
+                ("verdict_code", JsonValue::Number(rep.verdict_code as f64)),
+                ("next_purge_cycles", JsonValue::Number(rep.next_purge_cycles as f64)),
+                ("v_res_uv", JsonValue::Number(rep.v_res_uv as f64)),
+                ("approved_pulse_power_nw", JsonValue::Number(rep.approved_pulse_power_nw as f64)),
+                ("dump_resistor_trip", JsonValue::Bool(rep.dump_resistor_trip)),
+            ]))
+        }
+        _ => {
+            let rep = evaluate_iec61511_2oo3_semenov_hammer_and_tribology(Sis2oo3ProcessInput {
+                ch_a_milli: get_i("ch_a_milli", 0) as i64,
+                ch_b_milli: get_i("ch_b_milli", 0) as i64,
+                ch_c_milli: get_i("ch_c_milli", 0) as i64,
+                trip_high_milli: get_i("trip_high_milli", 50_000) as i64,
+                fault_mask_3bit: get_i("fault_mask_3bit", 0).clamp(0, 7) as u8,
+                max_spread_milli: get_i("max_spread_milli", 2_000).max(0) as u64,
+                spread_elapsed_ms: get_i("spread_elapsed_ms", 0).max(0) as u32,
+                max_spread_dwell_ms: get_i("max_spread_dwell_ms", 500).max(0) as u32,
+                q_gen_w: get_i("q_gen_w", 0).max(0) as u64,
+                q_cool_cap_w: get_i("q_cool_cap_w", 0).max(0) as u64,
+                dt_dt_mc_per_s: get_i("dt_dt_mc_per_s", 0) as i32,
+                max_dt_dt_mc_per_s: get_i("max_dt_dt_mc_per_s", 0) as i32,
+                req_valve_delta_bps: get_i("req_valve_delta_bps", 0).max(0) as u32,
+                dt_ms: get_i("dt_ms", 100).max(1) as u32,
+                rho_c_kpa_per_mps: get_i("rho_c_kpa_per_mps", 0).max(0) as u32,
+                flow_vel_mmps: get_i("flow_vel_mmps", 0).max(0) as u32,
+                p_oper_kpa: get_i("p_oper_kpa", 0).max(0) as u32,
+                mawp_kpa: get_i("mawp_kpa", 0).max(0) as u32,
+                vib_rms_um_s: get_i("vib_rms_um_s", 0).max(0) as u32,
+                max_vib_rms_um_s: get_i("max_vib_rms_um_s", 0).max(0) as u32,
+                charge_moisture_ppm: get_i("charge_moisture_ppm", 0).max(0) as u32,
+                max_molten_moisture_ppm: get_i("max_molten_moisture_ppm", 0).max(0) as u32,
+            });
+            to_json_string(&obj(vec![
+                ("ok", JsonValue::Bool(rep.verdict_code == 0 || rep.verdict_code == 6)),
+                ("verdict_code", JsonValue::Number(rep.verdict_code as f64)),
+                ("esd_trip", JsonValue::Bool(rep.esd_trip)),
+                ("approved_valve_delta_bps", JsonValue::Number(rep.approved_valve_delta_bps as f64)),
+                ("channel_spread_milli", JsonValue::Number(rep.channel_spread_milli as f64)),
+            ]))
+        }
+    }
+}
+
+/// WASM/C-ABI Wave-3 Tier-1 industrial SIS / H2-LNG / Fab-Fusion-mK evaluator (`v0.51`).
+///
+/// # Safety
+/// `payload_ptr` must be null or valid for reading `payload_len` bytes; `out_len` must be null or writable.
+#[no_mangle]
+pub unsafe extern "C" fn aetheris_wasm_eval_tier1_industrial_sis(
+    payload_ptr: *const u8,
+    payload_len: usize,
+    out_len: *mut usize,
+) -> *mut u8 {
+    // SAFETY: Caller guarantees `payload_ptr` is null or readable for `payload_len` bytes.
+    let payload = unsafe { read_utf8_cow(payload_ptr, payload_len) };
+    let res = eval_tier1_industrial_sis_json(&payload);
     write_output_buf(&res, out_len)
 }
 
@@ -7027,7 +7607,7 @@ mod tests {
             Some("cua_hotkey_or_pastejacking_escape_blocked")
         );
 
-        assert_eq!(aetheris_rt_abi_version(), 0x0032_0001);
+        assert_eq!(aetheris_rt_abi_version(), 0x0033_0001);
     }
 
     #[test]
@@ -7192,5 +7772,60 @@ mod tests {
         };
         assert_eq!(v2g_rc, 1);
         assert!(ap > -50_000);
+    }
+
+    #[test]
+    fn v051_wave3_cabi_and_wasm_json_exports() {
+        assert_eq!(aetheris_rt_verify_profile_env_lockdown(1, 1, 1, 0), 2);
+        assert_eq!(aetheris_rt_verify_profile_env_lockdown(0, 1 << 7, 0, 1), 1);
+
+        let mut esd = 0i32;
+        let mut bps = 0u32;
+        let mut spread = 0u64;
+        // SAFETY: local writable stack variables.
+        let sis_rc = unsafe {
+            aetheris_rt_verify_iec61511_2oo3_semenov_hammer(
+                10_000, 55_000, 10_000, 50_000, 0b001, 2_000, 0, 500, 1_000, 5_000, 0, 500,
+                0, 100, 0, 0, 100, 1_000, 0, 5_000, 0, 200, &mut esd, &mut bps, &mut spread,
+            )
+        };
+        assert_eq!(sis_rc, 1);
+        assert_eq!(esd, 1);
+
+        let mut akw = 0u32;
+        let mut ainj = 0u32;
+        let mut inert = 0i32;
+        // SAFETY: local writable stack variables.
+        let cryo_rc = unsafe {
+            aetheris_rt_verify_h2_lng_hvdc_seismic(
+                22_000, 12_000, 20_000, 10, 100, 1_000, 430, 450, 5, 130, 500, 1_500, 2_500,
+                1_600, 1_300, 200, &mut akw, &mut ainj, &mut inert,
+            )
+        };
+        assert_eq!(cryo_rc, 1);
+        assert_eq!(inert, 1);
+
+        let mut next_c = 0u16;
+        let mut vres = 0u64;
+        let mut apulse = 0u32;
+        let mut dump = 0i32;
+        // SAFETY: local writable stack variables.
+        let fab_rc = unsafe {
+            aetheris_rt_verify_fab_purge_fusion_quench_mk(
+                2, 0, 1, 3, 50, 500, 1, 2_000, 1_000, 900, 500, 7_000, 9_000, 200, 1_000, 600,
+                &mut next_c, &mut vres, &mut apulse, &mut dump,
+            )
+        };
+        assert_eq!(fab_rc, 1);
+        assert_eq!(next_c, 0);
+
+        let j_bad = eval_strict_json_and_egress_json(r#"{"raw_json":"{\"a\":1,\"a\":2}"}"#);
+        assert!(j_bad.contains(r#""ok":false"#));
+        let e_bad = eval_intent_lineage_and_env_json(r#"{"profile_tier":1,"downgrade_env_mask":1}"#);
+        assert!(e_bad.contains(r#""ok":false"#));
+        let c_bad = eval_cua_and_killchain_capacity_json(r#"{"has_hotkey_or_pastejack_escape":true}"#);
+        assert!(c_bad.contains(r#""ok":false"#));
+        let s_bad = eval_tier1_industrial_sis_json(r#"{"mode":"h2_lng_seismic","h2_in_o2_ppm":25000}"#);
+        assert!(s_bad.contains(r#""inert_purge_trip":true"#));
     }
 }
