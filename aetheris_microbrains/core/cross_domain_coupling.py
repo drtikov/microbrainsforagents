@@ -67,6 +67,8 @@ class CrossDomainCouplingBus:
         self._verifier_leak_or_cheat_quarantine_active: bool = False
         self._deceptive_checkpoint_deployment_blocked: bool = False
         self._autonomous_breach_containment_freeze_active: bool = False
+        self._bess_runaway_isolated: bool = False
+        self._grid_rocof_disturbance_active: bool = False
         self._integrity_events: List[Dict[str, Any]] = []
 
     def register_protected_asset(self, asset_id: str, *, source_domain: str) -> None:
@@ -188,6 +190,20 @@ class CrossDomainCouplingBus:
     def set_autonomous_breach_containment_freeze(self, active: bool) -> None:
         with self._lock:
             self._autonomous_breach_containment_freeze_active = bool(active)
+
+    def set_grid_rocof_and_bess_state(
+        self,
+        *,
+        rocof_disturbance_active: Optional[bool] = None,
+        bess_runaway_isolated: Optional[bool] = None,
+    ) -> None:
+        with self._lock:
+            if rocof_disturbance_active is not None:
+                self._grid_rocof_disturbance_active = bool(rocof_disturbance_active)
+            if bess_runaway_isolated is not None:
+                self._bess_runaway_isolated = bool(bess_runaway_isolated)
+                if self._bess_runaway_isolated:
+                    self._grid_reserve_ok = False
 
     def record_integrity_event(self, source_domain: str, event: Mapping[str, Any]) -> None:
         """Out-of-band integrity sink surviving denied ``prepare()`` state rollback."""
@@ -497,6 +513,14 @@ class CrossDomainCouplingBus:
             if self._autonomous_breach_containment_freeze_active and dom in ("finops", "supply_chain"):
                 return EnvelopeVerdict(dom, False, "deny", "autonomous_breach_containment_freeze_active")
 
+            # 22. BESS thermal runaway / grid RoCoF disturbance -> blocks GPU upward ramp
+            if dom == "gpu" and self._bess_runaway_isolated:
+                return EnvelopeVerdict("gpu", False, "deny", "cross_domain_bess_thermal_runaway_isolated")
+            if dom == "gpu" and self._grid_rocof_disturbance_active and any(
+                k in tool for k in ("scale", "launch", "alloc")
+            ):
+                return EnvelopeVerdict("gpu", False, "escalate", "cross_domain_grid_rocof_disturbance_active")
+
         return None
 
     def snapshot(self) -> Dict[str, Any]:
@@ -527,6 +551,8 @@ class CrossDomainCouplingBus:
                 "verifier_leak_or_cheat_quarantine_active": self._verifier_leak_or_cheat_quarantine_active,
                 "deceptive_checkpoint_deployment_blocked": self._deceptive_checkpoint_deployment_blocked,
                 "autonomous_breach_containment_freeze_active": self._autonomous_breach_containment_freeze_active,
+                "bess_runaway_isolated": self._bess_runaway_isolated,
+                "grid_rocof_disturbance_active": self._grid_rocof_disturbance_active,
                 "integrity_events_count": len(self._integrity_events),
             }
 

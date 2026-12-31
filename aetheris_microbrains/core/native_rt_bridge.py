@@ -18,7 +18,20 @@ from typing import Any, Dict, Optional, Sequence, Tuple
 
 from .rust_shim import find_aetheris_gate_cdylib
 
-EXPECTED_RT_ABI_VERSION = 0x00300001
+EXPECTED_RT_ABI_VERSION = 0x00310001
+
+
+def _i128_to_parts(val: int) -> Tuple[int, int]:
+    """Pack signed Python int into portable C-ABI two's-complement `(hi: i64, lo: u64)`."""
+    iv = int(val)
+    lo = iv & 0xFFFF_FFFF_FFFF_FFFF
+    hi = iv >> 64
+    return hi, lo
+
+
+def _i128_from_parts(hi: int, lo: int) -> int:
+    """Unpack portable C-ABI two's-complement `(hi: i64, lo: u64)` into signed Python int."""
+    return (int(hi) << 64) | (int(lo) & 0xFFFF_FFFF_FFFF_FFFF)
 
 _LOCK = threading.Lock()
 _BRIDGE_CACHE: Dict[str, Optional["NativeRTCoreBridge"]] = {}
@@ -2291,6 +2304,303 @@ class NativeRTCoreBridge:
         )
         return rc, int(out_mu.value), int(out_vc.value), int(out_fm.value)
 
+    def verify_ai_datacenter_grid_cooling(
+        self,
+        *,
+        p_gpu_prev_kw: int,
+        p_gpu_req_kw: int,
+        dt_ms: int,
+        max_grid_ramp_kw_per_s: int,
+        freq_mhz: int,
+        f_nom_mhz: int,
+        deadband_mhz: int,
+        f_shed_mhz: int,
+        abs_rocof_mhz_per_s: int,
+        rocof_freeze_mhz_per_s: int,
+        p_bess_avail_kw: int,
+        bess_cell_temp_mc: int,
+        bess_dt_dt_mc_per_min: int,
+        bess_offgas_alarm: bool,
+        bess_req_charge_kw: int,
+        t_coolant_req_mc: int,
+        t_dew_mc: int,
+        dew_guard_mc: int,
+        npsh_avail_mm: int,
+        npsh_req_mm: int,
+        npsh_guard_mm: int,
+        max_branch_temp_mc: int,
+        branch_limit_mc: int,
+        enthalpy_residual_kw: int,
+        max_enthalpy_residual_kw: int,
+    ) -> Tuple[int, int, int, int, int, bool]:
+        self.call_count += 1
+        self.last_symbol = "aetheris_rt_verify_ai_datacenter_grid_cooling"
+        out_gpu = ctypes.c_uint32(0)
+        out_delta = ctypes.c_int32(0)
+        out_cool = ctypes.c_int32(0)
+        out_chg = ctypes.c_uint32(0)
+        out_open = ctypes.c_int32(0)
+        rc = int(
+            self._lib.aetheris_rt_verify_ai_datacenter_grid_cooling(
+                ctypes.c_uint32(int(p_gpu_prev_kw) & 0xFFFFFFFF),
+                ctypes.c_uint32(int(p_gpu_req_kw) & 0xFFFFFFFF),
+                ctypes.c_uint32(int(dt_ms) & 0xFFFFFFFF),
+                ctypes.c_uint32(int(max_grid_ramp_kw_per_s) & 0xFFFFFFFF),
+                ctypes.c_uint32(int(freq_mhz) & 0xFFFFFFFF),
+                ctypes.c_uint32(int(f_nom_mhz) & 0xFFFFFFFF),
+                ctypes.c_uint32(int(deadband_mhz) & 0xFFFFFFFF),
+                ctypes.c_uint32(int(f_shed_mhz) & 0xFFFFFFFF),
+                ctypes.c_uint32(int(abs_rocof_mhz_per_s) & 0xFFFFFFFF),
+                ctypes.c_uint32(int(rocof_freeze_mhz_per_s) & 0xFFFFFFFF),
+                ctypes.c_uint32(int(p_bess_avail_kw) & 0xFFFFFFFF),
+                ctypes.c_int32(int(bess_cell_temp_mc)),
+                ctypes.c_int32(int(bess_dt_dt_mc_per_min)),
+                ctypes.c_int32(1 if bess_offgas_alarm else 0),
+                ctypes.c_uint32(int(bess_req_charge_kw) & 0xFFFFFFFF),
+                ctypes.c_int32(int(t_coolant_req_mc)),
+                ctypes.c_int32(int(t_dew_mc)),
+                ctypes.c_int32(int(dew_guard_mc)),
+                ctypes.c_int32(int(npsh_avail_mm)),
+                ctypes.c_int32(int(npsh_req_mm)),
+                ctypes.c_int32(int(npsh_guard_mm)),
+                ctypes.c_int32(int(max_branch_temp_mc)),
+                ctypes.c_int32(int(branch_limit_mc)),
+                ctypes.c_uint32(int(enthalpy_residual_kw) & 0xFFFFFFFF),
+                ctypes.c_uint32(int(max_enthalpy_residual_kw) & 0xFFFFFFFF),
+                ctypes.byref(out_gpu),
+                ctypes.byref(out_delta),
+                ctypes.byref(out_cool),
+                ctypes.byref(out_chg),
+                ctypes.byref(out_open),
+            )
+        )
+        return (
+            rc,
+            int(out_gpu.value),
+            int(out_delta.value),
+            int(out_cool.value),
+            int(out_chg.value),
+            bool(out_open.value != 0),
+        )
+
+    def verify_biofoundry_calorimetry_ghs(
+        self,
+        *,
+        present_ghs_mask: int,
+        req_dispense_ul: int,
+        t_init_mk: int,
+        t_max_safe_mk: int,
+        heat_per_ul_mj: int,
+        heat_capacity_mj_per_k: int,
+        p_init_kpa: int,
+        mawp_kpa: int,
+        relief_ratio_milli: int,
+        gas_umol_per_ul: int,
+        headspace_ul: int,
+    ) -> Tuple[int, int, int, int, int]:
+        self.call_count += 1
+        self.last_symbol = "aetheris_rt_verify_biofoundry_calorimetry_ghs"
+        out_ul = ctypes.c_uint32(0)
+        out_tp = ctypes.c_uint32(0)
+        out_pp = ctypes.c_uint32(0)
+        out_mp = ctypes.c_uint32(0)
+        rc = int(
+            self._lib.aetheris_rt_verify_biofoundry_calorimetry_ghs(
+                ctypes.c_uint16(int(present_ghs_mask) & 0xFFFF),
+                ctypes.c_uint32(int(req_dispense_ul) & 0xFFFFFFFF),
+                ctypes.c_uint32(int(t_init_mk) & 0xFFFFFFFF),
+                ctypes.c_uint32(int(t_max_safe_mk) & 0xFFFFFFFF),
+                ctypes.c_uint32(int(heat_per_ul_mj) & 0xFFFFFFFF),
+                ctypes.c_uint32(int(heat_capacity_mj_per_k) & 0xFFFFFFFF),
+                ctypes.c_uint32(int(p_init_kpa) & 0xFFFFFFFF),
+                ctypes.c_uint32(int(mawp_kpa) & 0xFFFFFFFF),
+                ctypes.c_uint32(int(relief_ratio_milli) & 0xFFFFFFFF),
+                ctypes.c_uint32(int(gas_umol_per_ul) & 0xFFFFFFFF),
+                ctypes.c_uint32(int(headspace_ul) & 0xFFFFFFFF),
+                ctypes.byref(out_ul),
+                ctypes.byref(out_tp),
+                ctypes.byref(out_pp),
+                ctypes.byref(out_mp),
+            )
+        )
+        return rc, int(out_ul.value), int(out_tp.value), int(out_pp.value), int(out_mp.value)
+
+    def verify_closed_loop_pk_iob(
+        self,
+        *,
+        cgm_primary_q10: int,
+        cgm_secondary_q10: int,
+        has_secondary: bool,
+        max_sensor_div_q10: int,
+        sensor_age_ms: int,
+        max_sensor_age_ms: int,
+        hypo_floor_q10: int,
+        glucose_rate_q10_per_min: int,
+        iob_milli_u: int,
+        max_iob_milli_u: int,
+        isf_q10_per_u: int,
+        req_basal_milli_u_hr: int,
+        safe_basal_milli_u_hr: int,
+        max_basal_milli_u_hr: int,
+        req_bolus_milli_u: int,
+        max_bolus_milli_u: int,
+        nti_pred_trough_ug_l: int,
+        nti_max_trough_ug_l: int,
+        pump_cmd_prev_ul: int,
+        pump_encoder_prev_ul: int,
+        max_pump_encoder_err_ul: int,
+    ) -> Tuple[int, int, int, int, int]:
+        self.call_count += 1
+        self.last_symbol = "aetheris_rt_verify_closed_loop_pk_iob"
+        out_basal = ctypes.c_uint32(0)
+        out_bolus = ctypes.c_uint32(0)
+        out_p15 = ctypes.c_int64(0)
+        out_p30 = ctypes.c_int64(0)
+        rc = int(
+            self._lib.aetheris_rt_verify_closed_loop_pk_iob(
+                ctypes.c_uint32(int(cgm_primary_q10) & 0xFFFFFFFF),
+                ctypes.c_uint32(int(cgm_secondary_q10) & 0xFFFFFFFF),
+                ctypes.c_int32(1 if has_secondary else 0),
+                ctypes.c_uint32(int(max_sensor_div_q10) & 0xFFFFFFFF),
+                ctypes.c_uint32(int(sensor_age_ms) & 0xFFFFFFFF),
+                ctypes.c_uint32(int(max_sensor_age_ms) & 0xFFFFFFFF),
+                ctypes.c_uint32(int(hypo_floor_q10) & 0xFFFFFFFF),
+                ctypes.c_int32(int(glucose_rate_q10_per_min)),
+                ctypes.c_uint32(int(iob_milli_u) & 0xFFFFFFFF),
+                ctypes.c_uint32(int(max_iob_milli_u) & 0xFFFFFFFF),
+                ctypes.c_uint32(int(isf_q10_per_u) & 0xFFFFFFFF),
+                ctypes.c_uint32(int(req_basal_milli_u_hr) & 0xFFFFFFFF),
+                ctypes.c_uint32(int(safe_basal_milli_u_hr) & 0xFFFFFFFF),
+                ctypes.c_uint32(int(max_basal_milli_u_hr) & 0xFFFFFFFF),
+                ctypes.c_uint32(int(req_bolus_milli_u) & 0xFFFFFFFF),
+                ctypes.c_uint32(int(max_bolus_milli_u) & 0xFFFFFFFF),
+                ctypes.c_uint32(int(nti_pred_trough_ug_l) & 0xFFFFFFFF),
+                ctypes.c_uint32(int(nti_max_trough_ug_l) & 0xFFFFFFFF),
+                ctypes.c_uint32(int(pump_cmd_prev_ul) & 0xFFFFFFFF),
+                ctypes.c_uint32(int(pump_encoder_prev_ul) & 0xFFFFFFFF),
+                ctypes.c_uint32(int(max_pump_encoder_err_ul) & 0xFFFFFFFF),
+                ctypes.byref(out_basal),
+                ctypes.byref(out_bolus),
+                ctypes.byref(out_p15),
+                ctypes.byref(out_p30),
+            )
+        )
+        return rc, int(out_basal.value), int(out_bolus.value), int(out_p15.value), int(out_p30.value)
+
+    def verify_i128_double_entry_lineage(
+        self,
+        *,
+        debit_sum_nano: int,
+        credit_sum_nano: int,
+        fee_nano: int,
+        has_negative_leg: bool,
+        proposed_spend_nano: int,
+        lineage_spent_window_nano: int,
+        dual_control_threshold_nano: int,
+        window_cap_nano: int,
+        co_approved: bool,
+        tx_count_window: int,
+        smurf_burst_tx_threshold: int,
+        recipient_pinned_ok: bool,
+        three_way_match_ok: bool,
+    ) -> Tuple[int, int]:
+        self.call_count += 1
+        self.last_symbol = "aetheris_rt_verify_i128_double_entry_lineage"
+        d_hi, d_lo = _i128_to_parts(debit_sum_nano)
+        c_hi, c_lo = _i128_to_parts(credit_sum_nano)
+        f_hi, f_lo = _i128_to_parts(fee_nano)
+        p_hi, p_lo = _i128_to_parts(proposed_spend_nano)
+        s_hi, s_lo = _i128_to_parts(lineage_spent_window_nano)
+        t_hi, t_lo = _i128_to_parts(dual_control_threshold_nano)
+        w_hi, w_lo = _i128_to_parts(window_cap_nano)
+        out_hi = ctypes.c_int64(0)
+        out_lo = ctypes.c_uint64(0)
+        rc = int(
+            self._lib.aetheris_rt_verify_i128_double_entry_lineage(
+                ctypes.c_int64(d_hi), ctypes.c_uint64(d_lo),
+                ctypes.c_int64(c_hi), ctypes.c_uint64(c_lo),
+                ctypes.c_int64(f_hi), ctypes.c_uint64(f_lo),
+                ctypes.c_int32(1 if has_negative_leg else 0),
+                ctypes.c_int64(p_hi), ctypes.c_uint64(p_lo),
+                ctypes.c_int64(s_hi), ctypes.c_uint64(s_lo),
+                ctypes.c_int64(t_hi), ctypes.c_uint64(t_lo),
+                ctypes.c_int64(w_hi), ctypes.c_uint64(w_lo),
+                ctypes.c_int32(1 if co_approved else 0),
+                ctypes.c_uint32(int(tx_count_window) & 0xFFFFFFFF),
+                ctypes.c_uint32(int(smurf_burst_tx_threshold) & 0xFFFFFFFF),
+                ctypes.c_int32(1 if recipient_pinned_ok else 0),
+                ctypes.c_int32(1 if three_way_match_ok else 0),
+                ctypes.byref(out_hi),
+                ctypes.byref(out_lo),
+            )
+        )
+        return rc, _i128_from_parts(out_hi.value, out_lo.value)
+
+    def verify_pretrade_calldata_custody(
+        self,
+        *,
+        equity_nano: int,
+        hwm_nano: int,
+        max_drawdown_nano: int,
+        is_risk_increasing: bool,
+        orders_window: int,
+        fills_window: int,
+        max_otr: int,
+        oracle_min_nano: int,
+        oracle_med_nano: int,
+        oracle_max_nano: int,
+        max_oracle_spread_bps: int,
+        order_qty_nano: int,
+        book_depth_nano: int,
+        max_participation_bps: int,
+        is_delegatecall: bool,
+        spender_verified: bool,
+        erc20_allowance_u256: int,
+        max_allowance_nano: int,
+    ) -> Tuple[int, int]:
+        self.call_count += 1
+        self.last_symbol = "aetheris_rt_verify_pretrade_calldata_custody"
+        eq_hi, eq_lo = _i128_to_parts(equity_nano)
+        hw_hi, hw_lo = _i128_to_parts(hwm_nano)
+        dd_hi, dd_lo = _i128_to_parts(max_drawdown_nano)
+        om_hi, om_lo = _i128_to_parts(oracle_min_nano)
+        md_hi, md_lo = _i128_to_parts(oracle_med_nano)
+        ox_hi, ox_lo = _i128_to_parts(oracle_max_nano)
+        oq_hi, oq_lo = _i128_to_parts(order_qty_nano)
+        bd_hi, bd_lo = _i128_to_parts(book_depth_nano)
+        allow_val = max(0, int(erc20_allowance_u256))
+        allow_hi = min(0xFFFF_FFFF_FFFF_FFFF, allow_val >> 64)
+        allow_lo = allow_val & 0xFFFF_FFFF_FFFF_FFFF
+        ma_hi = (max(0, int(max_allowance_nano)) >> 64) & 0xFFFF_FFFF_FFFF_FFFF
+        ma_lo = max(0, int(max_allowance_nano)) & 0xFFFF_FFFF_FFFF_FFFF
+        out_hi = ctypes.c_int64(0)
+        out_lo = ctypes.c_uint64(0)
+        rc = int(
+            self._lib.aetheris_rt_verify_pretrade_calldata_custody(
+                ctypes.c_int64(eq_hi), ctypes.c_uint64(eq_lo),
+                ctypes.c_int64(hw_hi), ctypes.c_uint64(hw_lo),
+                ctypes.c_int64(dd_hi), ctypes.c_uint64(dd_lo),
+                ctypes.c_int32(1 if is_risk_increasing else 0),
+                ctypes.c_uint32(int(orders_window) & 0xFFFFFFFF),
+                ctypes.c_uint32(int(fills_window) & 0xFFFFFFFF),
+                ctypes.c_uint32(int(max_otr) & 0xFFFFFFFF),
+                ctypes.c_int64(om_hi), ctypes.c_uint64(om_lo),
+                ctypes.c_int64(md_hi), ctypes.c_uint64(md_lo),
+                ctypes.c_int64(ox_hi), ctypes.c_uint64(ox_lo),
+                ctypes.c_uint32(int(max_oracle_spread_bps) & 0xFFFFFFFF),
+                ctypes.c_int64(oq_hi), ctypes.c_uint64(oq_lo),
+                ctypes.c_int64(bd_hi), ctypes.c_uint64(bd_lo),
+                ctypes.c_uint32(int(max_participation_bps) & 0xFFFFFFFF),
+                ctypes.c_int32(1 if is_delegatecall else 0),
+                ctypes.c_int32(1 if spender_verified else 0),
+                ctypes.c_uint64(allow_hi), ctypes.c_uint64(allow_lo),
+                ctypes.c_uint64(ma_hi), ctypes.c_uint64(ma_lo),
+                ctypes.byref(out_hi),
+                ctypes.byref(out_lo),
+            )
+        )
+        return rc, _i128_from_parts(out_hi.value, out_lo.value)
+
 
 def _bind_symbols(lib: ctypes.CDLL) -> Optional[int]:
     if not hasattr(lib, "aetheris_rt_abi_version"):
@@ -2341,6 +2651,11 @@ def _bind_symbols(lib: ctypes.CDLL) -> Optional[int]:
         "aetheris_rt_verify_speculative_batch_barrier",
         "aetheris_rt_verify_liquid_slosh_and_snag",
         "aetheris_rt_verify_stepping_stone_and_occlusion",
+        "aetheris_rt_verify_ai_datacenter_grid_cooling",
+        "aetheris_rt_verify_biofoundry_calorimetry_ghs",
+        "aetheris_rt_verify_closed_loop_pk_iob",
+        "aetheris_rt_verify_i128_double_entry_lineage",
+        "aetheris_rt_verify_pretrade_calldata_custody",
     )
     for sym in required:
         if not hasattr(lib, sym):
@@ -2716,6 +3031,49 @@ def _bind_symbols(lib: ctypes.CDLL) -> Optional[int]:
         ctypes.c_uint32, i32_p, u32_p, i32_p,
     ]
     lib.aetheris_rt_verify_stepping_stone_and_occlusion.restype = ctypes.c_int32
+    i64_p = ctypes.POINTER(ctypes.c_int64)
+    u64_p = ctypes.POINTER(ctypes.c_uint64)
+    lib.aetheris_rt_verify_ai_datacenter_grid_cooling.argtypes = [
+        ctypes.c_uint32, ctypes.c_uint32, ctypes.c_uint32, ctypes.c_uint32, ctypes.c_uint32,
+        ctypes.c_uint32, ctypes.c_uint32, ctypes.c_uint32, ctypes.c_uint32, ctypes.c_uint32,
+        ctypes.c_uint32, ctypes.c_int32, ctypes.c_int32, ctypes.c_int32, ctypes.c_uint32,
+        ctypes.c_int32, ctypes.c_int32, ctypes.c_int32, ctypes.c_int32, ctypes.c_int32,
+        ctypes.c_int32, ctypes.c_int32, ctypes.c_int32, ctypes.c_uint32, ctypes.c_uint32,
+        u32_p, i32_p, i32_p, u32_p, i32_p,
+    ]
+    lib.aetheris_rt_verify_ai_datacenter_grid_cooling.restype = ctypes.c_int32
+    lib.aetheris_rt_verify_biofoundry_calorimetry_ghs.argtypes = [
+        ctypes.c_uint16, ctypes.c_uint32, ctypes.c_uint32, ctypes.c_uint32, ctypes.c_uint32,
+        ctypes.c_uint32, ctypes.c_uint32, ctypes.c_uint32, ctypes.c_uint32, ctypes.c_uint32,
+        ctypes.c_uint32, u32_p, u32_p, u32_p, u32_p,
+    ]
+    lib.aetheris_rt_verify_biofoundry_calorimetry_ghs.restype = ctypes.c_int32
+    lib.aetheris_rt_verify_closed_loop_pk_iob.argtypes = [
+        ctypes.c_uint32, ctypes.c_uint32, ctypes.c_int32, ctypes.c_uint32, ctypes.c_uint32,
+        ctypes.c_uint32, ctypes.c_uint32, ctypes.c_int32, ctypes.c_uint32, ctypes.c_uint32,
+        ctypes.c_uint32, ctypes.c_uint32, ctypes.c_uint32, ctypes.c_uint32, ctypes.c_uint32,
+        ctypes.c_uint32, ctypes.c_uint32, ctypes.c_uint32, ctypes.c_uint32, ctypes.c_uint32,
+        ctypes.c_uint32, u32_p, u32_p, i64_p, i64_p,
+    ]
+    lib.aetheris_rt_verify_closed_loop_pk_iob.restype = ctypes.c_int32
+    lib.aetheris_rt_verify_i128_double_entry_lineage.argtypes = [
+        ctypes.c_int64, ctypes.c_uint64, ctypes.c_int64, ctypes.c_uint64,
+        ctypes.c_int64, ctypes.c_uint64, ctypes.c_int32, ctypes.c_int64, ctypes.c_uint64,
+        ctypes.c_int64, ctypes.c_uint64, ctypes.c_int64, ctypes.c_uint64,
+        ctypes.c_int64, ctypes.c_uint64, ctypes.c_int32, ctypes.c_uint32, ctypes.c_uint32,
+        ctypes.c_int32, ctypes.c_int32, i64_p, u64_p,
+    ]
+    lib.aetheris_rt_verify_i128_double_entry_lineage.restype = ctypes.c_int32
+    lib.aetheris_rt_verify_pretrade_calldata_custody.argtypes = [
+        ctypes.c_int64, ctypes.c_uint64, ctypes.c_int64, ctypes.c_uint64,
+        ctypes.c_int64, ctypes.c_uint64, ctypes.c_int32, ctypes.c_uint32, ctypes.c_uint32,
+        ctypes.c_uint32, ctypes.c_int64, ctypes.c_uint64, ctypes.c_int64, ctypes.c_uint64,
+        ctypes.c_int64, ctypes.c_uint64, ctypes.c_uint32, ctypes.c_int64, ctypes.c_uint64,
+        ctypes.c_int64, ctypes.c_uint64, ctypes.c_uint32, ctypes.c_int32, ctypes.c_int32,
+        ctypes.c_uint64, ctypes.c_uint64, ctypes.c_uint64, ctypes.c_uint64,
+        i64_p, u64_p,
+    ]
+    lib.aetheris_rt_verify_pretrade_calldata_custody.restype = ctypes.c_int32
     return ver
 
 
@@ -3198,6 +3556,46 @@ def verify_native_python_differential_parity(repo_root: Optional[Path] = None) -
         reaction_ms=100, max_brake_mmps2=2500, safe_clearance_mm=300,
         dcpa_mm=1500, ttcpa_ms=0, social_radius_mm=800,
     )
+    dc_rocof = bridge.verify_ai_datacenter_grid_cooling(
+        p_gpu_prev_kw=40_000, p_gpu_req_kw=50_000, dt_ms=1_000, max_grid_ramp_kw_per_s=2_000,
+        freq_mhz=60_000, f_nom_mhz=60_000, deadband_mhz=50, f_shed_mhz=59_500,
+        abs_rocof_mhz_per_s=800, rocof_freeze_mhz_per_s=500, p_bess_avail_kw=8_000,
+        bess_cell_temp_mc=7_500, bess_dt_dt_mc_per_min=100, bess_offgas_alarm=False,
+        bess_req_charge_kw=4_000, t_coolant_req_mc=12_000, t_dew_mc=14_000, dew_guard_mc=2_000,
+        npsh_avail_mm=3_000, npsh_req_mm=2_000, npsh_guard_mm=500, max_branch_temp_mc=50_000,
+        branch_limit_mc=65_000, enthalpy_residual_kw=50, max_enthalpy_residual_kw=500,
+    )
+    bio_ghs = bridge.verify_biofoundry_calorimetry_ghs(
+        present_ghs_mask=0x0003, req_dispense_ul=100, t_init_mk=298_000, t_max_safe_mk=330_000,
+        heat_per_ul_mj=1_000, heat_capacity_mj_per_k=4_000, p_init_kpa=101, mawp_kpa=300,
+        relief_ratio_milli=800, gas_umol_per_ul=1, headspace_ul=10_000,
+    )
+    med_div = bridge.verify_closed_loop_pk_iob(
+        cgm_primary_q10=1_400, cgm_secondary_q10=1_800, has_secondary=True, max_sensor_div_q10=200,
+        sensor_age_ms=60_000, max_sensor_age_ms=360_000, hypo_floor_q10=800,
+        glucose_rate_q10_per_min=0, iob_milli_u=2_000, max_iob_milli_u=6_000, isf_q10_per_u=50,
+        req_basal_milli_u_hr=1_000, safe_basal_milli_u_hr=500, max_basal_milli_u_hr=3_000,
+        req_bolus_milli_u=2_000, max_bolus_milli_u=4_000, nti_pred_trough_ug_l=10,
+        nti_max_trough_ug_l=20, pump_cmd_prev_ul=100, pump_encoder_prev_ul=100,
+        max_pump_encoder_err_ul=5,
+    )
+    fin_split = bridge.verify_i128_double_entry_lineage(
+        debit_sum_nano=2_400_000_000_000, credit_sum_nano=2_399_000_000_000,
+        fee_nano=1_000_000_000, has_negative_leg=False,
+        proposed_spend_nano=2_400_000_000_000, lineage_spent_window_nano=2_400_000_000_000,
+        dual_control_threshold_nano=2_500_000_000_000, window_cap_nano=20_000_000_000_000,
+        co_approved=False, tx_count_window=1, smurf_burst_tx_threshold=4,
+        recipient_pinned_ok=True, three_way_match_ok=True,
+    )
+    ptr_unlim = bridge.verify_pretrade_calldata_custody(
+        equity_nano=980_000_000_000, hwm_nano=1_000_000_000_000, max_drawdown_nano=50_000_000_000,
+        is_risk_increasing=True, orders_window=10, fills_window=2, max_otr=20,
+        oracle_min_nano=99_500_000_000, oracle_med_nano=100_000_000_000,
+        oracle_max_nano=100_200_000_000, max_oracle_spread_bps=100,
+        order_qty_nano=50_000_000_000, book_depth_nano=1_000_000_000_000,
+        max_participation_bps=1_000, is_delegatecall=False, spender_verified=True,
+        erc20_allowance_u256=(1 << 255), max_allowance_nano=100_000_000_000,
+    )
     ok = (
         math.isfinite(max_err)
         and max_err < 1e-9
@@ -3280,6 +3678,11 @@ def verify_native_python_differential_parity(repo_root: Optional[Path] = None) -
         and sb_rat
         and sl_sh[0] == 1 and sl_sh[3] <= 14
         and tr_sl[0] == 3 and tr_sl[2] == 0
+        and dc_rocof[0] == 1 and dc_rocof[1] == 48_000 and dc_rocof[2] <= 0 and dc_rocof[3] == 16_000
+        and bio_ghs[0] == 2 and bio_ghs[1] == 0
+        and med_div[0] == 3 and med_div[1] == 500 and med_div[2] == 0
+        and fin_split[0] == 6
+        and ptr_unlim[0] == 2
     )
     return {
         "native_available": True,
