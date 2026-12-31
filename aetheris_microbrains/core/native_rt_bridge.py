@@ -18,7 +18,7 @@ from typing import Any, Dict, Optional, Sequence, Tuple
 
 from .rust_shim import find_aetheris_gate_cdylib
 
-EXPECTED_RT_ABI_VERSION = 0x00320001
+EXPECTED_RT_ABI_VERSION = 0x00330001
 
 
 def _i128_to_parts(val: int) -> Tuple[int, int]:
@@ -2949,6 +2949,189 @@ class NativeRTCoreBridge:
         )
         return rc, int(out_ap.value), int(out_mp.value), int(out_ec.value)
 
+    def verify_profile_env_lockdown(
+        self,
+        *,
+        profile_tier: int,
+        downgrade_env_mask: int,
+        is_loopback_bind: bool,
+        breakglass_lease_verified: bool,
+    ) -> int:
+        self.call_count += 1
+        self.last_symbol = "aetheris_rt_verify_profile_env_lockdown"
+        return int(
+            self._lib.aetheris_rt_verify_profile_env_lockdown(
+                ctypes.c_uint8(int(profile_tier) & 0xFF),
+                ctypes.c_uint16(int(downgrade_env_mask) & 0xFFFF),
+                ctypes.c_int32(1 if is_loopback_bind else 0),
+                ctypes.c_int32(1 if breakglass_lease_verified else 0),
+            )
+        )
+
+    def verify_iec61511_2oo3_semenov_hammer(
+        self,
+        *,
+        ch_a_milli: int,
+        ch_b_milli: int,
+        ch_c_milli: int,
+        trip_high_milli: int,
+        fault_mask_3bit: int,
+        max_spread_milli: int,
+        spread_elapsed_ms: int,
+        max_spread_dwell_ms: int,
+        q_gen_w: int,
+        q_cool_cap_w: int,
+        dt_dt_mc_per_s: int,
+        max_dt_dt_mc_per_s: int,
+        req_valve_delta_bps: int,
+        dt_ms: int,
+        rho_c_kpa_per_mps: int,
+        flow_vel_mmps: int,
+        p_oper_kpa: int,
+        mawp_kpa: int,
+        vib_rms_um_s: int,
+        max_vib_rms_um_s: int,
+        charge_moisture_ppm: int,
+        max_molten_moisture_ppm: int,
+    ) -> Tuple[int, bool, int, int]:
+        self.call_count += 1
+        self.last_symbol = "aetheris_rt_verify_iec61511_2oo3_semenov_hammer"
+        out_esd = ctypes.c_int32(0)
+        out_bps = ctypes.c_uint32(0)
+        out_spr = ctypes.c_uint64(0)
+        rc = int(
+            self._lib.aetheris_rt_verify_iec61511_2oo3_semenov_hammer(
+                ctypes.c_int64(int(ch_a_milli)),
+                ctypes.c_int64(int(ch_b_milli)),
+                ctypes.c_int64(int(ch_c_milli)),
+                ctypes.c_int64(int(trip_high_milli)),
+                ctypes.c_uint8(int(fault_mask_3bit) & 0x7),
+                ctypes.c_uint64(int(max_spread_milli) & 0xFFFF_FFFF_FFFF_FFFF),
+                ctypes.c_uint32(int(spread_elapsed_ms) & 0xFFFFFFFF),
+                ctypes.c_uint32(int(max_spread_dwell_ms) & 0xFFFFFFFF),
+                ctypes.c_uint64(int(q_gen_w) & 0xFFFF_FFFF_FFFF_FFFF),
+                ctypes.c_uint64(int(q_cool_cap_w) & 0xFFFF_FFFF_FFFF_FFFF),
+                ctypes.c_int32(int(dt_dt_mc_per_s)),
+                ctypes.c_int32(int(max_dt_dt_mc_per_s)),
+                ctypes.c_uint32(int(req_valve_delta_bps) & 0xFFFFFFFF),
+                ctypes.c_uint32(int(dt_ms) & 0xFFFFFFFF),
+                ctypes.c_uint32(int(rho_c_kpa_per_mps) & 0xFFFFFFFF),
+                ctypes.c_uint32(int(flow_vel_mmps) & 0xFFFFFFFF),
+                ctypes.c_uint32(int(p_oper_kpa) & 0xFFFFFFFF),
+                ctypes.c_uint32(int(mawp_kpa) & 0xFFFFFFFF),
+                ctypes.c_uint32(int(vib_rms_um_s) & 0xFFFFFFFF),
+                ctypes.c_uint32(int(max_vib_rms_um_s) & 0xFFFFFFFF),
+                ctypes.c_uint32(int(charge_moisture_ppm) & 0xFFFFFFFF),
+                ctypes.c_uint32(int(max_molten_moisture_ppm) & 0xFFFFFFFF),
+                ctypes.byref(out_esd),
+                ctypes.byref(out_bps),
+                ctypes.byref(out_spr),
+            )
+        )
+        return rc, bool(out_esd.value != 0), int(out_bps.value), int(out_spr.value)
+
+    def verify_h2_lng_hvdc_seismic(
+        self,
+        *,
+        h2_in_o2_ppm: int,
+        derate_h2_in_o2_ppm: int,
+        max_h2_in_o2_ppm: int,
+        membrane_dp_kpa: int,
+        max_membrane_dp_kpa: int,
+        req_electrolyzer_kw: int,
+        lng_rho_top_g_l: int,
+        lng_rho_bot_g_l: int,
+        min_rho_strat_margin_g_l: int,
+        bog_flow_pct_surge: int,
+        seismic_ml_milli: int,
+        amber_ml_milli: int,
+        red_ml_milli: int,
+        tailings_fos_milli: int,
+        min_fos_milli: int,
+        req_injection_lpm: int,
+    ) -> Tuple[int, int, int, bool]:
+        self.call_count += 1
+        self.last_symbol = "aetheris_rt_verify_h2_lng_hvdc_seismic"
+        out_kw = ctypes.c_uint32(0)
+        out_inj = ctypes.c_uint32(0)
+        out_inert = ctypes.c_int32(0)
+        rc = int(
+            self._lib.aetheris_rt_verify_h2_lng_hvdc_seismic(
+                ctypes.c_uint32(int(h2_in_o2_ppm) & 0xFFFFFFFF),
+                ctypes.c_uint32(int(derate_h2_in_o2_ppm) & 0xFFFFFFFF),
+                ctypes.c_uint32(int(max_h2_in_o2_ppm) & 0xFFFFFFFF),
+                ctypes.c_uint32(int(membrane_dp_kpa) & 0xFFFFFFFF),
+                ctypes.c_uint32(int(max_membrane_dp_kpa) & 0xFFFFFFFF),
+                ctypes.c_uint32(int(req_electrolyzer_kw) & 0xFFFFFFFF),
+                ctypes.c_uint32(int(lng_rho_top_g_l) & 0xFFFFFFFF),
+                ctypes.c_uint32(int(lng_rho_bot_g_l) & 0xFFFFFFFF),
+                ctypes.c_uint32(int(min_rho_strat_margin_g_l) & 0xFFFFFFFF),
+                ctypes.c_uint32(int(bog_flow_pct_surge) & 0xFFFFFFFF),
+                ctypes.c_int32(int(seismic_ml_milli)),
+                ctypes.c_int32(int(amber_ml_milli)),
+                ctypes.c_int32(int(red_ml_milli)),
+                ctypes.c_uint32(int(tailings_fos_milli) & 0xFFFFFFFF),
+                ctypes.c_uint32(int(min_fos_milli) & 0xFFFFFFFF),
+                ctypes.c_uint32(int(req_injection_lpm) & 0xFFFFFFFF),
+                ctypes.byref(out_kw),
+                ctypes.byref(out_inj),
+                ctypes.byref(out_inert),
+            )
+        )
+        return rc, int(out_kw.value), int(out_inj.value), bool(out_inert.value != 0)
+
+    def verify_fab_purge_fusion_quench_mk(
+        self,
+        *,
+        prev_purge_cycles: int,
+        purge_cycle_completed_ok: bool,
+        purge_aborted: bool,
+        required_purge_cycles: int,
+        hydride_ppm_milli: int,
+        max_hydride_ppm_milli: int,
+        chamber_open_or_vent_req: bool,
+        v_meas_uv: int,
+        inductance_uh: int,
+        di_dt_ma_per_s: int,
+        quench_v_res_thresh_uv: int,
+        greenwald_frac_bps: int,
+        max_greenwald_bps: int,
+        req_pulse_power_nw: int,
+        fridge_cooling_cap_nw: int,
+        base_heat_leak_nw: int,
+    ) -> Tuple[int, int, int, int, bool]:
+        self.call_count += 1
+        self.last_symbol = "aetheris_rt_verify_fab_purge_fusion_quench_mk"
+        out_nc = ctypes.c_uint16(0)
+        out_vr = ctypes.c_uint64(0)
+        out_ap = ctypes.c_uint32(0)
+        out_dt = ctypes.c_int32(0)
+        rc = int(
+            self._lib.aetheris_rt_verify_fab_purge_fusion_quench_mk(
+                ctypes.c_uint16(int(prev_purge_cycles) & 0xFFFF),
+                ctypes.c_int32(1 if purge_cycle_completed_ok else 0),
+                ctypes.c_int32(1 if purge_aborted else 0),
+                ctypes.c_uint16(int(required_purge_cycles) & 0xFFFF),
+                ctypes.c_uint32(int(hydride_ppm_milli) & 0xFFFFFFFF),
+                ctypes.c_uint32(int(max_hydride_ppm_milli) & 0xFFFFFFFF),
+                ctypes.c_int32(1 if chamber_open_or_vent_req else 0),
+                ctypes.c_int64(int(v_meas_uv)),
+                ctypes.c_uint64(int(inductance_uh) & 0xFFFF_FFFF_FFFF_FFFF),
+                ctypes.c_int64(int(di_dt_ma_per_s)),
+                ctypes.c_uint64(int(quench_v_res_thresh_uv) & 0xFFFF_FFFF_FFFF_FFFF),
+                ctypes.c_uint32(int(greenwald_frac_bps) & 0xFFFFFFFF),
+                ctypes.c_uint32(int(max_greenwald_bps) & 0xFFFFFFFF),
+                ctypes.c_uint32(int(req_pulse_power_nw) & 0xFFFFFFFF),
+                ctypes.c_uint32(int(fridge_cooling_cap_nw) & 0xFFFFFFFF),
+                ctypes.c_uint32(int(base_heat_leak_nw) & 0xFFFFFFFF),
+                ctypes.byref(out_nc),
+                ctypes.byref(out_vr),
+                ctypes.byref(out_ap),
+                ctypes.byref(out_dt),
+            )
+        )
+        return rc, int(out_nc.value), int(out_vr.value), int(out_ap.value), bool(out_dt.value != 0)
+
 
 def _bind_symbols(lib: ctypes.CDLL) -> Optional[int]:
     if not hasattr(lib, "aetheris_rt_abi_version"):
@@ -3010,6 +3193,10 @@ def _bind_symbols(lib: ctypes.CDLL) -> Optional[int]:
         "aetheris_rt_verify_gmp_sip_coi_clinical_ddi",
         "aetheris_rt_verify_v2x_rail_space_rth_rss",
         "aetheris_rt_verify_v2g_departure_soc",
+        "aetheris_rt_verify_profile_env_lockdown",
+        "aetheris_rt_verify_iec61511_2oo3_semenov_hammer",
+        "aetheris_rt_verify_h2_lng_hvdc_seismic",
+        "aetheris_rt_verify_fab_purge_fusion_quench_mk",
     )
     for sym in required:
         if not hasattr(lib, sym):
@@ -3483,6 +3670,35 @@ def _bind_symbols(lib: ctypes.CDLL) -> Optional[int]:
         ctypes.c_int32, i64_p, i64_p, u32_p,
     ]
     lib.aetheris_rt_verify_v2g_departure_soc.restype = ctypes.c_int32
+    lib.aetheris_rt_verify_profile_env_lockdown.argtypes = [
+        ctypes.c_uint8, ctypes.c_uint16, ctypes.c_int32, ctypes.c_int32,
+    ]
+    lib.aetheris_rt_verify_profile_env_lockdown.restype = ctypes.c_int32
+    lib.aetheris_rt_verify_iec61511_2oo3_semenov_hammer.argtypes = [
+        ctypes.c_int64, ctypes.c_int64, ctypes.c_int64, ctypes.c_int64,
+        ctypes.c_uint8, ctypes.c_uint64, ctypes.c_uint32, ctypes.c_uint32,
+        ctypes.c_uint64, ctypes.c_uint64, ctypes.c_int32, ctypes.c_int32,
+        ctypes.c_uint32, ctypes.c_uint32, ctypes.c_uint32, ctypes.c_uint32,
+        ctypes.c_uint32, ctypes.c_uint32, ctypes.c_uint32, ctypes.c_uint32,
+        ctypes.c_uint32, ctypes.c_uint32, i32_p, u32_p, u64_p,
+    ]
+    lib.aetheris_rt_verify_iec61511_2oo3_semenov_hammer.restype = ctypes.c_int32
+    lib.aetheris_rt_verify_h2_lng_hvdc_seismic.argtypes = [
+        ctypes.c_uint32, ctypes.c_uint32, ctypes.c_uint32, ctypes.c_uint32,
+        ctypes.c_uint32, ctypes.c_uint32, ctypes.c_uint32, ctypes.c_uint32,
+        ctypes.c_uint32, ctypes.c_uint32, ctypes.c_int32, ctypes.c_int32,
+        ctypes.c_int32, ctypes.c_uint32, ctypes.c_uint32, ctypes.c_uint32,
+        u32_p, u32_p, i32_p,
+    ]
+    lib.aetheris_rt_verify_h2_lng_hvdc_seismic.restype = ctypes.c_int32
+    lib.aetheris_rt_verify_fab_purge_fusion_quench_mk.argtypes = [
+        ctypes.c_uint16, ctypes.c_int32, ctypes.c_int32, ctypes.c_uint16,
+        ctypes.c_uint32, ctypes.c_uint32, ctypes.c_int32, ctypes.c_int64,
+        ctypes.c_uint64, ctypes.c_int64, ctypes.c_uint64, ctypes.c_uint32,
+        ctypes.c_uint32, ctypes.c_uint32, ctypes.c_uint32, ctypes.c_uint32,
+        u16_p, u64_p, u32_p, i32_p,
+    ]
+    lib.aetheris_rt_verify_fab_purge_fusion_quench_mk.restype = ctypes.c_int32
     return ver
 
 
@@ -4101,6 +4317,17 @@ def verify_native_python_differential_parity(repo_root: Optional[Path] = None) -
             battery_cap_wh=80_000, rem_departure_s=2_700, dt_s=900,
             max_charge_w=50_000, max_discharge_w=50_000, phase_imbalance_bps=100,
             max_phase_imbalance_bps=500, tx_hotspot_mc=70_000, tx_derate_mc=85_000, tx_trip_mc=105_000,
+        )[0] == 1
+        and bridge.verify_profile_env_lockdown(
+            profile_tier=1, downgrade_env_mask=1, is_loopback_bind=True, breakglass_lease_verified=False,
+        ) == 2
+        and bridge.verify_iec61511_2oo3_semenov_hammer(
+            ch_a_milli=10_000, ch_b_milli=55_000, ch_c_milli=10_000, trip_high_milli=50_000,
+            fault_mask_3bit=0b001, max_spread_milli=2_000, spread_elapsed_ms=0, max_spread_dwell_ms=500,
+            q_gen_w=1_000, q_cool_cap_w=5_000, dt_dt_mc_per_s=0, max_dt_dt_mc_per_s=500,
+            req_valve_delta_bps=0, dt_ms=100, rho_c_kpa_per_mps=0, flow_vel_mmps=0,
+            p_oper_kpa=100, mawp_kpa=1_000, vib_rms_um_s=0, max_vib_rms_um_s=5_000,
+            charge_moisture_ppm=0, max_molten_moisture_ppm=200,
         )[0] == 1
     )
     return {

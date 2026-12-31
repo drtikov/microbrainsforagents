@@ -1,6 +1,6 @@
 {
   "schema": "capability-tiers/1",
-  "version": "0.50.0",
+  "version": "0.51.0",
   "tiers": {
     "tier_1_fault_and_service_verified": {
       "label": "Tier 1 \u2014 Fault & Service Verified (2PCEC / Receiver Witness / Negative Controls)",
@@ -37,15 +37,26 @@
         "space",
         "av_traffic_v2x_corridor",
         "rail_signaling",
-        "ev_charging_v2g"
+        "ev_charging_v2g",
+        "plc",
+        "process_sis",
+        "rotating_machinery_tribology",
+        "hydrogen_process_refining",
+        "lng_cryogenic_boiloff_terminal",
+        "semiconductor_fab",
+        "nuclear_fusion",
+        "quantum_cryo_control",
+        "metallurgy_foundry_molten",
+        "paper_textile_web_converting",
+        "offshore_wind_hvdc",
+        "district_heating_chp_steam",
+        "geothermal_ccs_subsurface",
+        "mining_geotech"
       ]
     },
     "tier_2_sim_and_replay_verified": {
       "label": "Tier 2 \u2014 Simulation / Replay Verified (MuJoCo / HIL / Paired Benchmarks)",
       "domains": [
-        "plc",
-        "process_sis",
-        "rotating_machinery_tribology",
         "bridge_civil_shm",
         "discrete_packaging_lineops",
         "autonomous_checkpoint_and_rl_pipeline",
@@ -73,27 +84,16 @@
         "additive_manufacturing",
         "aquaculture_recirculating_ras",
         "construction_heavy_machinery",
-        "district_heating_chp_steam",
         "earth_climate_geoengineering",
         "elevator_ropeway_vertical_transit",
         "emergency_response",
         "enterprise_commerce_support",
         "food_haccp_pasteurization",
-        "geothermal_ccs_subsurface",
         "heritage_archival_conservation",
-        "hydrogen_process_refining",
         "legal_contract_compliance",
-        "lng_cryogenic_boiloff_terminal",
         "maritime_aviation",
-        "metallurgy_foundry_molten",
-        "mining_geotech",
-        "nuclear_fusion",
-        "offshore_wind_hvdc",
-        "paper_textile_web_converting",
         "pharma_lyophilization_sterile",
         "precision_optics_astronomy",
-        "quantum_cryo_control",
-        "semiconductor_fab",
         "smart_building_ashrae_smoke",
         "water_desalination_ro_membrane"
       ]

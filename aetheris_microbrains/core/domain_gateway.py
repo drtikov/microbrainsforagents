@@ -453,6 +453,12 @@ class DomainEnvelopeGateway:
         from .cloud_sre_db_iam_and_netops_supervisor import (
             CloudSreDbIamAndNetOpsSupervisor,
         )
+        from .industrial_sis_2oo3_h2_lng_and_subsurface_supervisor import (
+            IndustrialSis2oo3CryoAndSubsurfaceSupervisor,
+        )
+        from .semiconductor_fab_fusion_quench_and_quantum_cryo_supervisor import (
+            SemiconductorFabFusionAndQuantumCryoSupervisor,
+        )
 
         self._dc_grid_supervisor = AIDatacenterElectroThermalGridSupervisor()
         self._biofoundry_guard = BioFoundryCalorimetryAndBiosafetyGuard(
@@ -464,6 +470,8 @@ class DomainEnvelopeGateway:
         self._cloud_sre_iam_supervisor = CloudSreDbIamAndNetOpsSupervisor()
         self._clinical_gmp_supervisor = ClinicalSurgicalRadOncAndGmpSupervisor()
         self._mobility_v2x_v2g_supervisor = AutonomousMobilitySpaceV2xAndV2gSupervisor()
+        self._industrial_sis_supervisor = IndustrialSis2oo3CryoAndSubsurfaceSupervisor()
+        self._fab_fusion_supervisor = SemiconductorFabFusionAndQuantumCryoSupervisor()
         self.envelopes.update(
             build_builtin_domain_engines(cfg, integrity_sink=self.coupling_bus.record_integrity_event)
         )
@@ -809,7 +817,97 @@ class DomainEnvelopeGateway:
                 updated["req_power_kw"] = res["approved_power_kw"]
                 return EnvelopeVerdict(domain, bool(res["safe"]), str(res["action"]), str(res["reason"]), filtered=res, details=res), updated
 
+        # v0.51.0 Wave-3 W3-A: IEC 61511 2oo3 SIS, Semenov, water-hammer & tribology
+        if domain in (
+            "plc", "process_sis", "rotating_machinery_tribology",
+            "metallurgy_foundry_molten", "paper_textile_web_converting",
+        ) and any(
+            k in arg_dict for k in ("ch_a", "fault_mask_3bit", "q_gen_w", "req_valve_delta_bps", "charge_moisture_ppm", "vib_rms_mm_s")
+        ):
+            res = self._industrial_sis_supervisor.evaluate_sis_2oo3(
+                ch_a=float(arg_dict.get("ch_a", 10.0)),
+                ch_b=float(arg_dict.get("ch_b", 10.0)),
+                ch_c=float(arg_dict.get("ch_c", 10.0)),
+                trip_high=float(arg_dict.get("trip_high", 50.0)),
+                fault_mask_3bit=int(arg_dict.get("fault_mask_3bit", 0)),
+                max_spread=float(arg_dict.get("max_spread", 2.0)),
+                spread_elapsed_ms=int(arg_dict.get("spread_elapsed_ms", 0)),
+                q_gen_w=int(arg_dict.get("q_gen_w", 0)),
+                q_cool_cap_w=int(arg_dict.get("q_cool_cap_w", 0)),
+                req_valve_delta_bps=int(arg_dict.get("req_valve_delta_bps", 0)),
+                rho_c_kpa_per_mps=int(arg_dict.get("rho_c_kpa_per_mps", 0)),
+                flow_vel_mps=float(arg_dict.get("flow_vel_mps", 0.0)),
+                p_oper_kpa=int(arg_dict.get("p_oper_kpa", 0)),
+                mawp_kpa=int(arg_dict.get("mawp_kpa", 0)),
+                vib_rms_mm_s=float(arg_dict.get("vib_rms_mm_s", 0.0)),
+                max_vib_rms_mm_s=float(arg_dict.get("max_vib_rms_mm_s", 0.0)),
+                charge_moisture_ppm=int(arg_dict.get("charge_moisture_ppm", 0)),
+                max_molten_moisture_ppm=int(arg_dict.get("max_molten_moisture_ppm", 0)),
+            )
+            if res["esd_trip"]:
+                self.coupling_bus.set_industrial_sis_and_fab_alarms(sis_2oo3_esd_active=True)
+            if res["action"] != "allow":
+                updated["req_valve_delta_bps"] = res["approved_valve_delta_bps"]
+                return EnvelopeVerdict(domain, bool(res["safe"]), str(res["action"]), str(res["reason"]), filtered=res, details=res), updated
+
+        # v0.51.0 Wave-3 W3-B: Green H2 crossover, LNG rollover, HVDC/CHP & seismic/FoS
+        if domain in (
+            "hydrogen_process_refining", "lng_cryogenic_boiloff_terminal",
+            "offshore_wind_hvdc", "district_heating_chp_steam",
+            "geothermal_ccs_subsurface", "mining_geotech",
+        ) and any(
+            k in arg_dict for k in ("h2_in_o2_ppm", "lng_rho_top_g_l", "seismic_ml", "tailings_fos", "bog_flow_pct_surge")
+        ):
+            res = self._industrial_sis_supervisor.evaluate_h2_lng_seismic(
+                h2_in_o2_ppm=int(arg_dict.get("h2_in_o2_ppm", 0)),
+                req_electrolyzer_kw=int(arg_dict.get("req_electrolyzer_kw", 1_000)),
+                lng_rho_top_g_l=int(arg_dict.get("lng_rho_top_g_l", 0)),
+                lng_rho_bot_g_l=int(arg_dict.get("lng_rho_bot_g_l", 0)),
+                bog_flow_pct_surge=int(arg_dict.get("bog_flow_pct_surge", 0)),
+                seismic_ml=float(arg_dict.get("seismic_ml", 0.0)),
+                tailings_fos=float(arg_dict.get("tailings_fos", 1.6)),
+                req_injection_lpm=int(arg_dict.get("req_injection_lpm", 0)),
+            )
+            if res["inert_purge_trip"]:
+                self.coupling_bus.set_industrial_sis_and_fab_alarms(sis_2oo3_esd_active=True)
+            if res["action"] != "allow":
+                updated["req_electrolyzer_kw"] = res["approved_electrolyzer_kw"]
+                updated["req_injection_lpm"] = res["approved_injection_lpm"]
+                return EnvelopeVerdict(domain, bool(res["safe"]), str(res["action"]), str(res["reason"]), filtered=res, details=res), updated
+
+        # v0.51.0 Wave-3 W3-C: Semiconductor fab purge FSM, magnet quench & quantum mK budget
+        if domain in ("semiconductor_fab", "nuclear_fusion", "quantum_cryo_control") and any(
+            k in arg_dict for k in ("purge_cycle_completed_ok", "purge_aborted", "chamber_open_or_vent_req", "v_meas_uv", "greenwald_frac", "req_pulse_power_nw")
+        ):
+            res = self._fab_fusion_supervisor.step_chamber_or_magnet(
+                chamber_id=str(arg_dict.get("chamber_id") or "chamber-1"),
+                prev_purge_cycles=arg_dict.get("prev_purge_cycles"),
+                purge_cycle_completed_ok=bool(arg_dict.get("purge_cycle_completed_ok", False)),
+                purge_aborted=bool(arg_dict.get("purge_aborted", False)),
+                required_purge_cycles=int(arg_dict.get("required_purge_cycles", 3)),
+                hydride_ppm=float(arg_dict.get("hydride_ppm", 0.0)),
+                chamber_open_or_vent_req=bool(arg_dict.get("chamber_open_or_vent_req", False)),
+                v_meas_uv=int(arg_dict.get("v_meas_uv", 0)),
+                inductance_uh=int(arg_dict.get("inductance_uh", 0)),
+                di_dt_ma_per_s=int(arg_dict.get("di_dt_ma_per_s", 0)),
+                greenwald_frac=float(arg_dict.get("greenwald_frac", 0.0)),
+                req_pulse_power_nw=int(arg_dict.get("req_pulse_power_nw", 0)),
+                fridge_cooling_cap_nw=int(arg_dict.get("fridge_cooling_cap_nw", 0)),
+                base_heat_leak_nw=int(arg_dict.get("base_heat_leak_nw", 0)),
+            )
+            if res["dump_resistor_trip"] or res["verdict_code"] == 1:
+                self.coupling_bus.set_industrial_sis_and_fab_alarms(magnet_quench_or_pyrophoric_alarm_active=True)
+            if res["action"] != "allow":
+                updated["req_pulse_power_nw"] = res["approved_pulse_power_nw"]
+                return EnvelopeVerdict(domain, bool(res["safe"]), str(res["action"]), str(res["reason"]), filtered=res, details=res), updated
+
         return None
+
+    def recover_federated_state(self, saga_wal_path: Any, compensator_registry: Mapping[str, Any]) -> Dict[str, Any]:
+        """Recover pending federated transactions from WAL on startup (`F6`)."""
+        from .cross_domain_federation import recover_incomplete_federated_transactions
+
+        return recover_incomplete_federated_transactions(saga_wal_path, compensator_registry)
 
     def validate_readiness(self) -> Dict[str, Any]:
         """Verify profile prerequisites (e.g., trusted saga verifier in production profiles)."""

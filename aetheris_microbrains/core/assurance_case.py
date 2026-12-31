@@ -356,7 +356,7 @@ def verify_trust_os_compositional_assurance(*, sign_bundle: bool = True) -> Dict
     with tempfile.TemporaryDirectory() as _sc_tmp:
         _sc_f = _Path(_sc_tmp) / "sample.py"
         _sc_f.write_text("x = 1\n", encoding="utf-8")
-        s12_sc = create_and_verify_signed_release_bundle(_sc_tmp, version="0.50.0", allow_ephemeral_demo_key=True, patterns=("*.py",))
+        s12_sc = create_and_verify_signed_release_bundle(_sc_tmp, version="0.51.0", allow_ephemeral_demo_key=True, patterns=("*.py",))
     s12_ok = bool(s12_ir["ok"] and s12_sc["ok"])
 
     # Stage 13: Closed-chain bimanual simplex, wave-variable teleop passivity & arm-momentum footholds
@@ -443,6 +443,35 @@ def verify_trust_os_compositional_assurance(*, sign_bundle: bool = True) -> Dict
     s24_cal = evaluate_autonomous_mobility_space_v2x_calibration()
     s24_ok = bool(s24_cal["ok"])
 
+    # Stage 25: Strict-profile env-downgrade lockdown, A2A DNS pinning & dual tier parity
+    from .a2a_gateway import verify_a2a_agent_card
+    from .capability_tiers import load_and_verify_capability_tiers
+    from .industrial_sis_2oo3_h2_lng_and_subsurface_supervisor import (
+        enforce_profile_env_downgrade_lockdown,
+        evaluate_industrial_sis_cryo_and_env_lockdown_calibration,
+    )
+
+    s25_env = enforce_profile_env_downgrade_lockdown("strict", is_loopback_bind=True, env={"AETHERIS_HOOK_SHADOW": "1"})
+    s25_a2a = verify_a2a_agent_card(
+        "https://agents.example.com/.well-known/agent.json",
+        {"name": "p", "url": "https://agents.example.com/a2a", "version": "1.0", "skills": [{"id": "s"}]},
+        resolver_fn=lambda h, p, *a, **kw: [(2, 1, 6, "", ("169.254.169.254", p or 443))],
+    )
+    s25_tiers = load_and_verify_capability_tiers()
+    s25_ok = bool((not s25_env["allowed"]) and (not s25_a2a["valid"]) and s25_tiers["ok"] and s25_tiers.get("spec_core_parity_ok"))
+
+    # Stage 26: IEC 61511 2oo3 SIS, Semenov, water-hammer, H2 crossover, LNG rollover & seismic
+    s26_cal = evaluate_industrial_sis_cryo_and_env_lockdown_calibration()
+    s26_ok = bool(s26_cal["ok"])
+
+    # Stage 27: Semiconductor fab N2 purge FSM, magnet quench, Greenwald & quantum mK budget
+    from .semiconductor_fab_fusion_quench_and_quantum_cryo_supervisor import (
+        evaluate_fab_fusion_and_quantum_cryo_calibration,
+    )
+
+    s27_cal = evaluate_fab_fusion_and_quantum_cryo_calibration()
+    s27_ok = bool(s27_cal["ok"])
+
     stages = {
         "1_strict_json_rfc8259": s1_ok,
         "2_fail_closed_policy_equivalence": s2_ok,
@@ -468,6 +497,9 @@ def verify_trust_os_compositional_assurance(*, sign_bundle: bool = True) -> Dict
         "22_cloud_sre_cidr_sql_slo_and_transitive_iam_sod": s22_ok,
         "23_surgical_radonc_bed_gmp_sip_coi_and_clinical_ddi": s23_ok,
         "24_v2x_rail_interlocking_orbital_rth_and_v2g_departure_soc": s24_ok,
+        "25_strict_env_lockdown_a2a_dns_pinning_and_tier_parity": s25_ok,
+        "26_iec61511_2oo3_sis_h2_lng_rollover_and_seismic_traffic_light": s26_ok,
+        "27_semiconductor_fab_purge_magnet_quench_and_quantum_mk_budget": s27_ok,
     }
 
     report = {
@@ -483,7 +515,7 @@ def verify_trust_os_compositional_assurance(*, sign_bundle: bool = True) -> Dict
     }
     gsn = build_case_from_compliance(
         report,
-        system_name="Aetheris Trust-OS v0.50.0",
+        system_name="Aetheris Trust-OS v0.51.0",
         evidence_levels={f"TRUST-OS-{k.upper()}": "E3" for k in stages},
     )
     bundle: Dict[str, Any] = {

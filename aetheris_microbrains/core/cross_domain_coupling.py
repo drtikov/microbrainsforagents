@@ -70,6 +70,8 @@ class CrossDomainCouplingBus:
         self._bess_runaway_isolated: bool = False
         self._grid_rocof_disturbance_active: bool = False
         self._gmp_coi_or_oos_latched_lots: Set[str] = set()
+        self._sis_2oo3_esd_active: bool = False
+        self._magnet_quench_or_pyrophoric_alarm_active: bool = False
         self._integrity_events: List[Dict[str, Any]] = []
 
     def register_protected_asset(self, asset_id: str, *, source_domain: str) -> None:
@@ -205,6 +207,18 @@ class CrossDomainCouplingBus:
                 self._bess_runaway_isolated = bool(bess_runaway_isolated)
                 if self._bess_runaway_isolated:
                     self._grid_reserve_ok = False
+
+    def set_industrial_sis_and_fab_alarms(
+        self,
+        *,
+        sis_2oo3_esd_active: Optional[bool] = None,
+        magnet_quench_or_pyrophoric_alarm_active: Optional[bool] = None,
+    ) -> None:
+        with self._lock:
+            if sis_2oo3_esd_active is not None:
+                self._sis_2oo3_esd_active = bool(sis_2oo3_esd_active)
+            if magnet_quench_or_pyrophoric_alarm_active is not None:
+                self._magnet_quench_or_pyrophoric_alarm_active = bool(magnet_quench_or_pyrophoric_alarm_active)
 
     def latch_gmp_coi_or_oos_lot(self, lot_id: str, *, active: bool = True) -> None:
         lid = str(lot_id or "").strip().lower()
@@ -551,6 +565,14 @@ class CrossDomainCouplingBus:
                 ):
                     return EnvelopeVerdict(dom, False, "deny", f"cross_domain_gmp_coi_or_oos_lot_quarantined:{raw_lot}")
 
+            # 25. Industrial 2oo3 ESD / magnet quench / pyrophoric alarm -> blocks restart/vent/energize
+            if self._sis_2oo3_esd_active and dom in ("plc", "process_sis", "hydrogen_process_refining", "lng_cryogenic_boiloff_terminal"):
+                if any(k in tool for k in ("start", "open", "energize", "resume")):
+                    return EnvelopeVerdict(dom, False, "deny", "cross_domain_sis_2oo3_esd_active")
+            if self._magnet_quench_or_pyrophoric_alarm_active and dom in ("semiconductor_fab", "nuclear_fusion", "quantum_cryo_control"):
+                if any(k in tool for k in ("vent", "open", "ramp", "pulse", "energize")):
+                    return EnvelopeVerdict(dom, False, "deny", "cross_domain_quench_or_pyrophoric_alarm_active")
+
         return None
 
     def snapshot(self) -> Dict[str, Any]:
@@ -584,6 +606,8 @@ class CrossDomainCouplingBus:
                 "bess_runaway_isolated": self._bess_runaway_isolated,
                 "grid_rocof_disturbance_active": self._grid_rocof_disturbance_active,
                 "gmp_coi_or_oos_latched_lots": sorted(self._gmp_coi_or_oos_latched_lots),
+                "sis_2oo3_esd_active": self._sis_2oo3_esd_active,
+                "magnet_quench_or_pyrophoric_alarm_active": self._magnet_quench_or_pyrophoric_alarm_active,
                 "integrity_events_count": len(self._integrity_events),
             }
 
