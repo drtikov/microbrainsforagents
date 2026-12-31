@@ -361,5 +361,13 @@ describe("@aetheris/gate-wasm SDK", { skip: WASM_MISSING_SKIP }, () => {
     });
     assert.equal(mkProj.ok, true);
     assert.equal(mkProj.approved_pulse_power_nw, 400);
+
+    const w4Bad = gate.evalWave4InfrastructureAndTelecom({ mode: "maritime_civil", d_cpa_m: 150, min_cpa_m: 500 });
+    assert.equal(w4Bad.ok, false);
+    assert.equal(w4Bad.colregs_or_stall_trip, true);
+
+    const w4Rf = gate.evalWave4InfrastructureAndTelecom({ mode: "rf_telecom_exo_ui", dfs_radar_detected: true });
+    assert.equal(w4Rf.ok, false);
+    assert.equal(w4Rf.dfs_or_rpki_ss7_veto, true);
   });
 });

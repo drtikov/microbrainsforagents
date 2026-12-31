@@ -30,7 +30,7 @@ from aetheris_microbrains.core.industrial_sis_2oo3_h2_lng_and_subsurface_supervi
     evaluate_industrial_sis_cryo_and_env_lockdown_calibration,
     verify_industrial_sis_cryo_triad_witness,
 )
-from aetheris_microbrains.core.microbrain_server import _validate_bind_host
+from aetheris_microbrains.core.shared_security_state import validate_server_bind_and_auth_lockdown
 from aetheris_microbrains.core.native_rt_bridge import EXPECTED_RT_ABI_VERSION, get_native_rt_bridge
 from aetheris_microbrains.core.semiconductor_fab_fusion_quench_and_quantum_cryo_supervisor import (
     SemiconductorFabFusionAndQuantumCryoSupervisor,
@@ -99,7 +99,7 @@ def test_f2_strict_profile_env_downgrade_lockdown_and_breakglass_lease(monkeypat
     # Server refuses non-loopback AETHERIS_ALLOW_UNAUTHENTICATED=1
     monkeypatch.setenv("AETHERIS_ALLOW_UNAUTHENTICATED", "1")
     monkeypatch.delenv("AETHERIS_SERVER_TOKEN", raising=False)
-    assert _validate_bind_host("0.0.0.0") is not None
+    assert validate_server_bind_and_auth_lockdown("0.0.0.0") is not None
 
 
 def test_f6_f7_f8_sqlite_ident_cua_ocr_tool_schema_lock_and_vaccine_cli(tmp_path: Path) -> None:
@@ -151,7 +151,7 @@ def test_wave3_sis_h2_lng_seismic_fab_quench_and_mk_parity() -> None:
     bridge = get_native_rt_bridge()
     if bridge is None:
         pytest.skip("Native aetheris_gate cdylib not built")
-    assert bridge.abi_version == EXPECTED_RT_ABI_VERSION == 0x00330001
+    assert bridge.abi_version == EXPECTED_RT_ABI_VERSION == 0x00340001
 
     assert bridge.verify_profile_env_lockdown(
         profile_tier=1, downgrade_env_mask=1, is_loopback_bind=True, breakglass_lease_verified=False,
@@ -201,23 +201,23 @@ def test_wave3_sis_h2_lng_seismic_fab_quench_and_mk_parity() -> None:
 
 
 def test_v051_tiers_probes_trust_os_kani_and_zero_dark_symbols() -> None:
-    assert __version__ == "0.51.0"
+    assert __version__ == "0.52.0"
     tiers = load_and_verify_capability_tiers()
     assert tiers["ok"] is True and tiers["spec_core_parity_ok"] is True
-    assert tiers["tier_counts"]["tier_1_fault_and_service_verified"] == 47
-    assert tiers["tier_counts"]["tier_2_sim_and_replay_verified"] == 8
-    assert tiers["tier_counts"]["tier_3_stateful_contract_verified"] == 6
-    assert tiers["tier_counts"]["tier_4_declarative_polytope_spec"] == 15
+    assert tiers["tier_counts"]["tier_1_fault_and_service_verified"] == 63
+    assert tiers["tier_counts"]["tier_2_sim_and_replay_verified"] == 3
+    assert tiers["tier_counts"]["tier_3_stateful_contract_verified"] == 1
+    assert tiers["tier_counts"]["tier_4_declarative_polytope_spec"] == 9
     assert sum(tiers["tier_counts"].values()) == 76
 
     probes = run_behavioral_wiring_probes()
-    assert probes["ok"] is True and (probes["passed"], probes["total"]) == (80, 80)
+    assert probes["ok"] is True and (probes["passed"], probes["total"]) == (88, 88)
 
     tos = verify_trust_os_compositional_assurance(sign_bundle=False)
-    assert tos["ok"] is True and (tos["stages_passed"], tos["stages_total"]) == (27, 27)
+    assert tos["ok"] is True and (tos["stages_passed"], tos["stages_total"]) == (30, 30)
 
     kani = json.loads((REPO_ROOT / "spec" / "kani_claims.json").read_text(encoding="utf-8"))
-    assert len(kani["claims"]) == 130
+    assert len(kani["claims"]) == 136
 
     new_mods = (
         REPO_ROOT / "aetheris_microbrains" / "core" / "industrial_sis_2oo3_h2_lng_and_subsurface_supervisor.py",

@@ -1466,7 +1466,13 @@ def evaluate_hook_payload(
                     outbound_text=str(norm.get("cmd") or ""),
                     active_secret_taint=True,
                 )
-                if not _kc_res.get("allow", True):
+                from .core.shared_security_state import get_shared_security_state_store as _get_sss
+
+                _persist_kc = _get_sss().step_persistent_channel_capacity(
+                    _corr_key,
+                    added_bits_milli=int(_kc_res.get("added_bits_milli", 0)),
+                )
+                if not _kc_res.get("allow", True) or not _persist_kc.get("allow", True):
                     dec = "deny"
                     verdict["decision"] = "deny"
                     verdict["reason_code"] = str(_kc_res.get("reason_code") or "layer1_cumulative_channel_capacity_exceeded")

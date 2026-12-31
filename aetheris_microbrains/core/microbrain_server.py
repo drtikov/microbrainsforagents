@@ -17,10 +17,11 @@ import re
 import socket
 import time
 import threading
-import yaml
 from contextlib import asynccontextmanager
 from pathlib import Path
 from typing import Any, Dict, List, Optional, Tuple
+
+from .shared_security_state import validate_server_bind_and_auth_lockdown
 
 from fastapi import FastAPI, HTTPException, Request
 from fastapi.responses import JSONResponse
@@ -75,6 +76,8 @@ def _load_microbrain_config() -> Dict[str, Any]:
     config_path = PROJECT_ROOT / "config.yaml"
     if config_path.exists():
         try:
+            import yaml
+
             with open(config_path, "r", encoding="utf-8") as f:
                 config = yaml.safe_load(f)
                 return config.get("dsh_delegation", {}).get("microbrain", {})

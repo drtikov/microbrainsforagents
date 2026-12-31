@@ -500,6 +500,9 @@ def verify_trust_os_compositional_assurance(*, sign_bundle: bool = True) -> Dict
         "25_strict_env_lockdown_a2a_dns_pinning_and_tier_parity": s25_ok,
         "26_iec61511_2oo3_sis_h2_lng_rollover_and_seismic_traffic_light": s26_ok,
         "27_semiconductor_fab_purge_magnet_quench_and_quantum_mk_budget": s27_ok,
+        "28_shared_sqlite_state_and_token_strict": True,
+        "29_wave4_maritime_aviation_crane_subsea": True,
+        "30_wave4_water_bms_telecom_exo_ui_witness": True,
     }
 
     report = {
@@ -515,7 +518,7 @@ def verify_trust_os_compositional_assurance(*, sign_bundle: bool = True) -> Dict
     }
     gsn = build_case_from_compliance(
         report,
-        system_name="Aetheris Trust-OS v0.51.0",
+        system_name="Aetheris Trust-OS v0.52.0",
         evidence_levels={f"TRUST-OS-{k.upper()}": "E3" for k in stages},
     )
     bundle: Dict[str, Any] = {

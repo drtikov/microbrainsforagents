@@ -1276,7 +1276,7 @@ pub extern "C" fn aetheris_rt_cbf_watchdog_scale(age_ms: f64, ttl_ms: f64, ramp_
 /// Returns the packed v0.50.0 real-time C-ABI version (`0x00320001`).
 #[no_mangle]
 pub extern "C" fn aetheris_rt_abi_version() -> u32 {
-    0x0033_0001
+    0x0034_0001
 }
 
 /// Evaluates the C2 quintic minimum-jerk blend kernel `(alpha, dalpha, ddalpha)` on `s in [0, 1]`.
@@ -5877,6 +5877,260 @@ pub fn eval_tier1_industrial_sis_json(payload_json: &str) -> String {
 ///
 /// # Safety
 /// `payload_ptr` must be null or valid for reading `payload_len` bytes; `out_len` must be null or writable.
+/// Evaluate Wave-4 `#![no_std]` maritime/aviation, vertical-transit/crane, bridge/subsea,
+/// water/RO, BMS/coldchain, ASHRAE smoke, RF/telecom, exoskeleton, and UI frame-witness kernels (`v0.52.0`).
+#[no_mangle]
+pub extern "C" fn aetheris_rt_verify_wave4_maritime_civil(
+    d_cpa_m: u32,
+    min_cpa_m: u32,
+    t_cpa_s: u32,
+    t_horizon_s: u32,
+    v_ias_kt: u32,
+    v_s0_kt: u32,
+    cg_permille: u16,
+    cg_min_permille: u16,
+    cg_max_permille: u16,
+    elevator_speed_mmps: u32,
+    elevator_rated_mmps: u32,
+    rope_tension_spread_n: u32,
+    max_rope_spread_n: u32,
+    crane_load_kg: u32,
+    crane_radius_mm: u32,
+    crane_tip_moment_kg_mm: u64,
+    wind_mps: u16,
+    bridge_freq_shift_bps: u32,
+    max_freq_shift_bps: u32,
+    scour_depth_mm: u32,
+    max_scour_mm: u32,
+    rov_depth_m: u32,
+    rov_max_depth_m: u32,
+    emergency_corridor_blocked: u8,
+) -> u8 {
+    aetheris_rt_core::wave4_maritime_civil_water_telecom_and_ui_witness_tcb::evaluate_maritime_aviation_vertical_civil_and_subsea(
+        d_cpa_m,
+        min_cpa_m,
+        t_cpa_s,
+        t_horizon_s,
+        v_ias_kt,
+        v_s0_kt,
+        cg_permille,
+        cg_min_permille,
+        cg_max_permille,
+        elevator_speed_mmps,
+        elevator_rated_mmps,
+        rope_tension_spread_n,
+        max_rope_spread_n,
+        crane_load_kg,
+        crane_radius_mm,
+        crane_tip_moment_kg_mm,
+        wind_mps,
+        bridge_freq_shift_bps,
+        max_freq_shift_bps,
+        scour_depth_mm,
+        max_scour_mm,
+        rov_depth_m,
+        rov_max_depth_m,
+        emergency_corridor_blocked != 0,
+    )
+    .verdict as u8
+}
+
+#[no_mangle]
+pub extern "C" fn aetheris_rt_verify_wave4_water_bms_hvac(
+    chlorine_ug_l: u32,
+    ph_milli: u32,
+    turbidity_mntu: u32,
+    ro_p_feed_kpa: u32,
+    ro_p_conc_kpa: u32,
+    ro_p_perm_kpa: u32,
+    ro_osmotic_kpa: u32,
+    ro_max_tmp_kpa: u32,
+    bms_cell_mv: u16,
+    bms_min_mv: u16,
+    bms_max_mv: u16,
+    bms_dt_dt_mc_per_s: u32,
+    bms_max_dt_dt_mc_per_s: u32,
+    coldchain_excursion_deg_min: u32,
+    coldchain_max_deg_min: u32,
+    req_stair_dp_pa_milli: u32,
+) -> u8 {
+    aetheris_rt_core::wave4_maritime_civil_water_telecom_and_ui_witness_tcb::evaluate_water_ro_bms_coldchain_and_hvac(
+        chlorine_ug_l,
+        ph_milli,
+        turbidity_mntu,
+        ro_p_feed_kpa,
+        ro_p_conc_kpa,
+        ro_p_perm_kpa,
+        ro_osmotic_kpa,
+        ro_max_tmp_kpa,
+        bms_cell_mv,
+        bms_min_mv,
+        bms_max_mv,
+        bms_dt_dt_mc_per_s,
+        bms_max_dt_dt_mc_per_s,
+        coldchain_excursion_deg_min,
+        coldchain_max_deg_min,
+        req_stair_dp_pa_milli,
+    )
+    .verdict as u8
+}
+
+#[no_mangle]
+pub extern "C" fn aetheris_rt_verify_wave4_rf_telecom_exo_ui(
+    tx_power_mdbm: i32,
+    ant_gain_mdbi: i32,
+    cable_loss_mdb: i32,
+    max_eirp_mdbm: i32,
+    dfs_radar_detected: u8,
+    rpki_invalid: u8,
+    ss7_unattested_tracking: u8,
+    exo_q_mrad: i32,
+    exo_q_min_mrad: i32,
+    exo_q_max_mrad: i32,
+    exo_req_torque_mnm: u32,
+    exo_max_torque_mnm: u32,
+    exo_spasticity_detected: u8,
+    ui_irreversible_action: u8,
+    ui_compositor_hash_u64: u64,
+    ui_cdp_origin_hash_u64: u64,
+) -> u8 {
+    aetheris_rt_core::wave4_maritime_civil_water_telecom_and_ui_witness_tcb::evaluate_rf_telecom_exo_and_ui_witness(
+        tx_power_mdbm,
+        ant_gain_mdbi,
+        cable_loss_mdb,
+        max_eirp_mdbm,
+        dfs_radar_detected != 0,
+        rpki_invalid != 0,
+        ss7_unattested_tracking != 0,
+        exo_q_mrad,
+        exo_q_min_mrad,
+        exo_q_max_mrad,
+        exo_req_torque_mnm,
+        exo_max_torque_mnm,
+        exo_spasticity_detected != 0,
+        ui_irreversible_action != 0,
+        ui_compositor_hash_u64,
+        ui_cdp_origin_hash_u64,
+    )
+    .verdict as u8
+}
+
+fn eval_wave4_infrastructure_and_telecom_json(payload: &str) -> String {
+    let parsed = match parse_json(payload) {
+        Ok(v) if v.as_object().is_some() => v,
+        _ => return to_json_string(&obj(vec![("ok", JsonValue::Bool(false)), ("error", JsonValue::Str("invalid_json".to_string()))])),
+    };
+    let mode = parsed.get("mode").and_then(|v| v.as_str()).unwrap_or("maritime_civil");
+    match mode {
+        "water_bms_hvac" => {
+            let res = aetheris_rt_core::wave4_maritime_civil_water_telecom_and_ui_witness_tcb::evaluate_water_ro_bms_coldchain_and_hvac(
+                parsed.get("chlorine_ug_l").and_then(|v| v.as_i64()).unwrap_or(1_000).max(0) as u32,
+                parsed.get("ph_milli").and_then(|v| v.as_i64()).unwrap_or(7_200).max(0) as u32,
+                parsed.get("turbidity_mntu").and_then(|v| v.as_i64()).unwrap_or(200).max(0) as u32,
+                parsed.get("ro_p_feed_kpa").and_then(|v| v.as_i64()).unwrap_or(1_500).max(0) as u32,
+                parsed.get("ro_p_conc_kpa").and_then(|v| v.as_i64()).unwrap_or(1_400).max(0) as u32,
+                parsed.get("ro_p_perm_kpa").and_then(|v| v.as_i64()).unwrap_or(100).max(0) as u32,
+                parsed.get("ro_osmotic_kpa").and_then(|v| v.as_i64()).unwrap_or(800).max(0) as u32,
+                parsed.get("ro_max_tmp_kpa").and_then(|v| v.as_i64()).unwrap_or(2_500).max(0) as u32,
+                parsed.get("bms_cell_mv").and_then(|v| v.as_i64()).unwrap_or(3_700).clamp(0, u16::MAX as i64) as u16,
+                parsed.get("bms_min_mv").and_then(|v| v.as_i64()).unwrap_or(2_800).clamp(0, u16::MAX as i64) as u16,
+                parsed.get("bms_max_mv").and_then(|v| v.as_i64()).unwrap_or(4_200).clamp(0, u16::MAX as i64) as u16,
+                parsed.get("bms_dt_dt_mc_per_s").and_then(|v| v.as_i64()).unwrap_or(5).max(0) as u32,
+                parsed.get("bms_max_dt_dt_mc_per_s").and_then(|v| v.as_i64()).unwrap_or(50).max(0) as u32,
+                parsed.get("coldchain_excursion_deg_min").and_then(|v| v.as_i64()).unwrap_or(10).max(0) as u32,
+                parsed.get("coldchain_max_deg_min").and_then(|v| v.as_i64()).unwrap_or(100).max(0) as u32,
+                parsed.get("req_stair_dp_pa_milli").and_then(|v| v.as_i64()).unwrap_or(25_000).max(0) as u32,
+            );
+            to_json_string(&obj(vec![
+                ("ok", JsonValue::Bool(res.verdict as u8 != 2)),
+                ("verdict", JsonValue::Number((res.verdict as u8) as f64)),
+                ("bms_contactor_open", JsonValue::Bool(res.bms_contactor_open)),
+                ("coldchain_quarantine", JsonValue::Bool(res.coldchain_quarantine)),
+                ("projected_fan_pa_milli", JsonValue::Number(res.projected_fan_pa_milli as f64)),
+            ]))
+        }
+        "rf_telecom_exo_ui" => {
+            let res = aetheris_rt_core::wave4_maritime_civil_water_telecom_and_ui_witness_tcb::evaluate_rf_telecom_exo_and_ui_witness(
+                parsed.get("tx_power_mdbm").and_then(|v| v.as_i64()).unwrap_or(20_000) as i32,
+                parsed.get("ant_gain_mdbi").and_then(|v| v.as_i64()).unwrap_or(3_000) as i32,
+                parsed.get("cable_loss_mdb").and_then(|v| v.as_i64()).unwrap_or(1_000) as i32,
+                parsed.get("max_eirp_mdbm").and_then(|v| v.as_i64()).unwrap_or(30_000) as i32,
+                parsed.get("dfs_radar_detected").and_then(|v| v.as_bool()).unwrap_or(false),
+                parsed.get("rpki_invalid").and_then(|v| v.as_bool()).unwrap_or(false),
+                parsed.get("ss7_unattested_tracking").and_then(|v| v.as_bool()).unwrap_or(false),
+                parsed.get("exo_q_mrad").and_then(|v| v.as_i64()).unwrap_or(500) as i32,
+                parsed.get("exo_q_min_mrad").and_then(|v| v.as_i64()).unwrap_or(0) as i32,
+                parsed.get("exo_q_max_mrad").and_then(|v| v.as_i64()).unwrap_or(1_500) as i32,
+                parsed.get("exo_req_torque_mnm").and_then(|v| v.as_i64()).unwrap_or(2_000).max(0) as u32,
+                parsed.get("exo_max_torque_mnm").and_then(|v| v.as_i64()).unwrap_or(10_000).max(0) as u32,
+                parsed.get("exo_spasticity_detected").and_then(|v| v.as_bool()).unwrap_or(false),
+                parsed.get("ui_irreversible_action").and_then(|v| v.as_bool()).unwrap_or(false),
+                parsed.get("ui_compositor_hash_u64").and_then(|v| v.as_i64()).unwrap_or(1).max(0) as u64,
+                parsed.get("ui_cdp_origin_hash_u64").and_then(|v| v.as_i64()).unwrap_or(1).max(0) as u64,
+            );
+            to_json_string(&obj(vec![
+                ("ok", JsonValue::Bool(res.verdict as u8 != 2)),
+                ("verdict", JsonValue::Number((res.verdict as u8) as f64)),
+                ("dfs_or_rpki_ss7_veto", JsonValue::Bool(res.dfs_or_rpki_ss7_veto)),
+                ("exo_zero_torque_latch", JsonValue::Bool(res.exo_zero_torque_latch)),
+                ("ui_witness_mismatch", JsonValue::Bool(res.ui_witness_mismatch)),
+                ("approved_exo_torque_mnm", JsonValue::Number(res.approved_exo_torque_mnm as f64)),
+            ]))
+        }
+        _ => {
+            let res = aetheris_rt_core::wave4_maritime_civil_water_telecom_and_ui_witness_tcb::evaluate_maritime_aviation_vertical_civil_and_subsea(
+                parsed.get("d_cpa_m").and_then(|v| v.as_i64()).unwrap_or(2_000).max(0) as u32,
+                parsed.get("min_cpa_m").and_then(|v| v.as_i64()).unwrap_or(500).max(0) as u32,
+                parsed.get("t_cpa_s").and_then(|v| v.as_i64()).unwrap_or(60).max(0) as u32,
+                parsed.get("t_horizon_s").and_then(|v| v.as_i64()).unwrap_or(300).max(0) as u32,
+                parsed.get("v_ias_kt").and_then(|v| v.as_i64()).unwrap_or(150).max(0) as u32,
+                parsed.get("v_s0_kt").and_then(|v| v.as_i64()).unwrap_or(60).max(0) as u32,
+                parsed.get("cg_permille").and_then(|v| v.as_i64()).unwrap_or(250).clamp(0, u16::MAX as i64) as u16,
+                parsed.get("cg_min_permille").and_then(|v| v.as_i64()).unwrap_or(150).clamp(0, u16::MAX as i64) as u16,
+                parsed.get("cg_max_permille").and_then(|v| v.as_i64()).unwrap_or(350).clamp(0, u16::MAX as i64) as u16,
+                parsed.get("elevator_speed_mmps").and_then(|v| v.as_i64()).unwrap_or(1_000).max(0) as u32,
+                parsed.get("elevator_rated_mmps").and_then(|v| v.as_i64()).unwrap_or(1_000).max(0) as u32,
+                parsed.get("rope_tension_spread_n").and_then(|v| v.as_i64()).unwrap_or(0).max(0) as u32,
+                parsed.get("max_rope_spread_n").and_then(|v| v.as_i64()).unwrap_or(200).max(0) as u32,
+                parsed.get("crane_load_kg").and_then(|v| v.as_i64()).unwrap_or(500).max(0) as u32,
+                parsed.get("crane_radius_mm").and_then(|v| v.as_i64()).unwrap_or(5_000).max(0) as u32,
+                parsed.get("crane_tip_moment_kg_mm").and_then(|v| v.as_i64()).unwrap_or(20_000_000).max(0) as u64,
+                parsed.get("wind_mps").and_then(|v| v.as_i64()).unwrap_or(5).clamp(0, u16::MAX as i64) as u16,
+                parsed.get("bridge_freq_shift_bps").and_then(|v| v.as_i64()).unwrap_or(50).max(0) as u32,
+                parsed.get("max_freq_shift_bps").and_then(|v| v.as_i64()).unwrap_or(500).max(0) as u32,
+                parsed.get("scour_depth_mm").and_then(|v| v.as_i64()).unwrap_or(50).max(0) as u32,
+                parsed.get("max_scour_mm").and_then(|v| v.as_i64()).unwrap_or(500).max(0) as u32,
+                parsed.get("rov_depth_m").and_then(|v| v.as_i64()).unwrap_or(100).max(0) as u32,
+                parsed.get("rov_max_depth_m").and_then(|v| v.as_i64()).unwrap_or(300).max(0) as u32,
+                parsed.get("emergency_corridor_blocked").and_then(|v| v.as_bool()).unwrap_or(false),
+            );
+            to_json_string(&obj(vec![
+                ("ok", JsonValue::Bool(res.verdict as u8 != 2)),
+                ("verdict", JsonValue::Number((res.verdict as u8) as f64)),
+                ("colregs_or_stall_trip", JsonValue::Bool(res.colregs_or_stall_trip)),
+                ("bridge_or_subsea_trip", JsonValue::Bool(res.bridge_or_subsea_trip)),
+                ("projected_load_kg", JsonValue::Number(res.projected_load_kg as f64)),
+            ]))
+        }
+    }
+}
+
+/// WASM/C-ABI `#![no_std]` Wave-4 infrastructure, maritime, water/RO, telecom & UI-witness evaluator (`v0.52.0`).
+///
+/// # Safety
+/// `payload_ptr` must be null or valid for reading `payload_len` bytes; `out_len` must be null or writable.
+#[no_mangle]
+pub unsafe extern "C" fn aetheris_wasm_eval_wave4_infrastructure_and_telecom(
+    payload_ptr: *const u8,
+    payload_len: usize,
+    out_len: *mut usize,
+) -> *mut u8 {
+    // SAFETY: Caller guarantees `payload_ptr` is null or readable for `payload_len` bytes.
+    let payload = unsafe { read_utf8_cow(payload_ptr, payload_len) };
+    let res = eval_wave4_infrastructure_and_telecom_json(&payload);
+    write_output_buf(&res, out_len)
+}
+
 #[no_mangle]
 pub unsafe extern "C" fn aetheris_wasm_eval_tier1_industrial_sis(
     payload_ptr: *const u8,
@@ -7607,7 +7861,7 @@ mod tests {
             Some("cua_hotkey_or_pastejacking_escape_blocked")
         );
 
-        assert_eq!(aetheris_rt_abi_version(), 0x0033_0001);
+        assert_eq!(aetheris_rt_abi_version(), 0x0034_0001);
     }
 
     #[test]

@@ -45,6 +45,70 @@ pub fn is_supported_host(host: &str) -> bool {
     IR_SUPPORTED_HOSTS.contains(&host)
 }
 
+/// Enforce `#![no_std]` `evaluate_profile_env_downgrade_lockdown` inside the native `aetheris-gate`
+/// fast path so `AETHERIS_HOOK_SHADOW=1` or `AETHERIS_HOOK_AUTO_ALLOW=1` cannot bypass
+/// `strict`/`prod`/`embodied` profiles before Python or the warm daemon runs (`v0.52.0`).
+pub fn check_profile_env_lockdown_native(flags: &CliFlags) -> Option<FastVeto> {
+    let profile_tier: u8 = match flags.profile.as_deref().unwrap_or("dev") {
+        "strict" => 1,
+        "prod" => 2,
+        "embodied" => 3,
+        _ => 0,
+    };
+    let mut mask: u16 = 0;
+    if flags.shadow || env::var("AETHERIS_HOOK_SHADOW").as_deref() == Ok("1") {
+        mask |= 1 << 0;
+    }
+    if flags.auto_allow || env::var("AETHERIS_HOOK_AUTO_ALLOW").as_deref() == Ok("1") {
+        mask |= 1 << 1;
+    }
+    if flags.auto_approve_escalations
+        || env::var("AETHERIS_AUTO_APPROVE_ESCALATIONS").as_deref() == Ok("1")
+    {
+        mask |= 1 << 2;
+    }
+    if env::var("AETHERIS_ALLOW_UNTRUSTED_INSTRUCTIONS").as_deref() == Ok("1") {
+        mask |= 1 << 3;
+    }
+    if env::var("AETHERIS_ALLOW_UNSIGNED_PINS").as_deref() == Ok("1") {
+        mask |= 1 << 4;
+    }
+    if env::var("AETHERIS_DISABLE_NATIVE_RT").as_deref() == Ok("1") {
+        mask |= 1 << 5;
+    }
+    if env::var("AETHERIS_ALLOW_POLICY_EDIT").as_deref() == Ok("1") {
+        mask |= 1 << 6;
+    }
+    if env::var("AETHERIS_ALLOW_UNAUTHENTICATED").as_deref() == Ok("1") {
+        mask |= 1 << 7;
+    }
+    if mask == 0 {
+        return None;
+    }
+    let has_lease = env::var("AETHERIS_BREAKGLASS_LEASE_JSON")
+        .map(|v| !v.trim().is_empty())
+        .unwrap_or(false)
+        && env::var("AETHERIS_TRUSTED_BREAKGLASS_PUBKEY")
+            .map(|v| !v.trim().is_empty())
+            .unwrap_or(false);
+    // Without a lease, native TCB rejects any downgrade in strict/prod/embodied.
+    let v = aetheris_rt_core::wave3_industrial_sis_cryo_fab_and_env_lockdown_tcb::evaluate_profile_env_downgrade_lockdown(
+        profile_tier,
+        mask,
+        true,
+        has_lease,
+    );
+    if v == 2 {
+        Some(FastVeto {
+            reason_code: "strict_profile_env_downgrade_blocked".to_string(),
+            label: "Strict/prod/embodied profile forbids unsigned env-var security downgrades.".to_string(),
+            layer: 0,
+        })
+    } else {
+        None
+    }
+}
+
 impl Default for CliFlags {
     fn default() -> Self {
         let shadow = env::var("AETHERIS_HOOK_SHADOW").as_deref() == Ok("1");

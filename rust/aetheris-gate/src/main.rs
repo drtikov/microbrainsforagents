@@ -74,6 +74,9 @@ fn main() {
     }
 
     let flags = parse_cli_flags(&raw_args);
+    if let Some(veto) = aetheris_gate::layer0::check_profile_env_lockdown_native(&flags) {
+        process::exit(emit_veto(&veto, &flags));
+    }
     let mut raw_stdin = Vec::new();
     if io::stdin().read_to_end(&mut raw_stdin).is_err() {
         process::exit(fallback_python_hook(&raw_stdin, &raw_args));

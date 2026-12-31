@@ -90,6 +90,7 @@ export async function loadAetherisWasm(wasmPath = undefined) {
   const wasmEvalIntentLineageAndEnv = exports.aetheris_wasm_eval_intent_lineage_and_env ?? null;
   const wasmEvalCuaAndKillchainCapacity = exports.aetheris_wasm_eval_cua_and_killchain_capacity ?? null;
   const wasmEvalTier1IndustrialSis = exports.aetheris_wasm_eval_tier1_industrial_sis ?? null;
+  const wasmEvalWave4InfrastructureAndTelecom = exports.aetheris_wasm_eval_wave4_infrastructure_and_telecom ?? null;
 
   /**
    * Allocate and copy a UTF-8 string into WASM linear memory.
@@ -530,6 +531,14 @@ export async function loadAetherisWasm(wasmPath = undefined) {
     );
   }
 
+  function evalWave4InfrastructureAndTelecom(payload) {
+    return _callJsonExport(
+      wasmEvalWave4InfrastructureAndTelecom,
+      "aetheris_wasm_eval_wave4_infrastructure_and_telecom",
+      payload,
+    );
+  }
+
   return {
     evalPretool,
     evalPretoolWithBundle,
@@ -545,6 +554,7 @@ export async function loadAetherisWasm(wasmPath = undefined) {
     evalIntentLineageAndEnv,
     evalCuaAndKillchainCapacity,
     evalTier1IndustrialSis,
+    evalWave4InfrastructureAndTelecom,
     scrub,
     filterTeleopCbf,
     watchdogScale,

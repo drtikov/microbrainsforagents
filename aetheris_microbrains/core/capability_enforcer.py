@@ -246,6 +246,20 @@ def _parse_capability_token(raw: Any) -> Optional[CapabilityToken]:
     return None
 
 
+def extract_capability_token_strict(
+    payload: Optional[Mapping[str, Any]],
+    env: Optional[Mapping[str, Any]] = None,
+) -> Tuple[bool, Optional[CapabilityToken], Optional[str]]:
+    """Return ``(present, token, parse_error)`` so malformed tokens fail closed (`v0.52.0`)."""
+    present, raw = _raw_token_from_sources(payload, env=env)
+    if not present:
+        return False, None, None
+    tok = _parse_capability_token(raw)
+    if tok is None:
+        return True, None, "capability_token_malformed_or_tampered"
+    return True, tok, None
+
+
 def extract_capability_token(
     payload: Optional[Mapping[str, Any]],
     env: Optional[Mapping[str, Any]] = None,

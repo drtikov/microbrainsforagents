@@ -127,8 +127,15 @@ class DirectiveVault:
         if not self.path.is_file():
             return {}
         try:
-            raw = json.loads(self.path.read_text(encoding="utf-8"))
-        except Exception:
+            from .safe_fs_and_vault_quarantine import read_regular_file_bounded
+
+            raw = json.loads(read_regular_file_bounded(self.path, max_bytes=2_097_152).decode("utf-8"))
+        except Exception as exc:
+            from .shared_security_state import record_security_exception_telemetry
+
+            self.corrupted = True
+            self.corruption_reason = type(exc).__name__
+            record_security_exception_telemetry("directive_vault", "load_unlocked", exc, fail_closed=True)
             return {}
         if not isinstance(raw, dict):
             return {}

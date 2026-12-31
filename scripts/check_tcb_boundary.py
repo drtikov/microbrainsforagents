@@ -139,6 +139,9 @@ TIER0_STRICT_FIREWALL_MODULES: Set[str] = set(MINIMAL_TCB_MODULES) | {
     "core/autonomous_mobility_space_v2x_and_v2g_supervisor",
     "core/industrial_sis_2oo3_h2_lng_and_subsurface_supervisor",
     "core/semiconductor_fab_fusion_quench_and_quantum_cryo_supervisor",
+    "core/shared_security_state",
+    "core/maritime_aviation_vertical_civil_and_subsea_supervisor",
+    "core/water_ro_bms_telecom_exo_and_ui_witness_supervisor",
     "core/biofoundry_calorimetry_and_closed_loop_medtech_guard",
     "core/exact_i128_treasury_onchain_and_pretrade_guard",
 }
@@ -268,6 +271,23 @@ def main() -> int:
         expected_ver = FIXED_SCHEMA_MANIFEST_VERSIONS.get(label, canonical)
         if ver != expected_ver:
             errors.append(f"version drift in {label}: {ver!r} != {expected_ver!r}")
+
+    # Permanent CI collection hygiene: forbid unguarded top-level optional-extra imports in tests/
+    optional_pkgs = {"yaml", "fastapi", "starlette", "uvicorn", "pydantic", "mcp", "fastmcp", "mujoco", "torch", "scipy", "tree_sitter"}
+    for test_file in sorted((pkg_root / "tests").glob("test_*.py")):
+        src = test_file.read_text(encoding="utf-8", errors="ignore")
+        if "importorskip" in src:
+            continue
+        tree = ast.parse(src)
+        for node in tree.body:
+            if isinstance(node, ast.Import):
+                for alias in node.names:
+                    if alias.name.split(".")[0] in optional_pkgs:
+                        errors.append(f"unguarded top-level optional import {alias.name!r} in {test_file.name}:{node.lineno}")
+            elif isinstance(node, ast.ImportFrom) and node.module:
+                top = node.module.split(".")[0]
+                if top in optional_pkgs or "microbrain_server" in node.module:
+                    errors.append(f"unguarded top-level optional import {node.module!r} in {test_file.name}:{node.lineno}")
 
     if errors:
         for err in errors:

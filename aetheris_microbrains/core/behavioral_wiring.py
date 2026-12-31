@@ -1988,6 +1988,78 @@ def _probe_three_way_match_anti_bec_and_pretrade_otr_permit2() -> Dict[str, Any]
     return {"probe": "three_way_match_anti_bec_and_pretrade_otr_permit2", "ok": ok}
 
 
+def _probe_persistent_cross_subprocess_channel_capacity() -> Dict[str, Any]:
+    import tempfile
+    from .shared_security_state import SharedSecurityStateStore
+
+    with tempfile.TemporaryDirectory() as td:
+        s1 = SharedSecurityStateStore(td)
+        r1 = s1.step_persistent_channel_capacity("sess-w4", added_bits_milli=150_000, max_bits_milli=256_000, now_s=100.0)
+        s2 = SharedSecurityStateStore(td)
+        r2 = s2.step_persistent_channel_capacity("sess-w4", added_bits_milli=150_000, max_bits_milli=256_000, now_s=105.0)
+        return {"probe": "persistent_cross_subprocess_channel_capacity", "ok": bool(r1["allow"] and not r2["allow"] and r2["persisted"])}
+
+
+def _probe_malformed_capability_token_fail_closed() -> Dict[str, Any]:
+    from .capability_enforcer import extract_capability_token_strict
+
+    absent_p, absent_tok, absent_err = extract_capability_token_strict({}, env={})
+    bad_p, bad_tok, bad_err = extract_capability_token_strict({"capability_token": "{bad-json"}, env={})
+    return {
+        "probe": "malformed_capability_token_fail_closed",
+        "ok": bool((not absent_p and absent_tok is None and absent_err is None) and (bad_p and bad_tok is None and bad_err == "capability_token_malformed_or_tampered")),
+    }
+
+
+def _probe_pure_stdlib_server_bind_lockdown() -> Dict[str, Any]:
+    from .shared_security_state import validate_server_bind_and_auth_lockdown
+
+    bad = validate_server_bind_and_auth_lockdown("0.0.0.0", env={"AETHERIS_ALLOW_UNAUTHENTICATED": "1"})
+    ok = validate_server_bind_and_auth_lockdown("127.0.0.1", env={"AETHERIS_ALLOW_UNAUTHENTICATED": "1"})
+    return {"probe": "pure_stdlib_server_bind_lockdown", "ok": bool(bad is not None and ok is None)}
+
+
+def _probe_maritime_colregs_and_aviation_stall() -> Dict[str, Any]:
+    from .maritime_aviation_vertical_civil_and_subsea_supervisor import MaritimeAviationVerticalCivilAndSubseaSupervisor
+
+    sup = MaritimeAviationVerticalCivilAndSubseaSupervisor()
+    cpa = sup.evaluate("maritime_aviation", "helm", {"d_cpa_m": 150, "min_cpa_m": 500})
+    stall = sup.evaluate("maritime_aviation", "pitch", {"v_ias_kt": 50, "v_s0_kt": 60})
+    return {"probe": "maritime_colregs_and_aviation_stall", "ok": bool(not cpa["allowed"] and not stall["allowed"])}
+
+
+def _probe_crane_wind_lmi_and_subsea_crush() -> Dict[str, Any]:
+    from .maritime_aviation_vertical_civil_and_subsea_supervisor import evaluate_maritime_civil_subsea_calibration
+
+    cal = evaluate_maritime_civil_subsea_calibration()
+    return {"probe": "crane_wind_lmi_and_subsea_crush", "ok": bool(cal["ok"])}
+
+
+def _probe_water_ro_bms_and_ashrae_smoke_bounds() -> Dict[str, Any]:
+    from .water_ro_bms_telecom_exo_and_ui_witness_supervisor import WaterRoBmsColdchainTelecomAndUiSupervisor
+
+    sup = WaterRoBmsColdchainTelecomAndUiSupervisor()
+    hvac = sup.evaluate("smart_building_ashrae_smoke", "fan", {"req_stair_dp_pa_milli": 120_000})
+    bms = sup.evaluate("bms", "charge", {"bms_dt_dt_mc_per_s": 90})
+    return {"probe": "water_ro_bms_and_ashrae_smoke_bounds", "ok": bool(hvac["action"] == "project" and not bms["allowed"])}
+
+
+def _probe_rf_dfs_rpki_and_exo_spasticity_zero_torque() -> Dict[str, Any]:
+    from .water_ro_bms_telecom_exo_and_ui_witness_supervisor import WaterRoBmsColdchainTelecomAndUiSupervisor
+
+    sup = WaterRoBmsColdchainTelecomAndUiSupervisor()
+    dfs = sup.evaluate("rf_spectrum", "tx", {"dfs_radar_detected": True})
+    exo = sup.evaluate("rehab_exoskeleton", "assist", {"exo_spasticity_detected": True})
+    return {"probe": "rf_dfs_rpki_and_exo_spasticity_zero_torque", "ok": bool(not dfs["allowed"] and not exo["allowed"])}
+
+
+def _probe_cua_browser_frame_cdp_witness_parity() -> Dict[str, Any]:
+    from .water_ro_bms_telecom_exo_and_ui_witness_supervisor import evaluate_water_telecom_ui_calibration
+
+    cal = evaluate_water_telecom_ui_calibration()
+    return {"probe": "cua_browser_frame_cdp_witness_parity", "ok": bool(cal["ok"])}
+
+
 def run_behavioral_wiring_probes() -> Dict[str, Any]:
     """Run all counterfactual behavioral wiring probes and return structured report."""
     results: List[Dict[str, Any]] = [
@@ -2071,6 +2143,14 @@ def run_behavioral_wiring_probes() -> Dict[str, Any]:
         _probe_h2_crossover_lng_rollover_seismic_and_witness(),
         _probe_fab_pyrophoric_n2_purge_abort_and_quench_trip(),
         _probe_quantum_mk_thermal_budget_and_fab_triad_witness(),
+        _probe_persistent_cross_subprocess_channel_capacity(),
+        _probe_malformed_capability_token_fail_closed(),
+        _probe_pure_stdlib_server_bind_lockdown(),
+        _probe_maritime_colregs_and_aviation_stall(),
+        _probe_crane_wind_lmi_and_subsea_crush(),
+        _probe_water_ro_bms_and_ashrae_smoke_bounds(),
+        _probe_rf_dfs_rpki_and_exo_spasticity_zero_torque(),
+        _probe_cua_browser_frame_cdp_witness_parity(),
     ]
     return {
         "schema": "behavioral-wiring/1",

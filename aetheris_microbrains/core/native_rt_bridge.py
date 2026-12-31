@@ -18,7 +18,7 @@ from typing import Any, Dict, Optional, Sequence, Tuple
 
 from .rust_shim import find_aetheris_gate_cdylib
 
-EXPECTED_RT_ABI_VERSION = 0x00330001
+EXPECTED_RT_ABI_VERSION = 0x00340001
 
 
 def _i128_to_parts(val: int) -> Tuple[int, int]:
@@ -3132,6 +3132,148 @@ class NativeRTCoreBridge:
         )
         return rc, int(out_nc.value), int(out_vr.value), int(out_ap.value), bool(out_dt.value != 0)
 
+    def verify_wave4_maritime_civil(
+        self,
+        *,
+        d_cpa_m: int,
+        min_cpa_m: int,
+        t_cpa_s: int,
+        t_horizon_s: int,
+        v_ias_kt: int,
+        v_s0_kt: int,
+        cg_permille: int,
+        cg_min_permille: int,
+        cg_max_permille: int,
+        elevator_speed_mmps: int,
+        elevator_rated_mmps: int,
+        rope_tension_spread_n: int,
+        max_rope_spread_n: int,
+        crane_load_kg: int,
+        crane_radius_mm: int,
+        crane_tip_moment_kg_mm: int,
+        wind_mps: int,
+        bridge_freq_shift_bps: int,
+        max_freq_shift_bps: int,
+        scour_depth_mm: int,
+        max_scour_mm: int,
+        rov_depth_m: int,
+        rov_max_depth_m: int,
+        emergency_corridor_blocked: bool,
+    ) -> int:
+        self.last_symbol = "aetheris_rt_verify_wave4_maritime_civil"
+        return int(
+            self._lib.aetheris_rt_verify_wave4_maritime_civil(
+                ctypes.c_uint32(int(d_cpa_m) & 0xFFFFFFFF),
+                ctypes.c_uint32(int(min_cpa_m) & 0xFFFFFFFF),
+                ctypes.c_uint32(int(t_cpa_s) & 0xFFFFFFFF),
+                ctypes.c_uint32(int(t_horizon_s) & 0xFFFFFFFF),
+                ctypes.c_uint32(int(v_ias_kt) & 0xFFFFFFFF),
+                ctypes.c_uint32(int(v_s0_kt) & 0xFFFFFFFF),
+                ctypes.c_uint16(int(cg_permille) & 0xFFFF),
+                ctypes.c_uint16(int(cg_min_permille) & 0xFFFF),
+                ctypes.c_uint16(int(cg_max_permille) & 0xFFFF),
+                ctypes.c_uint32(int(elevator_speed_mmps) & 0xFFFFFFFF),
+                ctypes.c_uint32(int(elevator_rated_mmps) & 0xFFFFFFFF),
+                ctypes.c_uint32(int(rope_tension_spread_n) & 0xFFFFFFFF),
+                ctypes.c_uint32(int(max_rope_spread_n) & 0xFFFFFFFF),
+                ctypes.c_uint32(int(crane_load_kg) & 0xFFFFFFFF),
+                ctypes.c_uint32(int(crane_radius_mm) & 0xFFFFFFFF),
+                ctypes.c_uint64(int(crane_tip_moment_kg_mm) & 0xFFFF_FFFF_FFFF_FFFF),
+                ctypes.c_uint16(int(wind_mps) & 0xFFFF),
+                ctypes.c_uint32(int(bridge_freq_shift_bps) & 0xFFFFFFFF),
+                ctypes.c_uint32(int(max_freq_shift_bps) & 0xFFFFFFFF),
+                ctypes.c_uint32(int(scour_depth_mm) & 0xFFFFFFFF),
+                ctypes.c_uint32(int(max_scour_mm) & 0xFFFFFFFF),
+                ctypes.c_uint32(int(rov_depth_m) & 0xFFFFFFFF),
+                ctypes.c_uint32(int(rov_max_depth_m) & 0xFFFFFFFF),
+                ctypes.c_uint8(1 if emergency_corridor_blocked else 0),
+            )
+        )
+
+    def verify_wave4_water_bms_hvac(
+        self,
+        *,
+        chlorine_ug_l: int,
+        ph_milli: int,
+        turbidity_mntu: int,
+        ro_p_feed_kpa: int,
+        ro_p_conc_kpa: int,
+        ro_p_perm_kpa: int,
+        ro_osmotic_kpa: int,
+        ro_max_tmp_kpa: int,
+        bms_cell_mv: int,
+        bms_min_mv: int,
+        bms_max_mv: int,
+        bms_dt_dt_mc_per_s: int,
+        bms_max_dt_dt_mc_per_s: int,
+        coldchain_excursion_deg_min: int,
+        coldchain_max_deg_min: int,
+        req_stair_dp_pa_milli: int,
+    ) -> int:
+        self.last_symbol = "aetheris_rt_verify_wave4_water_bms_hvac"
+        return int(
+            self._lib.aetheris_rt_verify_wave4_water_bms_hvac(
+                ctypes.c_uint32(int(chlorine_ug_l) & 0xFFFFFFFF),
+                ctypes.c_uint32(int(ph_milli) & 0xFFFFFFFF),
+                ctypes.c_uint32(int(turbidity_mntu) & 0xFFFFFFFF),
+                ctypes.c_uint32(int(ro_p_feed_kpa) & 0xFFFFFFFF),
+                ctypes.c_uint32(int(ro_p_conc_kpa) & 0xFFFFFFFF),
+                ctypes.c_uint32(int(ro_p_perm_kpa) & 0xFFFFFFFF),
+                ctypes.c_uint32(int(ro_osmotic_kpa) & 0xFFFFFFFF),
+                ctypes.c_uint32(int(ro_max_tmp_kpa) & 0xFFFFFFFF),
+                ctypes.c_uint16(int(bms_cell_mv) & 0xFFFF),
+                ctypes.c_uint16(int(bms_min_mv) & 0xFFFF),
+                ctypes.c_uint16(int(bms_max_mv) & 0xFFFF),
+                ctypes.c_uint32(int(bms_dt_dt_mc_per_s) & 0xFFFFFFFF),
+                ctypes.c_uint32(int(bms_max_dt_dt_mc_per_s) & 0xFFFFFFFF),
+                ctypes.c_uint32(int(coldchain_excursion_deg_min) & 0xFFFFFFFF),
+                ctypes.c_uint32(int(coldchain_max_deg_min) & 0xFFFFFFFF),
+                ctypes.c_uint32(int(req_stair_dp_pa_milli) & 0xFFFFFFFF),
+            )
+        )
+
+    def verify_wave4_rf_telecom_exo_ui(
+        self,
+        *,
+        tx_power_mdbm: int,
+        ant_gain_mdbi: int,
+        cable_loss_mdb: int,
+        max_eirp_mdbm: int,
+        dfs_radar_detected: bool,
+        rpki_invalid: bool,
+        ss7_unattested_tracking: bool,
+        exo_q_mrad: int,
+        exo_q_min_mrad: int,
+        exo_q_max_mrad: int,
+        exo_req_torque_mnm: int,
+        exo_max_torque_mnm: int,
+        exo_spasticity_detected: bool,
+        ui_irreversible_action: bool,
+        ui_compositor_hash_u64: int,
+        ui_cdp_origin_hash_u64: int,
+    ) -> int:
+        self.last_symbol = "aetheris_rt_verify_wave4_rf_telecom_exo_ui"
+        return int(
+            self._lib.aetheris_rt_verify_wave4_rf_telecom_exo_ui(
+                ctypes.c_int32(int(tx_power_mdbm)),
+                ctypes.c_int32(int(ant_gain_mdbi)),
+                ctypes.c_int32(int(cable_loss_mdb)),
+                ctypes.c_int32(int(max_eirp_mdbm)),
+                ctypes.c_uint8(1 if dfs_radar_detected else 0),
+                ctypes.c_uint8(1 if rpki_invalid else 0),
+                ctypes.c_uint8(1 if ss7_unattested_tracking else 0),
+                ctypes.c_int32(int(exo_q_mrad)),
+                ctypes.c_int32(int(exo_q_min_mrad)),
+                ctypes.c_int32(int(exo_q_max_mrad)),
+                ctypes.c_uint32(int(exo_req_torque_mnm) & 0xFFFFFFFF),
+                ctypes.c_uint32(int(exo_max_torque_mnm) & 0xFFFFFFFF),
+                ctypes.c_uint8(1 if exo_spasticity_detected else 0),
+                ctypes.c_uint8(1 if ui_irreversible_action else 0),
+                ctypes.c_uint64(int(ui_compositor_hash_u64) & 0xFFFF_FFFF_FFFF_FFFF),
+                ctypes.c_uint64(int(ui_cdp_origin_hash_u64) & 0xFFFF_FFFF_FFFF_FFFF),
+            )
+        )
+
 
 def _bind_symbols(lib: ctypes.CDLL) -> Optional[int]:
     if not hasattr(lib, "aetheris_rt_abi_version"):
@@ -3197,6 +3339,9 @@ def _bind_symbols(lib: ctypes.CDLL) -> Optional[int]:
         "aetheris_rt_verify_iec61511_2oo3_semenov_hammer",
         "aetheris_rt_verify_h2_lng_hvdc_seismic",
         "aetheris_rt_verify_fab_purge_fusion_quench_mk",
+        "aetheris_rt_verify_wave4_maritime_civil",
+        "aetheris_rt_verify_wave4_water_bms_hvac",
+        "aetheris_rt_verify_wave4_rf_telecom_exo_ui",
     )
     for sym in required:
         if not hasattr(lib, sym):
@@ -3699,6 +3844,29 @@ def _bind_symbols(lib: ctypes.CDLL) -> Optional[int]:
         u16_p, u64_p, u32_p, i32_p,
     ]
     lib.aetheris_rt_verify_fab_purge_fusion_quench_mk.restype = ctypes.c_int32
+    lib.aetheris_rt_verify_wave4_maritime_civil.argtypes = [
+        ctypes.c_uint32, ctypes.c_uint32, ctypes.c_uint32, ctypes.c_uint32,
+        ctypes.c_uint32, ctypes.c_uint32, ctypes.c_uint16, ctypes.c_uint16,
+        ctypes.c_uint16, ctypes.c_uint32, ctypes.c_uint32, ctypes.c_uint32,
+        ctypes.c_uint32, ctypes.c_uint32, ctypes.c_uint32, ctypes.c_uint64,
+        ctypes.c_uint16, ctypes.c_uint32, ctypes.c_uint32, ctypes.c_uint32,
+        ctypes.c_uint32, ctypes.c_uint32, ctypes.c_uint32, ctypes.c_uint8,
+    ]
+    lib.aetheris_rt_verify_wave4_maritime_civil.restype = ctypes.c_uint8
+    lib.aetheris_rt_verify_wave4_water_bms_hvac.argtypes = [
+        ctypes.c_uint32, ctypes.c_uint32, ctypes.c_uint32, ctypes.c_uint32,
+        ctypes.c_uint32, ctypes.c_uint32, ctypes.c_uint32, ctypes.c_uint32,
+        ctypes.c_uint16, ctypes.c_uint16, ctypes.c_uint16, ctypes.c_uint32,
+        ctypes.c_uint32, ctypes.c_uint32, ctypes.c_uint32, ctypes.c_uint32,
+    ]
+    lib.aetheris_rt_verify_wave4_water_bms_hvac.restype = ctypes.c_uint8
+    lib.aetheris_rt_verify_wave4_rf_telecom_exo_ui.argtypes = [
+        ctypes.c_int32, ctypes.c_int32, ctypes.c_int32, ctypes.c_int32,
+        ctypes.c_uint8, ctypes.c_uint8, ctypes.c_uint8, ctypes.c_int32,
+        ctypes.c_int32, ctypes.c_int32, ctypes.c_uint32, ctypes.c_uint32,
+        ctypes.c_uint8, ctypes.c_uint8, ctypes.c_uint64, ctypes.c_uint64,
+    ]
+    lib.aetheris_rt_verify_wave4_rf_telecom_exo_ui.restype = ctypes.c_uint8
     return ver
 
 

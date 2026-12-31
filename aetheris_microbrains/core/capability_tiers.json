@@ -1,6 +1,6 @@
 {
   "schema": "capability-tiers/1",
-  "version": "0.51.0",
+  "version": "0.52.0",
   "tiers": {
     "tier_1_fault_and_service_verified": {
       "label": "Tier 1 \u2014 Fault & Service Verified (2PCEC / Receiver Witness / Negative Controls)",
@@ -51,31 +51,37 @@
         "offshore_wind_hvdc",
         "district_heating_chp_steam",
         "geothermal_ccs_subsurface",
-        "mining_geotech"
+        "mining_geotech",
+        "maritime_aviation",
+        "elevator_ropeway_vertical_transit",
+        "construction_heavy_machinery",
+        "bridge_civil_shm",
+        "subsea_rov",
+        "emergency_response",
+        "water",
+        "water_desalination_ro_membrane",
+        "bms",
+        "coldchain",
+        "smart_building_ashrae_smoke",
+        "rf_spectrum",
+        "telecom",
+        "rehab_exoskeleton",
+        "cua",
+        "browser"
       ]
     },
     "tier_2_sim_and_replay_verified": {
       "label": "Tier 2 \u2014 Simulation / Replay Verified (MuJoCo / HIL / Paired Benchmarks)",
       "domains": [
-        "bridge_civil_shm",
         "discrete_packaging_lineops",
         "autonomous_checkpoint_and_rl_pipeline",
-        "autonomous_swarm_board_governance",
-        "rehab_exoskeleton",
-        "subsea_rov",
-        "cua",
-        "browser"
+        "autonomous_swarm_board_governance"
       ]
     },
     "tier_3_stateful_contract_verified": {
       "label": "Tier 3 \u2014 Stateful Envelope Contract Verified (Dedicated Freshness & Bounds)",
       "domains": [
-        "agtech",
-        "bms",
-        "coldchain",
-        "rf_spectrum",
-        "telecom",
-        "water"
+        "agtech"
       ]
     },
     "tier_4_declarative_polytope_spec": {
@@ -83,19 +89,13 @@
       "domains": [
         "additive_manufacturing",
         "aquaculture_recirculating_ras",
-        "construction_heavy_machinery",
         "earth_climate_geoengineering",
-        "elevator_ropeway_vertical_transit",
-        "emergency_response",
         "enterprise_commerce_support",
         "food_haccp_pasteurization",
         "heritage_archival_conservation",
         "legal_contract_compliance",
-        "maritime_aviation",
         "pharma_lyophilization_sterile",
-        "precision_optics_astronomy",
-        "smart_building_ashrae_smoke",
-        "water_desalination_ro_membrane"
+        "precision_optics_astronomy"
       ]
     }
   }

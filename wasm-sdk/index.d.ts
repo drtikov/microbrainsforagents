@@ -148,6 +148,7 @@ export interface AetherisWasmGate {
    * Evaluate Wave-3 Tier-1 `#![no_std]` industrial `2oo3` SIS / H2-LNG / Fab-Fusion-mK kernels (`v0.51`).
    */
   evalTier1IndustrialSis(payload: string | Record<string, unknown>): Record<string, unknown>;
+  evalWave4InfrastructureAndTelecom(payload: string | Record<string, unknown>): Record<string, unknown>;
 }
 
 /**

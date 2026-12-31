@@ -1299,6 +1299,66 @@
         "goal_130_1",
         "goal_130_2"
       ]
+    },
+    {
+      "harness": "formal_proofs::kani_proofs::proof_colregs_cpa_aviation_stall_and_crane_lmi_wind_stability",
+      "lane": "nightly",
+      "scope": "Symbolic CPA, airspeed, load, and wind speed prove COLREGs/stall denial and wind-derated crane LMI safety.",
+      "excluded": "3D hydrodynamic hull-wake and aeroelastic flutter",
+      "required_covers": [
+        "goal_131_1",
+        "goal_131_2"
+      ]
+    },
+    {
+      "harness": "formal_proofs::kani_proofs::proof_en81_elevator_overspeed_subsea_crush_and_bridge_modal_scour",
+      "lane": "nightly",
+      "scope": "Symbolic elevator speed, ROV depth, and bridge frequency shift prove EN 81 overspeed, crush-depth, and modal-scour trips.",
+      "excluded": "Finite-element bridge deck stress redistribution",
+      "required_covers": [
+        "goal_132_1",
+        "goal_132_2"
+      ]
+    },
+    {
+      "harness": "formal_proofs::kani_proofs::proof_water_chlorine_ro_tmp_and_ashrae_stairwell_smoke_pressure_bounds",
+      "lane": "nightly",
+      "scope": "Symbolic chlorine, RO feed pressure, and stairwell delta-P prove potable dosing bounds and NFPA 92 [12.5, 87.0] Pa clamping.",
+      "excluded": "Multi-zone CFD smoke plume transport",
+      "required_covers": [
+        "goal_133_1",
+        "goal_133_2"
+      ]
+    },
+    {
+      "harness": "formal_proofs::kani_proofs::proof_bms_cell_runaway_contactor_and_coldchain_excursion_quarantine",
+      "lane": "nightly",
+      "scope": "Symbolic cell voltage, dT/dt, and degree-minute excursion prove BMS contactor opening and cold-chain quarantine.",
+      "excluded": "Electrochemical SEI dendrite growth",
+      "required_covers": [
+        "goal_134_1",
+        "goal_134_2"
+      ]
+    },
+    {
+      "harness": "formal_proofs::kani_proofs::proof_rf_eirp_dfs_radar_exclusion_and_bgp_rpki_ss7_signaling_veto",
+      "lane": "nightly",
+      "scope": "Symbolic TX power, DFS radar, and RPKI flags prove EIRP clamping, radar exclusion, and invalid-ROA denial.",
+      "excluded": "Multi-path fading channel estimation",
+      "required_covers": [
+        "goal_135_1",
+        "goal_135_2"
+      ]
+    },
+    {
+      "harness": "formal_proofs::kani_proofs::proof_iso13482_exoskeleton_spasticity_zero_torque_and_ui_frame_witness",
+      "lane": "nightly",
+      "scope": "Symbolic spasticity, joint angle, and compositor/CDP hashes prove zero-torque reflex and UI frame-origin parity.",
+      "excluded": "Pixel-level OCR rendering differences",
+      "required_covers": [
+        "goal_136_1",
+        "goal_136_2"
+      ]
     }
   ]
 }

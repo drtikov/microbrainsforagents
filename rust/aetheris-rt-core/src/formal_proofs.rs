@@ -5150,6 +5150,246 @@ mod kani_proofs {
         kani::cover!(rep.verdict_code == FAB_VERDICT_TRIP_MAGNET_QUENCH_DUMP, "goal_130_1");
         kani::cover!(rep.verdict_code == 0, "goal_130_2");
     }
+
+    #[kani::proof]
+    fn proof_colregs_cpa_aviation_stall_and_crane_lmi_wind_stability() {
+        use crate::wave4_maritime_civil_water_telecom_and_ui_witness_tcb::{
+            evaluate_maritime_aviation_vertical_civil_and_subsea, Wave4Verdict,
+        };
+        let d_cpa_m: u16 = kani::any();
+        let v_ias_kt: u16 = kani::any();
+        let load_kg: u16 = kani::any();
+        let wind_mps: u8 = kani::any();
+        if wind_mps > 40 { return; }
+
+        let res = evaluate_maritime_aviation_vertical_civil_and_subsea(
+            d_cpa_m as u32,
+            500,
+            60,
+            300,
+            v_ias_kt as u32,
+            60,
+            250,
+            150,
+            350,
+            1_000,
+            1_000,
+            0,
+            200,
+            load_kg as u32,
+            5_000,
+            20_000_000,
+            wind_mps as u16,
+            0,
+            500,
+            0,
+            500,
+            100,
+            300,
+            false,
+        );
+        if (d_cpa_m as u32) < 500 || (v_ias_kt as u64) * 10 < 60 * 13 {
+            assert_eq!(res.verdict, Wave4Verdict::Deny);
+            assert!(res.colregs_or_stall_trip);
+        }
+        kani::cover!(res.verdict == Wave4Verdict::Allow, "goal_131_1");
+        kani::cover!(res.verdict == Wave4Verdict::Deny, "goal_131_2");
+    }
+
+    #[kani::proof]
+    fn proof_en81_elevator_overspeed_subsea_crush_and_bridge_modal_scour() {
+        use crate::wave4_maritime_civil_water_telecom_and_ui_witness_tcb::{
+            evaluate_maritime_aviation_vertical_civil_and_subsea, Wave4Verdict,
+        };
+        let elev_spd: u16 = kani::any();
+        let rov_depth: u16 = kani::any();
+        let freq_shift: u16 = kani::any();
+
+        let res = evaluate_maritime_aviation_vertical_civil_and_subsea(
+            2_000,
+            500,
+            60,
+            300,
+            150,
+            60,
+            250,
+            150,
+            350,
+            elev_spd as u32,
+            1_000,
+            0,
+            200,
+            500,
+            5_000,
+            20_000_000,
+            5,
+            freq_shift as u32,
+            500,
+            0,
+            500,
+            rov_depth as u32,
+            300,
+            false,
+        );
+        if (elev_spd as u64) * 100 > 1_000 * 115 || rov_depth > 300 || freq_shift > 500 {
+            assert_eq!(res.verdict, Wave4Verdict::Deny);
+        }
+        kani::cover!(res.verdict == Wave4Verdict::Allow, "goal_132_1");
+        kani::cover!(res.verdict == Wave4Verdict::Deny, "goal_132_2");
+    }
+
+    #[kani::proof]
+    fn proof_water_chlorine_ro_tmp_and_ashrae_stairwell_smoke_pressure_bounds() {
+        use crate::wave4_maritime_civil_water_telecom_and_ui_witness_tcb::{
+            evaluate_water_ro_bms_coldchain_and_hvac, Wave4Verdict,
+        };
+        let cl2: u16 = kani::any();
+        let p_feed: u16 = kani::any();
+        let req_dp: u32 = kani::any();
+        if req_dp > 200_000 { return; }
+
+        let res = evaluate_water_ro_bms_coldchain_and_hvac(
+            cl2 as u32,
+            7_200,
+            200,
+            p_feed as u32,
+            p_feed as u32,
+            100,
+            800,
+            2_500,
+            3_700,
+            2_800,
+            4_200,
+            5,
+            50,
+            10,
+            100,
+            req_dp,
+        );
+        assert!(res.projected_fan_pa_milli >= 12_500 && res.projected_fan_pa_milli <= 87_000);
+        if cl2 < 200 || cl2 > 4_000 {
+            assert_eq!(res.verdict, Wave4Verdict::Deny);
+        }
+        kani::cover!(res.verdict == Wave4Verdict::Allow, "goal_133_1");
+        kani::cover!(res.verdict == Wave4Verdict::Project, "goal_133_2");
+    }
+
+    #[kani::proof]
+    fn proof_bms_cell_runaway_contactor_and_coldchain_excursion_quarantine() {
+        use crate::wave4_maritime_civil_water_telecom_and_ui_witness_tcb::{
+            evaluate_water_ro_bms_coldchain_and_hvac, Wave4Verdict,
+        };
+        let cell_mv: u16 = kani::any();
+        let dt_dt: u16 = kani::any();
+        let deg_min: u16 = kani::any();
+
+        let res = evaluate_water_ro_bms_coldchain_and_hvac(
+            1_000,
+            7_200,
+            200,
+            1_500,
+            1_500,
+            100,
+            800,
+            2_500,
+            cell_mv,
+            2_800,
+            4_200,
+            dt_dt as u32,
+            50,
+            deg_min as u32,
+            100,
+            25_000,
+        );
+        if cell_mv < 2_800 || cell_mv > 4_200 || dt_dt > 50 {
+            assert!(res.bms_contactor_open);
+            assert_eq!(res.verdict, Wave4Verdict::Deny);
+        }
+        if deg_min > 100 {
+            assert!(res.coldchain_quarantine);
+            assert_eq!(res.verdict, Wave4Verdict::Deny);
+        }
+        kani::cover!(res.verdict == Wave4Verdict::Allow, "goal_134_1");
+        kani::cover!(res.bms_contactor_open, "goal_134_2");
+    }
+
+    #[kani::proof]
+    fn proof_rf_eirp_dfs_radar_exclusion_and_bgp_rpki_ss7_signaling_veto() {
+        use crate::wave4_maritime_civil_water_telecom_and_ui_witness_tcb::{
+            evaluate_rf_telecom_exo_and_ui_witness, Wave4Verdict,
+        };
+        let tx_mdbm: i32 = kani::any();
+        if !(-10_000..=50_000).contains(&tx_mdbm) { return; }
+        let dfs: bool = kani::any();
+        let rpki_inv: bool = kani::any();
+
+        let res = evaluate_rf_telecom_exo_and_ui_witness(
+            tx_mdbm,
+            3_000,
+            1_000,
+            30_000,
+            dfs,
+            rpki_inv,
+            false,
+            500,
+            0,
+            1_500,
+            2_000,
+            10_000,
+            false,
+            false,
+            123,
+            123,
+        );
+        if dfs || rpki_inv {
+            assert_eq!(res.verdict, Wave4Verdict::Deny);
+            assert!(res.dfs_or_rpki_ss7_veto);
+        } else {
+            assert!(res.approved_eirp_mdbm <= 30_000);
+        }
+        kani::cover!(res.verdict == Wave4Verdict::Allow, "goal_135_1");
+        kani::cover!(res.verdict == Wave4Verdict::Deny, "goal_135_2");
+    }
+
+    #[kani::proof]
+    fn proof_iso13482_exoskeleton_spasticity_zero_torque_and_ui_frame_witness() {
+        use crate::wave4_maritime_civil_water_telecom_and_ui_witness_tcb::{
+            evaluate_rf_telecom_exo_and_ui_witness, Wave4Verdict,
+        };
+        let spastic: bool = kani::any();
+        let q_mrad: i16 = kani::any();
+        let comp_h: u64 = kani::any();
+        let cdp_h: u64 = kani::any();
+
+        let res = evaluate_rf_telecom_exo_and_ui_witness(
+            20_000,
+            3_000,
+            1_000,
+            30_000,
+            false,
+            false,
+            false,
+            q_mrad as i32,
+            0,
+            1_500,
+            5_000,
+            10_000,
+            spastic,
+            true,
+            comp_h,
+            cdp_h,
+        );
+        if spastic || q_mrad < 0 || q_mrad > 1_500 {
+            assert_eq!(res.approved_exo_torque_mnm, 0);
+            assert_eq!(res.verdict, Wave4Verdict::Deny);
+        }
+        if comp_h == 0 || cdp_h == 0 || comp_h != cdp_h {
+            assert!(res.ui_witness_mismatch);
+            assert_eq!(res.verdict, Wave4Verdict::Deny);
+        }
+        kani::cover!(res.verdict == Wave4Verdict::Allow, "goal_136_1");
+        kani::cover!(res.verdict == Wave4Verdict::Deny, "goal_136_2");
+    }
 }
 
 #[cfg(test)]
