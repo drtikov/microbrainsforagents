@@ -273,7 +273,7 @@ def _supports_posix_dir_fd() -> bool:
         and hasattr(os, "O_DIRECTORY")
         and hasattr(os, "O_NOFOLLOW")
         and os.open in os.supports_dir_fd
-        and os.replace in os.supports_dir_fd
+        and (os.replace in os.supports_dir_fd or os.rename in os.supports_dir_fd)
         and os.stat in os.supports_dir_fd
     )
 
