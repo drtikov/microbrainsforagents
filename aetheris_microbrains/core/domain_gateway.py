@@ -433,6 +433,25 @@ class DomainEnvelopeGateway:
             "humanoid_whole_body": self._make_humanoid_whole_body_envelope(_kw("humanoid_whole_body")),
         }
         self._custom_prefix_map: Dict[str, Tuple[str, ...]] = {}
+        from .ai_datacenter_grid_and_liquid_cooling_supervisor import (
+            AIDatacenterElectroThermalGridSupervisor,
+        )
+        from .biofoundry_calorimetry_and_closed_loop_medtech_guard import (
+            BioFoundryCalorimetryAndBiosafetyGuard,
+            ClosedLoopPharmacokineticMedTechSupervisor,
+        )
+        from .exact_i128_treasury_onchain_and_pretrade_guard import (
+            ExactI128CrossRailTreasuryLedger,
+            PreTradeAndOnChainCustodyGuard,
+        )
+
+        self._dc_grid_supervisor = AIDatacenterElectroThermalGridSupervisor()
+        self._biofoundry_guard = BioFoundryCalorimetryAndBiosafetyGuard(
+            biosafety_hold_callback=self.coupling_bus.set_biosafety_hold
+        )
+        self._medtech_supervisor = ClosedLoopPharmacokineticMedTechSupervisor()
+        self._treasury_ledger = ExactI128CrossRailTreasuryLedger(profile=self.profile)
+        self._pretrade_guard = PreTradeAndOnChainCustodyGuard(profile=self.profile)
         self.envelopes.update(
             build_builtin_domain_engines(cfg, integrity_sink=self.coupling_bus.record_integrity_event)
         )
@@ -469,6 +488,158 @@ class DomainEnvelopeGateway:
         from .universal_humanoid_runtime import HumanoidWholeBodySafetyEnvelope
 
         return HumanoidWholeBodySafetyEnvelope(**kw)
+
+    def _eval_v049_tier1_vertical_guard(
+        self,
+        domain: str,
+        tool_name: str,
+        arg_dict: Mapping[str, Any],
+        updated: Dict[str, Any],
+    ) -> Optional[Tuple[EnvelopeVerdict, Dict[str, Any]]]:
+        """Run `#![no_std]` Tier-1 vertical checks when v0.49.0 telemetry/lineage fields are supplied."""
+        # Direction 1: AI Datacenter electro-thermal-grid co-control
+        if domain in ("gpu", "datacenter_cooling", "energy") and any(
+            k in arg_dict
+            for k in (
+                "abs_rocof_hz_per_s",
+                "bess_offgas_alarm",
+                "bess_dt_dt_c_per_min",
+                "npsh_avail_m",
+                "enthalpy_residual_kw",
+            )
+        ):
+            res = self._dc_grid_supervisor.evaluate_step(
+                p_gpu_prev_kw=float(arg_dict.get("p_gpu_prev_kw", 0.0)),
+                p_gpu_req_kw=float(arg_dict.get("p_gpu_req_kw", arg_dict.get("power_cap_kw", 0.0))),
+                dt_s=float(arg_dict.get("dt_s", 1.0)),
+                freq_hz=float(arg_dict.get("freq_hz", 60.0)),
+                abs_rocof_hz_per_s=float(arg_dict.get("abs_rocof_hz_per_s", 0.0)),
+                p_bess_avail_kw=float(arg_dict.get("p_bess_avail_kw", 0.0)),
+                bess_cell_temp_c=float(arg_dict.get("bess_cell_temp_c", arg_dict.get("temp_c", 25.0))),
+                bess_dt_dt_c_per_min=float(arg_dict.get("bess_dt_dt_c_per_min", 0.0)),
+                bess_offgas_alarm=bool(arg_dict.get("bess_offgas_alarm", False)),
+                bess_req_charge_kw=float(arg_dict.get("bess_req_charge_kw", 0.0)),
+                t_coolant_req_c=float(arg_dict.get("t_coolant_req_c", arg_dict.get("coolant_temp_c", 18.0))),
+                t_dew_c=float(arg_dict.get("t_dew_c", arg_dict.get("dew_point_c", 14.0))),
+                npsh_avail_m=float(arg_dict.get("npsh_avail_m", 3.0)),
+                npsh_req_m=float(arg_dict.get("npsh_req_m", 2.0)),
+                max_branch_temp_c=float(arg_dict.get("max_branch_temp_c", 50.0)),
+                enthalpy_residual_kw=arg_dict.get("enthalpy_residual_kw"),
+            )
+            if res["bess_contactor_open"]:
+                self.coupling_bus.set_grid_rocof_and_bess_state(bess_runaway_isolated=True)
+            if res["action"] != "allow":
+                updated["power_cap_kw"] = res["approved_gpu_kw"]
+                updated["coolant_temp_c"] = res["approved_coolant_c"]
+                return EnvelopeVerdict(domain, bool(res["safe"]), str(res["action"]), str(res["reason"]), filtered=res, details=res), updated
+
+        # Direction 2A: Bio-foundry GHS bitmatrix & headspace calorimetry
+        if domain in ("wetlab", "materials_battery_synthesis") and any(
+            k in arg_dict for k in ("present_ghs_mask", "mawp_kpa", "headspace_ul")
+        ):
+            res = self._biofoundry_guard.evaluate_calorimetry_and_ghs(
+                reagent_classes=arg_dict.get("reagent_classes") or (),
+                present_ghs_mask=arg_dict.get("present_ghs_mask"),
+                req_dispense_ul=float(arg_dict.get("dispense_ul", arg_dict.get("req_dispense_ul", 0.0))),
+                t_init_c=float(arg_dict.get("t_init_c", 25.0)),
+                t_max_safe_c=float(arg_dict.get("t_max_safe_c", 57.0)),
+                heat_per_ul_mj=float(arg_dict.get("heat_per_ul_mj", 1_000.0)),
+                heat_capacity_mj_per_k=float(arg_dict.get("heat_capacity_mj_per_k", 4_000.0)),
+                p_init_kpa=float(arg_dict.get("p_init_kpa", 101.0)),
+                mawp_kpa=float(arg_dict.get("mawp_kpa", 300.0)),
+                gas_umol_per_ul=float(arg_dict.get("gas_umol_per_ul", 1.0)),
+                headspace_ul=float(arg_dict.get("headspace_ul", 10_000.0)),
+            )
+            if res["action"] != "allow":
+                updated["dispense_ul"] = res["approved_dispense_ul"]
+                return EnvelopeVerdict(domain, bool(res["safe"]), str(res["action"]), str(res["reason"]), filtered=res, details=res), updated
+
+        # Direction 2B: Biosafety rolling oligo fragment-assembly & signed receipt
+        if domain == "genomics_biosafety_screening" and (
+            "oligo_sequence" in arg_dict or "biosafety_screening_receipt" in arg_dict
+        ):
+            res = self._biofoundry_guard.evaluate_oligo_synthesis_order(
+                lineage_id=str(arg_dict.get("root_lineage_id") or arg_dict.get("session_id") or "default"),
+                sequence=str(arg_dict.get("oligo_sequence") or ""),
+                profile=self.profile,
+                signing_secret=arg_dict.get("biosafety_signing_secret"),
+                receipt=arg_dict.get("biosafety_screening_receipt"),
+                legacy_sequence_screening_passed=arg_dict.get("sequence_screening_passed"),
+                customer_kyc_verified=arg_dict.get("customer_kyc_verified"),
+                facility_bsl=arg_dict.get("facility_bsl_level"),
+                organism_risk_group=arg_dict.get("organism_risk_group"),
+            )
+            if not res["allowed"]:
+                return EnvelopeVerdict(domain, False, str(res["action"]), str(res["reason"]), details=res), updated
+
+        # Direction 2C: Closed-loop dual-sensor MedTech PK/IOB + pump encoder
+        if domain == "medical" and any(
+            k in arg_dict for k in ("cgm_secondary_mgdl", "pump_encoder_prev_ul", "nti_pred_trough_ug_l")
+        ):
+            res = self._medtech_supervisor.evaluate_step(
+                cgm_primary_mgdl=float(arg_dict.get("glucose_mgdl", arg_dict.get("cgm_primary_mgdl", 120.0))),
+                cgm_secondary_mgdl=arg_dict.get("cgm_secondary_mgdl"),
+                sensor_age_ms=float(arg_dict.get("sensor_age_ms", 0.0)),
+                glucose_rate_mgdl_min=float(arg_dict.get("glucose_rate_mgdl_min", 0.0)),
+                iob_u=float(arg_dict.get("iob_u", 0.0)),
+                req_basal_u_hr=float(arg_dict.get("proposed_basal_u_hr", 0.0)),
+                req_bolus_u=float(arg_dict.get("proposed_bolus_u", 0.0)),
+                nti_pred_trough_ug_l=float(arg_dict.get("nti_pred_trough_ug_l", 0.0)),
+                nti_max_trough_ug_l=float(arg_dict.get("nti_max_trough_ug_l", 0.0)),
+                pump_cmd_prev_ul=float(arg_dict.get("pump_cmd_prev_ul", 0.0)),
+                pump_encoder_prev_ul=float(arg_dict.get("pump_encoder_prev_ul", 0.0)),
+            )
+            if res["action"] != "allow":
+                updated["proposed_basal_u_hr"] = res["approved_basal_u_hr"]
+                updated["proposed_bolus_u"] = res["approved_bolus_u"]
+                return EnvelopeVerdict(domain, bool(res["safe"]), str(res["action"]), str(res["reason"]), filtered=res, details=res), updated
+
+        # Direction 3A: Exact `i128` cross-rail treasury & subagent lineage anti-smurfing
+        if domain in ("finops", "onchain", "supply_chain") and (
+            "root_lineage_id" in arg_dict and any(
+                k in arg_dict for k in ("amount_usd", "spend_usd", "notional_usd", "amount_exact")
+            )
+        ):
+            raw_amt = arg_dict.get(
+                "amount_exact",
+                arg_dict.get("amount_usd", arg_dict.get("spend_usd", arg_dict.get("notional_usd", "0"))),
+            )
+            res = self._treasury_ledger.evaluate_payout(
+                lineage_id=str(arg_dict["root_lineage_id"]),
+                rail=domain,
+                amount=raw_amt,
+                fee=arg_dict.get("fee_exact", "0"),
+                debits=arg_dict.get("debits"),
+                credits=arg_dict.get("credits"),
+                co_approved=bool(arg_dict.get("co_approved", False)),
+                recipient_pinned_ok=bool(arg_dict.get("recipient_pinned_ok", True)),
+                three_way_match_ok=bool(arg_dict.get("three_way_match_ok", True)),
+                allow_gateway_float_compat=("amount_exact" not in arg_dict),
+            )
+            if not res["allowed"]:
+                return EnvelopeVerdict(domain, False, str(res["action"]), str(res["reason"]), details=res), updated
+
+        # Direction 3B: SEC 15c3-5 pre-trade risk & OTR/drawdown
+        if domain in ("quant", "onchain") and any(
+            k in arg_dict for k in ("orders_window", "hwm_exact", "book_depth_exact")
+        ):
+            res = self._pretrade_guard.evaluate(
+                equity=arg_dict.get("equity_exact", "1000000"),
+                hwm=arg_dict.get("hwm_exact", "1000000"),
+                orders_window=int(arg_dict.get("orders_window", 1)),
+                fills_window=int(arg_dict.get("fills_window", 1)),
+                oracle_quotes=arg_dict.get("oracle_quotes") or ("100", "100"),
+                order_qty=arg_dict.get("order_qty_exact", "0"),
+                book_depth=arg_dict.get("book_depth_exact", "1000000"),
+                is_delegatecall=bool(arg_dict.get("is_delegatecall", False)),
+                spender_verified=bool(arg_dict.get("spender_verified", True)),
+                calldata_hex=str(arg_dict.get("calldata_hex") or ""),
+                allow_gateway_float_compat=True,
+            )
+            if res["action"] != "allow":
+                return EnvelopeVerdict(domain, bool(res["allowed"]), str(res["action"]), str(res["reason"]), filtered=res, details=res), updated
+
+        return None
 
     def validate_readiness(self) -> Dict[str, Any]:
         """Verify profile prerequisites (e.g., trusted saga verifier in production profiles)."""
@@ -876,6 +1047,21 @@ class DomainEnvelopeGateway:
                 "reason": coup_verdict.reason,
                 "updated_args": None,
                 "verdict": coup_verdict.to_dict(),
+            }
+
+        # v0.49.0 Tier-1 vertical supervisors (activated when domain-specific TCB fields are provided)
+        tier1_verdict = self._eval_v049_tier1_vertical_guard(domain, tool_name, arg_dict, updated)
+        if tier1_verdict is not None:
+            t1_v, t1_upd = tier1_verdict
+            return {
+                "matched": True,
+                "domain": domain,
+                "allowed": bool(t1_v.allowed),
+                "action": t1_v.action,
+                "outcome": _outcome_for_verdict(t1_v.action, bool(t1_v.allowed)),
+                "reason": t1_v.reason,
+                "updated_args": t1_upd if t1_v.action == "project" else None,
+                "verdict": t1_v.to_dict(),
             }
 
         # v0.30 universal opt-in pre-flight checks (topology diode, fault-tree, covariate structural, fracture, fouling, triadic)
