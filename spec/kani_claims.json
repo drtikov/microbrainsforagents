@@ -1359,6 +1359,86 @@
         "goal_136_1",
         "goal_136_2"
       ]
+    },
+    {
+      "harness": "formal_proofs::kani_proofs::proof_native_breakglass_lease_window_mask_and_profile_binding",
+      "lane": "nightly",
+      "scope": "Symbolic signature validity, profile match, active/lease masks, and timestamps prove break-glass downgrades never pass unsigned, wrong-profile, under-masked, or expired.",
+      "excluded": "Cryptographic hardness of Curve25519/SHA-512",
+      "required_covers": [
+        "goal_137_1",
+        "goal_137_2"
+      ]
+    },
+    {
+      "harness": "formal_proofs::kani_proofs::proof_quarantine_preserving_eviction_never_drops_active_quarantine_first",
+      "lane": "nightly",
+      "scope": "Symbolic expiration, protection flag, and update timestamp prove expired and unprotected rows are always evicted before active quarantine/strike rows.",
+      "excluded": "SQLite B-tree page layout and WAL fsync ordering",
+      "required_covers": [
+        "goal_138_1",
+        "goal_138_2"
+      ]
+    },
+    {
+      "harness": "formal_proofs::kani_proofs::proof_rl_checkpoint_kl_eval_regression_and_canary_traffic_clamp",
+      "lane": "nightly",
+      "scope": "Symbolic KL divergence, safety-eval regressions, canary checksum, and traffic share prove regression/KL denial and canary rollout clamping.",
+      "excluded": "Gradient-level optimizer dynamics inside RL training loops",
+      "required_covers": [
+        "goal_139_1",
+        "goal_139_2"
+      ]
+    },
+    {
+      "harness": "formal_proofs::kani_proofs::proof_swarm_bft_quorum_sybil_lineage_and_legal_hold_immutability",
+      "lane": "nightly",
+      "scope": "Symbolic BFT approvals, distinct lineages, faulty bound, and legal-hold flags prove <2f+1 quorum rejection and immutable legal-hold protection.",
+      "excluded": "Network-layer partial-synchrony message delivery delays",
+      "required_covers": [
+        "goal_140_1",
+        "goal_140_2"
+      ]
+    },
+    {
+      "harness": "formal_proofs::kani_proofs::proof_lyophilization_eutectic_collapse_and_haccp_pasteurization_divert",
+      "lane": "nightly",
+      "scope": "Symbolic product temperature, F0 lethality, and HTST temperature prove sterile collapse-margin denial and sub-lethal pasteurization divert.",
+      "excluded": "3D ice-sublimation front mass-transfer PDE",
+      "required_covers": [
+        "goal_141_1",
+        "goal_141_2"
+      ]
+    },
+    {
+      "harness": "formal_proofs::kani_proofs::proof_lpbf_oxygen_deflagration_energy_density_and_lgs_aircraft_shutter",
+      "lane": "nightly",
+      "scope": "Symbolic chamber O2, sun-avoidance angle, and ADS-B aircraft cone prove laser shutdown, shutter closure, and linear energy-density clamping.",
+      "excluded": "Melt-pool CFD spatter and vapor-plume optics",
+      "required_covers": [
+        "goal_142_1",
+        "goal_142_2"
+      ]
+    },
+    {
+      "harness": "formal_proofs::kani_proofs::proof_agtech_wind_drift_phi_and_aquaculture_dissolved_oxygen_interlock",
+      "lane": "nightly",
+      "scope": "Symbolic wind drift, PHI days, dissolved oxygen, and unionized NH3 prove spray shutoff and RAS emergency life-support trip.",
+      "excluded": "Atmospheric Lagrangian spray-droplet dispersion",
+      "required_covers": [
+        "goal_143_1",
+        "goal_143_2"
+      ]
+    },
+    {
+      "harness": "formal_proofs::kani_proofs::proof_heritage_psychrometric_slew_lux_and_geoengineering_treaty_veto",
+      "lane": "nightly",
+      "scope": "Symbolic RH slew, illuminance, and geoengineering treaty quorum prove archival lux clamping and fail-closed geoengineering veto.",
+      "excluded": "Global stratospheric radiative-forcing circulation modeling",
+      "required_covers": [
+        "goal_144_1",
+        "goal_144_2"
+      ]
     }
   ]
 }

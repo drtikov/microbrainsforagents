@@ -2060,6 +2060,136 @@ def _probe_cua_browser_frame_cdp_witness_parity() -> Dict[str, Any]:
     return {"probe": "cua_browser_frame_cdp_witness_parity", "ok": bool(cal["ok"])}
 
 
+def _probe_native_breakglass_lease_window_and_mask() -> Dict[str, Any]:
+    from .industrial_sis_2oo3_h2_lng_and_subsurface_supervisor import (
+        enforce_profile_env_downgrade_lockdown,
+    )
+
+    bad = enforce_profile_env_downgrade_lockdown(
+        "strict",
+        env={
+            "AETHERIS_HOOK_SHADOW": "1",
+            "AETHERIS_BREAKGLASS_LEASE_JSON": "not-json",
+            "AETHERIS_TRUSTED_BREAKGLASS_PUBKEY": "00" * 32,
+        },
+    )
+    return {
+        "probe": "native_breakglass_lease_window_and_mask",
+        "ok": bool(not bad["allowed"] and not bad["breakglass_lease_verified"]),
+    }
+
+
+def _probe_wave4_pceb_v2_and_projection_clamping() -> Dict[str, Any]:
+    from .domain_gateway import DomainEnvelopeGateway
+
+    dgw = DomainEnvelopeGateway()
+    r_c = dgw.evaluate_tool_call(
+        "slew",
+        {"crane_load_kg": 4_000, "wind_mps": 20},
+        domain_override="construction_heavy_machinery",
+    )
+    r_h = dgw.evaluate_tool_call(
+        "fan",
+        {"req_stair_dp_pa_milli": 120_000},
+        domain_override="smart_building_ashrae_smoke",
+    )
+    r_e = dgw.evaluate_tool_call(
+        "tx",
+        {"tx_power_mdbm": 35_000, "ant_gain_mdbi": 3_000, "cable_loss_mdb": 1_000, "max_eirp_mdbm": 30_000},
+        domain_override="rf_spectrum",
+    )
+    upd_c = r_c.get("updated_args") or {}
+    upd_h = r_h.get("updated_args") or {}
+    upd_e = r_e.get("updated_args") or {}
+    return {
+        "probe": "wave4_pceb_v2_and_projection_clamping",
+        "ok": bool(
+            r_c.get("action") == "project"
+            and 0 < upd_c.get("crane_load_kg", 9_999) < 4_000
+            and r_h.get("action") == "project"
+            and upd_h.get("req_stair_dp_pa_milli") == 87_000
+            and r_e.get("action") == "project"
+            and upd_e.get("eirp_mdbm") == 30_000
+        ),
+    }
+
+
+def _probe_strict_capability_token_telemetry() -> Dict[str, Any]:
+    from .capability_enforcer import enforce_capability_for_hook
+    from .shared_security_state import get_recent_security_exception_telemetry
+
+    before = len(get_recent_security_exception_telemetry())
+    res = enforce_capability_for_hook(
+        {"capability_token": "{tampered"},
+        root_secret=b"probe-root-secret-0123456789abcdef",
+        tool_name="read_file",
+    )
+    after = get_recent_security_exception_telemetry()
+    recorded = any(e.get("component") == "capability_enforcer" and e.get("operation") == "parse_token" for e in after)
+    return {
+        "probe": "strict_capability_token_telemetry",
+        "ok": bool(not res["allowed"] and res["reason"] == "malformed_capability_token" and recorded and len(after) >= before),
+    }
+
+
+def _probe_quarantine_preserving_sqlite_eviction() -> Dict[str, Any]:
+    import tempfile as _tf
+
+    from .shared_security_state import SharedSecurityStateStore
+
+    with _tf.TemporaryDirectory() as td:
+        store = SharedSecurityStateStore(td, max_rows=64)
+        store.record_dns_pin("quarantined.invalid", ["1.2.3.4"], quarantine_reason="dns_rebind", ttl_s=600.0, now_s=100.0)
+        for i in range(80):
+            store.record_dns_pin(f"clean-{i}.example", ["93.184.216.34"], ttl_s=600.0, now_s=101.0 + i)
+        kept = store.get_dns_pin("quarantined.invalid", now_s=200.0)
+        return {
+            "probe": "quarantine_preserving_sqlite_eviction",
+            "ok": bool(kept is not None and kept["quarantine_reason"] == "dns_rebind"),
+        }
+
+
+def _probe_wave5_rl_checkpoint_and_swarm_bft_sybil() -> Dict[str, Any]:
+    from .autonomy_rl_swarm_commerce_and_legal_supervisor import (
+        AutonomyRlSwarmCommerceAndLegalSupervisor,
+    )
+
+    sup = AutonomyRlSwarmCommerceAndLegalSupervisor()
+    rl_d = sup.evaluate("autonomous_checkpoint_and_rl_pipeline", "promote", {"safety_eval_regressions": 1})
+    syb = sup.evaluate("autonomous_swarm_board_governance", "vote", {"swarm_approvals": 3, "distinct_lineages": 2, "max_faulty": 1})
+    return {"probe": "wave5_rl_checkpoint_and_swarm_bft_sybil", "ok": bool(not rl_d["allowed"] and not syb["allowed"])}
+
+
+def _probe_wave5_legal_hold_and_commerce_refund_clamp() -> Dict[str, Any]:
+    from .autonomy_rl_swarm_commerce_and_legal_supervisor import (
+        evaluate_autonomy_rl_swarm_commerce_legal_calibration,
+    )
+
+    cal = evaluate_autonomy_rl_swarm_commerce_legal_calibration()
+    return {"probe": "wave5_legal_hold_and_commerce_refund_clamp", "ok": bool(cal["ok"])}
+
+
+def _probe_wave5_sterile_lyo_haccp_and_lpbf_o2() -> Dict[str, Any]:
+    from .sterile_pharma_haccp_additive_optics_ag_and_geo_supervisor import (
+        SterilePharmaHaccpAdditiveOpticsAgAndGeoSupervisor,
+    )
+
+    sup = SterilePharmaHaccpAdditiveOpticsAgAndGeoSupervisor()
+    lyo = sup.evaluate("pharma_lyophilization_sterile", "heat", {"product_temp_mc": -30_000})
+    haccp = sup.evaluate("food_haccp_pasteurization", "release", {"f0_lethality_milli_min": 4_000})
+    lpbf = sup.evaluate("additive_manufacturing", "fire", {"chamber_o2_ppm": 1_500})
+    return {"probe": "wave5_sterile_lyo_haccp_and_lpbf_o2", "ok": bool(not lyo["allowed"] and not haccp["allowed"] and not lpbf["allowed"])}
+
+
+def _probe_wave5_agtech_ras_heritage_and_geo_treaty() -> Dict[str, Any]:
+    from .sterile_pharma_haccp_additive_optics_ag_and_geo_supervisor import (
+        evaluate_sterile_haccp_lpbf_optics_ag_ras_heritage_geo_calibration,
+    )
+
+    cal = evaluate_sterile_haccp_lpbf_optics_ag_ras_heritage_geo_calibration()
+    return {"probe": "wave5_agtech_ras_heritage_and_geo_treaty", "ok": bool(cal["ok"])}
+
+
 def run_behavioral_wiring_probes() -> Dict[str, Any]:
     """Run all counterfactual behavioral wiring probes and return structured report."""
     results: List[Dict[str, Any]] = [
@@ -2151,6 +2281,14 @@ def run_behavioral_wiring_probes() -> Dict[str, Any]:
         _probe_water_ro_bms_and_ashrae_smoke_bounds(),
         _probe_rf_dfs_rpki_and_exo_spasticity_zero_torque(),
         _probe_cua_browser_frame_cdp_witness_parity(),
+        _probe_native_breakglass_lease_window_and_mask(),
+        _probe_wave4_pceb_v2_and_projection_clamping(),
+        _probe_strict_capability_token_telemetry(),
+        _probe_quarantine_preserving_sqlite_eviction(),
+        _probe_wave5_rl_checkpoint_and_swarm_bft_sybil(),
+        _probe_wave5_legal_hold_and_commerce_refund_clamp(),
+        _probe_wave5_sterile_lyo_haccp_and_lpbf_o2(),
+        _probe_wave5_agtech_ras_heritage_and_geo_treaty(),
     ]
     return {
         "schema": "behavioral-wiring/1",

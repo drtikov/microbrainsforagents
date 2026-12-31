@@ -307,6 +307,8 @@ CORE_SECURITY_MODULES: Tuple[str, ...] = (
     "core/shared_security_state",
     "core/maritime_aviation_vertical_civil_and_subsea_supervisor",
     "core/water_ro_bms_telecom_exo_and_ui_witness_supervisor",
+    "core/autonomy_rl_swarm_commerce_and_legal_supervisor",
+    "core/sterile_pharma_haccp_additive_optics_ag_and_geo_supervisor",
     "core/biofoundry_calorimetry_and_closed_loop_medtech_guard",
     "core/exact_i128_treasury_onchain_and_pretrade_guard",
 )

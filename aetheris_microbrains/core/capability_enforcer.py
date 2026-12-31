@@ -294,7 +294,7 @@ def enforce_capability_for_hook(
     ``enforced``, ``allowed``, ``reason``, ``decision`` (plus optional metadata
     ``subject``, ``chain_depth``, and ``token_id`` when enforced).
     """
-    present, raw = _raw_token_from_sources(payload, env=env)
+    present, token, parse_err = extract_capability_token_strict(payload, env=env)
     if not present:
         return {
             "enforced": False,
@@ -303,8 +303,15 @@ def enforce_capability_for_hook(
             "decision": "allow",
         }
 
-    token = _parse_capability_token(raw)
     if token is None:
+        from .shared_security_state import record_security_exception_telemetry
+
+        record_security_exception_telemetry(
+            "capability_enforcer",
+            "parse_token",
+            ValueError(parse_err or "capability_token_malformed_or_tampered"),
+            fail_closed=True,
+        )
         return {
             "enforced": True,
             "allowed": False,

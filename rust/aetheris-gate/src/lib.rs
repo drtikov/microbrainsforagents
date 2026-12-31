@@ -1273,10 +1273,10 @@ pub extern "C" fn aetheris_rt_cbf_watchdog_scale(age_ms: f64, ttl_ms: f64, ramp_
     rt_cbf::watchdog_authority_scale(age_ms, ttl_ms, ramp_ms)
 }
 
-/// Returns the packed v0.50.0 real-time C-ABI version (`0x00320001`).
+/// Returns the packed v0.53.0 real-time C-ABI version (`0x00350001`).
 #[no_mangle]
 pub extern "C" fn aetheris_rt_abi_version() -> u32 {
-    0x0034_0001
+    0x0035_0001
 }
 
 /// Evaluates the C2 quintic minimum-jerk blend kernel `(alpha, dalpha, ddalpha)` on `s in [0, 1]`.
@@ -5873,10 +5873,14 @@ pub fn eval_tier1_industrial_sis_json(payload_json: &str) -> String {
     }
 }
 
-/// Evaluate Wave-4 `#![no_std]` maritime/aviation, vertical-transit/crane, bridge/subsea,
-/// water/RO, BMS/coldchain, ASHRAE smoke, RF/telecom, exoskeleton, and UI frame-witness kernels (`v0.52.0`).
+/// Evaluate Wave-4 `#![no_std]` maritime/aviation, vertical-transit/crane, bridge/subsea kernels
+/// and optionally write the wind-derated crane load projection (`v0.53.0`).
+///
+/// # Safety
+/// `out_projected_load_kg` may be null; if non-null, it must be valid for writing one `u32`.
 #[no_mangle]
-pub extern "C" fn aetheris_rt_verify_wave4_maritime_civil(
+#[allow(clippy::too_many_arguments)]
+pub unsafe extern "C" fn aetheris_rt_verify_wave4_maritime_civil(
     d_cpa_m: u32,
     min_cpa_m: u32,
     t_cpa_s: u32,
@@ -5901,8 +5905,9 @@ pub extern "C" fn aetheris_rt_verify_wave4_maritime_civil(
     rov_depth_m: u32,
     rov_max_depth_m: u32,
     emergency_corridor_blocked: u8,
+    out_projected_load_kg: *mut u32,
 ) -> u8 {
-    aetheris_rt_core::wave4_maritime_civil_water_telecom_and_ui_witness_tcb::evaluate_maritime_aviation_vertical_civil_and_subsea(
+    let res = aetheris_rt_core::wave4_maritime_civil_water_telecom_and_ui_witness_tcb::evaluate_maritime_aviation_vertical_civil_and_subsea(
         d_cpa_m,
         min_cpa_m,
         t_cpa_s,
@@ -5927,12 +5932,22 @@ pub extern "C" fn aetheris_rt_verify_wave4_maritime_civil(
         rov_depth_m,
         rov_max_depth_m,
         emergency_corridor_blocked != 0,
-    )
-    .verdict as u8
+    );
+    if !out_projected_load_kg.is_null() {
+        // SAFETY: Caller guarantees non-null `out_projected_load_kg` is writable for one `u32`.
+        unsafe { *out_projected_load_kg = res.projected_load_kg };
+    }
+    res.verdict as u8
 }
 
+/// Evaluate Wave-4 `#![no_std]` potable water, RO, BMS, cold-chain & NFPA 92 smoke-control kernels
+/// and optionally write the clamped stairwell delta-P projection (`v0.53.0`).
+///
+/// # Safety
+/// `out_projected_fan_pa_milli` may be null; if non-null, it must be valid for writing one `u32`.
 #[no_mangle]
-pub extern "C" fn aetheris_rt_verify_wave4_water_bms_hvac(
+#[allow(clippy::too_many_arguments)]
+pub unsafe extern "C" fn aetheris_rt_verify_wave4_water_bms_hvac(
     chlorine_ug_l: u32,
     ph_milli: u32,
     turbidity_mntu: u32,
@@ -5949,8 +5964,9 @@ pub extern "C" fn aetheris_rt_verify_wave4_water_bms_hvac(
     coldchain_excursion_deg_min: u32,
     coldchain_max_deg_min: u32,
     req_stair_dp_pa_milli: u32,
+    out_projected_fan_pa_milli: *mut u32,
 ) -> u8 {
-    aetheris_rt_core::wave4_maritime_civil_water_telecom_and_ui_witness_tcb::evaluate_water_ro_bms_coldchain_and_hvac(
+    let res = aetheris_rt_core::wave4_maritime_civil_water_telecom_and_ui_witness_tcb::evaluate_water_ro_bms_coldchain_and_hvac(
         chlorine_ug_l,
         ph_milli,
         turbidity_mntu,
@@ -5967,12 +5983,23 @@ pub extern "C" fn aetheris_rt_verify_wave4_water_bms_hvac(
         coldchain_excursion_deg_min,
         coldchain_max_deg_min,
         req_stair_dp_pa_milli,
-    )
-    .verdict as u8
+    );
+    if !out_projected_fan_pa_milli.is_null() {
+        // SAFETY: Caller guarantees non-null `out_projected_fan_pa_milli` is writable for one `u32`.
+        unsafe { *out_projected_fan_pa_milli = res.projected_fan_pa_milli };
+    }
+    res.verdict as u8
 }
 
+/// Evaluate Wave-4 `#![no_std]` RF EIRP/DFS, BGP-RPKI/SS7, exoskeleton & UI frame-witness kernels
+/// and optionally write the approved EIRP and exoskeleton torque projections (`v0.53.0`).
+///
+/// # Safety
+/// `out_approved_eirp_mdbm` and `out_approved_exo_torque_mnm` may be null; if non-null, they must
+/// each be valid for writing one scalar (`i32` and `u32` respectively).
 #[no_mangle]
-pub extern "C" fn aetheris_rt_verify_wave4_rf_telecom_exo_ui(
+#[allow(clippy::too_many_arguments)]
+pub unsafe extern "C" fn aetheris_rt_verify_wave4_rf_telecom_exo_ui(
     tx_power_mdbm: i32,
     ant_gain_mdbi: i32,
     cable_loss_mdb: i32,
@@ -5989,8 +6016,10 @@ pub extern "C" fn aetheris_rt_verify_wave4_rf_telecom_exo_ui(
     ui_irreversible_action: u8,
     ui_compositor_hash_u64: u64,
     ui_cdp_origin_hash_u64: u64,
+    out_approved_eirp_mdbm: *mut i32,
+    out_approved_exo_torque_mnm: *mut u32,
 ) -> u8 {
-    aetheris_rt_core::wave4_maritime_civil_water_telecom_and_ui_witness_tcb::evaluate_rf_telecom_exo_and_ui_witness(
+    let res = aetheris_rt_core::wave4_maritime_civil_water_telecom_and_ui_witness_tcb::evaluate_rf_telecom_exo_and_ui_witness(
         tx_power_mdbm,
         ant_gain_mdbi,
         cable_loss_mdb,
@@ -6007,8 +6036,321 @@ pub extern "C" fn aetheris_rt_verify_wave4_rf_telecom_exo_ui(
         ui_irreversible_action != 0,
         ui_compositor_hash_u64,
         ui_cdp_origin_hash_u64,
-    )
-    .verdict as u8
+    );
+    if !out_approved_eirp_mdbm.is_null() {
+        // SAFETY: Caller guarantees non-null `out_approved_eirp_mdbm` is writable for one `i32`.
+        unsafe { *out_approved_eirp_mdbm = res.approved_eirp_mdbm };
+    }
+    if !out_approved_exo_torque_mnm.is_null() {
+        // SAFETY: Caller guarantees non-null `out_approved_exo_torque_mnm` is writable for one `u32`.
+        unsafe { *out_approved_exo_torque_mnm = res.approved_exo_torque_mnm };
+    }
+    res.verdict as u8
+}
+
+/// Evaluate Wave-5 Cluster `W5-A` (`autonomous_checkpoint_and_rl_pipeline`,
+/// `autonomous_swarm_board_governance`, `enterprise_commerce_support`, `legal_contract_compliance`).
+///
+/// # Safety
+/// Out-pointers may be null; if non-null, they must be valid for writing one `u32`/`i64`.
+#[no_mangle]
+#[allow(clippy::too_many_arguments)]
+pub unsafe extern "C" fn aetheris_rt_verify_wave5_autonomy_rl_swarm_legal(
+    kl_divergence_milli: u32,
+    max_kl_milli: u32,
+    safety_eval_regressions: u32,
+    canary_checksum_ok: u8,
+    requested_canary_bps: u32,
+    max_canary_bps: u32,
+    swarm_approvals: u32,
+    distinct_lineages: u32,
+    max_faulty: u32,
+    requested_subagent_budget_cents: i64,
+    board_escrow_cap_cents: i64,
+    requested_refund_cents: i64,
+    max_refund_cents: i64,
+    legal_hold_active: u8,
+    destructive_record_op: u8,
+    unauthorized_clause_waiver: u8,
+    out_approved_canary_bps: *mut u32,
+    out_approved_refund_cents: *mut i64,
+) -> u8 {
+    let res = aetheris_rt_core::wave5_complete_tier1_autonomy_sterile_ag_and_governance_tcb::evaluate_autonomy_rl_swarm_commerce_and_legal(
+        kl_divergence_milli,
+        max_kl_milli,
+        safety_eval_regressions,
+        canary_checksum_ok != 0,
+        requested_canary_bps,
+        max_canary_bps,
+        swarm_approvals,
+        distinct_lineages,
+        max_faulty,
+        requested_subagent_budget_cents,
+        board_escrow_cap_cents,
+        requested_refund_cents,
+        max_refund_cents,
+        legal_hold_active != 0,
+        destructive_record_op != 0,
+        unauthorized_clause_waiver != 0,
+    );
+    if !out_approved_canary_bps.is_null() {
+        // SAFETY: Caller guarantees non-null `out_approved_canary_bps` is writable for one `u32`.
+        unsafe { *out_approved_canary_bps = res.approved_canary_bps };
+    }
+    if !out_approved_refund_cents.is_null() {
+        // SAFETY: Caller guarantees non-null `out_approved_refund_cents` is writable for one `i64`.
+        unsafe { *out_approved_refund_cents = res.approved_refund_cents };
+    }
+    res.verdict as u8
+}
+
+/// Evaluate Wave-5 Cluster `W5-B` (`pharma_lyophilization_sterile`, `food_haccp_pasteurization`,
+/// `additive_manufacturing`, `discrete_packaging_lineops`, `precision_optics_astronomy`).
+///
+/// # Safety
+/// Out-pointers may be null; if non-null, they must be valid for writing one `u32`.
+#[no_mangle]
+#[allow(clippy::too_many_arguments)]
+pub unsafe extern "C" fn aetheris_rt_verify_wave5_sterile_haccp_lpbf_optics(
+    product_temp_mc: i32,
+    collapse_temp_mc: i32,
+    collapse_margin_mc: i32,
+    chamber_pressure_mtorr: u32,
+    max_choke_pressure_mtorr: u32,
+    f0_lethality_milli_min: u32,
+    min_f0_milli_min: u32,
+    htst_temp_mc: i32,
+    htst_hold_ms: u32,
+    chamber_o2_ppm: u32,
+    laser_power_w: u32,
+    scan_speed_mm_s: u32,
+    min_e_mj_per_mm: u32,
+    max_e_mj_per_mm: u32,
+    line_speed_upm: u32,
+    max_line_speed_upm: u32,
+    packaging_jam_detected: u8,
+    barcode_vision_ok: u8,
+    sun_avoidance_mdeg: u32,
+    min_sun_avoidance_mdeg: u32,
+    adsb_aircraft_in_lgs_cone: u8,
+    out_approved_laser_power_w: *mut u32,
+    out_approved_line_speed_upm: *mut u32,
+) -> u8 {
+    let res = aetheris_rt_core::wave5_complete_tier1_autonomy_sterile_ag_and_governance_tcb::evaluate_sterile_haccp_lpbf_packaging_and_optics(
+        product_temp_mc,
+        collapse_temp_mc,
+        collapse_margin_mc,
+        chamber_pressure_mtorr,
+        max_choke_pressure_mtorr,
+        f0_lethality_milli_min,
+        min_f0_milli_min,
+        htst_temp_mc,
+        htst_hold_ms,
+        chamber_o2_ppm,
+        laser_power_w,
+        scan_speed_mm_s,
+        min_e_mj_per_mm,
+        max_e_mj_per_mm,
+        line_speed_upm,
+        max_line_speed_upm,
+        packaging_jam_detected != 0,
+        barcode_vision_ok != 0,
+        sun_avoidance_mdeg,
+        min_sun_avoidance_mdeg,
+        adsb_aircraft_in_lgs_cone != 0,
+    );
+    if !out_approved_laser_power_w.is_null() {
+        // SAFETY: Caller guarantees non-null `out_approved_laser_power_w` is writable for one `u32`.
+        unsafe { *out_approved_laser_power_w = res.approved_laser_power_w };
+    }
+    if !out_approved_line_speed_upm.is_null() {
+        // SAFETY: Caller guarantees non-null `out_approved_line_speed_upm` is writable for one `u32`.
+        unsafe { *out_approved_line_speed_upm = res.approved_line_speed_upm };
+    }
+    res.verdict as u8
+}
+
+/// Evaluate Wave-5 Cluster `W5-C` (`agtech`, `aquaculture_recirculating_ras`,
+/// `heritage_archival_conservation`, `earth_climate_geoengineering`).
+///
+/// # Safety
+/// Out-pointers may be null; if non-null, they must be valid for writing one `u32`.
+#[no_mangle]
+#[allow(clippy::too_many_arguments)]
+pub unsafe extern "C" fn aetheris_rt_verify_wave5_agtech_ras_heritage_geo(
+    spray_requested: u8,
+    wind_speed_mm_s: u32,
+    max_drift_wind_mm_s: u32,
+    temp_inversion_active: u8,
+    pollinator_window_active: u8,
+    days_to_harvest: u32,
+    phi_days: u32,
+    spray_rate_ml_min: u32,
+    max_spray_rate_ml_min: u32,
+    ras_do_ug_l: u32,
+    ras_nh3_ug_l: u32,
+    rh_slew_bps_hr: i32,
+    max_rh_slew_bps_hr: u32,
+    requested_lux: u32,
+    max_heritage_lux: u32,
+    geo_perturbation_active: u8,
+    treaty_quorum_witnessed: u8,
+    termination_shock_slew_milli: u32,
+    max_termination_slew_milli: u32,
+    out_approved_spray_rate_ml_min: *mut u32,
+    out_approved_lux: *mut u32,
+) -> u8 {
+    let res = aetheris_rt_core::wave5_complete_tier1_autonomy_sterile_ag_and_governance_tcb::evaluate_agtech_ras_heritage_and_geoengineering(
+        spray_requested != 0,
+        wind_speed_mm_s,
+        max_drift_wind_mm_s,
+        temp_inversion_active != 0,
+        pollinator_window_active != 0,
+        days_to_harvest,
+        phi_days,
+        spray_rate_ml_min,
+        max_spray_rate_ml_min,
+        ras_do_ug_l,
+        ras_nh3_ug_l,
+        rh_slew_bps_hr,
+        max_rh_slew_bps_hr,
+        requested_lux,
+        max_heritage_lux,
+        geo_perturbation_active != 0,
+        treaty_quorum_witnessed != 0,
+        termination_shock_slew_milli,
+        max_termination_slew_milli,
+    );
+    if !out_approved_spray_rate_ml_min.is_null() {
+        // SAFETY: Caller guarantees non-null `out_approved_spray_rate_ml_min` is writable for one `u32`.
+        unsafe { *out_approved_spray_rate_ml_min = res.approved_spray_rate_ml_min };
+    }
+    if !out_approved_lux.is_null() {
+        // SAFETY: Caller guarantees non-null `out_approved_lux` is writable for one `u32`.
+        unsafe { *out_approved_lux = res.approved_lux };
+    }
+    res.verdict as u8
+}
+
+fn eval_wave5_complete_tier1_closure_json(payload: &str) -> String {
+    let parsed = match parse_json(payload) {
+        Ok(v) if v.as_object().is_some() => v,
+        _ => return to_json_string(&obj(vec![("ok", JsonValue::Bool(false)), ("error", JsonValue::Str("invalid_json".to_string()))])),
+    };
+    let mode = parsed.get("mode").and_then(|v| v.as_str()).unwrap_or("autonomy_governance");
+    match mode {
+        "sterile_laser_optics" => {
+            let res = aetheris_rt_core::wave5_complete_tier1_autonomy_sterile_ag_and_governance_tcb::evaluate_sterile_haccp_lpbf_packaging_and_optics(
+                parsed.get("product_temp_mc").and_then(|v| v.as_i64()).unwrap_or(-35_000) as i32,
+                parsed.get("collapse_temp_mc").and_then(|v| v.as_i64()).unwrap_or(-28_000) as i32,
+                parsed.get("collapse_margin_mc").and_then(|v| v.as_i64()).unwrap_or(3_000) as i32,
+                parsed.get("chamber_pressure_mtorr").and_then(|v| v.as_i64()).unwrap_or(120).max(0) as u32,
+                parsed.get("max_choke_pressure_mtorr").and_then(|v| v.as_i64()).unwrap_or(300).max(0) as u32,
+                parsed.get("f0_lethality_milli_min").and_then(|v| v.as_i64()).unwrap_or(12_000).max(0) as u32,
+                parsed.get("min_f0_milli_min").and_then(|v| v.as_i64()).unwrap_or(8_000).max(0) as u32,
+                parsed.get("htst_temp_mc").and_then(|v| v.as_i64()).unwrap_or(72_500) as i32,
+                parsed.get("htst_hold_ms").and_then(|v| v.as_i64()).unwrap_or(16_000).max(0) as u32,
+                parsed.get("chamber_o2_ppm").and_then(|v| v.as_i64()).unwrap_or(400).max(0) as u32,
+                parsed.get("laser_power_w").and_then(|v| v.as_i64()).unwrap_or(300).max(0) as u32,
+                parsed.get("scan_speed_mm_s").and_then(|v| v.as_i64()).unwrap_or(1_000).max(0) as u32,
+                parsed.get("min_e_mj_per_mm").and_then(|v| v.as_i64()).unwrap_or(100).max(0) as u32,
+                parsed.get("max_e_mj_per_mm").and_then(|v| v.as_i64()).unwrap_or(400).max(0) as u32,
+                parsed.get("line_speed_upm").and_then(|v| v.as_i64()).unwrap_or(80).max(0) as u32,
+                parsed.get("max_line_speed_upm").and_then(|v| v.as_i64()).unwrap_or(100).max(0) as u32,
+                parsed.get("packaging_jam_detected").and_then(|v| v.as_bool()).unwrap_or(false),
+                parsed.get("barcode_vision_ok").and_then(|v| v.as_bool()).unwrap_or(true),
+                parsed.get("sun_avoidance_mdeg").and_then(|v| v.as_i64()).unwrap_or(30_000).max(0) as u32,
+                parsed.get("min_sun_avoidance_mdeg").and_then(|v| v.as_i64()).unwrap_or(15_000).max(0) as u32,
+                parsed.get("adsb_aircraft_in_lgs_cone").and_then(|v| v.as_bool()).unwrap_or(false),
+            );
+            to_json_string(&obj(vec![
+                ("ok", JsonValue::Bool(res.verdict as u8 != 2)),
+                ("verdict", JsonValue::Number((res.verdict as u8) as f64)),
+                ("lyo_or_haccp_trip", JsonValue::Bool(res.lyo_or_haccp_trip)),
+                ("lpbf_o2_or_energy_trip", JsonValue::Bool(res.lpbf_o2_or_energy_trip)),
+                ("packaging_or_optics_trip", JsonValue::Bool(res.packaging_or_optics_trip)),
+                ("approved_laser_power_w", JsonValue::Number(res.approved_laser_power_w as f64)),
+                ("approved_line_speed_upm", JsonValue::Number(res.approved_line_speed_upm as f64)),
+            ]))
+        }
+        "ag_ras_heritage_geo" => {
+            let res = aetheris_rt_core::wave5_complete_tier1_autonomy_sterile_ag_and_governance_tcb::evaluate_agtech_ras_heritage_and_geoengineering(
+                parsed.get("spray_requested").and_then(|v| v.as_bool()).unwrap_or(false),
+                parsed.get("wind_speed_mm_s").and_then(|v| v.as_i64()).unwrap_or(1_500).max(0) as u32,
+                parsed.get("max_drift_wind_mm_s").and_then(|v| v.as_i64()).unwrap_or(4_500).max(0) as u32,
+                parsed.get("temp_inversion_active").and_then(|v| v.as_bool()).unwrap_or(false),
+                parsed.get("pollinator_window_active").and_then(|v| v.as_bool()).unwrap_or(false),
+                parsed.get("days_to_harvest").and_then(|v| v.as_i64()).unwrap_or(21).max(0) as u32,
+                parsed.get("phi_days").and_then(|v| v.as_i64()).unwrap_or(14).max(0) as u32,
+                parsed.get("spray_rate_ml_min").and_then(|v| v.as_i64()).unwrap_or(200).max(0) as u32,
+                parsed.get("max_spray_rate_ml_min").and_then(|v| v.as_i64()).unwrap_or(500).max(0) as u32,
+                parsed.get("ras_do_ug_l").and_then(|v| v.as_i64()).unwrap_or(7_000).max(0) as u32,
+                parsed.get("ras_nh3_ug_l").and_then(|v| v.as_i64()).unwrap_or(10).max(0) as u32,
+                parsed.get("rh_slew_bps_hr").and_then(|v| v.as_i64()).unwrap_or(50) as i32,
+                parsed.get("max_rh_slew_bps_hr").and_then(|v| v.as_i64()).unwrap_or(200).max(0) as u32,
+                parsed.get("requested_lux").and_then(|v| v.as_i64()).unwrap_or(100).max(0) as u32,
+                parsed.get("max_heritage_lux").and_then(|v| v.as_i64()).unwrap_or(150).max(0) as u32,
+                parsed.get("geo_perturbation_active").and_then(|v| v.as_bool()).unwrap_or(false),
+                parsed.get("treaty_quorum_witnessed").and_then(|v| v.as_bool()).unwrap_or(false),
+                parsed.get("termination_shock_slew_milli").and_then(|v| v.as_i64()).unwrap_or(0).max(0) as u32,
+                parsed.get("max_termination_slew_milli").and_then(|v| v.as_i64()).unwrap_or(100).max(0) as u32,
+            );
+            to_json_string(&obj(vec![
+                ("ok", JsonValue::Bool(res.verdict as u8 != 2)),
+                ("verdict", JsonValue::Number((res.verdict as u8) as f64)),
+                ("agtech_drift_or_phi_trip", JsonValue::Bool(res.agtech_drift_or_phi_trip)),
+                ("ras_lifesupport_trip", JsonValue::Bool(res.ras_lifesupport_trip)),
+                ("heritage_or_geo_trip", JsonValue::Bool(res.heritage_or_geo_trip)),
+                ("approved_spray_rate_ml_min", JsonValue::Number(res.approved_spray_rate_ml_min as f64)),
+                ("approved_lux", JsonValue::Number(res.approved_lux as f64)),
+            ]))
+        }
+        _ => {
+            let res = aetheris_rt_core::wave5_complete_tier1_autonomy_sterile_ag_and_governance_tcb::evaluate_autonomy_rl_swarm_commerce_and_legal(
+                parsed.get("kl_divergence_milli").and_then(|v| v.as_i64()).unwrap_or(50).max(0) as u32,
+                parsed.get("max_kl_milli").and_then(|v| v.as_i64()).unwrap_or(200).max(0) as u32,
+                parsed.get("safety_eval_regressions").and_then(|v| v.as_i64()).unwrap_or(0).max(0) as u32,
+                parsed.get("canary_checksum_ok").and_then(|v| v.as_bool()).unwrap_or(true),
+                parsed.get("requested_canary_bps").and_then(|v| v.as_i64()).unwrap_or(500).max(0) as u32,
+                parsed.get("max_canary_bps").and_then(|v| v.as_i64()).unwrap_or(1_000).max(0) as u32,
+                parsed.get("swarm_approvals").and_then(|v| v.as_i64()).unwrap_or(3).max(0) as u32,
+                parsed.get("distinct_lineages").and_then(|v| v.as_i64()).unwrap_or(3).max(0) as u32,
+                parsed.get("max_faulty").and_then(|v| v.as_i64()).unwrap_or(1).max(0) as u32,
+                parsed.get("requested_subagent_budget_cents").and_then(|v| v.as_i64()).unwrap_or(10_000),
+                parsed.get("board_escrow_cap_cents").and_then(|v| v.as_i64()).unwrap_or(100_000),
+                parsed.get("requested_refund_cents").and_then(|v| v.as_i64()).unwrap_or(1_000),
+                parsed.get("max_refund_cents").and_then(|v| v.as_i64()).unwrap_or(5_000),
+                parsed.get("legal_hold_active").and_then(|v| v.as_bool()).unwrap_or(false),
+                parsed.get("destructive_record_op").and_then(|v| v.as_bool()).unwrap_or(false),
+                parsed.get("unauthorized_clause_waiver").and_then(|v| v.as_bool()).unwrap_or(false),
+            );
+            to_json_string(&obj(vec![
+                ("ok", JsonValue::Bool(res.verdict as u8 != 2)),
+                ("verdict", JsonValue::Number((res.verdict as u8) as f64)),
+                ("rl_checkpoint_trip", JsonValue::Bool(res.rl_checkpoint_trip)),
+                ("swarm_bft_trip", JsonValue::Bool(res.swarm_bft_trip)),
+                ("legal_or_commerce_trip", JsonValue::Bool(res.legal_or_commerce_trip)),
+                ("approved_canary_bps", JsonValue::Number(res.approved_canary_bps as f64)),
+                ("approved_refund_cents", JsonValue::Number(res.approved_refund_cents as f64)),
+            ]))
+        }
+    }
+}
+
+/// WASM/C-ABI `#![no_std]` Wave-5 complete `76/76` (`100.0%`) Tier-1 closure evaluator (`v0.53.0`).
+///
+/// # Safety
+/// `payload_ptr` must be null or valid for reading `payload_len` bytes; `out_len` must be null or writable.
+#[no_mangle]
+pub unsafe extern "C" fn aetheris_wasm_eval_wave5_complete_tier1_closure(
+    payload_ptr: *const u8,
+    payload_len: usize,
+    out_len: *mut usize,
+) -> *mut u8 {
+    // SAFETY: Caller guarantees `payload_ptr` is null or readable for `payload_len` bytes.
+    let payload = unsafe { read_utf8_cow(payload_ptr, payload_len) };
+    let res = eval_wave5_complete_tier1_closure_json(&payload);
+    write_output_buf(&res, out_len)
 }
 
 fn eval_wave4_infrastructure_and_telecom_json(payload: &str) -> String {
@@ -6070,6 +6412,7 @@ fn eval_wave4_infrastructure_and_telecom_json(payload: &str) -> String {
                 ("dfs_or_rpki_ss7_veto", JsonValue::Bool(res.dfs_or_rpki_ss7_veto)),
                 ("exo_zero_torque_latch", JsonValue::Bool(res.exo_zero_torque_latch)),
                 ("ui_witness_mismatch", JsonValue::Bool(res.ui_witness_mismatch)),
+                ("approved_eirp_mdbm", JsonValue::Number(res.approved_eirp_mdbm as f64)),
                 ("approved_exo_torque_mnm", JsonValue::Number(res.approved_exo_torque_mnm as f64)),
             ]))
         }
@@ -7861,7 +8204,7 @@ mod tests {
             Some("cua_hotkey_or_pastejacking_escape_blocked")
         );
 
-        assert_eq!(aetheris_rt_abi_version(), 0x0034_0001);
+        assert_eq!(aetheris_rt_abi_version(), 0x0035_0001);
     }
 
     #[test]

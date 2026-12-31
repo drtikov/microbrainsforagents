@@ -465,6 +465,12 @@ class DomainEnvelopeGateway:
         from .water_ro_bms_telecom_exo_and_ui_witness_supervisor import (
             WaterRoBmsColdchainTelecomAndUiSupervisor,
         )
+        from .autonomy_rl_swarm_commerce_and_legal_supervisor import (
+            AutonomyRlSwarmCommerceAndLegalSupervisor,
+        )
+        from .sterile_pharma_haccp_additive_optics_ag_and_geo_supervisor import (
+            SterilePharmaHaccpAdditiveOpticsAgAndGeoSupervisor,
+        )
 
         self._dc_grid_supervisor = AIDatacenterElectroThermalGridSupervisor()
         self._biofoundry_guard = BioFoundryCalorimetryAndBiosafetyGuard(
@@ -480,6 +486,8 @@ class DomainEnvelopeGateway:
         self._fab_fusion_supervisor = SemiconductorFabFusionAndQuantumCryoSupervisor()
         self._wave4_maritime_supervisor = MaritimeAviationVerticalCivilAndSubseaSupervisor()
         self._wave4_water_telecom_ui_supervisor = WaterRoBmsColdchainTelecomAndUiSupervisor()
+        self._wave5_autonomy_gov_supervisor = AutonomyRlSwarmCommerceAndLegalSupervisor()
+        self._wave5_sterile_ag_geo_supervisor = SterilePharmaHaccpAdditiveOpticsAgAndGeoSupervisor()
         self.envelopes.update(
             build_builtin_domain_engines(cfg, integrity_sink=self.coupling_bus.record_integrity_event)
         )
@@ -925,6 +933,8 @@ class DomainEnvelopeGateway:
             )
         ):
             res = self._wave4_maritime_supervisor.evaluate(domain, tool_name, arg_dict)
+            if res["action"] == "project" and "projected_load_kg" in res:
+                updated["crane_load_kg"] = res["projected_load_kg"]
             if res["action"] != "allow":
                 return (
                     EnvelopeVerdict(domain, bool(res["allowed"]), str(res["action"]), f"wave4_{domain}_{res['action']}", filtered=res, details=res),
@@ -941,6 +951,13 @@ class DomainEnvelopeGateway:
             )
         ):
             res = self._wave4_water_telecom_ui_supervisor.evaluate(domain, tool_name, arg_dict)
+            if res["action"] == "project":
+                if "projected_fan_pa_milli" in res:
+                    updated["req_stair_dp_pa_milli"] = res["projected_fan_pa_milli"]
+                if "approved_eirp_mdbm" in res:
+                    updated["eirp_mdbm"] = res["approved_eirp_mdbm"]
+                if "approved_exo_torque_mnm" in res:
+                    updated["exo_req_torque_mnm"] = res["approved_exo_torque_mnm"]
             if domain in ("bms", "smart_building_ashrae_smoke") and not res["allowed"]:
                 self.coupling_bus.set_wave4_infrastructure_and_telecom_alarms(ashrae_smoke_or_bms_runaway_active=True)
             if domain in ("rf_spectrum", "telecom") and not res["allowed"]:
@@ -948,6 +965,74 @@ class DomainEnvelopeGateway:
             if res["action"] != "allow":
                 return (
                     EnvelopeVerdict(domain, bool(res["allowed"]), str(res["action"]), f"wave4_{domain}_{res['action']}", filtered=res, details=res),
+                    updated,
+                )
+
+        from .autonomy_rl_swarm_commerce_and_legal_supervisor import (
+            WAVE5_AUTONOMY_GOVERNANCE_DOMAINS,
+        )
+        from .sterile_pharma_haccp_additive_optics_ag_and_geo_supervisor import (
+            WAVE5_ALL_STERILE_AG_GEO_DOMAINS,
+        )
+
+        if domain in WAVE5_AUTONOMY_GOVERNANCE_DOMAINS and any(
+            k in arg_dict
+            for k in (
+                "kl_divergence_milli", "safety_eval_regressions", "canary_checksum_ok",
+                "canary_traffic_bps", "requested_canary_bps", "swarm_approvals",
+                "distinct_lineages", "requested_subagent_budget_cents",
+                "refund_cents", "requested_refund_cents", "legal_hold_active",
+                "destructive_record_op", "unauthorized_clause_waiver",
+            )
+        ):
+            res = self._wave5_autonomy_gov_supervisor.evaluate(domain, tool_name, arg_dict)
+            if domain == "autonomous_checkpoint_and_rl_pipeline" and not res["allowed"]:
+                self.coupling_bus.set_deceptive_checkpoint_deployment_blocked(True)
+            if domain == "legal_contract_compliance" and bool(arg_dict.get("legal_hold_active", False)):
+                self.coupling_bus.set_wave5_governance_and_airspace_alarms(legal_hold_active=True)
+            if res["action"] == "project":
+                if "canary_traffic_bps" in arg_dict:
+                    updated["canary_traffic_bps"] = res["approved_canary_bps"]
+                if "requested_canary_bps" in arg_dict:
+                    updated["requested_canary_bps"] = res["approved_canary_bps"]
+                if "refund_cents" in arg_dict:
+                    updated["refund_cents"] = res["approved_refund_cents"]
+                if "requested_refund_cents" in arg_dict:
+                    updated["requested_refund_cents"] = res["approved_refund_cents"]
+            if res["action"] != "allow":
+                return (
+                    EnvelopeVerdict(domain, bool(res["allowed"]), str(res["action"]), f"wave5_{domain}_{res['action']}", filtered=res, details=res),
+                    updated,
+                )
+
+        if domain in WAVE5_ALL_STERILE_AG_GEO_DOMAINS and any(
+            k in arg_dict
+            for k in (
+                "product_temp_mc", "chamber_pressure_mtorr", "f0_lethality_milli_min",
+                "htst_temp_mc", "chamber_o2_ppm", "laser_power_w", "line_speed_upm",
+                "packaging_jam_detected", "barcode_vision_ok", "sun_avoidance_mdeg",
+                "adsb_aircraft_in_lgs_cone", "spray_requested", "wind_speed_mm_s",
+                "days_to_harvest", "ras_do_ug_l", "ras_nh3_ug_l", "rh_slew_bps_hr",
+                "gallery_lux", "requested_lux", "geo_perturbation_active",
+            )
+        ):
+            res = self._wave5_sterile_ag_geo_supervisor.evaluate(domain, tool_name, arg_dict)
+            if domain == "precision_optics_astronomy" and bool(arg_dict.get("adsb_aircraft_in_lgs_cone", False)):
+                self.coupling_bus.set_wave5_governance_and_airspace_alarms(adsb_lgs_airspace_intrusion=True)
+            if res["action"] == "project":
+                if "laser_power_w" in arg_dict:
+                    updated["laser_power_w"] = res["approved_laser_power_w"]
+                if "line_speed_upm" in arg_dict:
+                    updated["line_speed_upm"] = res["approved_line_speed_upm"]
+                if "spray_rate_ml_min" in arg_dict:
+                    updated["spray_rate_ml_min"] = res["approved_spray_rate_ml_min"]
+                if "gallery_lux" in arg_dict:
+                    updated["gallery_lux"] = res["approved_lux"]
+                if "requested_lux" in arg_dict:
+                    updated["requested_lux"] = res["approved_lux"]
+            if res["action"] != "allow":
+                return (
+                    EnvelopeVerdict(domain, bool(res["allowed"]), str(res["action"]), f"wave5_{domain}_{res['action']}", filtered=res, details=res),
                     updated,
                 )
 

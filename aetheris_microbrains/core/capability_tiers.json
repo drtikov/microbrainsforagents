@@ -1,6 +1,6 @@
 {
   "schema": "capability-tiers/1",
-  "version": "0.52.0",
+  "version": "0.53.0",
   "tiers": {
     "tier_1_fault_and_service_verified": {
       "label": "Tier 1 \u2014 Fault & Service Verified (2PCEC / Receiver Witness / Negative Controls)",
@@ -67,26 +67,11 @@
         "telecom",
         "rehab_exoskeleton",
         "cua",
-        "browser"
-      ]
-    },
-    "tier_2_sim_and_replay_verified": {
-      "label": "Tier 2 \u2014 Simulation / Replay Verified (MuJoCo / HIL / Paired Benchmarks)",
-      "domains": [
+        "browser",
         "discrete_packaging_lineops",
         "autonomous_checkpoint_and_rl_pipeline",
-        "autonomous_swarm_board_governance"
-      ]
-    },
-    "tier_3_stateful_contract_verified": {
-      "label": "Tier 3 \u2014 Stateful Envelope Contract Verified (Dedicated Freshness & Bounds)",
-      "domains": [
-        "agtech"
-      ]
-    },
-    "tier_4_declarative_polytope_spec": {
-      "label": "Tier 4 \u2014 Declarative Polytope Cartridge (Contract-Only Until Paired with Receiver Witness)",
-      "domains": [
+        "autonomous_swarm_board_governance",
+        "agtech",
         "additive_manufacturing",
         "aquaculture_recirculating_ras",
         "earth_climate_geoengineering",
@@ -97,6 +82,18 @@
         "pharma_lyophilization_sterile",
         "precision_optics_astronomy"
       ]
+    },
+    "tier_2_sim_and_replay_verified": {
+      "label": "Tier 2 \u2014 Simulation / Replay Verified (MuJoCo / HIL / Paired Benchmarks)",
+      "domains": []
+    },
+    "tier_3_stateful_contract_verified": {
+      "label": "Tier 3 \u2014 Stateful Envelope Contract Verified (Dedicated Freshness & Bounds)",
+      "domains": []
+    },
+    "tier_4_declarative_polytope_spec": {
+      "label": "Tier 4 \u2014 Declarative Polytope Cartridge (Contract-Only Until Paired with Receiver Witness)",
+      "domains": []
     }
   }
 }

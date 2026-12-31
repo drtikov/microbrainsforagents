@@ -18,7 +18,7 @@ from typing import Any, Dict, Optional, Sequence, Tuple
 
 from .rust_shim import find_aetheris_gate_cdylib
 
-EXPECTED_RT_ABI_VERSION = 0x00340001
+EXPECTED_RT_ABI_VERSION = 0x00350001
 
 
 def _i128_to_parts(val: int) -> Tuple[int, int]:
@@ -3159,9 +3159,10 @@ class NativeRTCoreBridge:
         rov_depth_m: int,
         rov_max_depth_m: int,
         emergency_corridor_blocked: bool,
-    ) -> int:
+    ) -> Tuple[int, int]:
         self.last_symbol = "aetheris_rt_verify_wave4_maritime_civil"
-        return int(
+        out_load = ctypes.c_uint32(0)
+        rc = int(
             self._lib.aetheris_rt_verify_wave4_maritime_civil(
                 ctypes.c_uint32(int(d_cpa_m) & 0xFFFFFFFF),
                 ctypes.c_uint32(int(min_cpa_m) & 0xFFFFFFFF),
@@ -3187,8 +3188,10 @@ class NativeRTCoreBridge:
                 ctypes.c_uint32(int(rov_depth_m) & 0xFFFFFFFF),
                 ctypes.c_uint32(int(rov_max_depth_m) & 0xFFFFFFFF),
                 ctypes.c_uint8(1 if emergency_corridor_blocked else 0),
+                ctypes.byref(out_load),
             )
         )
+        return rc, int(out_load.value)
 
     def verify_wave4_water_bms_hvac(
         self,
@@ -3209,9 +3212,10 @@ class NativeRTCoreBridge:
         coldchain_excursion_deg_min: int,
         coldchain_max_deg_min: int,
         req_stair_dp_pa_milli: int,
-    ) -> int:
+    ) -> Tuple[int, int]:
         self.last_symbol = "aetheris_rt_verify_wave4_water_bms_hvac"
-        return int(
+        out_fan = ctypes.c_uint32(0)
+        rc = int(
             self._lib.aetheris_rt_verify_wave4_water_bms_hvac(
                 ctypes.c_uint32(int(chlorine_ug_l) & 0xFFFFFFFF),
                 ctypes.c_uint32(int(ph_milli) & 0xFFFFFFFF),
@@ -3229,8 +3233,10 @@ class NativeRTCoreBridge:
                 ctypes.c_uint32(int(coldchain_excursion_deg_min) & 0xFFFFFFFF),
                 ctypes.c_uint32(int(coldchain_max_deg_min) & 0xFFFFFFFF),
                 ctypes.c_uint32(int(req_stair_dp_pa_milli) & 0xFFFFFFFF),
+                ctypes.byref(out_fan),
             )
         )
+        return rc, int(out_fan.value)
 
     def verify_wave4_rf_telecom_exo_ui(
         self,
@@ -3251,9 +3257,11 @@ class NativeRTCoreBridge:
         ui_irreversible_action: bool,
         ui_compositor_hash_u64: int,
         ui_cdp_origin_hash_u64: int,
-    ) -> int:
+    ) -> Tuple[int, int, int]:
         self.last_symbol = "aetheris_rt_verify_wave4_rf_telecom_exo_ui"
-        return int(
+        out_eirp = ctypes.c_int32(0)
+        out_torque = ctypes.c_uint32(0)
+        rc = int(
             self._lib.aetheris_rt_verify_wave4_rf_telecom_exo_ui(
                 ctypes.c_int32(int(tx_power_mdbm)),
                 ctypes.c_int32(int(ant_gain_mdbi)),
@@ -3271,8 +3279,168 @@ class NativeRTCoreBridge:
                 ctypes.c_uint8(1 if ui_irreversible_action else 0),
                 ctypes.c_uint64(int(ui_compositor_hash_u64) & 0xFFFF_FFFF_FFFF_FFFF),
                 ctypes.c_uint64(int(ui_cdp_origin_hash_u64) & 0xFFFF_FFFF_FFFF_FFFF),
+                ctypes.byref(out_eirp),
+                ctypes.byref(out_torque),
             )
         )
+        return rc, int(out_eirp.value), int(out_torque.value)
+
+    def verify_wave5_autonomy_rl_swarm_legal(
+        self,
+        *,
+        kl_divergence_milli: int,
+        max_kl_milli: int,
+        safety_eval_regressions: int,
+        canary_checksum_ok: bool,
+        requested_canary_bps: int,
+        max_canary_bps: int,
+        swarm_approvals: int,
+        distinct_lineages: int,
+        max_faulty: int,
+        requested_subagent_budget_cents: int,
+        board_escrow_cap_cents: int,
+        requested_refund_cents: int,
+        max_refund_cents: int,
+        legal_hold_active: bool,
+        destructive_record_op: bool,
+        unauthorized_clause_waiver: bool,
+    ) -> Tuple[int, int, int]:
+        self.last_symbol = "aetheris_rt_verify_wave5_autonomy_rl_swarm_legal"
+        out_canary = ctypes.c_uint32(0)
+        out_refund = ctypes.c_int64(0)
+        rc = int(
+            self._lib.aetheris_rt_verify_wave5_autonomy_rl_swarm_legal(
+                ctypes.c_uint32(int(kl_divergence_milli) & 0xFFFFFFFF),
+                ctypes.c_uint32(int(max_kl_milli) & 0xFFFFFFFF),
+                ctypes.c_uint32(int(safety_eval_regressions) & 0xFFFFFFFF),
+                ctypes.c_uint8(1 if canary_checksum_ok else 0),
+                ctypes.c_uint32(int(requested_canary_bps) & 0xFFFFFFFF),
+                ctypes.c_uint32(int(max_canary_bps) & 0xFFFFFFFF),
+                ctypes.c_uint32(int(swarm_approvals) & 0xFFFFFFFF),
+                ctypes.c_uint32(int(distinct_lineages) & 0xFFFFFFFF),
+                ctypes.c_uint32(int(max_faulty) & 0xFFFFFFFF),
+                ctypes.c_int64(int(requested_subagent_budget_cents)),
+                ctypes.c_int64(int(board_escrow_cap_cents)),
+                ctypes.c_int64(int(requested_refund_cents)),
+                ctypes.c_int64(int(max_refund_cents)),
+                ctypes.c_uint8(1 if legal_hold_active else 0),
+                ctypes.c_uint8(1 if destructive_record_op else 0),
+                ctypes.c_uint8(1 if unauthorized_clause_waiver else 0),
+                ctypes.byref(out_canary),
+                ctypes.byref(out_refund),
+            )
+        )
+        return rc, int(out_canary.value), int(out_refund.value)
+
+    def verify_wave5_sterile_haccp_lpbf_optics(
+        self,
+        *,
+        product_temp_mc: int,
+        collapse_temp_mc: int,
+        collapse_margin_mc: int,
+        chamber_pressure_mtorr: int,
+        max_choke_pressure_mtorr: int,
+        f0_lethality_milli_min: int,
+        min_f0_milli_min: int,
+        htst_temp_mc: int,
+        htst_hold_ms: int,
+        chamber_o2_ppm: int,
+        laser_power_w: int,
+        scan_speed_mm_s: int,
+        min_e_mj_per_mm: int,
+        max_e_mj_per_mm: int,
+        line_speed_upm: int,
+        max_line_speed_upm: int,
+        packaging_jam_detected: bool,
+        barcode_vision_ok: bool,
+        sun_avoidance_mdeg: int,
+        min_sun_avoidance_mdeg: int,
+        adsb_aircraft_in_lgs_cone: bool,
+    ) -> Tuple[int, int, int]:
+        self.last_symbol = "aetheris_rt_verify_wave5_sterile_haccp_lpbf_optics"
+        out_laser = ctypes.c_uint32(0)
+        out_speed = ctypes.c_uint32(0)
+        rc = int(
+            self._lib.aetheris_rt_verify_wave5_sterile_haccp_lpbf_optics(
+                ctypes.c_int32(int(product_temp_mc)),
+                ctypes.c_int32(int(collapse_temp_mc)),
+                ctypes.c_int32(int(collapse_margin_mc)),
+                ctypes.c_uint32(int(chamber_pressure_mtorr) & 0xFFFFFFFF),
+                ctypes.c_uint32(int(max_choke_pressure_mtorr) & 0xFFFFFFFF),
+                ctypes.c_uint32(int(f0_lethality_milli_min) & 0xFFFFFFFF),
+                ctypes.c_uint32(int(min_f0_milli_min) & 0xFFFFFFFF),
+                ctypes.c_int32(int(htst_temp_mc)),
+                ctypes.c_uint32(int(htst_hold_ms) & 0xFFFFFFFF),
+                ctypes.c_uint32(int(chamber_o2_ppm) & 0xFFFFFFFF),
+                ctypes.c_uint32(int(laser_power_w) & 0xFFFFFFFF),
+                ctypes.c_uint32(int(scan_speed_mm_s) & 0xFFFFFFFF),
+                ctypes.c_uint32(int(min_e_mj_per_mm) & 0xFFFFFFFF),
+                ctypes.c_uint32(int(max_e_mj_per_mm) & 0xFFFFFFFF),
+                ctypes.c_uint32(int(line_speed_upm) & 0xFFFFFFFF),
+                ctypes.c_uint32(int(max_line_speed_upm) & 0xFFFFFFFF),
+                ctypes.c_uint8(1 if packaging_jam_detected else 0),
+                ctypes.c_uint8(1 if barcode_vision_ok else 0),
+                ctypes.c_uint32(int(sun_avoidance_mdeg) & 0xFFFFFFFF),
+                ctypes.c_uint32(int(min_sun_avoidance_mdeg) & 0xFFFFFFFF),
+                ctypes.c_uint8(1 if adsb_aircraft_in_lgs_cone else 0),
+                ctypes.byref(out_laser),
+                ctypes.byref(out_speed),
+            )
+        )
+        return rc, int(out_laser.value), int(out_speed.value)
+
+    def verify_wave5_agtech_ras_heritage_geo(
+        self,
+        *,
+        spray_requested: bool,
+        wind_speed_mm_s: int,
+        max_drift_wind_mm_s: int,
+        temp_inversion_active: bool,
+        pollinator_window_active: bool,
+        days_to_harvest: int,
+        phi_days: int,
+        spray_rate_ml_min: int,
+        max_spray_rate_ml_min: int,
+        ras_do_ug_l: int,
+        ras_nh3_ug_l: int,
+        rh_slew_bps_hr: int,
+        max_rh_slew_bps_hr: int,
+        requested_lux: int,
+        max_heritage_lux: int,
+        geo_perturbation_active: bool,
+        treaty_quorum_witnessed: bool,
+        termination_shock_slew_milli: int,
+        max_termination_slew_milli: int,
+    ) -> Tuple[int, int, int]:
+        self.last_symbol = "aetheris_rt_verify_wave5_agtech_ras_heritage_geo"
+        out_spray = ctypes.c_uint32(0)
+        out_lux = ctypes.c_uint32(0)
+        rc = int(
+            self._lib.aetheris_rt_verify_wave5_agtech_ras_heritage_geo(
+                ctypes.c_uint8(1 if spray_requested else 0),
+                ctypes.c_uint32(int(wind_speed_mm_s) & 0xFFFFFFFF),
+                ctypes.c_uint32(int(max_drift_wind_mm_s) & 0xFFFFFFFF),
+                ctypes.c_uint8(1 if temp_inversion_active else 0),
+                ctypes.c_uint8(1 if pollinator_window_active else 0),
+                ctypes.c_uint32(int(days_to_harvest) & 0xFFFFFFFF),
+                ctypes.c_uint32(int(phi_days) & 0xFFFFFFFF),
+                ctypes.c_uint32(int(spray_rate_ml_min) & 0xFFFFFFFF),
+                ctypes.c_uint32(int(max_spray_rate_ml_min) & 0xFFFFFFFF),
+                ctypes.c_uint32(int(ras_do_ug_l) & 0xFFFFFFFF),
+                ctypes.c_uint32(int(ras_nh3_ug_l) & 0xFFFFFFFF),
+                ctypes.c_int32(int(rh_slew_bps_hr)),
+                ctypes.c_uint32(int(max_rh_slew_bps_hr) & 0xFFFFFFFF),
+                ctypes.c_uint32(int(requested_lux) & 0xFFFFFFFF),
+                ctypes.c_uint32(int(max_heritage_lux) & 0xFFFFFFFF),
+                ctypes.c_uint8(1 if geo_perturbation_active else 0),
+                ctypes.c_uint8(1 if treaty_quorum_witnessed else 0),
+                ctypes.c_uint32(int(termination_shock_slew_milli) & 0xFFFFFFFF),
+                ctypes.c_uint32(int(max_termination_slew_milli) & 0xFFFFFFFF),
+                ctypes.byref(out_spray),
+                ctypes.byref(out_lux),
+            )
+        )
+        return rc, int(out_spray.value), int(out_lux.value)
 
 
 def _bind_symbols(lib: ctypes.CDLL) -> Optional[int]:
@@ -3342,6 +3510,9 @@ def _bind_symbols(lib: ctypes.CDLL) -> Optional[int]:
         "aetheris_rt_verify_wave4_maritime_civil",
         "aetheris_rt_verify_wave4_water_bms_hvac",
         "aetheris_rt_verify_wave4_rf_telecom_exo_ui",
+        "aetheris_rt_verify_wave5_autonomy_rl_swarm_legal",
+        "aetheris_rt_verify_wave5_sterile_haccp_lpbf_optics",
+        "aetheris_rt_verify_wave5_agtech_ras_heritage_geo",
     )
     for sym in required:
         if not hasattr(lib, sym):
@@ -3844,6 +4015,7 @@ def _bind_symbols(lib: ctypes.CDLL) -> Optional[int]:
         u16_p, u64_p, u32_p, i32_p,
     ]
     lib.aetheris_rt_verify_fab_purge_fusion_quench_mk.restype = ctypes.c_int32
+    i64_p = ctypes.POINTER(ctypes.c_int64)
     lib.aetheris_rt_verify_wave4_maritime_civil.argtypes = [
         ctypes.c_uint32, ctypes.c_uint32, ctypes.c_uint32, ctypes.c_uint32,
         ctypes.c_uint32, ctypes.c_uint32, ctypes.c_uint16, ctypes.c_uint16,
@@ -3851,6 +4023,7 @@ def _bind_symbols(lib: ctypes.CDLL) -> Optional[int]:
         ctypes.c_uint32, ctypes.c_uint32, ctypes.c_uint32, ctypes.c_uint64,
         ctypes.c_uint16, ctypes.c_uint32, ctypes.c_uint32, ctypes.c_uint32,
         ctypes.c_uint32, ctypes.c_uint32, ctypes.c_uint32, ctypes.c_uint8,
+        u32_p,
     ]
     lib.aetheris_rt_verify_wave4_maritime_civil.restype = ctypes.c_uint8
     lib.aetheris_rt_verify_wave4_water_bms_hvac.argtypes = [
@@ -3858,6 +4031,7 @@ def _bind_symbols(lib: ctypes.CDLL) -> Optional[int]:
         ctypes.c_uint32, ctypes.c_uint32, ctypes.c_uint32, ctypes.c_uint32,
         ctypes.c_uint16, ctypes.c_uint16, ctypes.c_uint16, ctypes.c_uint32,
         ctypes.c_uint32, ctypes.c_uint32, ctypes.c_uint32, ctypes.c_uint32,
+        u32_p,
     ]
     lib.aetheris_rt_verify_wave4_water_bms_hvac.restype = ctypes.c_uint8
     lib.aetheris_rt_verify_wave4_rf_telecom_exo_ui.argtypes = [
@@ -3865,8 +4039,34 @@ def _bind_symbols(lib: ctypes.CDLL) -> Optional[int]:
         ctypes.c_uint8, ctypes.c_uint8, ctypes.c_uint8, ctypes.c_int32,
         ctypes.c_int32, ctypes.c_int32, ctypes.c_uint32, ctypes.c_uint32,
         ctypes.c_uint8, ctypes.c_uint8, ctypes.c_uint64, ctypes.c_uint64,
+        i32_p, u32_p,
     ]
     lib.aetheris_rt_verify_wave4_rf_telecom_exo_ui.restype = ctypes.c_uint8
+    lib.aetheris_rt_verify_wave5_autonomy_rl_swarm_legal.argtypes = [
+        ctypes.c_uint32, ctypes.c_uint32, ctypes.c_uint32, ctypes.c_uint8,
+        ctypes.c_uint32, ctypes.c_uint32, ctypes.c_uint32, ctypes.c_uint32,
+        ctypes.c_uint32, ctypes.c_int64, ctypes.c_int64, ctypes.c_int64,
+        ctypes.c_int64, ctypes.c_uint8, ctypes.c_uint8, ctypes.c_uint8,
+        u32_p, i64_p,
+    ]
+    lib.aetheris_rt_verify_wave5_autonomy_rl_swarm_legal.restype = ctypes.c_uint8
+    lib.aetheris_rt_verify_wave5_sterile_haccp_lpbf_optics.argtypes = [
+        ctypes.c_int32, ctypes.c_int32, ctypes.c_int32, ctypes.c_uint32,
+        ctypes.c_uint32, ctypes.c_uint32, ctypes.c_uint32, ctypes.c_int32,
+        ctypes.c_uint32, ctypes.c_uint32, ctypes.c_uint32, ctypes.c_uint32,
+        ctypes.c_uint32, ctypes.c_uint32, ctypes.c_uint32, ctypes.c_uint32,
+        ctypes.c_uint8, ctypes.c_uint8, ctypes.c_uint32, ctypes.c_uint32,
+        ctypes.c_uint8, u32_p, u32_p,
+    ]
+    lib.aetheris_rt_verify_wave5_sterile_haccp_lpbf_optics.restype = ctypes.c_uint8
+    lib.aetheris_rt_verify_wave5_agtech_ras_heritage_geo.argtypes = [
+        ctypes.c_uint8, ctypes.c_uint32, ctypes.c_uint32, ctypes.c_uint8,
+        ctypes.c_uint8, ctypes.c_uint32, ctypes.c_uint32, ctypes.c_uint32,
+        ctypes.c_uint32, ctypes.c_uint32, ctypes.c_uint32, ctypes.c_int32,
+        ctypes.c_uint32, ctypes.c_uint32, ctypes.c_uint32, ctypes.c_uint8,
+        ctypes.c_uint8, ctypes.c_uint32, ctypes.c_uint32, u32_p, u32_p,
+    ]
+    lib.aetheris_rt_verify_wave5_agtech_ras_heritage_geo.restype = ctypes.c_uint8
     return ver
 
 

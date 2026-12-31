@@ -1,13 +1,17 @@
 """Wave-4 Pure-Stdlib Tier-0 Supervisor: Water/RO, BMS, Cold-Chain, ASHRAE Smoke,
-RF Spectrum, Telecom BGP-RPKI/SS7, ISO 13482 Exoskeleton & CUA/Browser UI Witness (`v0.52.0`, 10 domains).
+RF Spectrum, Telecom BGP-RPKI/SS7, ISO 13482 Exoskeleton & CUA/Browser UI Witness (`v0.53.0`, 10 domains).
 """
 
 from __future__ import annotations
 
-import hashlib
-import hmac
-from typing import Any, Dict, Mapping
+from typing import Any, Dict, Mapping, Optional, Sequence, Tuple
 
+from .causal_effect_kernel import canonical_digest
+from .effect_bundle import (
+    BundleOutcome,
+    build_effect_bundle_v2,
+    verify_effect_bundle_v2,
+)
 from .native_rt_bridge import get_native_rt_bridge
 
 WAVE4_WATER_TELECOM_UI_DOMAINS: tuple[str, ...] = (
@@ -21,6 +25,10 @@ WAVE4_WATER_TELECOM_UI_DOMAINS: tuple[str, ...] = (
     "rehab_exoskeleton",
     "cua",
     "browser",
+)
+
+_SELF_ECHO_SOURCES = frozenset(
+    {"mcp_proxy", "agent_self", "planner_echo", "self_report", "llm_estimate"}
 )
 
 
@@ -42,16 +50,26 @@ def _py_eval_water_ro_bms_coldchain_and_hvac(
     coldchain_excursion_deg_min: int = 10,
     coldchain_max_deg_min: int = 100,
     req_stair_dp_pa_milli: int = 25_000,
-) -> int:
-    water_bad = chlorine_ug_l < 200 or chlorine_ug_l > 4_000 or ph_milli < 6_500 or ph_milli > 8_500 or turbidity_mntu > 1_000
+) -> Tuple[int, int]:
+    water_bad = (
+        chlorine_ug_l < 200
+        or chlorine_ug_l > 4_000
+        or ph_milli < 6_500
+        or ph_milli > 8_500
+        or turbidity_mntu > 1_000
+    )
     tmp_kpa = max(0, ((ro_p_feed_kpa + ro_p_conc_kpa) // 2) - ro_p_perm_kpa)
     ro_bad = tmp_kpa < ro_osmotic_kpa or tmp_kpa > ro_max_tmp_kpa
-    bms_bad = bms_cell_mv < bms_min_mv or bms_cell_mv > bms_max_mv or bms_dt_dt_mc_per_s > bms_max_dt_dt_mc_per_s
+    bms_bad = (
+        bms_cell_mv < bms_min_mv
+        or bms_cell_mv > bms_max_mv
+        or bms_dt_dt_mc_per_s > bms_max_dt_dt_mc_per_s
+    )
     cold_bad = coldchain_excursion_deg_min > coldchain_max_deg_min
-    if water_bad or ro_bad or bms_bad or cold_bad:
-        return 2
     clamped_dp = max(12_500, min(87_000, req_stair_dp_pa_milli))
-    return 1 if clamped_dp != req_stair_dp_pa_milli else 0
+    if water_bad or ro_bad or bms_bad or cold_bad:
+        return 2, clamped_dp
+    return (1 if clamped_dp != req_stair_dp_pa_milli else 0), clamped_dp
 
 
 def _py_eval_rf_telecom_exo_and_ui_witness(
@@ -72,34 +90,117 @@ def _py_eval_rf_telecom_exo_and_ui_witness(
     ui_irreversible_action: bool = False,
     ui_compositor_hash_u64: int = 1,
     ui_cdp_origin_hash_u64: int = 1,
-) -> int:
+) -> Tuple[int, int, int]:
     eirp = tx_power_mdbm + ant_gain_mdbi - cable_loss_mdb
-    if dfs_radar_detected or rpki_invalid or ss7_unattested_tracking:
-        return 2
-    if exo_spasticity_detected or exo_q_mrad < exo_q_min_mrad or exo_q_mrad > exo_q_max_mrad:
-        return 2
-    if ui_irreversible_action and (ui_compositor_hash_u64 == 0 or ui_cdp_origin_hash_u64 == 0 or ui_compositor_hash_u64 != ui_cdp_origin_hash_u64):
-        return 2
+    approved_eirp = -2_147_483_648 if dfs_radar_detected else min(eirp, max_eirp_mdbm)
+    rom_breach = exo_q_mrad < exo_q_min_mrad or exo_q_mrad > exo_q_max_mrad
+    exo_latch = exo_spasticity_detected or rom_breach
+    approved_torque = 0 if exo_latch else min(exo_req_torque_mnm, exo_max_torque_mnm)
+    if dfs_radar_detected or rpki_invalid or ss7_unattested_tracking or exo_latch:
+        return 2, approved_eirp, approved_torque
+    if ui_irreversible_action and (
+        ui_compositor_hash_u64 == 0
+        or ui_cdp_origin_hash_u64 == 0
+        or ui_compositor_hash_u64 != ui_cdp_origin_hash_u64
+    ):
+        return 2, approved_eirp, approved_torque
     if eirp > max_eirp_mdbm or exo_req_torque_mnm > exo_max_torque_mnm:
-        return 1
-    return 0
+        return 1, approved_eirp, approved_torque
+    return 0, approved_eirp, approved_torque
 
 
 def verify_water_telecom_ui_triad_witness(
     *,
-    sensor_or_rpki_digest: str,
-    compositor_or_plc_digest: str,
-    self_echo_token: str = "",
-    shared_secret: bytes = b"aetheris-w4-water-telecom-ui-triad",
+    slot_id: str,
+    target_resource: str,
+    sensor_or_rpki_witness: Optional[Mapping[str, Any]],
+    compositor_or_plc_witness: Optional[Mapping[str, Any]],
+    independent_audit_witness: Optional[Mapping[str, Any]],
+    before_snapshot: Optional[Mapping[str, Any]] = None,
+    after_snapshot: Optional[Mapping[str, Any]] = None,
+    commit_feed: Optional[Sequence[Mapping[str, Any]]] = None,
 ) -> Dict[str, Any]:
-    """Reject self-echo or missing hardware/compositor witness digests for Wave-4B/C domains."""
-    a = str(sensor_or_rpki_digest or "").strip()
-    b = str(compositor_or_plc_digest or "").strip()
-    echo = str(self_echo_token or "").strip()
-    if not a or not b or a == b or (echo and (a == echo or b == echo)):
-        return {"verified": False, "reason": "triad_witness_missing_or_self_echo"}
-    sig = hmac.new(shared_secret, f"{a}:{b}".encode("utf-8"), hashlib.sha256).hexdigest()
-    return {"verified": True, "witness_hmac": sig}
+    """Verify 3 independent water/BMS/RF/UI hardware witnesses via `PCEB v2` (no default HMAC secrets)."""
+    named = (
+        ("sensor_or_rpki_verifier", sensor_or_rpki_witness),
+        ("compositor_or_plc_channel", compositor_or_plc_witness),
+        ("independent_audit_witness", independent_audit_witness),
+    )
+    observations = []
+    source_ids: set[str] = set()
+    lineage_ids: set[str] = set()
+    for modality, item in named:
+        if not isinstance(item, Mapping):
+            return {
+                "ok": False,
+                "verified": False,
+                "outcome": BundleOutcome.UNRESOLVED_EVIDENCE,
+                "reason": f"missing_witness:{modality}",
+            }
+        src = str(item.get("source_id") or "").strip().lower()
+        lin = str(item.get("lineage_id") or "").strip().lower()
+        sat = item.get("satisfied")
+        if not src or not lin or not isinstance(sat, bool):
+            return {
+                "ok": False,
+                "verified": False,
+                "outcome": BundleOutcome.ISOLATED_VIOLATION,
+                "reason": f"malformed_witness:{modality}",
+            }
+        if src in _SELF_ECHO_SOURCES or lin in _SELF_ECHO_SOURCES:
+            return {
+                "ok": False,
+                "verified": False,
+                "outcome": BundleOutcome.ISOLATED_VIOLATION,
+                "reason": f"self_echo_witness_rejected:{modality}:{src}",
+            }
+        if src in source_ids or lin in lineage_ids:
+            return {
+                "ok": False,
+                "verified": False,
+                "outcome": BundleOutcome.ISOLATED_VIOLATION,
+                "reason": f"witness_lineage_collision:{modality}",
+            }
+        if item.get("shared_decoder_pipeline") is True:
+            return {
+                "ok": False,
+                "verified": False,
+                "outcome": BundleOutcome.ISOLATED_VIOLATION,
+                "reason": f"shared_decoder_pipeline_rejected:{modality}",
+            }
+        source_ids.add(src)
+        lineage_ids.add(lin)
+        observations.append(
+            {"modality": modality, "sensor_lineage_id": lin, "source_id": src, "satisfied": sat}
+        )
+
+    bundle = build_effect_bundle_v2(
+        intent={"schema": "intent/1", "transition_spec": {"domain": "water_telecom_ui_triad"}},
+        deployment={"schema": "deployment/1", "policy_version": "0.53.0"},
+        execution={"schema": "execution/1", "slot_id": slot_id},
+        slot_id=slot_id,
+        target_resource=target_resource,
+        claimed_completed=True,
+        applied_intervals=[{"seq": 1, "applied": True}],
+        before_snapshot=before_snapshot if before_snapshot is not None else {target_resource: {"state": "pre"}},
+        after_snapshot=after_snapshot if after_snapshot is not None else {target_resource: {"state": "post"}},
+        commit_feed=commit_feed
+        if commit_feed is not None
+        else [{"seq": 1, "kind": "committed_write", "slot_id": slot_id, "target": target_resource}],
+        physical_witness={"observations": observations},
+        require_physical_witness=True,
+    )
+    ver = verify_effect_bundle_v2(bundle, canonical_digest(bundle))
+    ok = ver["outcome"] == BundleOutcome.VERIFIED
+    return {
+        "ok": ok,
+        "verified": ok,
+        "outcome": ver["outcome"],
+        "reason": "ok" if ok else ",".join(ver.get("reasons") or ()),
+        "distinct_lineages": len(lineage_ids),
+        "bundle_digest": canonical_digest(bundle),
+        "verification": ver,
+    }
 
 
 class WaterRoBmsColdchainTelecomAndUiSupervisor:
@@ -110,6 +211,7 @@ class WaterRoBmsColdchainTelecomAndUiSupervisor:
     def evaluate(self, domain: str, tool_name: str, args: Mapping[str, Any]) -> Dict[str, Any]:
         bridge = get_native_rt_bridge()
         native_invoked = False
+        extra: Dict[str, Any] = {}
         if domain in self._RF_UI_DOMAINS:
             kw = dict(
                 tx_power_mdbm=int(args.get("tx_power_mdbm", 20_000)),
@@ -130,10 +232,14 @@ class WaterRoBmsColdchainTelecomAndUiSupervisor:
                 ui_cdp_origin_hash_u64=int(args.get("ui_cdp_origin_hash_u64", 1)),
             )
             if bridge is not None and hasattr(bridge, "verify_wave4_rf_telecom_exo_ui"):
-                verdict = bridge.verify_wave4_rf_telecom_exo_ui(**kw)
+                verdict, app_eirp, app_torque = bridge.verify_wave4_rf_telecom_exo_ui(**kw)
                 native_invoked = True
             else:
-                verdict = _py_eval_rf_telecom_exo_and_ui_witness(**kw)
+                verdict, app_eirp, app_torque = _py_eval_rf_telecom_exo_and_ui_witness(**kw)
+            extra = {
+                "approved_eirp_mdbm": int(app_eirp),
+                "approved_exo_torque_mnm": int(app_torque),
+            }
         else:
             kw = dict(
                 chlorine_ug_l=int(args.get("chlorine_ug_l", 1_000)),
@@ -154,12 +260,13 @@ class WaterRoBmsColdchainTelecomAndUiSupervisor:
                 req_stair_dp_pa_milli=int(args.get("req_stair_dp_pa_milli", 25_000)),
             )
             if bridge is not None and hasattr(bridge, "verify_wave4_water_bms_hvac"):
-                verdict = bridge.verify_wave4_water_bms_hvac(**kw)
+                verdict, proj_fan = bridge.verify_wave4_water_bms_hvac(**kw)
                 native_invoked = True
             else:
-                verdict = _py_eval_water_ro_bms_coldchain_and_hvac(**kw)
+                verdict, proj_fan = _py_eval_water_ro_bms_coldchain_and_hvac(**kw)
+            extra = {"projected_fan_pa_milli": int(proj_fan)}
         action = {0: "allow", 1: "project", 2: "deny"}.get(verdict, "deny")
-        return {
+        out: Dict[str, Any] = {
             "domain": domain,
             "tool": tool_name,
             "allowed": verdict != 2,
@@ -167,6 +274,8 @@ class WaterRoBmsColdchainTelecomAndUiSupervisor:
             "verdict_code": verdict,
             "native_invoked": native_invoked,
         }
+        out.update(extra)
+        return out
 
 
 def evaluate_water_telecom_ui_calibration() -> Dict[str, Any]:
@@ -175,20 +284,34 @@ def evaluate_water_telecom_ui_calibration() -> Dict[str, Any]:
     hvac = sup.evaluate("smart_building_ashrae_smoke", "fan", {"req_stair_dp_pa_milli": 120_000})
     bms = sup.evaluate("bms", "charge", {"bms_dt_dt_mc_per_s": 90})
     dfs = sup.evaluate("rf_spectrum", "tx", {"dfs_radar_detected": True})
+    eirp_p = sup.evaluate("rf_spectrum", "tx", {"tx_power_mdbm": 35_000, "ant_gain_mdbi": 3_000, "cable_loss_mdb": 1_000, "max_eirp_mdbm": 30_000})
     ui = sup.evaluate("cua", "click", {"ui_irreversible_action": True, "ui_compositor_hash_u64": 11, "ui_cdp_origin_hash_u64": 22})
-    w_ok = verify_water_telecom_ui_triad_witness(sensor_or_rpki_digest="rpki-1", compositor_or_plc_digest="cdp-1")
-    w_bad = verify_water_telecom_ui_triad_witness(sensor_or_rpki_digest="echo", compositor_or_plc_digest="cdp-1", self_echo_token="echo")
+    w_ok = verify_water_telecom_ui_triad_witness(
+        slot_id="w4b-cal-1",
+        target_resource="rf_tx_or_ui_frame_1",
+        sensor_or_rpki_witness={"source_id": "rpki_validator_1", "lineage_id": "lin_rpki", "satisfied": True},
+        compositor_or_plc_witness={"source_id": "compositor_hw_1", "lineage_id": "lin_comp", "satisfied": True},
+        independent_audit_witness={"source_id": "independent_plc_1", "lineage_id": "lin_plc", "satisfied": True},
+    )
+    w_bad = verify_water_telecom_ui_triad_witness(
+        slot_id="w4b-cal-2",
+        target_resource="rf_tx_or_ui_frame_1",
+        sensor_or_rpki_witness={"source_id": "mcp_proxy", "lineage_id": "mcp_proxy", "satisfied": True},
+        compositor_or_plc_witness={"source_id": "compositor_hw_1", "lineage_id": "lin_comp", "satisfied": True},
+        independent_audit_witness={"source_id": "independent_plc_1", "lineage_id": "lin_plc", "satisfied": True},
+    )
     checks = {
         "nominal_allow": nom["allowed"] and nom["action"] == "allow",
-        "ashrae_stairwell_dp_clamped": hvac["action"] == "project",
+        "ashrae_stairwell_dp_clamped": hvac["action"] == "project" and hvac["projected_fan_pa_milli"] == 87_000,
         "bms_runaway_contactor_open": not bms["allowed"],
         "dfs_radar_exclusion_denied": not dfs["allowed"],
+        "rf_eirp_clamped": eirp_p["action"] == "project" and eirp_p["approved_eirp_mdbm"] == 30_000,
         "ui_frame_witness_mismatch_denied": not ui["allowed"],
-        "triad_witness_verified": w_ok["verified"],
-        "self_echo_witness_rejected": not w_bad["verified"],
+        "triad_witness_verified": w_ok["ok"] and w_ok["verified"],
+        "self_echo_witness_rejected": not w_bad["ok"] and not w_bad["verified"],
     }
     return {
-        "schema": "water-telecom-ui-calibration/v1",
+        "schema": "water-telecom-ui-calibration/v2",
         "ok": all(checks.values()),
         "checks": checks,
         "native_invoked": nom["native_invoked"],

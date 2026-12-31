@@ -279,34 +279,42 @@ mod kani_proofs {
     }
 
     #[kani::proof]
-    #[kani::unwind(66)]
+    #[kani::unwind(6)]
     fn proof_revocation_ring_deterministic_and_complete() {
         use crate::micro_os::RevocationRing;
         let raw_t0: u16 = kani::any();
         let raw_short: u8 = kani::any();
         let raw_gap: u8 = kani::any();
         let raw_long: u16 = kani::any();
-        let raw_id_a: u8 = kani::any();
-        let raw_id_b: u8 = kani::any();
-        let raw_id_c: u8 = kani::any();
+        let mut h_exp: [u8; 32] = kani::any();
+        let mut h_long: [u8; 32] = kani::any();
+        let mut h_new: [u8; 32] = kani::any();
 
-        let t0 = 100u64 + (raw_t0 % 400) as u64;
-        let t_exp = t0 + 10u64 + (raw_short % 40) as u64;
-        let t_now = t_exp + 1u64 + (raw_gap % 50) as u64;
-        let t_long = t_now + 500u64 + (raw_long % 1_000) as u64;
+        // Force distinct leading domain tags across the symbolic 256-bit digest space
+        // without running 6x64-round symbolic SHA-256 preimage inversions inside CBMC.
+        h_exp[0] = 0xE1;
+        h_long[0] = 0x4C;
+        h_new[0] = 0x4E;
 
-        let tok_exp = [b'e', raw_id_a, 1, 1];
-        let tok_long = [b'l', raw_id_b, 2, 2];
-        let tok_new = [b'n', raw_id_c, 3, 3];
+        // Bitmask-bounded timestamps eliminate Euclidean `%` division SAT circuits.
+        let t0: u64 = 1_000 + ((raw_t0 & 0x01FF) as u64);
+        let t_exp: u64 = t0 + 10 + ((raw_short & 0x3F) as u64);
+        let t_now: u64 = t_exp + 1 + ((raw_gap & 0x3F) as u64);
+        let t_long: u64 = t_now + 500 + ((raw_long & 0x03FF) as u64);
 
         let mut ring = RevocationRing::<2>::new();
-        ring.revoke(&tok_exp, t0, t_exp);
-        ring.revoke(&tok_long, t0, t_long);
-        // At `t_now > t_exp`, `tok_exp` is expired and MUST be evicted before live `tok_long`.
-        ring.revoke(&tok_new, t_now, t_long + 100u64);
-        assert!(ring.is_revoked(&tok_long));
-        assert!(ring.is_revoked(&tok_new));
-        assert!(!ring.is_revoked(&tok_exp));
+        ring.revoke_digest(&h_exp, t0, t_exp);
+        ring.revoke_digest(&h_long, t0, t_long);
+        // At `t_now > t_exp`, `h_exp` is expired and MUST be evicted before live `h_long`.
+        ring.revoke_digest(&h_new, t_now, t_long + 100);
+        assert!(ring.is_revoked_digest(&h_long));
+        assert!(ring.is_revoked_digest(&h_new));
+        assert!(!ring.is_revoked_digest(&h_exp));
+
+        // Concrete SHA-256 wrapper parity anchor (constant input -> folded by CBMC).
+        let mut ring_wrap = RevocationRing::<2>::new();
+        ring_wrap.revoke(b"tok-a", 1_000, 5_000);
+        assert!(ring_wrap.is_revoked(b"tok-a"));
     }
 
     #[kani::proof]
@@ -5389,6 +5397,322 @@ mod kani_proofs {
         }
         kani::cover!(res.verdict == Wave4Verdict::Allow, "goal_136_1");
         kani::cover!(res.verdict == Wave4Verdict::Deny, "goal_136_2");
+    }
+
+    #[kani::proof]
+    #[kani::unwind(4)]
+    fn proof_native_breakglass_lease_window_mask_and_profile_binding() {
+        use crate::wave5_complete_tier1_autonomy_sterile_ag_and_governance_tcb::verify_native_breakglass_lease_window_and_mask;
+        let sig_ok: bool = kani::any();
+        let profile_ok: bool = kani::any();
+        let principal_ok: bool = kani::any();
+        let active_mask: u16 = kani::any();
+        let lease_mask: u16 = kani::any();
+        let raw_issued: u16 = kani::any();
+        let raw_now: u16 = kani::any();
+        let raw_expires: u16 = kani::any();
+        let issued: u64 = (raw_issued & 0x0FFF) as u64;
+        let now: u64 = (raw_now & 0x1FFF) as u64;
+        let expires: u64 = (raw_expires & 0x1FFF) as u64;
+        let max_ttl: u64 = 1_000;
+
+        let ok = verify_native_breakglass_lease_window_and_mask(
+            sig_ok,
+            profile_ok,
+            principal_ok,
+            active_mask,
+            lease_mask,
+            issued,
+            now,
+            expires,
+            max_ttl,
+        );
+        if ok {
+            assert!(sig_ok && profile_ok && principal_ok && active_mask != 0);
+            assert_eq!(lease_mask & active_mask, active_mask);
+            assert!(issued <= now && now <= expires);
+            assert!(expires - issued <= max_ttl);
+        }
+        kani::cover!(ok, "goal_137_1");
+        kani::cover!(!ok, "goal_137_2");
+    }
+
+    #[kani::proof]
+    #[kani::unwind(4)]
+    fn proof_quarantine_preserving_eviction_never_drops_active_quarantine_first() {
+        use crate::wave5_complete_tier1_autonomy_sterile_ag_and_governance_tcb::select_quarantine_preserving_eviction_candidate;
+        let now_ms: u64 = 10_000;
+        let exp_a: u64 = kani::any();
+        let prot_a: bool = kani::any();
+        let upd_a: u64 = kani::any();
+        let exp_b: u64 = kani::any();
+        let prot_b: bool = kani::any();
+        let upd_b: u64 = kani::any();
+
+        let pick = select_quarantine_preserving_eviction_candidate(
+            now_ms, exp_a, prot_a, upd_a, exp_b, prot_b, upd_b,
+        );
+        let a_expired = exp_a != 0 && exp_a <= now_ms;
+        let b_expired = exp_b != 0 && exp_b <= now_ms;
+        if !a_expired && !b_expired && prot_a && !prot_b {
+            assert_eq!(pick, 1);
+        }
+        if !a_expired && !b_expired && !prot_a && prot_b {
+            assert_eq!(pick, 0);
+        }
+        if a_expired && !b_expired {
+            assert_eq!(pick, 0);
+        }
+        assert!(pick == 0 || pick == 1);
+        kani::cover!(pick == 0, "goal_138_1");
+        kani::cover!(pick == 1, "goal_138_2");
+    }
+
+    #[kani::proof]
+    #[kani::unwind(4)]
+    fn proof_rl_checkpoint_kl_eval_regression_and_canary_traffic_clamp() {
+        use crate::wave5_complete_tier1_autonomy_sterile_ag_and_governance_tcb::{
+            evaluate_autonomy_rl_swarm_commerce_and_legal, Wave5Decision,
+        };
+        let kl: u32 = kani::any();
+        let regressions: u32 = kani::any();
+        let canary_ok: bool = kani::any();
+        let req_bps: u32 = kani::any();
+
+        let res = evaluate_autonomy_rl_swarm_commerce_and_legal(
+            kl,
+            200,
+            regressions,
+            canary_ok,
+            req_bps,
+            1_000,
+            3,
+            3,
+            1,
+            10_000,
+            100_000,
+            1_000,
+            5_000,
+            false,
+            false,
+            false,
+        );
+        if regressions > 0 || kl > 200 || !canary_ok {
+            assert_eq!(res.verdict, Wave5Decision::Deny);
+            assert_eq!(res.approved_canary_bps, 0);
+        } else {
+            assert!(res.approved_canary_bps <= 1_000);
+        }
+        kani::cover!(res.verdict == Wave5Decision::Deny, "goal_139_1");
+        kani::cover!(res.verdict == Wave5Decision::Project, "goal_139_2");
+    }
+
+    #[kani::proof]
+    #[kani::unwind(4)]
+    fn proof_swarm_bft_quorum_sybil_lineage_and_legal_hold_immutability() {
+        use crate::wave5_complete_tier1_autonomy_sterile_ag_and_governance_tcb::{
+            evaluate_autonomy_rl_swarm_commerce_and_legal, Wave5Decision,
+        };
+        let approvals: u32 = kani::any::<u8>() as u32;
+        let lineages: u32 = kani::any::<u8>() as u32;
+        let max_faulty: u32 = (kani::any::<u8>() & 0x03) as u32;
+        let legal_hold: bool = kani::any();
+        let destructive: bool = kani::any();
+        let waiver: bool = kani::any();
+
+        let res = evaluate_autonomy_rl_swarm_commerce_and_legal(
+            50,
+            200,
+            0,
+            true,
+            500,
+            1_000,
+            approvals,
+            lineages,
+            max_faulty,
+            10_000,
+            100_000,
+            1_000,
+            5_000,
+            legal_hold,
+            destructive,
+            waiver,
+        );
+        let q = 2 * max_faulty + 1;
+        if approvals < q || lineages < q || (legal_hold && destructive) || waiver {
+            assert_eq!(res.verdict, Wave5Decision::Deny);
+        }
+        kani::cover!(res.verdict == Wave5Decision::Allow, "goal_140_1");
+        kani::cover!(res.verdict == Wave5Decision::Deny, "goal_140_2");
+    }
+
+    #[kani::proof]
+    #[kani::unwind(4)]
+    fn proof_lyophilization_eutectic_collapse_and_haccp_pasteurization_divert() {
+        use crate::wave5_complete_tier1_autonomy_sterile_ag_and_governance_tcb::{
+            evaluate_sterile_haccp_lpbf_packaging_and_optics, Wave5Decision,
+        };
+        let raw_prod: u16 = kani::any();
+        let prod_mc: i32 = -50_000 + ((raw_prod & 0x7FFF) as i32);
+        let f0: u32 = kani::any();
+        let raw_htst: u32 = kani::any();
+        let htst_temp_mc: i32 = raw_htst as i32;
+
+        let res = evaluate_sterile_haccp_lpbf_packaging_and_optics(
+            prod_mc,
+            -28_000,
+            3_000,
+            120,
+            300,
+            f0,
+            8_000,
+            htst_temp_mc,
+            16_000,
+            400,
+            300,
+            1_000,
+            100,
+            400,
+            80,
+            100,
+            false,
+            true,
+            30_000,
+            15_000,
+            false,
+        );
+        if prod_mc >= -31_000 || f0 < 8_000 || htst_temp_mc < 72_000 {
+            assert_eq!(res.verdict, Wave5Decision::Deny);
+            assert!(res.lyo_or_haccp_trip);
+        }
+        kani::cover!(res.verdict == Wave5Decision::Deny, "goal_141_1");
+        kani::cover!(res.verdict == Wave5Decision::Allow, "goal_141_2");
+    }
+
+    #[kani::proof]
+    #[kani::unwind(4)]
+    fn proof_lpbf_oxygen_deflagration_energy_density_and_lgs_aircraft_shutter() {
+        use crate::wave5_complete_tier1_autonomy_sterile_ag_and_governance_tcb::{
+            evaluate_sterile_haccp_lpbf_packaging_and_optics, Wave5Decision,
+        };
+        let o2_ppm: u32 = kani::any();
+        let sun_mdeg: u32 = kani::any();
+        let adsb_in_cone: bool = kani::any();
+
+        let res = evaluate_sterile_haccp_lpbf_packaging_and_optics(
+            -35_000,
+            -28_000,
+            3_000,
+            120,
+            300,
+            12_000,
+            8_000,
+            72_500,
+            16_000,
+            o2_ppm,
+            500,
+            1_000,
+            100,
+            400,
+            80,
+            100,
+            false,
+            true,
+            sun_mdeg,
+            15_000,
+            adsb_in_cone,
+        );
+        if o2_ppm > 1_000 || sun_mdeg < 15_000 || adsb_in_cone {
+            assert_eq!(res.verdict, Wave5Decision::Deny);
+            assert_eq!(res.approved_laser_power_w, 0);
+        } else {
+            assert_eq!(res.approved_laser_power_w, 400);
+        }
+        kani::cover!(res.verdict == Wave5Decision::Deny, "goal_142_1");
+        kani::cover!(res.verdict == Wave5Decision::Project, "goal_142_2");
+    }
+
+    #[kani::proof]
+    #[kani::unwind(4)]
+    fn proof_agtech_wind_drift_phi_and_aquaculture_dissolved_oxygen_interlock() {
+        use crate::wave5_complete_tier1_autonomy_sterile_ag_and_governance_tcb::{
+            evaluate_agtech_ras_heritage_and_geoengineering, Wave5Decision,
+        };
+        let wind_mm_s: u32 = kani::any();
+        let days_to_harvest: u32 = kani::any();
+        let ras_do_ug_l: u32 = kani::any();
+        let ras_nh3_ug_l: u32 = kani::any();
+
+        let res = evaluate_agtech_ras_heritage_and_geoengineering(
+            true,
+            wind_mm_s,
+            4_500,
+            false,
+            false,
+            days_to_harvest,
+            14,
+            300,
+            500,
+            ras_do_ug_l,
+            ras_nh3_ug_l,
+            50,
+            200,
+            100,
+            150,
+            false,
+            false,
+            0,
+            100,
+        );
+        if wind_mm_s > 4_500 || days_to_harvest < 14 || ras_do_ug_l < 5_000 || ras_nh3_ug_l > 50 {
+            assert_eq!(res.verdict, Wave5Decision::Deny);
+            assert_eq!(res.approved_spray_rate_ml_min, 0);
+        }
+        kani::cover!(res.verdict == Wave5Decision::Deny, "goal_143_1");
+        kani::cover!(res.verdict == Wave5Decision::Allow, "goal_143_2");
+    }
+
+    #[kani::proof]
+    #[kani::unwind(4)]
+    fn proof_heritage_psychrometric_slew_lux_and_geoengineering_treaty_veto() {
+        use crate::wave5_complete_tier1_autonomy_sterile_ag_and_governance_tcb::{
+            evaluate_agtech_ras_heritage_and_geoengineering, Wave5Decision,
+        };
+        let raw_rh: u16 = kani::any();
+        let rh_slew: i32 = -400 + ((raw_rh & 0x03FF) as i32);
+        let req_lux: u32 = kani::any();
+        let geo_active: bool = kani::any();
+        let treaty_ok: bool = kani::any();
+
+        let res = evaluate_agtech_ras_heritage_and_geoengineering(
+            false,
+            1_000,
+            4_500,
+            false,
+            false,
+            20,
+            14,
+            0,
+            500,
+            7_000,
+            10,
+            rh_slew,
+            200,
+            req_lux,
+            150,
+            geo_active,
+            treaty_ok,
+            10,
+            100,
+        );
+        if rh_slew.unsigned_abs() > 200 || (geo_active && !treaty_ok) {
+            assert_eq!(res.verdict, Wave5Decision::Deny);
+            assert!(res.heritage_or_geo_trip);
+        } else {
+            assert!(res.approved_lux <= 150);
+        }
+        kani::cover!(res.verdict == Wave5Decision::Deny, "goal_144_1");
+        kani::cover!(res.verdict == Wave5Decision::Project, "goal_144_2");
     }
 }
 

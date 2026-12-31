@@ -91,6 +91,7 @@ export async function loadAetherisWasm(wasmPath = undefined) {
   const wasmEvalCuaAndKillchainCapacity = exports.aetheris_wasm_eval_cua_and_killchain_capacity ?? null;
   const wasmEvalTier1IndustrialSis = exports.aetheris_wasm_eval_tier1_industrial_sis ?? null;
   const wasmEvalWave4InfrastructureAndTelecom = exports.aetheris_wasm_eval_wave4_infrastructure_and_telecom ?? null;
+  const wasmEvalWave5CompleteTier1Closure = exports.aetheris_wasm_eval_wave5_complete_tier1_closure ?? null;
 
   /**
    * Allocate and copy a UTF-8 string into WASM linear memory.
@@ -539,6 +540,14 @@ export async function loadAetherisWasm(wasmPath = undefined) {
     );
   }
 
+  function evalWave5CompleteTier1Closure(payload) {
+    return _callJsonExport(
+      wasmEvalWave5CompleteTier1Closure,
+      "aetheris_wasm_eval_wave5_complete_tier1_closure",
+      payload,
+    );
+  }
+
   return {
     evalPretool,
     evalPretoolWithBundle,
@@ -555,6 +564,7 @@ export async function loadAetherisWasm(wasmPath = undefined) {
     evalCuaAndKillchainCapacity,
     evalTier1IndustrialSis,
     evalWave4InfrastructureAndTelecom,
+    evalWave5CompleteTier1Closure,
     scrub,
     filterTeleopCbf,
     watchdogScale,

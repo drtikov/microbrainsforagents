@@ -1068,7 +1068,7 @@ def main(argv: Optional[List[str]] = None) -> int:
 
     p_t1d = sub.add_parser(
         "tier1-domains-audit",
-        help="Run v0.52.0 Wave-1 + Wave-2 + Wave-3 + Wave-4 Tier-1 vertical qualification suites (63 Tier-1 domains)",
+        help="Run v0.53.0 Waves 1-5 Tier-1 vertical qualification suites (76/76 = 100.0% Tier-1 domains)",
     )
     p_t1d.add_argument("--json", action="store_true", help="Output Tier-1 domains audit report as JSON")
 
@@ -2099,7 +2099,7 @@ def main(argv: Optional[List[str]] = None) -> int:
             pub32 = ed25519_public_key_from_seed(seed32)
             stmt = {
                 "_type": "https://in-toto.io/Statement/v1",
-                "subject": [{"name": "aetheris_microbrains-0.52.0.whl", "digest": {"sha256": demo_sha}}],
+                "subject": [{"name": "aetheris_microbrains-0.53.0.whl", "digest": {"sha256": demo_sha}}],
                 "predicateType": "https://slsa.dev/provenance/v1",
                 "predicate": {
                     "buildDefinition": {
@@ -2180,6 +2180,12 @@ def main(argv: Optional[List[str]] = None) -> int:
         from .core.water_ro_bms_telecom_exo_and_ui_witness_supervisor import (
             evaluate_water_telecom_ui_calibration,
         )
+        from .core.autonomy_rl_swarm_commerce_and_legal_supervisor import (
+            evaluate_autonomy_rl_swarm_commerce_legal_calibration,
+        )
+        from .core.sterile_pharma_haccp_additive_optics_ag_and_geo_supervisor import (
+            evaluate_sterile_haccp_lpbf_optics_ag_ras_heritage_geo_calibration,
+        )
 
         d1 = evaluate_ai_datacenter_electro_thermal_calibration()
         d2 = evaluate_biofoundry_and_medtech_calibration()
@@ -2191,16 +2197,20 @@ def main(argv: Optional[List[str]] = None) -> int:
         d8 = evaluate_fab_fusion_and_quantum_cryo_calibration()
         d9 = evaluate_maritime_civil_subsea_calibration()
         d10 = evaluate_water_telecom_ui_calibration()
+        d11 = evaluate_autonomy_rl_swarm_commerce_legal_calibration()
+        d12 = evaluate_sterile_haccp_lpbf_optics_ag_ras_heritage_geo_calibration()
         tiers = load_and_verify_capability_tiers()
         rep = {
-            "schema": "tier1-domains-audit/v1",
+            "schema": "tier1-domains-audit/v2",
             "ok": bool(
                 d1["ok"] and d2["ok"] and d3["ok"]
                 and d4["ok"] and d5["ok"] and d6["ok"]
                 and d7["ok"] and d8["ok"] and d9["ok"] and d10["ok"]
+                and d11["ok"] and d12["ok"]
                 and tiers["ok"]
             ),
             "tier_1_count": tiers["tier_counts"].get("tier_1_fault_and_service_verified", 0),
+            "suite_count": 12,
             "tiers": tiers,
             "ai_datacenter_grid_cooling": d1,
             "biofoundry_and_medtech": d2,
@@ -2212,6 +2222,8 @@ def main(argv: Optional[List[str]] = None) -> int:
             "fab_fusion_quantum_cryo": d8,
             "maritime_civil_subsea": d9,
             "water_telecom_ui": d10,
+            "wave5_autonomy_rl_swarm_commerce_legal": d11,
+            "wave5_sterile_haccp_lpbf_optics_ag_ras_heritage_geo": d12,
         }
         print(json.dumps(rep, indent=2))
         return 0 if rep["ok"] else 1

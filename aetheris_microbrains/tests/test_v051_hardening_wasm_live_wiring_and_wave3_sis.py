@@ -151,7 +151,7 @@ def test_wave3_sis_h2_lng_seismic_fab_quench_and_mk_parity() -> None:
     bridge = get_native_rt_bridge()
     if bridge is None:
         pytest.skip("Native aetheris_gate cdylib not built")
-    assert bridge.abi_version == EXPECTED_RT_ABI_VERSION == 0x00340001
+    assert bridge.abi_version == EXPECTED_RT_ABI_VERSION == 0x00350001
 
     assert bridge.verify_profile_env_lockdown(
         profile_tier=1, downgrade_env_mask=1, is_loopback_bind=True, breakglass_lease_verified=False,
@@ -201,23 +201,23 @@ def test_wave3_sis_h2_lng_seismic_fab_quench_and_mk_parity() -> None:
 
 
 def test_v051_tiers_probes_trust_os_kani_and_zero_dark_symbols() -> None:
-    assert __version__ == "0.52.0"
+    assert __version__ == "0.53.0"
     tiers = load_and_verify_capability_tiers()
     assert tiers["ok"] is True and tiers["spec_core_parity_ok"] is True
-    assert tiers["tier_counts"]["tier_1_fault_and_service_verified"] == 63
-    assert tiers["tier_counts"]["tier_2_sim_and_replay_verified"] == 3
-    assert tiers["tier_counts"]["tier_3_stateful_contract_verified"] == 1
-    assert tiers["tier_counts"]["tier_4_declarative_polytope_spec"] == 9
+    assert tiers["tier_counts"]["tier_1_fault_and_service_verified"] == 76
+    assert tiers["tier_counts"]["tier_2_sim_and_replay_verified"] == 0
+    assert tiers["tier_counts"]["tier_3_stateful_contract_verified"] == 0
+    assert tiers["tier_counts"]["tier_4_declarative_polytope_spec"] == 0
     assert sum(tiers["tier_counts"].values()) == 76
 
     probes = run_behavioral_wiring_probes()
-    assert probes["ok"] is True and (probes["passed"], probes["total"]) == (88, 88)
+    assert probes["ok"] is True and (probes["passed"], probes["total"]) == (96, 96)
 
     tos = verify_trust_os_compositional_assurance(sign_bundle=False)
-    assert tos["ok"] is True and (tos["stages_passed"], tos["stages_total"]) == (30, 30)
+    assert tos["ok"] is True and (tos["stages_passed"], tos["stages_total"]) == (33, 33)
 
     kani = json.loads((REPO_ROOT / "spec" / "kani_claims.json").read_text(encoding="utf-8"))
-    assert len(kani["claims"]) == 136
+    assert len(kani["claims"]) == 144
 
     new_mods = (
         REPO_ROOT / "aetheris_microbrains" / "core" / "industrial_sis_2oo3_h2_lng_and_subsurface_supervisor.py",

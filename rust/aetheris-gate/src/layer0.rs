@@ -45,11 +45,285 @@ pub fn is_supported_host(host: &str) -> bool {
     IR_SUPPORTED_HOSTS.contains(&host)
 }
 
+fn decode_hex_fixed<const N: usize>(s: &str) -> Option<[u8; N]> {
+    let bytes = s.trim().as_bytes();
+    if bytes.len() != N * 2 {
+        return None;
+    }
+    let mut out = [0u8; N];
+    let mut i = 0;
+    while i < N {
+        let hi = match bytes[2 * i] {
+            b'0'..=b'9' => bytes[2 * i] - b'0',
+            b'a'..=b'f' => bytes[2 * i] - b'a' + 10,
+            b'A'..=b'F' => bytes[2 * i] - b'A' + 10,
+            _ => return None,
+        };
+        let lo = match bytes[2 * i + 1] {
+            b'0'..=b'9' => bytes[2 * i + 1] - b'0',
+            b'a'..=b'f' => bytes[2 * i + 1] - b'a' + 10,
+            b'A'..=b'F' => bytes[2 * i + 1] - b'A' + 10,
+            _ => return None,
+        };
+        out[i] = (hi << 4) | lo;
+        i += 1;
+    }
+    Some(out)
+}
+
+/// Extract top-level object `(key, raw_value_slice)` pairs from already-parsed, duplicate-free
+/// JSON so numeric tokens keep Python's exact integer vs float serialization (`2000` vs `2000.0`).
+fn extract_top_level_raw_fields(raw: &str) -> Option<Vec<(String, &str)>> {
+    let bytes = raw.as_bytes();
+    let mut i = 0usize;
+    let skip_ws = |idx: &mut usize| {
+        while *idx < bytes.len() && matches!(bytes[*idx], b' ' | b'\t' | b'\r' | b'\n') {
+            *idx += 1;
+        }
+    };
+    let skip_str = |idx: &mut usize| -> Option<usize> {
+        if *idx >= bytes.len() || bytes[*idx] != b'"' {
+            return None;
+        }
+        let start = *idx;
+        *idx += 1;
+        while *idx < bytes.len() {
+            match bytes[*idx] {
+                b'\\' => {
+                    *idx += 2;
+                    if *idx > bytes.len() {
+                        return None;
+                    }
+                }
+                b'"' => {
+                    *idx += 1;
+                    return Some(start);
+                }
+                _ => *idx += 1,
+            }
+        }
+        None
+    };
+
+    skip_ws(&mut i);
+    if i >= bytes.len() || bytes[i] != b'{' {
+        return None;
+    }
+    i += 1;
+    skip_ws(&mut i);
+    let mut fields: Vec<(String, &str)> = Vec::new();
+    if i < bytes.len() && bytes[i] == b'}' {
+        return Some(fields);
+    }
+    loop {
+        skip_ws(&mut i);
+        let k_start = skip_str(&mut i)?;
+        let k_raw = &raw[k_start..i];
+        let key_val = crate::json::parse_json(k_raw).ok()?;
+        let key = key_val.as_str()?.to_string();
+        skip_ws(&mut i);
+        if i >= bytes.len() || bytes[i] != b':' {
+            return None;
+        }
+        i += 1;
+        skip_ws(&mut i);
+        let v_start = i;
+        if i >= bytes.len() {
+            return None;
+        }
+        match bytes[i] {
+            b'"' => {
+                skip_str(&mut i)?;
+            }
+            b'{' | b'[' => {
+                let mut depth = 0usize;
+                while i < bytes.len() {
+                    match bytes[i] {
+                        b'"' => {
+                            skip_str(&mut i)?;
+                        }
+                        b'{' | b'[' => {
+                            depth += 1;
+                            i += 1;
+                        }
+                        b'}' | b']' => {
+                            depth -= 1;
+                            i += 1;
+                            if depth == 0 {
+                                break;
+                            }
+                        }
+                        _ => i += 1,
+                    }
+                }
+                if depth != 0 {
+                    return None;
+                }
+            }
+            _ => {
+                while i < bytes.len()
+                    && !matches!(bytes[i], b',' | b'}' | b' ' | b'\t' | b'\r' | b'\n')
+                {
+                    i += 1;
+                }
+            }
+        }
+        let v_raw = raw[v_start..i].trim();
+        if v_raw.is_empty() {
+            return None;
+        }
+        fields.push((key, v_raw));
+        skip_ws(&mut i);
+        if i >= bytes.len() {
+            return None;
+        }
+        if bytes[i] == b',' {
+            i += 1;
+            continue;
+        }
+        if bytes[i] == b'}' {
+            i += 1;
+            break;
+        }
+        return None;
+    }
+    skip_ws(&mut i);
+    if i != bytes.len() {
+        return None;
+    }
+    Some(fields)
+}
+
+fn json_number_to_ms(val: &JsonValue) -> Option<u64> {
+    match val {
+        JsonValue::Number(n) if n.is_finite() && *n >= 0.0 => {
+            let ms = *n * 1_000.0;
+            if ms.is_finite() && ms >= 0.0 && ms <= (u64::MAX as f64) {
+                Some(ms as u64)
+            } else {
+                None
+            }
+        }
+        _ => None,
+    }
+}
+
+/// Cryptographically verify a break-glass lease JSON with RFC 8032 Ed25519 inside native Rust
+/// before allowing any `strict`/`prod`/`embodied` env-var downgrade (`F2` / `v0.53.0`).
+pub fn verify_breakglass_lease_native_inputs(
+    raw_lease: &str,
+    raw_pubkey_hex: &str,
+    expected_profile: &str,
+    active_mask: u16,
+    now_ms: u64,
+    max_lease_ttl_ms: u64,
+) -> bool {
+    let raw_lease = raw_lease.trim();
+    let raw_pub = raw_pubkey_hex.trim();
+    if raw_lease.is_empty() || raw_pub.is_empty() {
+        return false;
+    }
+    let pk = match decode_hex_fixed::<32>(raw_pub) {
+        Some(p) => p,
+        None => return false,
+    };
+    if !aetheris_rt_core::security_tcb::ed25519_validate_pubkey_rfc8032(&pk) {
+        return false;
+    }
+    if check_strict_json_pretool(raw_lease).is_some() {
+        return false;
+    }
+    let parsed = match crate::json::parse_json(raw_lease) {
+        Ok(v) if v.as_object().is_some() => v,
+        _ => return false,
+    };
+    let sig_hex = match parsed.get("sig_hex").and_then(|v| v.as_str()) {
+        Some(s) => s,
+        None => return false,
+    };
+    let sig = match decode_hex_fixed::<64>(sig_hex) {
+        Some(s) => s,
+        None => return false,
+    };
+    let lease_profile = parsed
+        .get("profile")
+        .and_then(|v| v.as_str())
+        .unwrap_or("")
+        .trim()
+        .to_ascii_lowercase();
+    let principal_nonempty = !parsed
+        .get("principal")
+        .and_then(|v| v.as_str())
+        .unwrap_or("")
+        .trim()
+        .is_empty();
+    let lease_mask = match parsed.get("mask").and_then(|v| v.as_i64()) {
+        Some(m) if (0..=(u16::MAX as i64)).contains(&m) => m as u16,
+        _ => return false,
+    };
+    let issued_ms = match parsed.get("issued_at_s").and_then(json_number_to_ms) {
+        Some(v) => v,
+        None => return false,
+    };
+    let expires_ms = match parsed.get("expires_at_s").and_then(json_number_to_ms) {
+        Some(v) => v,
+        None => return false,
+    };
+    let profile_matches = lease_profile == expected_profile.trim().to_ascii_lowercase();
+
+    let mut raw_fields = match extract_top_level_raw_fields(raw_lease) {
+        Some(f) => f,
+        None => return false,
+    };
+    raw_fields.retain(|(k, _)| k != "sig_hex");
+    raw_fields.sort_by(|a, b| a.0.cmp(&b.0));
+
+    // Reconstruct canonical sorted-key compact JSON matching Python `json.dumps(..., sort_keys=True, separators=(",", ":"))`.
+    let mut canon_exact = String::with_capacity(raw_lease.len());
+    canon_exact.push('{');
+    for (idx, (k, v_raw)) in raw_fields.iter().enumerate() {
+        if idx > 0 {
+            canon_exact.push(',');
+        }
+        canon_exact.push_str(&to_json_string(&JsonValue::Str(k.clone())));
+        canon_exact.push(':');
+        // Re-serialize string/container values canonically; preserve exact raw number token (int vs float).
+        if v_raw.starts_with('{') || v_raw.starts_with('[') || v_raw.starts_with('"') {
+            let sub = match crate::json::parse_json(v_raw) {
+                Ok(v) => v,
+                Err(_) => return false,
+            };
+            canon_exact.push_str(&crate::json::to_canonical_json_string(&sub));
+        } else {
+            canon_exact.push_str(v_raw);
+        }
+    }
+    canon_exact.push('}');
+
+    let sig_ok = aetheris_rt_core::security_tcb::ed25519_verify_rfc8032(
+        &pk,
+        canon_exact.as_bytes(),
+        &sig,
+    );
+    aetheris_rt_core::wave5_complete_tier1_autonomy_sterile_ag_and_governance_tcb::verify_native_breakglass_lease_window_and_mask(
+        sig_ok,
+        profile_matches,
+        principal_nonempty,
+        active_mask,
+        lease_mask,
+        issued_ms,
+        now_ms,
+        expires_ms,
+        max_lease_ttl_ms,
+    )
+}
+
 /// Enforce `#![no_std]` `evaluate_profile_env_downgrade_lockdown` inside the native `aetheris-gate`
 /// fast path so `AETHERIS_HOOK_SHADOW=1` or `AETHERIS_HOOK_AUTO_ALLOW=1` cannot bypass
-/// `strict`/`prod`/`embodied` profiles before Python or the warm daemon runs (`v0.52.0`).
+/// `strict`/`prod`/`embodied` profiles before Python or the warm daemon runs (`v0.52.0`/`v0.53.0`).
 pub fn check_profile_env_lockdown_native(flags: &CliFlags) -> Option<FastVeto> {
-    let profile_tier: u8 = match flags.profile.as_deref().unwrap_or("dev") {
+    let profile = flags.profile.as_deref().unwrap_or("dev");
+    let profile_tier: u8 = match profile {
         "strict" => 1,
         "prod" => 2,
         "embodied" => 3,
@@ -85,18 +359,20 @@ pub fn check_profile_env_lockdown_native(flags: &CliFlags) -> Option<FastVeto> {
     if mask == 0 {
         return None;
     }
-    let has_lease = env::var("AETHERIS_BREAKGLASS_LEASE_JSON")
-        .map(|v| !v.trim().is_empty())
-        .unwrap_or(false)
-        && env::var("AETHERIS_TRUSTED_BREAKGLASS_PUBKEY")
-            .map(|v| !v.trim().is_empty())
-            .unwrap_or(false);
-    // Without a lease, native TCB rejects any downgrade in strict/prod/embodied.
+    let raw_lease = env::var("AETHERIS_BREAKGLASS_LEASE_JSON").unwrap_or_default();
+    let raw_pub = env::var("AETHERIS_TRUSTED_BREAKGLASS_PUBKEY").unwrap_or_default();
+    let now_ms = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| d.as_millis().min(u64::MAX as u128) as u64)
+        .unwrap_or(0);
+    // Max lease TTL = 24 hours (86_400_000 ms), matching break-glass operational limit.
+    let lease_ok =
+        verify_breakglass_lease_native_inputs(&raw_lease, &raw_pub, profile, mask, now_ms, 86_400_000);
     let v = aetheris_rt_core::wave3_industrial_sis_cryo_fab_and_env_lockdown_tcb::evaluate_profile_env_downgrade_lockdown(
         profile_tier,
         mask,
         true,
-        has_lease,
+        lease_ok,
     );
     if v == 2 {
         Some(FastVeto {
@@ -1304,5 +1580,54 @@ mod tests {
             Some("policies/robotics.json")
         );
         assert!(flags.hypervisor);
+    }
+
+    #[test]
+    fn native_breakglass_lease_verifies_rfc8032_and_rejects_bogus() {
+        let to_hex = |bs: &[u8]| -> String {
+            let mut s = String::with_capacity(bs.len() * 2);
+            for b in bs {
+                use std::fmt::Write;
+                let _ = write!(&mut s, "{b:02x}");
+            }
+            s
+        };
+        let seed = [0x42u8; 32];
+        let pk = aetheris_rt_core::security_tcb::ed25519_public_key_rfc8032(&seed);
+        let pk_hex = to_hex(&pk);
+        let canon = r#"{"expires_at_s":2000.0,"issued_at_s":1000.0,"mask":1,"principal":"sre@aetheris","profile":"strict"}"#;
+        let sig = aetheris_rt_core::security_tcb::ed25519_sign_rfc8032(&seed, canon.as_bytes());
+        let sig_hex = to_hex(&sig);
+        let lease_json = format!(
+            r#"{{"profile":"strict","principal":"sre@aetheris","mask":1,"issued_at_s":1000.0,"expires_at_s":2000.0,"sig_hex":"{sig_hex}"}}"#
+        );
+
+        // Valid signed lease inside window & mask
+        assert!(verify_breakglass_lease_native_inputs(
+            &lease_json, &pk_hex, "strict", 1, 1_500_000, 86_400_000
+        ));
+        // Dummy string rejected
+        assert!(!verify_breakglass_lease_native_inputs(
+            "not-a-lease", &pk_hex, "strict", 1, 1_500_000, 86_400_000
+        ));
+        // Wrong profile rejected
+        assert!(!verify_breakglass_lease_native_inputs(
+            &lease_json, &pk_hex, "prod", 1, 1_500_000, 86_400_000
+        ));
+        // Under-scoped mask rejected
+        assert!(!verify_breakglass_lease_native_inputs(
+            &lease_json, &pk_hex, "strict", 3, 1_500_000, 86_400_000
+        ));
+        // Expired lease rejected
+        assert!(!verify_breakglass_lease_native_inputs(
+            &lease_json, &pk_hex, "strict", 1, 2_500_000, 86_400_000
+        ));
+        // Duplicate key injection rejected
+        let dup_json = format!(
+            r#"{{"profile":"strict","profile":"strict","principal":"sre@aetheris","mask":1,"issued_at_s":1000.0,"expires_at_s":2000.0,"sig_hex":"{sig_hex}"}}"#
+        );
+        assert!(!verify_breakglass_lease_native_inputs(
+            &dup_json, &pk_hex, "strict", 1, 1_500_000, 86_400_000
+        ));
     }
 }

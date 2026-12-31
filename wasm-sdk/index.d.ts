@@ -149,6 +149,10 @@ export interface AetherisWasmGate {
    */
   evalTier1IndustrialSis(payload: string | Record<string, unknown>): Record<string, unknown>;
   evalWave4InfrastructureAndTelecom(payload: string | Record<string, unknown>): Record<string, unknown>;
+  /**
+   * Evaluate Wave-5 complete `76/76` (`100.0%`) Tier-1 `#![no_std]` closure kernels (`v0.53.0`).
+   */
+  evalWave5CompleteTier1Closure(payload: string | Record<string, unknown>): Record<string, unknown>;
 }
 
 /**

@@ -647,8 +647,11 @@ def verify_embodied_node_and_fleet_readiness(project_dir: Optional[Path] = None)
     import os as _os
 
     from .autonomy.robot_missions import export_mission_pceb_v2
+    from .core.robotics_runtime_factory import list_robotics_extensions
+    from .core.shared_security_state import get_recent_security_exception_telemetry
     from .hosts.node_attestation import attest_node_software
     from .hosts.rmf_fleet_adapter import resolve_corridor_conflict
+    from .hosts.zenoh_bridge import keyexpr_to_ros_topic
 
     root = Path(project_dir) if project_dir else Path.cwd()
     probe_digest = _hl.sha256(str(root).encode("utf-8")).hexdigest()
@@ -658,13 +661,19 @@ def verify_embodied_node_and_fleet_readiness(project_dir: Optional[Path] = None)
         nonce="doctor-readiness-probe",
         pcr_digests=(("workspace", probe_digest),),
     )
+    exts = list_robotics_extensions()
+    sample_topic = keyexpr_to_ros_topic("rt/cmd_vel")
+    recent_exc = get_recent_security_exception_telemetry()
     return {
-        "schema": "embodied-node-fleet-readiness/v1",
-        "ok": bool(ev.node_id == "doctor-local-ephemeral" and ev.signature),
+        "schema": "embodied-node-fleet-readiness/v2",
+        "ok": bool(ev.node_id == "doctor-local-ephemeral" and ev.signature and exts and sample_topic),
         "ephemeral_dev_attestation": True,
         "node_attestation_available": callable(attest_node_software),
         "corridor_conflict_resolver_available": callable(resolve_corridor_conflict),
         "mission_pceb_v2_exporter_available": callable(export_mission_pceb_v2),
+        "robotics_extensions_count": len(exts),
+        "zenoh_sample_ros_topic": sample_topic,
+        "recent_security_exception_count": len(recent_exc),
         "node_id": ev.node_id,
     }
 
@@ -956,8 +965,11 @@ def main(argv: Optional[List[str]] = None) -> int:
         assessor.extend(collect_default_evidence(root))
         report = assessor.assess()
         if args.json:
+            from .core.shared_security_state import get_recent_security_exception_telemetry
+
             payload = report.to_dict()
             payload["embodied_node_fleet_readiness"] = verify_embodied_node_and_fleet_readiness(root)
+            payload["security_exception_telemetry"] = get_recent_security_exception_telemetry()
             print(json.dumps(payload, indent=2))
         else:
             print(report.to_markdown(), end="")

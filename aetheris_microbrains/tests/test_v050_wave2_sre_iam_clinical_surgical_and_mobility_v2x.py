@@ -339,20 +339,20 @@ def test_cross_domain_coupling_and_gateway_routing() -> None:
 def test_v050_tiers_probes_trust_os_and_kani_claims() -> None:
     tiers = load_and_verify_capability_tiers()
     assert tiers["ok"] is True
-    assert tiers["tier_counts"]["tier_1_fault_and_service_verified"] == 63
-    assert tiers["tier_counts"]["tier_2_sim_and_replay_verified"] == 3
-    assert tiers["tier_counts"]["tier_3_stateful_contract_verified"] == 1
-    assert tiers["tier_counts"]["tier_4_declarative_polytope_spec"] == 9
+    assert tiers["tier_counts"]["tier_1_fault_and_service_verified"] == 76
+    assert tiers["tier_counts"]["tier_2_sim_and_replay_verified"] == 0
+    assert tiers["tier_counts"]["tier_3_stateful_contract_verified"] == 0
+    assert tiers["tier_counts"]["tier_4_declarative_polytope_spec"] == 0
     assert sum(tiers["tier_counts"].values()) == 76
 
     probes = run_behavioral_wiring_probes()
-    assert probes["ok"] is True and probes["total"] == 88 and probes["passed"] == 88
+    assert probes["ok"] is True and probes["total"] == 96 and probes["passed"] == 96
 
     tos = verify_trust_os_compositional_assurance(sign_bundle=False)
-    assert tos["ok"] is True and tos["stages_total"] == 30 and tos["stages_passed"] == 30
+    assert tos["ok"] is True and tos["stages_total"] == 33 and tos["stages_passed"] == 33
 
     kani = json.loads((REPO_ROOT / "spec" / "kani_claims.json").read_text(encoding="utf-8"))
-    assert len(kani["claims"]) == 136
+    assert len(kani["claims"]) == 144
 
     # AST hygiene: every public top-level symbol in the 3 new Tier-0 modules has a caller outside its own file
     new_mods = (

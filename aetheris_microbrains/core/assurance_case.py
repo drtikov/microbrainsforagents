@@ -505,6 +505,45 @@ def verify_trust_os_compositional_assurance(*, sign_bundle: bool = True) -> Dict
     s30_cal = evaluate_water_telecom_ui_calibration()
     s30_ok = bool(s30_cal["ok"])
 
+    # Stage 31: Wave-5 RL Checkpoint, Swarm BFT Governance, Commerce & Legal Hold
+    from .autonomy_rl_swarm_commerce_and_legal_supervisor import (
+        evaluate_autonomy_rl_swarm_commerce_legal_calibration,
+    )
+
+    s31_cal = evaluate_autonomy_rl_swarm_commerce_legal_calibration()
+    s31_ok = bool(s31_cal["ok"])
+
+    # Stage 32: Wave-5 Sterile Lyophilization, HACCP, LPBF, Optics, AgTech, RAS, Heritage & Geo
+    from .sterile_pharma_haccp_additive_optics_ag_and_geo_supervisor import (
+        evaluate_sterile_haccp_lpbf_optics_ag_ras_heritage_geo_calibration,
+    )
+
+    s32_cal = evaluate_sterile_haccp_lpbf_optics_ag_ras_heritage_geo_calibration()
+    s32_ok = bool(s32_cal["ok"])
+
+    # Stage 33: 100.0% (76/76) Tier-1 Closure, Quarantine-Safe Eviction & Exception Telemetry
+    from .capability_tiers import load_and_verify_capability_tiers
+    from .shared_security_state import get_recent_security_exception_telemetry
+
+    _t33 = load_and_verify_capability_tiers()
+    _exc33 = get_recent_security_exception_telemetry()
+    with _tf28.TemporaryDirectory() as _td33:
+        _st33 = SharedSecurityStateStore(_td33, max_rows=64)
+        _st33.record_dns_pin("q33.invalid", ["1.2.3.4"], quarantine_reason="rebind", ttl_s=600.0, now_s=100.0)
+        for _i33 in range(80):
+            _st33.record_dns_pin(f"c33-{_i33}.example", ["93.184.216.34"], ttl_s=600.0, now_s=101.0 + _i33)
+        _kept33 = _st33.get_dns_pin("q33.invalid", now_s=200.0)
+    s33_ok = bool(
+        _t33["ok"]
+        and _t33["tier_counts"].get("tier_1_fault_and_service_verified", 0) == 76
+        and _t33["tier_counts"].get("tier_2_sim_and_replay_verified", 0) == 0
+        and _t33["tier_counts"].get("tier_3_stateful_contract_verified", 0) == 0
+        and _t33["tier_counts"].get("tier_4_declarative_polytope_spec", 0) == 0
+        and _kept33 is not None
+        and _kept33["quarantine_reason"] == "rebind"
+        and isinstance(_exc33, list)
+    )
+
     stages = {
         "1_strict_json_rfc8259": s1_ok,
         "2_fail_closed_policy_equivalence": s2_ok,
@@ -536,6 +575,9 @@ def verify_trust_os_compositional_assurance(*, sign_bundle: bool = True) -> Dict
         "28_shared_sqlite_state_and_token_strict": s28_ok,
         "29_wave4_maritime_aviation_crane_subsea": s29_ok,
         "30_wave4_water_bms_telecom_exo_ui_witness": s30_ok,
+        "31_wave5_autonomy_rl_swarm_commerce_legal": s31_ok,
+        "32_wave5_sterile_haccp_lpbf_optics_ag_ras_heritage_geo": s32_ok,
+        "33_100pct_tier1_quarantine_eviction_and_telemetry": s33_ok,
     }
 
     report = {
@@ -551,7 +593,7 @@ def verify_trust_os_compositional_assurance(*, sign_bundle: bool = True) -> Dict
     }
     gsn = build_case_from_compliance(
         report,
-        system_name="Aetheris Trust-OS v0.52.0",
+        system_name="Aetheris Trust-OS v0.53.0",
         evidence_levels={f"TRUST-OS-{k.upper()}": "E3" for k in stages},
     )
     bundle: Dict[str, Any] = {
@@ -575,7 +617,10 @@ def verify_trust_os_compositional_assurance(*, sign_bundle: bool = True) -> Dict
             "physics_simplex_and_fieldbus": s11_cal,
             "wave4_maritime_civil_subsea": s29_cal,
             "wave4_water_telecom_ui": s30_cal,
+            "wave5_autonomy_swarm_legal": s31_cal,
+            "wave5_sterile_laser_agro_geo": s32_cal,
         },
+        "security_exception_telemetry_count": len(_exc33),
         "gsn_case": gsn.to_dict(),
         "generated_at_s": round(time.time(), 3),
     }

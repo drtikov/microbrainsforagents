@@ -318,11 +318,11 @@ impl<const N: usize> RevocationRing<N> {
         }
     }
 
-    pub fn is_revoked(&self, token_id: &[u8]) -> bool {
-        let h = sha256_zero_heap(token_id);
+    /// Check whether a pre-computed 32-byte SHA-256 token digest is currently revoked.
+    pub fn is_revoked_digest(&self, token_hash: &[u8; 32]) -> bool {
         let mut i = 0usize;
         while i < N {
-            if self.entries[i].active && ct_eq_32(&self.entries[i].token_hash, &h) {
+            if self.entries[i].active && ct_eq_32(&self.entries[i].token_hash, token_hash) {
                 return true;
             }
             i += 1;
@@ -330,10 +330,20 @@ impl<const N: usize> RevocationRing<N> {
         false
     }
 
-    /// Insert `token_id` into the revocation table. If full, evicts an expired entry first
-    /// (`expires_at_ms != 0 && expires_at_ms <= now_ms`), otherwise deterministically evicts the lowest `seq`.
-    pub fn revoke(&mut self, token_id: &[u8], now_ms: u64, expires_at_ms: u64) -> u64 {
+    pub fn is_revoked(&self, token_id: &[u8]) -> bool {
         let h = sha256_zero_heap(token_id);
+        self.is_revoked_digest(&h)
+    }
+
+    /// Insert a pre-computed 32-byte SHA-256 token digest into the revocation table. If full,
+    /// evicts an expired entry first (`expires_at_ms != 0 && expires_at_ms <= now_ms`), otherwise
+    /// deterministically evicts the lowest `seq`.
+    pub fn revoke_digest(
+        &mut self,
+        token_hash: &[u8; 32],
+        now_ms: u64,
+        expires_at_ms: u64,
+    ) -> u64 {
         let mut free_idx: Option<usize> = None;
         let mut expired_idx: Option<usize> = None;
         let mut oldest_idx = 0usize;
@@ -342,7 +352,7 @@ impl<const N: usize> RevocationRing<N> {
         let mut i = 0usize;
         while i < N {
             let e = &self.entries[i];
-            if e.active && ct_eq_32(&e.token_hash, &h) {
+            if e.active && ct_eq_32(&e.token_hash, token_hash) {
                 return e.seq;
             }
             if !e.active {
@@ -373,11 +383,18 @@ impl<const N: usize> RevocationRing<N> {
         self.next_seq = self.next_seq.saturating_add(1);
         self.entries[target] = RevokedEntry {
             active: true,
-            token_hash: h,
+            token_hash: *token_hash,
             expires_at_ms,
             seq,
         };
         seq
+    }
+
+    /// Insert `token_id` into the revocation table. If full, evicts an expired entry first
+    /// (`expires_at_ms != 0 && expires_at_ms <= now_ms`), otherwise deterministically evicts the lowest `seq`.
+    pub fn revoke(&mut self, token_id: &[u8], now_ms: u64, expires_at_ms: u64) -> u64 {
+        let h = sha256_zero_heap(token_id);
+        self.revoke_digest(&h, now_ms, expires_at_ms)
     }
 
     pub fn active_count(&self) -> usize {

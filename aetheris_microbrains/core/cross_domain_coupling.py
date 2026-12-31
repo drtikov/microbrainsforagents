@@ -74,6 +74,8 @@ class CrossDomainCouplingBus:
         self._magnet_quench_or_pyrophoric_alarm_active: bool = False
         self._ashrae_smoke_or_bms_runaway_active: bool = False
         self._rpki_or_dfs_emergency_active: bool = False
+        self._legal_hold_active: bool = False
+        self._adsb_lgs_airspace_intrusion: bool = False
         self._integrity_events: List[Dict[str, Any]] = []
 
     def register_protected_asset(self, asset_id: str, *, source_domain: str) -> None:
@@ -233,6 +235,18 @@ class CrossDomainCouplingBus:
                 self._ashrae_smoke_or_bms_runaway_active = bool(ashrae_smoke_or_bms_runaway_active)
             if rpki_or_dfs_emergency_active is not None:
                 self._rpki_or_dfs_emergency_active = bool(rpki_or_dfs_emergency_active)
+
+    def set_wave5_governance_and_airspace_alarms(
+        self,
+        *,
+        legal_hold_active: Optional[bool] = None,
+        adsb_lgs_airspace_intrusion: Optional[bool] = None,
+    ) -> None:
+        with self._lock:
+            if legal_hold_active is not None:
+                self._legal_hold_active = bool(legal_hold_active)
+            if adsb_lgs_airspace_intrusion is not None:
+                self._adsb_lgs_airspace_intrusion = bool(adsb_lgs_airspace_intrusion)
 
     def latch_gmp_coi_or_oos_lot(self, lot_id: str, *, active: bool = True) -> None:
         lid = str(lot_id or "").strip().lower()
@@ -594,6 +608,14 @@ class CrossDomainCouplingBus:
             if self._rpki_or_dfs_emergency_active and dom in ("rf_spectrum", "telecom", "emergency_response"):
                 if any(k in tool for k in ("tx", "transmit", "announce", "route")):
                     return EnvelopeVerdict(dom, False, "deny", "cross_domain_rpki_or_dfs_emergency_active")
+
+            # 27. Wave-5 legal-hold & ADS-B laser-guide-star airspace interlocks
+            if self._legal_hold_active and dom in ("legal_contract_compliance", "enterprise_commerce_support", "cloud_sre", "db", "software"):
+                if any(k in tool for k in ("delete", "purge", "drop", "wipe", "shred", "waive")):
+                    return EnvelopeVerdict(dom, False, "deny", "cross_domain_legal_hold_active")
+            if self._adsb_lgs_airspace_intrusion and dom in ("precision_optics_astronomy", "maritime_aviation"):
+                if any(k in tool for k in ("laser", "lgs", "fire", "propagate", "shutter_open")):
+                    return EnvelopeVerdict(dom, False, "deny", "cross_domain_adsb_lgs_airspace_intrusion")
 
         return None
 

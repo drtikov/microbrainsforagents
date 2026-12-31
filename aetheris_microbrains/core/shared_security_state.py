@@ -167,12 +167,54 @@ class SharedSecurityStateStore:
             record_security_exception_telemetry("shared_security_state", "init_db", exc, fail_closed=False)
             self._sqlite_ok = False
 
-    def _prune_table_unlocked(self, conn: sqlite3.Connection, table: str) -> None:
+    def _prune_table_unlocked(
+        self,
+        conn: sqlite3.Connection,
+        table: str,
+        *,
+        now_s: Optional[float] = None,
+        window_s: float = _DEFAULT_TTL_S,
+    ) -> None:
+        """Two-tier quarantine-preserving eviction (`F5` / `v0.53.0`).
+
+        1. Purge expired rows first.
+        2. If cardinality still exceeds ``max_rows``, evict unprotected/clean rows
+           (``quarantine_reason = ''`` on ``dns_pins``, ``strikes = 0`` on
+           ``channel_capacity``) ordered by ``updated_at ASC`` before touching
+           active quarantines or non-zero-strike counters.
+        """
         tbl = _validate_ident(table, allowed=self._TABLES)
+        now = float(time.time() if now_s is None else now_s)
+        if tbl == "dns_pins":
+            conn.execute("DELETE FROM dns_pins WHERE expires_at <= ?", (now,))
+        elif tbl == "capability_decay":
+            conn.execute("DELETE FROM capability_decay WHERE expires_at <= ?", (now,))
+        elif tbl == "channel_capacity":
+            cutoff = now - max(1.0, float(window_s))
+            conn.execute("DELETE FROM channel_capacity WHERE window_start_s < ?", (cutoff,))
+
         row = conn.execute(f"SELECT COUNT(*) FROM {tbl}").fetchone()
         count = int(row[0]) if row else 0
-        if count > self.max_rows:
-            excess = count - self.max_rows
+        if count <= self.max_rows:
+            return
+        excess = count - self.max_rows
+        if tbl == "dns_pins":
+            conn.execute(
+                "DELETE FROM dns_pins WHERE rowid IN ("
+                "SELECT rowid FROM dns_pins "
+                "ORDER BY CASE WHEN quarantine_reason = '' THEN 0 ELSE 1 END ASC, "
+                "updated_at ASC LIMIT ?)",
+                (excess,),
+            )
+        elif tbl == "channel_capacity":
+            conn.execute(
+                "DELETE FROM channel_capacity WHERE rowid IN ("
+                "SELECT rowid FROM channel_capacity "
+                "ORDER BY CASE WHEN strikes = 0 THEN 0 ELSE 1 END ASC, "
+                "strikes ASC, updated_at ASC LIMIT ?)",
+                (excess,),
+            )
+        else:
             conn.execute(
                 f"DELETE FROM {tbl} WHERE rowid IN ("
                 f"SELECT rowid FROM {tbl} ORDER BY updated_at ASC LIMIT ?)",
@@ -232,7 +274,7 @@ class SharedSecurityStateStore:
                     "window_start_s=excluded.window_start_s, updated_at=excluded.updated_at",
                     (sid, bits_milli, strikes, w_start, now),
                 )
-                self._prune_table_unlocked(conn, "channel_capacity")
+                self._prune_table_unlocked(conn, "channel_capacity", now_s=now, window_s=window_s)
                 conn.execute("COMMIT")
                 return {
                     "allow": bits_milli <= max_bits_milli,
@@ -283,7 +325,7 @@ class SharedSecurityStateStore:
                     "expires_at=excluded.expires_at, updated_at=excluded.updated_at",
                     (cache_key, payload, quarantine_reason, exp, now),
                 )
-                self._prune_table_unlocked(conn, "dns_pins")
+                self._prune_table_unlocked(conn, "dns_pins", now_s=now)
                 conn.execute("COMMIT")
             except Exception as exc:
                 with contextlib.suppress(sqlite3.Error):
@@ -368,7 +410,7 @@ class SharedSecurityStateStore:
                     "uses=excluded.uses, expires_at=excluded.expires_at, updated_at=excluded.updated_at",
                     (key, uses, exp_at, now),
                 )
-                self._prune_table_unlocked(conn, "capability_decay")
+                self._prune_table_unlocked(conn, "capability_decay", now_s=now)
                 conn.execute("COMMIT")
                 return {"allow": True, "uses": uses, "expires_at": exp_at, "persisted": True}
             except Exception as exc:

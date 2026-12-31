@@ -369,5 +369,32 @@ describe("@aetheris/gate-wasm SDK", { skip: WASM_MISSING_SKIP }, () => {
     const w4Rf = gate.evalWave4InfrastructureAndTelecom({ mode: "rf_telecom_exo_ui", dfs_radar_detected: true });
     assert.equal(w4Rf.ok, false);
     assert.equal(w4Rf.dfs_or_rpki_ss7_veto, true);
+
+    const w5Auto = gate.evalWave5CompleteTier1Closure({
+      mode: "autonomy_governance",
+      requested_canary_bps: 2500,
+      max_canary_bps: 1000,
+      requested_refund_cents: 8000,
+      max_refund_cents: 5000,
+    });
+    assert.equal(w5Auto.ok, true);
+    assert.equal(w5Auto.approved_canary_bps, 1000);
+    assert.equal(w5Auto.approved_refund_cents, 5000);
+
+    const w5Lpbf = gate.evalWave5CompleteTier1Closure({
+      mode: "sterile_laser_optics",
+      chamber_o2_ppm: 1250,
+    });
+    assert.equal(w5Lpbf.ok, false);
+    assert.equal(w5Lpbf.lpbf_o2_or_energy_trip, true);
+    assert.equal(w5Lpbf.approved_laser_power_w, 0);
+
+    const w5Geo = gate.evalWave5CompleteTier1Closure({
+      mode: "ag_ras_heritage_geo",
+      geo_perturbation_active: true,
+      treaty_quorum_witnessed: false,
+    });
+    assert.equal(w5Geo.ok, false);
+    assert.equal(w5Geo.heritage_or_geo_trip, true);
   });
 });

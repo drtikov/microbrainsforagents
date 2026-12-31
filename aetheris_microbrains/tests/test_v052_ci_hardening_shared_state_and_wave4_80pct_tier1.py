@@ -78,7 +78,7 @@ def test_wave4_maritime_water_bms_rf_exo_ui_and_native_parity() -> None:
     bridge = get_native_rt_bridge()
     if bridge is None:
         pytest.skip("Native aetheris_gate cdylib not built")
-    assert bridge.abi_version == EXPECTED_RT_ABI_VERSION == 0x00340001
+    assert bridge.abi_version == EXPECTED_RT_ABI_VERSION == 0x00350001
 
     sup_a = MaritimeAviationVerticalCivilAndSubseaSupervisor()
     assert sup_a.evaluate("maritime_aviation", "helm", {"d_cpa_m": 150, "min_cpa_m": 500})["allowed"] is False
@@ -89,28 +89,40 @@ def test_wave4_maritime_water_bms_rf_exo_ui_and_native_parity() -> None:
     assert sup_b.evaluate("rehab_exoskeleton", "assist", {"exo_spasticity_detected": True})["allowed"] is False
     assert sup_b.evaluate("cua", "click", {"ui_irreversible_action": True, "ui_compositor_hash_u64": 1, "ui_cdp_origin_hash_u64": 2})["allowed"] is False
 
-    assert verify_maritime_civil_subsea_triad_witness(ais_adsb_digest="a", load_cell_governor_digest="b")["verified"] is True
-    assert verify_water_telecom_ui_triad_witness(sensor_or_rpki_digest="a", compositor_or_plc_digest="b")["verified"] is True
+    assert verify_maritime_civil_subsea_triad_witness(
+        slot_id="t-w4a",
+        target_resource="crane-1",
+        ais_adsb_witness={"source_id": "ais_hw", "lineage_id": "lin_ais", "satisfied": True},
+        load_cell_governor_witness={"source_id": "lmi_adc", "lineage_id": "lin_lmi", "satisfied": True},
+        structural_depth_witness={"source_id": "shm_imu", "lineage_id": "lin_shm", "satisfied": True},
+    )["verified"] is True
+    assert verify_water_telecom_ui_triad_witness(
+        slot_id="t-w4b",
+        target_resource="rf-ui-1",
+        sensor_or_rpki_witness={"source_id": "rpki_v", "lineage_id": "lin_rpki", "satisfied": True},
+        compositor_or_plc_witness={"source_id": "comp_hw", "lineage_id": "lin_comp", "satisfied": True},
+        independent_audit_witness={"source_id": "plc_aud", "lineage_id": "lin_plc", "satisfied": True},
+    )["verified"] is True
 
 
 def test_v052_tiers_82pct_probes_trust_os_kani_and_zero_dark_symbols() -> None:
-    assert __version__ == "0.52.0"
+    assert __version__ == "0.53.0"
     tiers = load_and_verify_capability_tiers()
     assert tiers["ok"] is True and tiers["spec_core_parity_ok"] is True
-    assert tiers["tier_counts"]["tier_1_fault_and_service_verified"] == 63
-    assert tiers["tier_counts"]["tier_2_sim_and_replay_verified"] == 3
-    assert tiers["tier_counts"]["tier_3_stateful_contract_verified"] == 1
-    assert tiers["tier_counts"]["tier_4_declarative_polytope_spec"] == 9
+    assert tiers["tier_counts"]["tier_1_fault_and_service_verified"] == 76
+    assert tiers["tier_counts"]["tier_2_sim_and_replay_verified"] == 0
+    assert tiers["tier_counts"]["tier_3_stateful_contract_verified"] == 0
+    assert tiers["tier_counts"]["tier_4_declarative_polytope_spec"] == 0
     assert sum(tiers["tier_counts"].values()) == 76
 
     probes = run_behavioral_wiring_probes()
-    assert probes["ok"] is True and (probes["passed"], probes["total"]) == (88, 88)
+    assert probes["ok"] is True and (probes["passed"], probes["total"]) == (96, 96)
 
     tos = verify_trust_os_compositional_assurance(sign_bundle=False)
-    assert tos["ok"] is True and (tos["stages_passed"], tos["stages_total"]) == (30, 30)
+    assert tos["ok"] is True and (tos["stages_passed"], tos["stages_total"]) == (33, 33)
 
     kani = json.loads((REPO_ROOT / "spec" / "kani_claims.json").read_text(encoding="utf-8"))
-    assert len(kani["claims"]) == 136
+    assert len(kani["claims"]) == 144
 
     new_mods = (
         REPO_ROOT / "aetheris_microbrains" / "core" / "shared_security_state.py",
@@ -225,7 +237,7 @@ def test_v052_cross_subprocess_drip_exfil_dns_pin_decay_lockdown_and_gateway(tmp
     )
     assert cp_t1.returncode == 0, cp_t1.stdout + cp_t1.stderr
     t1_rep = json.loads(cp_t1.stdout)
-    assert t1_rep["ok"] is True and t1_rep["tier_1_count"] == 63
+    assert t1_rep["ok"] is True and t1_rep["tier_1_count"] == 76
     assert t1_rep["maritime_civil_subsea"]["ok"] is True and t1_rep["water_telecom_ui"]["ok"] is True
 
     # 6. Multi-subprocess hook cumulative drip-exfil E2E + pr_gate confined-read scan

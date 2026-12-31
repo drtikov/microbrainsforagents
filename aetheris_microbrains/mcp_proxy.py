@@ -1390,6 +1390,24 @@ class MCPProxyGateway:
                     "label": "Strict/prod/embodied profile forbids unsigned env-var security downgrades.",
                     "layer": 0,
                 }
+        if isinstance(arguments, Mapping) and "capability_token" in arguments:
+            from .core.capability_enforcer import extract_capability_token_strict
+            from .core.shared_security_state import record_security_exception_telemetry
+
+            _tok_present, _tok_obj, _tok_err = extract_capability_token_strict(arguments, env=None)
+            if _tok_present and _tok_obj is None:
+                record_security_exception_telemetry(
+                    "capability_enforcer",
+                    "parse_token",
+                    ValueError(_tok_err or "capability_token_malformed_or_tampered"),
+                    fail_closed=True,
+                )
+                return {
+                    "decision": "deny",
+                    "reason_code": "malformed_capability_token",
+                    "label": "Malformed or tampered capability token rejected by MCP proxy.",
+                    "layer": 0,
+                }
         srv = str(server_name or "").strip()
         tname = str(tool_name or "").strip()
         qk = _qual_key(srv, tname)
