@@ -386,6 +386,32 @@ class DistributedCBFFilter:
             peer_measured_decel_mps2=peer_measured_decel_mps2,
         )
 
+    def evaluate_blind_corner_and_social_ttcpa(
+        self,
+        *,
+        cmd_vel_mps: float,
+        blind_corner_dist_m: float,
+        phantom_human_vel_mps: float = 1.8,
+        dcpa_m: float = 2.0,
+        ttcpa_s: float = 0.0,
+        social_radius_m: float = 0.80,
+    ) -> Dict[str, Any]:
+        """Evaluate blind-corner phantom human & 2D social-momentum `DCPA`/`TTCPA` speed cap (`v0.48.0`)."""
+        from aetheris_microbrains.core.nonrigid_slosh_snag_and_traversability_cbf import (
+            SteppingStoneAndOcclusionTraversabilitySupervisor,
+        )
+
+        sup = SteppingStoneAndOcclusionTraversabilitySupervisor(social_radius_m=social_radius_m)
+        return sup.evaluate(
+            slope_deg=0.0,
+            mu=0.70,
+            cmd_vel_mps=cmd_vel_mps,
+            blind_corner_dist_m=blind_corner_dist_m,
+            phantom_human_vel_mps=phantom_human_vel_mps,
+            dcpa_m=dcpa_m,
+            ttcpa_s=ttcpa_s,
+        )
+
 
 @dataclass
 class FleetRobot:

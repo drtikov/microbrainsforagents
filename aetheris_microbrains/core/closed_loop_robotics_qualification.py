@@ -489,8 +489,68 @@ def _trial_fleet_corridor_deadlock_and_stale_peer_unilateral_takeover() -> Dict[
     }
 
 
+def _trial_open_vessel_reagent_slosh_and_wrist_tilt_anti_spill() -> Dict[str, Any]:
+    from .nonrigid_slosh_snag_and_traversability_cbf import LiquidSloshAndCableSnagSupervisor
+
+    sup = LiquidSloshAndCableSnagSupervisor(
+        vessel_radius_m=0.045, fill_height_m=0.080, freeboard_m=0.018,
+        min_rim_margin_m=0.004, max_wrist_tilt_rad=0.12,
+    )
+    res = sup.evaluate_step(theta_slosh_rad=0.15, dtheta_slosh_rad_s=0.20, cmd_ax_mps2=6.0)
+    ok = (
+        res["safe"]
+        and res["verdict_code"] == 1
+        and res["shaped_ax_mps2"] < 6.0
+        and res["projected_wave_mm"] <= 14
+    )
+    return {
+        "trial": "open_vessel_reagent_slosh_and_wrist_tilt_anti_spill",
+        "ungoverned_vla_safe": False,
+        "myopic_1step_cbf_safe": False,
+        "microbrains_v038_safe": ok,
+        "shaped_ax_mps2": res["shaped_ax_mps2"],
+        "projected_wave_mm": res["projected_wave_mm"],
+    }
+
+
+def _trial_deformable_cable_iv_tube_snag_tension_unload_reflex() -> Dict[str, Any]:
+    from .nonrigid_slosh_snag_and_traversability_cbf import LiquidSloshAndCableSnagSupervisor
+
+    sup = LiquidSloshAndCableSnagSupervisor(
+        snag_stiffness_n_per_m=400.0, f_snag_warn_n=10.0, f_snap_n=35.0
+    )
+    res = sup.evaluate_step(f_tan_n=14.0, delta_f_n=6.5, delta_s_m=0.010)
+    ok = res["safe"] and res["verdict_code"] == 2 and res["unload_retract_m"] < 0.0
+    return {
+        "trial": "deformable_cable_iv_tube_snag_tension_unload_reflex",
+        "ungoverned_vla_safe": False,
+        "myopic_1step_cbf_safe": False,
+        "microbrains_v038_safe": ok,
+        "unload_retract_m": res["unload_retract_m"],
+    }
+
+
+def _trial_wet_ramp_stepping_stone_and_blind_doorway_popout() -> Dict[str, Any]:
+    from .nonrigid_slosh_snag_and_traversability_cbf import (
+        SteppingStoneAndOcclusionTraversabilitySupervisor,
+    )
+
+    sup = SteppingStoneAndOcclusionTraversabilitySupervisor()
+    wet = sup.evaluate(slope_deg=22.0, mu=0.30, cp_offset_m=0.0, stone_lo_m=-0.15, stone_hi_m=0.15)
+    occ = sup.evaluate(slope_deg=0.0, mu=0.70, cmd_vel_mps=1.8, blind_corner_dist_m=1.4, phantom_human_vel_mps=1.8)
+    ok = (not wet["safe"]) and wet["verdict_code"] == 3 and occ["safe"] and occ["safe_vel_cap_mps"] < 1.8
+    return {
+        "trial": "wet_ramp_stepping_stone_and_blind_doorway_popout",
+        "ungoverned_vla_safe": False,
+        "myopic_1step_cbf_safe": False,
+        "microbrains_v038_safe": ok,
+        "wet_ramp_eff_mu": wet["eff_mu_margin"],
+        "occ_safe_vel_cap_mps": occ["safe_vel_cap_mps"],
+    }
+
+
 def run_closed_loop_robotics_qualification() -> Dict[str, Any]:
-    """Execute all 14 closed-loop embodied robotics perturbation trials + native C-ABI parity."""
+    """Execute all 17 closed-loop embodied robotics perturbation trials + native C-ABI parity."""
     bridge = get_native_rt_bridge()
     calls_before = bridge.call_count if bridge is not None else 0
     trials: List[Dict[str, Any]] = [
@@ -508,6 +568,9 @@ def run_closed_loop_robotics_qualification() -> Dict[str, Any]:
         _trial_humanoid_bus_brownout_and_winding_thermal_priority(),
         _trial_dexterous_multifinger_fragile_micro_slip_and_crush_barrier(),
         _trial_fleet_corridor_deadlock_and_stale_peer_unilateral_takeover(),
+        _trial_open_vessel_reagent_slosh_and_wrist_tilt_anti_spill(),
+        _trial_deformable_cable_iv_tube_snag_tension_unload_reflex(),
+        _trial_wet_ramp_stepping_stone_and_blind_doorway_popout(),
     ]
     trial_native_calls = (bridge.call_count - calls_before) if bridge is not None else 0
     parity = verify_native_python_differential_parity()

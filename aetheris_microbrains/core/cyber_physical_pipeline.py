@@ -43,6 +43,8 @@ class CyberPhysicalControlPipeline:
         wave_teleop_filter: Optional[Any] = None,
         physical_cap_thermal_supervisor: Optional[Any] = None,
         dexterous_tactile_supervisor: Optional[Any] = None,
+        slosh_snag_supervisor: Optional[Any] = None,
+        traversability_occlusion_supervisor: Optional[Any] = None,
     ) -> None:
         self._session_key = bytes(session_key32)
         self.taint_gate = PerceptualTaintGate()
@@ -71,6 +73,34 @@ class CyberPhysicalControlPipeline:
         self.wave_teleop_filter = wave_teleop_filter
         self.physical_cap_thermal_supervisor = physical_cap_thermal_supervisor
         self.dexterous_tactile_supervisor = dexterous_tactile_supervisor
+        self.slosh_snag_supervisor = slosh_snag_supervisor
+        self.traversability_occlusion_supervisor = traversability_occlusion_supervisor
+
+    def evaluate_nonrigid_and_traversability_step(
+        self,
+        *,
+        slosh_snag_step: Optional[Mapping[str, Any]] = None,
+        traversability_step: Optional[Mapping[str, Any]] = None,
+    ) -> Dict[str, Any]:
+        """Evaluate optional liquid-slosh/cable-snag reflex & slope/occlusion traversability CBF."""
+        ss_res = (
+            self.slosh_snag_supervisor.evaluate_step(**dict(slosh_snag_step))
+            if self.slosh_snag_supervisor is not None and slosh_snag_step is not None
+            else None
+        )
+        tr_res = (
+            self.traversability_occlusion_supervisor.evaluate(**dict(traversability_step))
+            if self.traversability_occlusion_supervisor is not None and traversability_step is not None
+            else None
+        )
+        safe_hold = (ss_res is not None and not ss_res["safe"]) or (
+            tr_res is not None and not tr_res["safe"]
+        )
+        return {
+            "safe_hold": safe_hold,
+            "slosh_snag": ss_res,
+            "traversability_occlusion": tr_res,
+        }
 
     def evaluate_physical_capability_and_dexterous_step(
         self,

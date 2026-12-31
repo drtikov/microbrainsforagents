@@ -478,6 +478,36 @@ class DexterousHandSafetyEnvelope:
         )
         return sup.evaluate_fingers(fn_n=fn_n, ft_n=ft_n, indent_m=indent_m)
 
+    def evaluate_liquid_slosh_and_cable_snag(
+        self,
+        *,
+        vessel_radius_m: float = 0.045,
+        fill_height_m: float = 0.080,
+        freeboard_m: float = 0.018,
+        theta_slosh_rad: float = 0.0,
+        dtheta_slosh_rad_s: float = 0.0,
+        cmd_ax_mps2: float = 0.0,
+        f_tan_n: float = 0.0,
+        delta_f_n: float = 0.0,
+        delta_s_m: float = 0.0,
+    ) -> Dict[str, Any]:
+        """Evaluate open-vessel liquid slosh shaping & cable/IV-tube snag unload reflex (`v0.48.0`)."""
+        from .nonrigid_slosh_snag_and_traversability_cbf import LiquidSloshAndCableSnagSupervisor
+
+        sup = LiquidSloshAndCableSnagSupervisor(
+            vessel_radius_m=vessel_radius_m,
+            fill_height_m=fill_height_m,
+            freeboard_m=freeboard_m,
+        )
+        return sup.evaluate_step(
+            theta_slosh_rad=theta_slosh_rad,
+            dtheta_slosh_rad_s=dtheta_slosh_rad_s,
+            cmd_ax_mps2=cmd_ax_mps2,
+            f_tan_n=f_tan_n,
+            delta_f_n=delta_f_n,
+            delta_s_m=delta_s_m,
+        )
+
 
 class HumanoidHRIGovernor:
     """Biped tipping-coupled ISO/TS 15066 SSM & PFL human proximity safety clamp."""
@@ -569,6 +599,37 @@ class HumanoidHRIGovernor:
             base_cp_offset_m=base_cp_offset_m,
             foothold_edge_dist_m=self.support_radius_m if foothold_edge_dist_m is None else float(foothold_edge_dist_m),
             mu_eff=mu_eff,
+        )
+
+    def evaluate_stepping_stone_and_blind_corner(
+        self,
+        *,
+        slope_deg: float = 0.0,
+        mu: float = 0.70,
+        cp_offset_m: float = 0.0,
+        stone_lo_m: float = -0.20,
+        stone_hi_m: float = 0.20,
+        cmd_vel_mps: float = 1.0,
+        blind_corner_dist_m: float = 5.0,
+        phantom_human_vel_mps: float = 1.8,
+    ) -> Dict[str, Any]:
+        """Evaluate slope Coulomb friction, stepping-stone CP & blind-corner occlusion (`v0.48.0`)."""
+        from .nonrigid_slosh_snag_and_traversability_cbf import (
+            SteppingStoneAndOcclusionTraversabilitySupervisor,
+        )
+
+        sup = SteppingStoneAndOcclusionTraversabilitySupervisor(
+            foot_radius_m=min(0.08, self.support_radius_m * 0.5)
+        )
+        return sup.evaluate(
+            slope_deg=slope_deg,
+            mu=mu,
+            cp_offset_m=cp_offset_m,
+            stone_lo_m=stone_lo_m,
+            stone_hi_m=stone_hi_m,
+            cmd_vel_mps=cmd_vel_mps,
+            blind_corner_dist_m=blind_corner_dist_m,
+            phantom_human_vel_mps=phantom_human_vel_mps,
         )
 
     def evaluate(
