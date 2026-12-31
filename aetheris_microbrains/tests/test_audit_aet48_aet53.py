@@ -198,7 +198,7 @@ def test_aet53_export_and_load_state_roundtrips_universal_domains():
             target_fsm = None
 
     snap = gw1.export_state()
-    assert snap["snapshot_version"] == 2
+    assert snap["snapshot_version"] == 3
     assert "secops" in snap["universal_domains"]
 
     gw2 = DomainEnvelopeGateway(domain_mode="auto")
