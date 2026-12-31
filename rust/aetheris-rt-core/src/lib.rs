@@ -16,6 +16,7 @@ pub mod episode_hysteresis;
 pub mod epistemic_science;
 pub mod formal_proofs;
 pub mod http_ws_and_merkle_tcb;
+pub mod indoubt_contention_identifiability_and_silence_tcb;
 pub mod internet_egress_tcb;
 pub mod iso15066;
 pub mod json_desync_and_agent_lineage_tcb;

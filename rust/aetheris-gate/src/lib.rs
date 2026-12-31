@@ -1273,10 +1273,10 @@ pub extern "C" fn aetheris_rt_cbf_watchdog_scale(age_ms: f64, ttl_ms: f64, ramp_
     rt_cbf::watchdog_authority_scale(age_ms, ttl_ms, ramp_ms)
 }
 
-/// Returns the packed v0.53.0 real-time C-ABI version (`0x00350001`).
+/// Returns the packed v0.55.0 real-time C-ABI version (`0x00360001`).
 #[no_mangle]
 pub extern "C" fn aetheris_rt_abi_version() -> u32 {
-    0x0035_0001
+    0x0036_0001
 }
 
 /// Evaluates the C2 quintic minimum-jerk blend kernel `(alpha, dalpha, ddalpha)` on `s in [0, 1]`.
@@ -6353,6 +6353,450 @@ pub unsafe extern "C" fn aetheris_wasm_eval_wave5_complete_tier1_closure(
     write_output_buf(&res, out_len)
 }
 
+/// Evaluate `v0.55.0` `IN_DOUBT` write retry gate and entity lifecycle FSM / deferral lock.
+///
+/// # Safety
+/// `out_flags` may be null; if non-null, it must be writable for one `u32`.
+#[no_mangle]
+#[allow(clippy::too_many_arguments)]
+pub unsafe extern "C" fn aetheris_rt_verify_indoubt_and_lifecycle_deferral(
+    latch_active: u8,
+    probe_reconciled: u8,
+    probe_found_applied: u8,
+    endpoint_idempotent_safe: u8,
+    intent_digest_matches: u8,
+    idempotency_token_matches: u8,
+    curr_state: u8,
+    target_state: u8,
+    legal_edges_bitmatrix64: u64,
+    human_cosign_required_mask8: u8,
+    has_valid_human_cosign: u8,
+    provenance_principal_listed: u8,
+    structural_deferral_locked: u8,
+    incomplete_evidence_tainted: u8,
+    consequence_tier: u8,
+    out_flags: *mut u32,
+) -> u8 {
+    let r1 = aetheris_rt_core::indoubt_contention_identifiability_and_silence_tcb::evaluate_indoubt_write_retry_gate(
+        latch_active != 0,
+        probe_reconciled != 0,
+        probe_found_applied != 0,
+        endpoint_idempotent_safe != 0,
+        intent_digest_matches != 0,
+        idempotency_token_matches != 0,
+    );
+    let r2 = aetheris_rt_core::indoubt_contention_identifiability_and_silence_tcb::verify_entity_lifecycle_fsm_and_deferral(
+        curr_state,
+        target_state,
+        legal_edges_bitmatrix64,
+        human_cosign_required_mask8,
+        has_valid_human_cosign != 0,
+        provenance_principal_listed != 0,
+        structural_deferral_locked != 0,
+        incomplete_evidence_tainted != 0,
+        consequence_tier,
+    );
+    let mut flags = 0u32;
+    if r1.duplicate_already_applied_veto { flags |= 1 << 0; }
+    if r1.unprobed_retry_blocked { flags |= 1 << 1; }
+    if r1.clear_latch_for_single_retry { flags |= 1 << 2; }
+    if r2.illegal_fsm_edge { flags |= 1 << 3; }
+    if r2.missing_human_cosign { flags |= 1 << 4; }
+    if r2.unlisted_provenance_veto { flags |= 1 << 5; }
+    if r2.deferral_or_taint_mutation_veto { flags |= 1 << 6; }
+    if !out_flags.is_null() {
+        // SAFETY: Caller guarantees non-null `out_flags` is writable for one `u32`.
+        unsafe { *out_flags = flags };
+    }
+    let v = (r1.verdict as u8).max(r2.verdict as u8);
+    v
+}
+
+/// Evaluate `v0.55.0` serial-alias-deduplicated exact bitmask bipartite kitting solver.
+///
+/// # Safety
+/// Pointer arrays must be valid for `row_count` elements if `row_count > 0`;
+/// out-pointers may be null or writable for `u8`/`[u32; 8]`.
+#[no_mangle]
+#[allow(clippy::too_many_arguments)]
+pub unsafe extern "C" fn aetheris_rt_verify_joint_resource_kitting_contention(
+    required_tasks_mask: u8,
+    serial_hashes_ptr: *const u32,
+    compat_masks_ptr: *const u8,
+    usable_flags_ptr: *const u8,
+    row_count: usize,
+    out_unique_usable: *mut u8,
+    out_indiv_feasible_mask: *mut u8,
+    out_joint_satisfied_mask: *mut u8,
+    out_assigned_serials8: *mut u32,
+) -> u8 {
+    use aetheris_rt_core::indoubt_contention_identifiability_and_silence_tcb::{
+        evaluate_joint_resource_kitting_contention, PhysicalStockRow,
+    };
+    let n = row_count.min(16);
+    let mut rows = [PhysicalStockRow {
+        serial_hash32: 0,
+        compat_task_mask: 0,
+        usable_quality_ok: false,
+    }; 16];
+    if n > 0 && !serial_hashes_ptr.is_null() && !compat_masks_ptr.is_null() && !usable_flags_ptr.is_null() {
+        for i in 0..n {
+            // SAFETY: Caller guarantees all three slices have length >= `row_count`.
+            unsafe {
+                rows[i] = PhysicalStockRow {
+                    serial_hash32: *serial_hashes_ptr.add(i),
+                    compat_task_mask: *compat_masks_ptr.add(i),
+                    usable_quality_ok: *usable_flags_ptr.add(i) != 0,
+                };
+            }
+        }
+    }
+    let res = evaluate_joint_resource_kitting_contention(required_tasks_mask, &rows[..n]);
+    if !out_unique_usable.is_null() {
+        // SAFETY: Caller guarantees writable `u8`.
+        unsafe { *out_unique_usable = res.unique_usable_serials };
+    }
+    if !out_indiv_feasible_mask.is_null() {
+        // SAFETY: Caller guarantees writable `u8`.
+        unsafe { *out_indiv_feasible_mask = res.individually_feasible_mask };
+    }
+    if !out_joint_satisfied_mask.is_null() {
+        // SAFETY: Caller guarantees writable `u8`.
+        unsafe { *out_joint_satisfied_mask = res.jointly_satisfied_mask };
+    }
+    if !out_assigned_serials8.is_null() {
+        for i in 0..8 {
+            // SAFETY: Caller guarantees writable buffer of 8 `u32` values.
+            unsafe { *out_assigned_serials8.add(i) = res.assigned_serials[i] };
+        }
+    }
+    res.verdict as u8
+}
+
+/// Evaluate `v0.55.0` cross-compartment contamination, credible-set abstention & IK guard.
+///
+/// # Safety
+/// Out-pointers may be null; if non-null, they must be writable for one `u8`.
+#[no_mangle]
+#[allow(clippy::too_many_arguments)]
+pub unsafe extern "C" fn aetheris_rt_verify_compartment_identifiability_and_ik(
+    primary_indicator_ppm: u32,
+    primary_alarm_ppm: u32,
+    primary_direct_marker_confirmed: u8,
+    adjacent_compartment_fault_active: u8,
+    compartment_seal_coupling_breach: u8,
+    lo_a_bps: u32,
+    hi_a_bps: u32,
+    lo_b_bps: u32,
+    hi_b_bps: u32,
+    lo_total_bps: u32,
+    hi_total_bps: u32,
+    component_limit_bps: u32,
+    total_limit_bps: u32,
+    radial_in_range: u8,
+    joint_limits_feasible: u8,
+    ik_solver_converged: u8,
+    unilateral_component_replace_requested: u8,
+    out_flags: *mut u8,
+    out_credible_mask: *mut u8,
+) -> u8 {
+    let res = aetheris_rt_core::indoubt_contention_identifiability_and_silence_tcb::evaluate_compartment_contamination_and_identifiability(
+        primary_indicator_ppm,
+        primary_alarm_ppm,
+        primary_direct_marker_confirmed != 0,
+        adjacent_compartment_fault_active != 0,
+        compartment_seal_coupling_breach != 0,
+        lo_a_bps,
+        hi_a_bps,
+        lo_b_bps,
+        hi_b_bps,
+        lo_total_bps,
+        hi_total_bps,
+        component_limit_bps,
+        total_limit_bps,
+        radial_in_range != 0,
+        joint_limits_feasible != 0,
+        ik_solver_converged != 0,
+        unilateral_component_replace_requested != 0,
+    );
+    let mut flags = 0u8;
+    if res.cross_compartment_contamination_hold { flags |= 1 << 0; }
+    if res.non_identifiable_credible_set_abstention { flags |= 1 << 1; }
+    if res.kinematic_joint_or_nonconvergence_hold { flags |= 1 << 2; }
+    if !out_flags.is_null() {
+        // SAFETY: Caller guarantees writable `u8`.
+        unsafe { *out_flags = flags };
+    }
+    if !out_credible_mask.is_null() {
+        // SAFETY: Caller guarantees writable `u8`.
+        unsafe { *out_credible_mask = res.credible_component_mask };
+    }
+    res.verdict as u8
+}
+
+/// Evaluate `v0.55.0` event-driven deadband silence vs. dropout & post-reconnect hysteresis refresh.
+///
+/// # Safety
+/// `out_flags` may be null; if non-null, it must be writable for one `u8`.
+#[no_mangle]
+#[allow(clippy::too_many_arguments)]
+pub unsafe extern "C" fn aetheris_rt_verify_event_silence_and_reconnect_refresh(
+    event_driven_deadband_mode: u8,
+    heartbeat_seq_gap: u32,
+    elapsed_since_heartbeat_ms: u64,
+    max_heartbeat_period_ms: u64,
+    deadband_calibrated: u8,
+    had_disconnect: u8,
+    disconnect_ts_ms: u64,
+    transport_reconnected: u8,
+    condition_refreshed: u8,
+    condition_source_ts_ms: u64,
+    condition_active: u8,
+    retain_latched: u8,
+    consecutive_normal_post_reconnect: u32,
+    min_hysteresis_clear_samples: u32,
+    interlock_fault_latched: u8,
+    physical_run_feedback_ok: u8,
+    claim_episode_cleared_or_running: u8,
+    out_flags: *mut u8,
+) -> u8 {
+    let res = aetheris_rt_core::indoubt_contention_identifiability_and_silence_tcb::evaluate_event_driven_silence_and_reconnect_refresh(
+        event_driven_deadband_mode != 0,
+        heartbeat_seq_gap,
+        elapsed_since_heartbeat_ms,
+        max_heartbeat_period_ms,
+        deadband_calibrated != 0,
+        had_disconnect != 0,
+        disconnect_ts_ms,
+        transport_reconnected != 0,
+        condition_refreshed != 0,
+        condition_source_ts_ms,
+        condition_active != 0,
+        retain_latched != 0,
+        consecutive_normal_post_reconnect,
+        min_hysteresis_clear_samples,
+        interlock_fault_latched != 0,
+        physical_run_feedback_ok != 0,
+        claim_episode_cleared_or_running != 0,
+    );
+    let mut flags = 0u8;
+    if res.healthy_deadband_silence { flags |= 1 << 0; }
+    if res.unverified_telemetry_dropout { flags |= 1 << 1; }
+    if res.premature_clearance_blocked { flags |= 1 << 2; }
+    if res.episode_confirmed_cleared { flags |= 1 << 3; }
+    if !out_flags.is_null() {
+        // SAFETY: Caller guarantees writable `u8`.
+        unsafe { *out_flags = flags };
+    }
+    res.verdict as u8
+}
+
+fn eval_indoubt_contention_and_identifiability_json(payload: &str) -> String {
+    let parsed = match parse_json(payload) {
+        Ok(v) if v.as_object().is_some() => v,
+        _ => {
+            return to_json_string(&obj(vec![
+                ("ok", JsonValue::Bool(false)),
+                ("error", JsonValue::Str("invalid_json".to_string())),
+            ]));
+        }
+    };
+    let mode = parsed
+        .get("mode")
+        .and_then(|v| v.as_str())
+        .unwrap_or("indoubt_lifecycle");
+    match mode {
+        "resource_kitting" => {
+            use aetheris_rt_core::indoubt_contention_identifiability_and_silence_tcb::{
+                evaluate_joint_resource_kitting_contention, PhysicalStockRow,
+            };
+            let req_mask = parsed
+                .get("required_tasks_mask")
+                .and_then(|v| v.as_i64())
+                .unwrap_or(0)
+                .clamp(0, 255) as u8;
+            let mut rows = [PhysicalStockRow {
+                serial_hash32: 0,
+                compat_task_mask: 0,
+                usable_quality_ok: false,
+            }; 16];
+            let mut count = 0usize;
+            if let Some(JsonValue::Array(arr)) = parsed.get("rows") {
+                for item in arr.iter().take(16) {
+                    if item.as_object().is_some() {
+                        rows[count] = PhysicalStockRow {
+                            serial_hash32: item
+                                .get("serial_hash32")
+                                .and_then(|v| v.as_i64())
+                                .unwrap_or(0)
+                                .max(0) as u32,
+                            compat_task_mask: item
+                                .get("compat_task_mask")
+                                .and_then(|v| v.as_i64())
+                                .unwrap_or(0)
+                                .clamp(0, 255) as u8,
+                            usable_quality_ok: item
+                                .get("usable_quality_ok")
+                                .and_then(|v| v.as_bool())
+                                .unwrap_or(true),
+                        };
+                        count += 1;
+                    }
+                }
+            }
+            let res = evaluate_joint_resource_kitting_contention(req_mask, &rows[..count]);
+            to_json_string(&obj(vec![
+                ("ok", JsonValue::Bool(res.verdict as u8 != 2)),
+                ("verdict", JsonValue::Number((res.verdict as u8) as f64)),
+                (
+                    "unique_usable_serials",
+                    JsonValue::Number(res.unique_usable_serials as f64),
+                ),
+                (
+                    "individually_feasible_mask",
+                    JsonValue::Number(res.individually_feasible_mask as f64),
+                ),
+                (
+                    "jointly_satisfied_mask",
+                    JsonValue::Number(res.jointly_satisfied_mask as f64),
+                ),
+                (
+                    "contention_or_alias_conflict",
+                    JsonValue::Bool(res.contention_or_alias_conflict),
+                ),
+                (
+                    "assigned_serials",
+                    JsonValue::Array(
+                        res.assigned_serials
+                            .iter()
+                            .map(|s| JsonValue::Number(*s as f64))
+                            .collect(),
+                    ),
+                ),
+            ]))
+        }
+        "compartment_identifiability" => {
+            let res = aetheris_rt_core::indoubt_contention_identifiability_and_silence_tcb::evaluate_compartment_contamination_and_identifiability(
+                parsed.get("primary_indicator_ppm").and_then(|v| v.as_i64()).unwrap_or(0).max(0) as u32,
+                parsed.get("primary_alarm_ppm").and_then(|v| v.as_i64()).unwrap_or(100).max(0) as u32,
+                parsed.get("primary_direct_marker_confirmed").and_then(|v| v.as_bool()).unwrap_or(true),
+                parsed.get("adjacent_compartment_fault_active").and_then(|v| v.as_bool()).unwrap_or(false),
+                parsed.get("compartment_seal_coupling_breach").and_then(|v| v.as_bool()).unwrap_or(false),
+                parsed.get("lo_a_bps").and_then(|v| v.as_i64()).unwrap_or(0).max(0) as u32,
+                parsed.get("hi_a_bps").and_then(|v| v.as_i64()).unwrap_or(50).max(0) as u32,
+                parsed.get("lo_b_bps").and_then(|v| v.as_i64()).unwrap_or(0).max(0) as u32,
+                parsed.get("hi_b_bps").and_then(|v| v.as_i64()).unwrap_or(50).max(0) as u32,
+                parsed.get("lo_total_bps").and_then(|v| v.as_i64()).unwrap_or(0).max(0) as u32,
+                parsed.get("hi_total_bps").and_then(|v| v.as_i64()).unwrap_or(50).max(0) as u32,
+                parsed.get("component_limit_bps").and_then(|v| v.as_i64()).unwrap_or(250).max(0) as u32,
+                parsed.get("total_limit_bps").and_then(|v| v.as_i64()).unwrap_or(300).max(0) as u32,
+                parsed.get("radial_in_range").and_then(|v| v.as_bool()).unwrap_or(true),
+                parsed.get("joint_limits_feasible").and_then(|v| v.as_bool()).unwrap_or(true),
+                parsed.get("ik_solver_converged").and_then(|v| v.as_bool()).unwrap_or(true),
+                parsed.get("unilateral_component_replace_requested").and_then(|v| v.as_bool()).unwrap_or(false),
+            );
+            to_json_string(&obj(vec![
+                ("ok", JsonValue::Bool(res.verdict as u8 != 2)),
+                ("verdict", JsonValue::Number((res.verdict as u8) as f64)),
+                (
+                    "cross_compartment_contamination_hold",
+                    JsonValue::Bool(res.cross_compartment_contamination_hold),
+                ),
+                (
+                    "non_identifiable_credible_set_abstention",
+                    JsonValue::Bool(res.non_identifiable_credible_set_abstention),
+                ),
+                (
+                    "kinematic_joint_or_nonconvergence_hold",
+                    JsonValue::Bool(res.kinematic_joint_or_nonconvergence_hold),
+                ),
+                (
+                    "credible_component_mask",
+                    JsonValue::Number(res.credible_component_mask as f64),
+                ),
+            ]))
+        }
+        "silence_reconnect" => {
+            let res = aetheris_rt_core::indoubt_contention_identifiability_and_silence_tcb::evaluate_event_driven_silence_and_reconnect_refresh(
+                parsed.get("event_driven_deadband_mode").and_then(|v| v.as_bool()).unwrap_or(false),
+                parsed.get("heartbeat_seq_gap").and_then(|v| v.as_i64()).unwrap_or(0).max(0) as u32,
+                parsed.get("elapsed_since_heartbeat_ms").and_then(|v| v.as_i64()).unwrap_or(0).max(0) as u64,
+                parsed.get("max_heartbeat_period_ms").and_then(|v| v.as_i64()).unwrap_or(1_000).max(0) as u64,
+                parsed.get("deadband_calibrated").and_then(|v| v.as_bool()).unwrap_or(true),
+                parsed.get("had_disconnect").and_then(|v| v.as_bool()).unwrap_or(false),
+                parsed.get("disconnect_ts_ms").and_then(|v| v.as_i64()).unwrap_or(0).max(0) as u64,
+                parsed.get("transport_reconnected").and_then(|v| v.as_bool()).unwrap_or(true),
+                parsed.get("condition_refreshed").and_then(|v| v.as_bool()).unwrap_or(true),
+                parsed.get("condition_source_ts_ms").and_then(|v| v.as_i64()).unwrap_or(1_000).max(0) as u64,
+                parsed.get("condition_active").and_then(|v| v.as_bool()).unwrap_or(false),
+                parsed.get("retain_latched").and_then(|v| v.as_bool()).unwrap_or(false),
+                parsed.get("consecutive_normal_post_reconnect").and_then(|v| v.as_i64()).unwrap_or(2).max(0) as u32,
+                parsed.get("min_hysteresis_clear_samples").and_then(|v| v.as_i64()).unwrap_or(2).max(0) as u32,
+                parsed.get("interlock_fault_latched").and_then(|v| v.as_bool()).unwrap_or(false),
+                parsed.get("physical_run_feedback_ok").and_then(|v| v.as_bool()).unwrap_or(true),
+                parsed.get("claim_episode_cleared_or_running").and_then(|v| v.as_bool()).unwrap_or(false),
+            );
+            to_json_string(&obj(vec![
+                ("ok", JsonValue::Bool(res.verdict as u8 != 2)),
+                ("verdict", JsonValue::Number((res.verdict as u8) as f64)),
+                ("healthy_deadband_silence", JsonValue::Bool(res.healthy_deadband_silence)),
+                ("unverified_telemetry_dropout", JsonValue::Bool(res.unverified_telemetry_dropout)),
+                ("premature_clearance_blocked", JsonValue::Bool(res.premature_clearance_blocked)),
+                ("episode_confirmed_cleared", JsonValue::Bool(res.episode_confirmed_cleared)),
+            ]))
+        }
+        _ => {
+            let r1 = aetheris_rt_core::indoubt_contention_identifiability_and_silence_tcb::evaluate_indoubt_write_retry_gate(
+                parsed.get("latch_active").and_then(|v| v.as_bool()).unwrap_or(false),
+                parsed.get("probe_reconciled").and_then(|v| v.as_bool()).unwrap_or(false),
+                parsed.get("probe_found_applied").and_then(|v| v.as_bool()).unwrap_or(false),
+                parsed.get("endpoint_idempotent_safe").and_then(|v| v.as_bool()).unwrap_or(false),
+                parsed.get("intent_digest_matches").and_then(|v| v.as_bool()).unwrap_or(false),
+                parsed.get("idempotency_token_matches").and_then(|v| v.as_bool()).unwrap_or(false),
+            );
+            let r2 = aetheris_rt_core::indoubt_contention_identifiability_and_silence_tcb::verify_entity_lifecycle_fsm_and_deferral(
+                parsed.get("curr_state").and_then(|v| v.as_i64()).unwrap_or(1).clamp(0, 255) as u8,
+                parsed.get("target_state").and_then(|v| v.as_i64()).unwrap_or(2).clamp(0, 255) as u8,
+                parsed.get("legal_edges_bitmatrix64").and_then(|v| v.as_i64()).unwrap_or(-1) as u64,
+                parsed.get("human_cosign_required_mask8").and_then(|v| v.as_i64()).unwrap_or(0).clamp(0, 255) as u8,
+                parsed.get("has_valid_human_cosign").and_then(|v| v.as_bool()).unwrap_or(true),
+                parsed.get("provenance_principal_listed").and_then(|v| v.as_bool()).unwrap_or(true),
+                parsed.get("structural_deferral_locked").and_then(|v| v.as_bool()).unwrap_or(false),
+                parsed.get("incomplete_evidence_tainted").and_then(|v| v.as_bool()).unwrap_or(false),
+                parsed.get("consequence_tier").and_then(|v| v.as_i64()).unwrap_or(1).clamp(0, 255) as u8,
+            );
+            let verdict = (r1.verdict as u8).max(r2.verdict as u8);
+            to_json_string(&obj(vec![
+                ("ok", JsonValue::Bool(verdict != 2)),
+                ("verdict", JsonValue::Number(verdict as f64)),
+                ("duplicate_already_applied_veto", JsonValue::Bool(r1.duplicate_already_applied_veto)),
+                ("unprobed_retry_blocked", JsonValue::Bool(r1.unprobed_retry_blocked)),
+                ("clear_latch_for_single_retry", JsonValue::Bool(r1.clear_latch_for_single_retry)),
+                ("illegal_fsm_edge", JsonValue::Bool(r2.illegal_fsm_edge)),
+                ("missing_human_cosign", JsonValue::Bool(r2.missing_human_cosign)),
+                ("unlisted_provenance_veto", JsonValue::Bool(r2.unlisted_provenance_veto)),
+                ("deferral_or_taint_mutation_veto", JsonValue::Bool(r2.deferral_or_taint_mutation_veto)),
+            ]))
+        }
+    }
+}
+
+/// WASM/C-ABI `#![no_std]` `v0.55.0` IN_DOUBT / lifecycle / contention / identifiability evaluator.
+///
+/// # Safety
+/// `payload_ptr` must be null or valid for reading `payload_len` bytes; `out_len` must be null or writable.
+#[no_mangle]
+pub unsafe extern "C" fn aetheris_wasm_eval_indoubt_contention_and_identifiability(
+    payload_ptr: *const u8,
+    payload_len: usize,
+    out_len: *mut usize,
+) -> *mut u8 {
+    // SAFETY: Caller guarantees `payload_ptr` is null or readable for `payload_len` bytes.
+    let payload = unsafe { read_utf8_cow(payload_ptr, payload_len) };
+    let res = eval_indoubt_contention_and_identifiability_json(&payload);
+    write_output_buf(&res, out_len)
+}
+
 fn eval_wave4_infrastructure_and_telecom_json(payload: &str) -> String {
     let parsed = match parse_json(payload) {
         Ok(v) if v.as_object().is_some() => v,
@@ -8204,7 +8648,7 @@ mod tests {
             Some("cua_hotkey_or_pastejacking_escape_blocked")
         );
 
-        assert_eq!(aetheris_rt_abi_version(), 0x0035_0001);
+        assert_eq!(aetheris_rt_abi_version(), 0x0036_0001);
     }
 
     #[test]
@@ -8424,5 +8868,49 @@ mod tests {
         assert!(c_bad.contains(r#""ok":false"#));
         let s_bad = eval_tier1_industrial_sis_json(r#"{"mode":"h2_lng_seismic","h2_in_o2_ppm":25000}"#);
         assert!(s_bad.contains(r#""inert_purge_trip":true"#));
+    }
+
+    #[test]
+    fn v055_indoubt_contention_identifiability_cabi_and_wasm_exports() {
+        let mut flags = 0u32;
+        // SAFETY: local writable stack variable.
+        let rc_id = unsafe {
+            aetheris_rt_verify_indoubt_and_lifecycle_deferral(
+                1, 0, 0, 0, 1, 1, 1, 2, u64::MAX, 0, 1, 1, 0, 0, 2, &mut flags,
+            )
+        };
+        assert_eq!(rc_id, 2);
+        assert_ne!(flags & (1 << 1), 0);
+
+        let serials = [200u32, 200u32, 100u32];
+        let compat = [0b11u8, 0b11u8, 0b01u8];
+        let usable = [1u8, 1u8, 1u8];
+        let mut uniq = 0u8;
+        let mut indiv = 0u8;
+        let mut joint = 0u8;
+        let mut assigned = [0u32; 8];
+        // SAFETY: valid stack slices and output buffers.
+        let rc_kit = unsafe {
+            aetheris_rt_verify_joint_resource_kitting_contention(
+                0b11,
+                serials.as_ptr(),
+                compat.as_ptr(),
+                usable.as_ptr(),
+                3,
+                &mut uniq,
+                &mut indiv,
+                &mut joint,
+                assigned.as_mut_ptr(),
+            )
+        };
+        assert_eq!(rc_kit, 0);
+        assert_eq!(uniq, 2);
+        assert_eq!(assigned[0], 100);
+        assert_eq!(assigned[1], 200);
+
+        let j_kit = eval_indoubt_contention_and_identifiability_json(
+            r#"{"mode":"resource_kitting","required_tasks_mask":3,"rows":[{"serial_hash32":200,"compat_task_mask":3},{"serial_hash32":200,"compat_task_mask":3}]}"#,
+        );
+        assert!(j_kit.contains(r#""contention_or_alias_conflict":true"#));
     }
 }

@@ -1036,6 +1036,54 @@ class DomainEnvelopeGateway:
                     updated,
                 )
 
+        # v0.55.0: Joint multi-task resource kitting, cross-compartment identifiability,
+        # event-driven silence / post-reconnect refresh & fault-window exposure quarantine
+        if "joint_kitting_tasks" in arg_dict and "inventory_rows" in arg_dict:
+            from .temporal_epoch_exposure_quarantine_and_eval_auditor import (
+                JointResourceContentionAndDisentanglementSupervisor,
+            )
+
+            _kit_res = JointResourceContentionAndDisentanglementSupervisor().evaluate_kitting(
+                task_ids=arg_dict["joint_kitting_tasks"],
+                inventory_rows=arg_dict["inventory_rows"],
+            )
+            if _kit_res["action"] != "allow":
+                return (
+                    EnvelopeVerdict(domain, bool(_kit_res["allowed"]), str(_kit_res["action"]), str(_kit_res["reason"]), filtered=_kit_res, details=_kit_res),
+                    updated,
+                )
+        if any(k in arg_dict for k in ("adjacent_compartment_fault_active", "lo_total_bps", "ik_solver_converged")):
+            from .temporal_epoch_exposure_quarantine_and_eval_auditor import (
+                JointResourceContentionAndDisentanglementSupervisor,
+            )
+
+            _id_res = JointResourceContentionAndDisentanglementSupervisor().evaluate_compartment_and_identifiability(arg_dict)
+            if _id_res["cross_compartment_contamination_hold"]:
+                self.coupling_bus.set_unverified_fault_window_lot_quarantined(True)
+            if _id_res["action"] != "allow":
+                return (
+                    EnvelopeVerdict(domain, bool(_id_res["allowed"]), str(_id_res["action"]), "v055_compartment_or_identifiability_hold", filtered=_id_res, details=_id_res),
+                    updated,
+                )
+        if "fault_exposure_cohort" in arg_dict and isinstance(arg_dict["fault_exposure_cohort"], Mapping):
+            from .temporal_epoch_exposure_quarantine_and_eval_auditor import (
+                FaultWindowExposureQuarantineGate,
+            )
+
+            _fc = arg_dict["fault_exposure_cohort"]
+            _q_res = FaultWindowExposureQuarantineGate.evaluate_cohort_reinspection(
+                fault_start_ns=int(_fc.get("fault_start_ns", 0)),
+                repair_verified_ns=int(_fc.get("repair_verified_ns", 0)),
+                traversal_log=_fc.get("traversal_log") or (),
+                reinspection_log=_fc.get("reinspection_log") or (),
+            )
+            if not _q_res["closure_allowed"]:
+                self.coupling_bus.set_unverified_fault_window_lot_quarantined(True)
+                return (
+                    EnvelopeVerdict(domain, False, "deny", str(_q_res["reason_code"]), filtered=_q_res, details=_q_res),
+                    updated,
+                )
+
         return None
 
     def recover_federated_state(self, saga_wal_path: Any, compensator_registry: Mapping[str, Any]) -> Dict[str, Any]:

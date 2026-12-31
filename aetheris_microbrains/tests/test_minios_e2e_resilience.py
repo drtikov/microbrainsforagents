@@ -325,7 +325,7 @@ def test_docs_domain_counts_and_whitepaper_sync():
     assert "integer `MatMulInteger` ONNX is future work" in readme
 
     # WHITEPAPER date/version & Beta readiness posture must reflect latest milestone
-    assert "**Technical White Paper — Version 3.3 (`v0.54.0`, Beta)**" in whitepaper
+    assert "**Technical White Paper — Version 3.3 (`v0.55.0`, Beta)**" in whitepaper
     assert "**Date:** December 31, 2026" in whitepaper
     assert "Production hypervisor" not in whitepaper
     assert f"{expected_domains} cross-domain" in whitepaper

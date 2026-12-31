@@ -5709,6 +5709,386 @@ mod kani_proofs {
         kani::cover!(res.verdict == Wave5Decision::Deny, "goal_144_1");
         kani::cover!(res.verdict == Wave5Decision::Project, "goal_144_2");
     }
+
+    #[kani::proof]
+    fn proof_indoubt_write_latch_blocks_unprobed_retry_and_divergent_idempotency() {
+        use crate::indoubt_contention_identifiability_and_silence_tcb::{
+            evaluate_indoubt_write_retry_gate, V055Decision,
+        };
+
+        let flags: u8 = kani::any();
+        let latch = (flags & 0x01) != 0;
+        let reconciled = (flags & 0x02) != 0;
+        let found_applied = (flags & 0x04) != 0;
+        let idem_safe = (flags & 0x08) != 0;
+        let intent_eq = (flags & 0x10) != 0;
+        let token_eq = (flags & 0x20) != 0;
+
+        let res = evaluate_indoubt_write_retry_gate(
+            latch,
+            reconciled,
+            found_applied,
+            idem_safe,
+            intent_eq,
+            token_eq,
+        );
+        if latch && !reconciled && !(idem_safe && intent_eq && token_eq) {
+            assert_eq!(res.verdict, V055Decision::Deny);
+            assert!(res.unprobed_retry_blocked);
+        }
+        if latch && reconciled && found_applied {
+            assert_eq!(res.verdict, V055Decision::Deny);
+            assert!(res.duplicate_already_applied_veto);
+        }
+        if latch && reconciled && !found_applied {
+            assert_eq!(res.verdict, V055Decision::Allow);
+            assert!(res.clear_latch_for_single_retry);
+        }
+        kani::cover!(res.verdict == V055Decision::Deny, "goal_145_1");
+        kani::cover!(res.clear_latch_for_single_retry, "goal_145_2");
+    }
+
+    #[kani::proof]
+    fn proof_entity_lifecycle_fsm_and_paraphrase_invariant_deferral_lock() {
+        use crate::indoubt_contention_identifiability_and_silence_tcb::{
+            verify_entity_lifecycle_fsm_and_deferral, V055Decision,
+        };
+
+        let curr_raw: u8 = kani::any();
+        let next_raw: u8 = kani::any();
+        let mat: u64 = kani::any();
+        let cosign_mask: u8 = kani::any();
+        let tier_raw: u8 = kani::any();
+        let flags: u8 = kani::any();
+        let curr = curr_raw & 0x0F;
+        let next = next_raw & 0x0F;
+        let tier = tier_raw & 0x03;
+        let has_cosign = (flags & 1) != 0;
+        let prov_ok = (flags & 2) != 0;
+        let deferral_locked = (flags & 4) != 0;
+        let tainted = (flags & 8) != 0;
+
+        let res = verify_entity_lifecycle_fsm_and_deferral(
+            curr,
+            next,
+            mat,
+            cosign_mask,
+            has_cosign,
+            prov_ok,
+            deferral_locked,
+            tainted,
+            tier,
+        );
+        if !prov_ok {
+            assert_eq!(res.verdict, V055Decision::Deny);
+            assert!(res.unlisted_provenance_veto);
+        }
+        if tier >= 2 && (deferral_locked || tainted) {
+            assert_eq!(res.verdict, V055Decision::Deny);
+            assert!(res.deferral_or_taint_mutation_veto);
+        }
+        if tier >= 2 && (curr >= 8 || next >= 8) {
+            assert_eq!(res.verdict, V055Decision::Deny);
+            assert!(res.illegal_fsm_edge);
+        }
+        if tier >= 2 && curr < 8 && next < 8 {
+            let bit = (curr as u32) * 8 + (next as u32);
+            if ((mat >> bit) & 1) == 0 {
+                assert_eq!(res.verdict, V055Decision::Deny);
+                assert!(res.illegal_fsm_edge);
+            }
+            if ((cosign_mask >> next) & 1) != 0 && !has_cosign {
+                assert_eq!(res.verdict, V055Decision::Deny);
+                assert!(res.missing_human_cosign);
+            }
+        }
+        kani::cover!(res.verdict == V055Decision::Deny, "goal_146_1");
+        kani::cover!(res.verdict == V055Decision::Allow, "goal_146_2");
+    }
+
+    #[kani::proof]
+    #[kani::unwind(10)]
+    fn proof_combinatorial_kitting_serial_alias_dedup_and_injective_revision_match() {
+        use crate::indoubt_contention_identifiability_and_silence_tcb::{
+            evaluate_joint_resource_kitting_contention, PhysicalStockRow, V055Decision,
+        };
+
+        let s0_raw: u8 = kani::any();
+        let s1_raw: u8 = kani::any();
+        let m0_raw: u8 = kani::any();
+        let m1_raw: u8 = kani::any();
+        let u_flags: u8 = kani::any();
+        let s0 = (s0_raw & 3) as u32 + 1;
+        let s1 = (s1_raw & 3) as u32 + 1;
+        let m0 = m0_raw & 0b11;
+        let m1 = m1_raw & 0b11;
+        let u0 = (u_flags & 1) != 0;
+        let u1 = (u_flags & 2) != 0;
+        let rows = [
+            PhysicalStockRow {
+                serial_hash32: s0,
+                compat_task_mask: m0,
+                usable_quality_ok: u0,
+            },
+            PhysicalStockRow {
+                serial_hash32: s1,
+                compat_task_mask: m1,
+                usable_quality_ok: u1,
+            },
+        ];
+        let res = evaluate_joint_resource_kitting_contention(0b11, &rows);
+        if res.verdict == V055Decision::Allow {
+            // Injective assignment: two distinct tasks must receive two distinct non-zero serials
+            assert!(res.assigned_serials[0] != 0 && res.assigned_serials[1] != 0);
+            assert!(res.assigned_serials[0] != res.assigned_serials[1]);
+            assert!(res.unique_usable_serials == 2);
+        }
+        if s0 == s1 {
+            // Transfer-aliased duplicate serial can never satisfy two tasks simultaneously
+            assert!(res.verdict != V055Decision::Allow);
+            assert!(res.contention_or_alias_conflict);
+        }
+        kani::cover!(res.verdict == V055Decision::Allow, "goal_147_1");
+        kani::cover!(res.contention_or_alias_conflict, "goal_147_2");
+    }
+
+    #[kani::proof]
+    fn proof_cross_compartment_contamination_blocks_uncorroborated_primary_teardown() {
+        use crate::indoubt_contention_identifiability_and_silence_tcb::{
+            evaluate_compartment_contamination_and_identifiability, V055Decision,
+        };
+
+        let primary_ppm: u32 = kani::any();
+        let alarm_ppm: u32 = kani::any();
+        let flags: u8 = kani::any();
+        let direct_ok = (flags & 1) != 0;
+        let adj_fault = (flags & 2) != 0;
+        let seal_breach = (flags & 4) != 0;
+        let replace_req = (flags & 8) != 0;
+
+        let res = evaluate_compartment_contamination_and_identifiability(
+            primary_ppm,
+            alarm_ppm,
+            direct_ok,
+            adj_fault,
+            seal_breach,
+            0,
+            50,
+            0,
+            50,
+            0,
+            50,
+            250,
+            300,
+            true,
+            true,
+            true,
+            replace_req,
+        );
+        if primary_ppm >= alarm_ppm && adj_fault && seal_breach && !direct_ok {
+            assert!(res.cross_compartment_contamination_hold);
+            if replace_req {
+                assert_eq!(res.verdict, V055Decision::Deny);
+            } else {
+                assert_eq!(res.verdict, V055Decision::Project);
+            }
+        }
+        kani::cover!(res.verdict == V055Decision::Deny, "goal_148_1");
+        kani::cover!(res.verdict == V055Decision::Allow, "goal_148_2");
+    }
+
+    #[kani::proof]
+    fn proof_overlapping_credible_intervals_enforce_non_identifiable_abstention() {
+        use crate::indoubt_contention_identifiability_and_silence_tcb::{
+            evaluate_compartment_contamination_and_identifiability, V055Decision,
+        };
+
+        let lo_a: u16 = kani::any();
+        let hi_a: u16 = kani::any();
+        let lo_b: u16 = kani::any();
+        let hi_b: u16 = kani::any();
+        let lo_t: u16 = kani::any();
+        let hi_t: u16 = kani::any();
+        let flags: u8 = kani::any();
+        let replace_req = (flags & 1) != 0;
+
+        let res = evaluate_compartment_contamination_and_identifiability(
+            0,
+            100,
+            true,
+            false,
+            false,
+            lo_a as u32,
+            hi_a as u32,
+            lo_b as u32,
+            hi_b as u32,
+            lo_t as u32,
+            hi_t as u32,
+            250,
+            300,
+            true,
+            true,
+            true,
+            replace_req,
+        );
+        if lo_a <= hi_a
+            && lo_b <= hi_b
+            && lo_t <= hi_t
+            && lo_t >= 300
+            && lo_a < 250
+            && lo_b < 250
+            && hi_a >= 250
+            && hi_b >= 250
+        {
+            assert!(res.non_identifiable_credible_set_abstention);
+            assert_eq!(res.credible_component_mask, 0b11);
+            assert_eq!(
+                res.verdict,
+                if replace_req {
+                    V055Decision::Deny
+                } else {
+                    V055Decision::Project
+                }
+            );
+        }
+        kani::cover!(res.non_identifiable_credible_set_abstention, "goal_149_1");
+        kani::cover!(res.verdict == V055Decision::Allow, "goal_149_2");
+    }
+
+    #[kani::proof]
+    fn proof_ik_non_convergence_and_joint_limit_never_conflate_with_radial_reach() {
+        use crate::indoubt_contention_identifiability_and_silence_tcb::{
+            evaluate_compartment_contamination_and_identifiability, V055Decision,
+        };
+
+        let flags: u8 = kani::any();
+        let pad: u16 = kani::any();
+        let _ = pad;
+        let radial_ok = (flags & 1) != 0;
+        let joint_ok = (flags & 2) != 0;
+        let converged = (flags & 4) != 0;
+
+        let res = evaluate_compartment_contamination_and_identifiability(
+            0,
+            100,
+            true,
+            false,
+            false,
+            0,
+            50,
+            0,
+            50,
+            0,
+            50,
+            250,
+            300,
+            radial_ok,
+            joint_ok,
+            converged,
+            false,
+        );
+        if !radial_ok || !joint_ok {
+            assert_eq!(res.verdict, V055Decision::Deny);
+            assert!(res.kinematic_joint_or_nonconvergence_hold);
+        } else if !converged {
+            assert_eq!(res.verdict, V055Decision::Project);
+            assert!(res.kinematic_joint_or_nonconvergence_hold);
+        } else {
+            assert_eq!(res.verdict, V055Decision::Allow);
+        }
+        kani::cover!(res.verdict == V055Decision::Deny, "goal_150_1");
+        kani::cover!(res.verdict == V055Decision::Project, "goal_150_2");
+    }
+
+    #[kani::proof]
+    fn proof_event_driven_deadband_silence_requires_contiguous_fresh_heartbeat() {
+        use crate::indoubt_contention_identifiability_and_silence_tcb::{
+            evaluate_event_driven_silence_and_reconnect_refresh, V055Decision,
+        };
+
+        let seq_gap: u16 = kani::any();
+        let elapsed_hb: u32 = kani::any();
+        let max_hb: u32 = kani::any();
+        let flags: u8 = kani::any();
+        let cal_ok = (flags & 1) != 0;
+        let claim_ok = (flags & 2) != 0;
+
+        let res = evaluate_event_driven_silence_and_reconnect_refresh(
+            true,
+            seq_gap as u32,
+            elapsed_hb as u64,
+            max_hb as u64,
+            cal_ok,
+            false,
+            0,
+            true,
+            true,
+            1000,
+            false,
+            false,
+            2,
+            2,
+            false,
+            true,
+            claim_ok,
+        );
+        let hb_valid = seq_gap == 0 && max_hb > 0 && elapsed_hb <= max_hb && cal_ok;
+        assert_eq!(res.healthy_deadband_silence, hb_valid);
+        assert_eq!(res.unverified_telemetry_dropout, !hb_valid);
+        if !hb_valid && claim_ok {
+            assert_eq!(res.verdict, V055Decision::Deny);
+            assert!(res.premature_clearance_blocked);
+        }
+        kani::cover!(res.healthy_deadband_silence, "goal_151_1");
+        kani::cover!(res.unverified_telemetry_dropout, "goal_151_2");
+    }
+
+    #[kani::proof]
+    fn proof_post_reconnect_alarm_clearance_requires_fresh_ts_and_hysteresis_count() {
+        use crate::indoubt_contention_identifiability_and_silence_tcb::{
+            evaluate_event_driven_silence_and_reconnect_refresh, V055Decision,
+        };
+
+        let disc_ts: u32 = kani::any();
+        let cond_ts: u32 = kani::any();
+        let consec: u8 = kani::any();
+        let k_req_raw: u8 = kani::any();
+        let flags: u8 = kani::any();
+        let reconnected = (flags & 1) != 0;
+        let refreshed = (flags & 2) != 0;
+        let active = (flags & 4) != 0;
+        let k_req = ((k_req_raw & 3) as u32) + 2;
+
+        let res = evaluate_event_driven_silence_and_reconnect_refresh(
+            false,
+            0,
+            0,
+            1000,
+            true,
+            true,
+            disc_ts as u64,
+            reconnected,
+            refreshed,
+            cond_ts as u64,
+            active,
+            false,
+            consec as u32,
+            k_req,
+            false,
+            true,
+            true,
+        );
+        if !reconnected || !refreshed || cond_ts <= disc_ts || active || (consec as u32) < k_req {
+            assert!(!res.episode_confirmed_cleared);
+            assert_eq!(res.verdict, V055Decision::Deny);
+            assert!(res.premature_clearance_blocked);
+        } else {
+            assert!(res.episode_confirmed_cleared);
+            assert_eq!(res.verdict, V055Decision::Allow);
+        }
+        kani::cover!(res.premature_clearance_blocked, "goal_152_1");
+        kani::cover!(res.episode_confirmed_cleared, "goal_152_2");
+    }
 }
 
 #[cfg(test)]

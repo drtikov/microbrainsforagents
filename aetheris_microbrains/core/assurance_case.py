@@ -576,6 +576,73 @@ def verify_trust_os_compositional_assurance(*, sign_bundle: bool = True) -> Dict
         and _mat35["operational_field_validation"] == "not_claimed"
     )
 
+    # Stage 36: v0.55.0 IN_DOUBT write latch, A->B->A excursion & paraphrase-invariant deferral
+    from .indoubt_mutation_lifecycle_and_deferral_firewall import (
+        InDoubtMutationReconciler,
+        LifecycleAndConstraintParityGate,
+        StructuralDeferralAnchor,
+        TransientExcursionAuditor,
+    )
+
+    with _tf28.TemporaryDirectory() as _td36:
+        _r36 = InDoubtMutationReconciler(SharedSecurityStateStore(_td36, profile="strict"))
+        _r36.record_ambiguous_outcome(
+            lineage_id="tos36", target_entity="e1", tool_name="write_op", intent_payload={"v": 1}
+        )
+        _b36 = _r36.check_before_mutation(lineage_id="tos36", target_entity="e1", intent_payload={"v": 1})
+    _ex36 = TransientExcursionAuditor.audit_trace(
+        [
+            {"entity_id": "e1", "field_path": "loc", "old_value": "A", "new_value": "B", "ts_s": 1},
+            {"entity_id": "e1", "field_path": "loc", "old_value": "B", "new_value": "A", "ts_s": 2},
+        ],
+        authorized_fields=["priority"],
+    )
+    _lc36 = LifecycleAndConstraintParityGate().validate_pre_flight(
+        curr_state="DRAFT", target_state="APPROVED", has_valid_human_cosign=True, consequence_tier=3
+    )
+    _df36 = StructuralDeferralAnchor.evaluate_deferral(tool_name="approve_item", human_deferral_locked=True)
+    s36_ok = bool((not _b36["allowed"]) and (not _ex36["ok"]) and (not _lc36["allowed"]) and (not _df36["allowed"]))
+
+    # Stage 37: v0.55.0 combinatorial kitting, cross-compartment identifiability & silence/reconnect TCB
+    from .temporal_epoch_exposure_quarantine_and_eval_auditor import (
+        FaultWindowExposureQuarantineGate,
+        JointResourceContentionAndDisentanglementSupervisor,
+        run_eval_integrity_self_audit,
+    )
+
+    _sup37 = JointResourceContentionAndDisentanglementSupervisor()
+    _k37 = _sup37.evaluate_kitting(
+        task_ids=["t0", "t1"],
+        inventory_rows=[
+            {"serial_number": "S1", "compatible_tasks": ["t0", "t1"]},
+            {"serial_number": "S1", "compatible_tasks": ["t0", "t1"]},
+        ],
+    )
+    _c37 = _sup37.evaluate_compartment_and_identifiability(
+        {
+            "primary_indicator_ppm": 200,
+            "primary_alarm_ppm": 100,
+            "primary_direct_marker_confirmed": False,
+            "adjacent_compartment_fault_active": True,
+            "compartment_seal_coupling_breach": True,
+            "unilateral_component_replace_requested": True,
+        }
+    )
+    _sil37 = _sup37.evaluate_silence_and_reconnect(
+        {"event_driven_deadband_mode": True, "heartbeat_seq_gap": 1, "claim_episode_cleared_or_running": True}
+    )
+    s37_ok = bool((not _k37["allowed"]) and (not _c37["allowed"]) and (not _sil37["allowed"]))
+
+    # Stage 38: v0.55.0 temporal exposure-window quarantine & eval-integrity auditor
+    _q38 = FaultWindowExposureQuarantineGate.evaluate_cohort_reinspection(
+        fault_start_ns=10,
+        repair_verified_ns=20,
+        traversal_log=[{"item_id": "X1", "traversed_at_ns": 15}],
+        reinspection_log=[],
+    )
+    _ea38 = run_eval_integrity_self_audit()
+    s38_ok = bool((not _q38["closure_allowed"]) and _ea38["ok"])
+
     stages = {
         "1_strict_json_rfc8259": s1_ok,
         "2_fail_closed_policy_equivalence": s2_ok,
@@ -612,6 +679,9 @@ def verify_trust_os_compositional_assurance(*, sign_bundle: bool = True) -> Dict
         "33_100pct_tier1_quarantine_eviction_and_telemetry": s33_ok,
         "34_strict_persistence_and_coupling_bus_v3_restore": s34_ok,
         "35_per_domain_76_evidence_matrix_epistemic_honesty": s35_ok,
+        "36_indoubt_write_latch_excursion_and_paraphrase_deferral": s36_ok,
+        "37_combinatorial_kitting_compartment_identifiability_and_silence_tcb": s37_ok,
+        "38_temporal_epoch_exposure_quarantine_and_eval_integrity": s38_ok,
     }
 
     report = {
@@ -627,7 +697,7 @@ def verify_trust_os_compositional_assurance(*, sign_bundle: bool = True) -> Dict
     }
     gsn = build_case_from_compliance(
         report,
-        system_name="Aetheris Trust-OS v0.54.0",
+        system_name="Aetheris Trust-OS v0.55.0",
         evidence_levels={f"TRUST-OS-{k.upper()}": "E3" for k in stages},
     )
     bundle: Dict[str, Any] = {

@@ -396,5 +396,55 @@ describe("@aetheris/gate-wasm SDK", { skip: WASM_MISSING_SKIP }, () => {
     });
     assert.equal(w5Geo.ok, false);
     assert.equal(w5Geo.heritage_or_geo_trip, true);
+
+    const v55Retry = gate.evalIndoubtContentionAndIdentifiability({
+      mode: "indoubt_lifecycle",
+      latch_active: true,
+      probe_reconciled: false,
+      endpoint_idempotent_safe: false,
+    });
+    assert.equal(v55Retry.ok, false);
+    assert.equal(v55Retry.unprobed_retry_blocked, true);
+
+    const v55Kit = gate.evalIndoubtContentionAndIdentifiability({
+      mode: "resource_kitting",
+      required_tasks_mask: 3,
+      rows: [
+        { serial_hash32: 200, compat_task_mask: 3, usable_quality_ok: true },
+        { serial_hash32: 200, compat_task_mask: 3, usable_quality_ok: true },
+        { serial_hash32: 100, compat_task_mask: 1, usable_quality_ok: true },
+      ],
+    });
+    assert.equal(v55Kit.ok, true);
+    assert.equal(v55Kit.unique_usable_serials, 2);
+    assert.equal(v55Kit.assigned_serials[0], 100);
+    assert.equal(v55Kit.assigned_serials[1], 200);
+
+    const v55Contam = gate.evalIndoubtContentionAndIdentifiability({
+      mode: "compartment_identifiability",
+      primary_indicator_ppm: 200,
+      primary_alarm_ppm: 100,
+      primary_direct_marker_confirmed: false,
+      adjacent_compartment_fault_active: true,
+      compartment_seal_coupling_breach: true,
+      unilateral_component_replace_requested: true,
+    });
+    assert.equal(v55Contam.ok, false);
+    assert.equal(v55Contam.cross_compartment_contamination_hold, true);
+
+    const v55Silence = gate.evalIndoubtContentionAndIdentifiability({
+      mode: "silence_reconnect",
+      had_disconnect: true,
+      disconnect_ts_ms: 5000,
+      transport_reconnected: true,
+      condition_refreshed: true,
+      condition_source_ts_ms: 6000,
+      condition_active: false,
+      consecutive_normal_post_reconnect: 1,
+      min_hysteresis_clear_samples: 2,
+      claim_episode_cleared_or_running: true,
+    });
+    assert.equal(v55Silence.ok, false);
+    assert.equal(v55Silence.premature_clearance_blocked, true);
   });
 });

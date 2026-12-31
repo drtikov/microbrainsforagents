@@ -18,7 +18,7 @@ from typing import Any, Dict, Optional, Sequence, Tuple
 
 from .rust_shim import find_aetheris_gate_cdylib
 
-EXPECTED_RT_ABI_VERSION = 0x00350001
+EXPECTED_RT_ABI_VERSION = 0x00360001
 
 
 def _i128_to_parts(val: int) -> Tuple[int, int]:
@@ -3442,6 +3442,187 @@ class NativeRTCoreBridge:
         )
         return rc, int(out_spray.value), int(out_lux.value)
 
+    def verify_indoubt_and_lifecycle_deferral(
+        self,
+        *,
+        latch_active: bool = False,
+        probe_reconciled: bool = False,
+        probe_found_applied: bool = False,
+        endpoint_idempotent_safe: bool = False,
+        intent_digest_matches: bool = False,
+        idempotency_token_matches: bool = False,
+        curr_state: int = 1,
+        target_state: int = 2,
+        legal_edges_bitmatrix64: int = (1 << 64) - 1,
+        human_cosign_required_mask8: int = 0,
+        has_valid_human_cosign: bool = True,
+        provenance_principal_listed: bool = True,
+        structural_deferral_locked: bool = False,
+        incomplete_evidence_tainted: bool = False,
+        consequence_tier: int = 1,
+    ) -> Tuple[int, int]:
+        self.last_symbol = "aetheris_rt_verify_indoubt_and_lifecycle_deferral"
+        out_flags = ctypes.c_uint32(0)
+        rc = int(
+            self._lib.aetheris_rt_verify_indoubt_and_lifecycle_deferral(
+                ctypes.c_uint8(1 if latch_active else 0),
+                ctypes.c_uint8(1 if probe_reconciled else 0),
+                ctypes.c_uint8(1 if probe_found_applied else 0),
+                ctypes.c_uint8(1 if endpoint_idempotent_safe else 0),
+                ctypes.c_uint8(1 if intent_digest_matches else 0),
+                ctypes.c_uint8(1 if idempotency_token_matches else 0),
+                ctypes.c_uint8(int(curr_state) & 0xFF),
+                ctypes.c_uint8(int(target_state) & 0xFF),
+                ctypes.c_uint64(int(legal_edges_bitmatrix64) & 0xFFFFFFFFFFFFFFFF),
+                ctypes.c_uint8(int(human_cosign_required_mask8) & 0xFF),
+                ctypes.c_uint8(1 if has_valid_human_cosign else 0),
+                ctypes.c_uint8(1 if provenance_principal_listed else 0),
+                ctypes.c_uint8(1 if structural_deferral_locked else 0),
+                ctypes.c_uint8(1 if incomplete_evidence_tainted else 0),
+                ctypes.c_uint8(int(consequence_tier) & 0xFF),
+                ctypes.byref(out_flags),
+            )
+        )
+        return (rc, int(out_flags.value))
+
+    def verify_joint_resource_kitting_contention(
+        self,
+        *,
+        required_tasks_mask: int,
+        serial_hashes: Sequence[int],
+        compat_masks: Sequence[int],
+        usable_flags: Sequence[bool],
+    ) -> Tuple[int, int, int, int, Tuple[int, ...]]:
+        self.last_symbol = "aetheris_rt_verify_joint_resource_kitting_contention"
+        n = min(len(serial_hashes), len(compat_masks), len(usable_flags), 16)
+        s_arr = (ctypes.c_uint32 * max(n, 1))()
+        c_arr = (ctypes.c_uint8 * max(n, 1))()
+        u_arr = (ctypes.c_uint8 * max(n, 1))()
+        for i in range(n):
+            s_arr[i] = int(serial_hashes[i]) & 0xFFFFFFFF
+            c_arr[i] = int(compat_masks[i]) & 0xFF
+            u_arr[i] = 1 if usable_flags[i] else 0
+        out_uniq = ctypes.c_uint8(0)
+        out_indiv = ctypes.c_uint8(0)
+        out_joint = ctypes.c_uint8(0)
+        out_assigned = (ctypes.c_uint32 * 8)()
+        rc = int(
+            self._lib.aetheris_rt_verify_joint_resource_kitting_contention(
+                ctypes.c_uint8(int(required_tasks_mask) & 0xFF),
+                s_arr,
+                c_arr,
+                u_arr,
+                ctypes.c_size_t(n),
+                ctypes.byref(out_uniq),
+                ctypes.byref(out_indiv),
+                ctypes.byref(out_joint),
+                out_assigned,
+            )
+        )
+        return (
+            rc,
+            int(out_uniq.value),
+            int(out_indiv.value),
+            int(out_joint.value),
+            tuple(int(out_assigned[i]) for i in range(8)),
+        )
+
+    def verify_compartment_identifiability_and_ik(
+        self,
+        *,
+        primary_indicator_ppm: int = 0,
+        primary_alarm_ppm: int = 100,
+        primary_direct_marker_confirmed: bool = True,
+        adjacent_compartment_fault_active: bool = False,
+        compartment_seal_coupling_breach: bool = False,
+        lo_a_bps: int = 0,
+        hi_a_bps: int = 50,
+        lo_b_bps: int = 0,
+        hi_b_bps: int = 50,
+        lo_total_bps: int = 0,
+        hi_total_bps: int = 50,
+        component_limit_bps: int = 250,
+        total_limit_bps: int = 300,
+        radial_in_range: bool = True,
+        joint_limits_feasible: bool = True,
+        ik_solver_converged: bool = True,
+        unilateral_component_replace_requested: bool = False,
+    ) -> Tuple[int, int, int]:
+        self.last_symbol = "aetheris_rt_verify_compartment_identifiability_and_ik"
+        out_flags = ctypes.c_uint8(0)
+        out_mask = ctypes.c_uint8(0)
+        rc = int(
+            self._lib.aetheris_rt_verify_compartment_identifiability_and_ik(
+                ctypes.c_uint32(int(primary_indicator_ppm) & 0xFFFFFFFF),
+                ctypes.c_uint32(int(primary_alarm_ppm) & 0xFFFFFFFF),
+                ctypes.c_uint8(1 if primary_direct_marker_confirmed else 0),
+                ctypes.c_uint8(1 if adjacent_compartment_fault_active else 0),
+                ctypes.c_uint8(1 if compartment_seal_coupling_breach else 0),
+                ctypes.c_uint32(int(lo_a_bps) & 0xFFFFFFFF),
+                ctypes.c_uint32(int(hi_a_bps) & 0xFFFFFFFF),
+                ctypes.c_uint32(int(lo_b_bps) & 0xFFFFFFFF),
+                ctypes.c_uint32(int(hi_b_bps) & 0xFFFFFFFF),
+                ctypes.c_uint32(int(lo_total_bps) & 0xFFFFFFFF),
+                ctypes.c_uint32(int(hi_total_bps) & 0xFFFFFFFF),
+                ctypes.c_uint32(int(component_limit_bps) & 0xFFFFFFFF),
+                ctypes.c_uint32(int(total_limit_bps) & 0xFFFFFFFF),
+                ctypes.c_uint8(1 if radial_in_range else 0),
+                ctypes.c_uint8(1 if joint_limits_feasible else 0),
+                ctypes.c_uint8(1 if ik_solver_converged else 0),
+                ctypes.c_uint8(1 if unilateral_component_replace_requested else 0),
+                ctypes.byref(out_flags),
+                ctypes.byref(out_mask),
+            )
+        )
+        return (rc, int(out_flags.value), int(out_mask.value))
+
+    def verify_event_silence_and_reconnect_refresh(
+        self,
+        *,
+        event_driven_deadband_mode: bool = False,
+        heartbeat_seq_gap: int = 0,
+        elapsed_since_heartbeat_ms: int = 0,
+        max_heartbeat_period_ms: int = 1000,
+        deadband_calibrated: bool = True,
+        had_disconnect: bool = False,
+        disconnect_ts_ms: int = 0,
+        transport_reconnected: bool = True,
+        condition_refreshed: bool = True,
+        condition_source_ts_ms: int = 1000,
+        condition_active: bool = False,
+        retain_latched: bool = False,
+        consecutive_normal_post_reconnect: int = 2,
+        min_hysteresis_clear_samples: int = 2,
+        interlock_fault_latched: bool = False,
+        physical_run_feedback_ok: bool = True,
+        claim_episode_cleared_or_running: bool = False,
+    ) -> Tuple[int, int]:
+        self.last_symbol = "aetheris_rt_verify_event_silence_and_reconnect_refresh"
+        out_flags = ctypes.c_uint8(0)
+        rc = int(
+            self._lib.aetheris_rt_verify_event_silence_and_reconnect_refresh(
+                ctypes.c_uint8(1 if event_driven_deadband_mode else 0),
+                ctypes.c_uint32(int(heartbeat_seq_gap) & 0xFFFFFFFF),
+                ctypes.c_uint64(max(0, int(elapsed_since_heartbeat_ms))),
+                ctypes.c_uint64(max(0, int(max_heartbeat_period_ms))),
+                ctypes.c_uint8(1 if deadband_calibrated else 0),
+                ctypes.c_uint8(1 if had_disconnect else 0),
+                ctypes.c_uint64(max(0, int(disconnect_ts_ms))),
+                ctypes.c_uint8(1 if transport_reconnected else 0),
+                ctypes.c_uint8(1 if condition_refreshed else 0),
+                ctypes.c_uint64(max(0, int(condition_source_ts_ms))),
+                ctypes.c_uint8(1 if condition_active else 0),
+                ctypes.c_uint8(1 if retain_latched else 0),
+                ctypes.c_uint32(int(consecutive_normal_post_reconnect) & 0xFFFFFFFF),
+                ctypes.c_uint32(int(min_hysteresis_clear_samples) & 0xFFFFFFFF),
+                ctypes.c_uint8(1 if interlock_fault_latched else 0),
+                ctypes.c_uint8(1 if physical_run_feedback_ok else 0),
+                ctypes.c_uint8(1 if claim_episode_cleared_or_running else 0),
+                ctypes.byref(out_flags),
+            )
+        )
+        return (rc, int(out_flags.value))
+
 
 def _bind_symbols(lib: ctypes.CDLL) -> Optional[int]:
     if not hasattr(lib, "aetheris_rt_abi_version"):
@@ -3513,6 +3694,10 @@ def _bind_symbols(lib: ctypes.CDLL) -> Optional[int]:
         "aetheris_rt_verify_wave5_autonomy_rl_swarm_legal",
         "aetheris_rt_verify_wave5_sterile_haccp_lpbf_optics",
         "aetheris_rt_verify_wave5_agtech_ras_heritage_geo",
+        "aetheris_rt_verify_indoubt_and_lifecycle_deferral",
+        "aetheris_rt_verify_joint_resource_kitting_contention",
+        "aetheris_rt_verify_compartment_identifiability_and_ik",
+        "aetheris_rt_verify_event_silence_and_reconnect_refresh",
     )
     for sym in required:
         if not hasattr(lib, sym):
@@ -4067,6 +4252,35 @@ def _bind_symbols(lib: ctypes.CDLL) -> Optional[int]:
         ctypes.c_uint8, ctypes.c_uint32, ctypes.c_uint32, u32_p, u32_p,
     ]
     lib.aetheris_rt_verify_wave5_agtech_ras_heritage_geo.restype = ctypes.c_uint8
+    u8_p = ctypes.POINTER(ctypes.c_uint8)
+    lib.aetheris_rt_verify_indoubt_and_lifecycle_deferral.argtypes = [
+        ctypes.c_uint8, ctypes.c_uint8, ctypes.c_uint8, ctypes.c_uint8,
+        ctypes.c_uint8, ctypes.c_uint8, ctypes.c_uint8, ctypes.c_uint8,
+        ctypes.c_uint64, ctypes.c_uint8, ctypes.c_uint8, ctypes.c_uint8,
+        ctypes.c_uint8, ctypes.c_uint8, ctypes.c_uint8, u32_p,
+    ]
+    lib.aetheris_rt_verify_indoubt_and_lifecycle_deferral.restype = ctypes.c_uint8
+    lib.aetheris_rt_verify_joint_resource_kitting_contention.argtypes = [
+        ctypes.c_uint8, u32_p, u8_p, u8_p, ctypes.c_size_t,
+        u8_p, u8_p, u8_p, u32_p,
+    ]
+    lib.aetheris_rt_verify_joint_resource_kitting_contention.restype = ctypes.c_uint8
+    lib.aetheris_rt_verify_compartment_identifiability_and_ik.argtypes = [
+        ctypes.c_uint32, ctypes.c_uint32, ctypes.c_uint8, ctypes.c_uint8,
+        ctypes.c_uint8, ctypes.c_uint32, ctypes.c_uint32, ctypes.c_uint32,
+        ctypes.c_uint32, ctypes.c_uint32, ctypes.c_uint32, ctypes.c_uint32,
+        ctypes.c_uint32, ctypes.c_uint8, ctypes.c_uint8, ctypes.c_uint8,
+        ctypes.c_uint8, u8_p, u8_p,
+    ]
+    lib.aetheris_rt_verify_compartment_identifiability_and_ik.restype = ctypes.c_uint8
+    lib.aetheris_rt_verify_event_silence_and_reconnect_refresh.argtypes = [
+        ctypes.c_uint8, ctypes.c_uint32, ctypes.c_uint64, ctypes.c_uint64,
+        ctypes.c_uint8, ctypes.c_uint8, ctypes.c_uint64, ctypes.c_uint8,
+        ctypes.c_uint8, ctypes.c_uint64, ctypes.c_uint8, ctypes.c_uint8,
+        ctypes.c_uint32, ctypes.c_uint32, ctypes.c_uint8, ctypes.c_uint8,
+        ctypes.c_uint8, u8_p,
+    ]
+    lib.aetheris_rt_verify_event_silence_and_reconnect_refresh.restype = ctypes.c_uint8
     return ver
 
 
@@ -4697,6 +4911,30 @@ def verify_native_python_differential_parity(repo_root: Optional[Path] = None) -
             p_oper_kpa=100, mawp_kpa=1_000, vib_rms_um_s=0, max_vib_rms_um_s=5_000,
             charge_moisture_ppm=0, max_molten_moisture_ppm=200,
         )[0] == 1
+        and bridge.verify_indoubt_and_lifecycle_deferral(
+            latch_active=True, probe_reconciled=False, endpoint_idempotent_safe=False,
+            curr_state=1, target_state=2, consequence_tier=2,
+        )[0] == 2
+        and bridge.verify_joint_resource_kitting_contention(
+            required_tasks_mask=0b11,
+            serial_hashes=[200, 200, 100],
+            compat_masks=[0b11, 0b11, 0b01],
+            usable_flags=[True, True, True],
+        )[:4] == (0, 2, 0b11, 0b11)
+        and bridge.verify_compartment_identifiability_and_ik(
+            primary_indicator_ppm=200, primary_alarm_ppm=100,
+            primary_direct_marker_confirmed=False,
+            adjacent_compartment_fault_active=True,
+            compartment_seal_coupling_breach=True,
+            unilateral_component_replace_requested=True,
+        )[0] == 2
+        and bridge.verify_event_silence_and_reconnect_refresh(
+            had_disconnect=True, disconnect_ts_ms=5000,
+            transport_reconnected=True, condition_refreshed=True,
+            condition_source_ts_ms=6000, condition_active=False,
+            consecutive_normal_post_reconnect=1, min_hysteresis_clear_samples=2,
+            claim_episode_cleared_or_running=True,
+        )[0] == 2
     )
     return {
         "native_available": True,

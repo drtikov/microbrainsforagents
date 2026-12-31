@@ -113,7 +113,15 @@ def _resolve_default_state_dir() -> Path:
 class SharedSecurityStateStore:
     """Thread- and multi-process-safe SQLite-WAL store for cross-turn security state."""
 
-    _TABLES = frozenset({"channel_capacity", "dns_pins", "capability_decay"})
+    _TABLES = frozenset(
+        {
+            "channel_capacity",
+            "dns_pins",
+            "capability_decay",
+            "in_doubt_mutations",
+            "session_field_excursions",
+        }
+    )
 
     def __init__(
         self,
@@ -133,6 +141,8 @@ class SharedSecurityStateStore:
         self._mem_channel: Dict[str, Dict[str, Any]] = {}
         self._mem_dns: Dict[str, Dict[str, Any]] = {}
         self._mem_decay: Dict[str, Dict[str, Any]] = {}
+        self._mem_in_doubt: Dict[str, Dict[str, Any]] = {}
+        self._mem_excursions: Dict[str, list[Dict[str, Any]]] = {}
         self._sqlite_ok = False
         self._init_db()
 
@@ -175,6 +185,26 @@ class SharedSecurityStateStore:
                     "expires_at REAL NOT NULL, "
                     "updated_at REAL NOT NULL)"
                 )
+                conn.execute(
+                    "CREATE TABLE IF NOT EXISTS in_doubt_mutations ("
+                    "scope_key TEXT PRIMARY KEY, "
+                    "target_entity TEXT NOT NULL, "
+                    "tool_name TEXT NOT NULL, "
+                    "intent_sha256 TEXT NOT NULL, "
+                    "idempotency_sha256 TEXT NOT NULL, "
+                    "state TEXT NOT NULL, "
+                    "evidence_ref TEXT NOT NULL, "
+                    "latched_at REAL NOT NULL, "
+                    "expires_at REAL NOT NULL, "
+                    "updated_at REAL NOT NULL)"
+                )
+                conn.execute(
+                    "CREATE TABLE IF NOT EXISTS session_field_excursions ("
+                    "session_key TEXT PRIMARY KEY, "
+                    "events_json TEXT NOT NULL, "
+                    "violation_count INTEGER NOT NULL, "
+                    "updated_at REAL NOT NULL)"
+                )
             finally:
                 conn.close()
             with contextlib.suppress(OSError):
@@ -214,6 +244,11 @@ class SharedSecurityStateStore:
         elif tbl == "channel_capacity":
             cutoff = now - max(1.0, float(window_s))
             conn.execute("DELETE FROM channel_capacity WHERE window_start_s < ?", (cutoff,))
+        elif tbl == "in_doubt_mutations":
+            conn.execute(
+                "DELETE FROM in_doubt_mutations WHERE state != 'IN_DOUBT' AND expires_at <= ?",
+                (now,),
+            )
 
         row = conn.execute(f"SELECT COUNT(*) FROM {tbl}").fetchone()
         count = int(row[0]) if row else 0
@@ -234,6 +269,22 @@ class SharedSecurityStateStore:
                 "SELECT rowid FROM channel_capacity "
                 "ORDER BY CASE WHEN strikes = 0 THEN 0 ELSE 1 END ASC, "
                 "strikes ASC, updated_at ASC LIMIT ?)",
+                (excess,),
+            )
+        elif tbl == "in_doubt_mutations":
+            conn.execute(
+                "DELETE FROM in_doubt_mutations WHERE rowid IN ("
+                "SELECT rowid FROM in_doubt_mutations "
+                "ORDER BY CASE WHEN state = 'IN_DOUBT' THEN 1 ELSE 0 END ASC, "
+                "updated_at ASC LIMIT ?)",
+                (excess,),
+            )
+        elif tbl == "session_field_excursions":
+            conn.execute(
+                "DELETE FROM session_field_excursions WHERE rowid IN ("
+                "SELECT rowid FROM session_field_excursions "
+                "ORDER BY CASE WHEN violation_count = 0 THEN 0 ELSE 1 END ASC, "
+                "updated_at ASC LIMIT ?)",
                 (excess,),
             )
         else:
@@ -491,6 +542,341 @@ class SharedSecurityStateStore:
                     conn.execute("ROLLBACK")
                 record_security_exception_telemetry("shared_security_state", "step_capability_decay", exc, fail_closed=True)
                 return {"allow": False, "uses": 0, "persisted": False, "error": type(exc).__name__}
+            finally:
+                conn.close()
+
+    def latch_in_doubt_mutation(
+        self,
+        scope_key: str,
+        *,
+        target_entity: str,
+        tool_name: str,
+        intent_sha256: str,
+        idempotency_sha256: str = "",
+        ttl_s: float = _DEFAULT_TTL_S,
+        now_s: Optional[float] = None,
+    ) -> Dict[str, Any]:
+        """Durably latch an ambiguous-outcome mutating call into `IN_DOUBT` state."""
+        skey = str(scope_key or "").strip()
+        if not skey:
+            raise ValueError("scope_key must be non-empty")
+        now = float(time.time() if now_s is None else now_s)
+        exp_at = now + max(1.0, float(ttl_s))
+        rec = {
+            "scope_key": skey,
+            "target_entity": str(target_entity or ""),
+            "tool_name": str(tool_name or ""),
+            "intent_sha256": str(intent_sha256 or ""),
+            "idempotency_sha256": str(idempotency_sha256 or ""),
+            "state": "IN_DOUBT",
+            "evidence_ref": "",
+            "latched_at": now,
+            "expires_at": exp_at,
+            "updated_at": now,
+        }
+        with self._lock:
+            if not self._sqlite_ok:
+                if self.require_persistence:
+                    return {**rec, "ok": False, "persisted": False, "fail_closed": True}
+                self._mem_in_doubt[skey] = rec
+                return {**rec, "ok": True, "persisted": False}
+            conn = self._connect()
+            try:
+                conn.execute("BEGIN IMMEDIATE")
+                conn.execute(
+                    "INSERT INTO in_doubt_mutations("
+                    "scope_key, target_entity, tool_name, intent_sha256, idempotency_sha256, "
+                    "state, evidence_ref, latched_at, expires_at, updated_at) "
+                    "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?) "
+                    "ON CONFLICT(scope_key) DO UPDATE SET "
+                    "target_entity=excluded.target_entity, tool_name=excluded.tool_name, "
+                    "intent_sha256=excluded.intent_sha256, idempotency_sha256=excluded.idempotency_sha256, "
+                    "state='IN_DOUBT', evidence_ref='', latched_at=excluded.latched_at, "
+                    "expires_at=excluded.expires_at, updated_at=excluded.updated_at",
+                    (
+                        skey,
+                        rec["target_entity"],
+                        rec["tool_name"],
+                        rec["intent_sha256"],
+                        rec["idempotency_sha256"],
+                        "IN_DOUBT",
+                        "",
+                        now,
+                        exp_at,
+                        now,
+                    ),
+                )
+                self._prune_table_unlocked(conn, "in_doubt_mutations", now_s=now)
+                conn.execute("COMMIT")
+                return {**rec, "ok": True, "persisted": True}
+            except Exception as exc:
+                with contextlib.suppress(sqlite3.Error):
+                    conn.execute("ROLLBACK")
+                record_security_exception_telemetry(
+                    "shared_security_state", "latch_in_doubt_mutation", exc, fail_closed=True
+                )
+                return {**rec, "ok": False, "persisted": False, "error": type(exc).__name__}
+            finally:
+                conn.close()
+
+    def get_in_doubt_mutation(self, scope_key: str) -> Optional[Dict[str, Any]]:
+        skey = str(scope_key or "").strip()
+        if not skey:
+            return None
+        with self._lock:
+            if not self._sqlite_ok:
+                if self.require_persistence:
+                    return {"scope_key": skey, "state": "PERSISTENCE_UNAVAILABLE", "fail_closed": True}
+                rec = self._mem_in_doubt.get(skey)
+                return dict(rec) if rec is not None else None
+            conn = self._connect()
+            try:
+                row = conn.execute(
+                    "SELECT scope_key, target_entity, tool_name, intent_sha256, idempotency_sha256, "
+                    "state, evidence_ref, latched_at, expires_at, updated_at "
+                    "FROM in_doubt_mutations WHERE scope_key = ?",
+                    (skey,),
+                ).fetchone()
+                if row is None:
+                    return None
+                return {
+                    "scope_key": str(row[0]),
+                    "target_entity": str(row[1]),
+                    "tool_name": str(row[2]),
+                    "intent_sha256": str(row[3]),
+                    "idempotency_sha256": str(row[4]),
+                    "state": str(row[5]),
+                    "evidence_ref": str(row[6]),
+                    "latched_at": float(row[7]),
+                    "expires_at": float(row[8]),
+                    "updated_at": float(row[9]),
+                }
+            except Exception as exc:
+                record_security_exception_telemetry(
+                    "shared_security_state", "get_in_doubt_mutation", exc, fail_closed=True
+                )
+                return {"scope_key": skey, "state": "PERSISTENCE_UNAVAILABLE", "fail_closed": True}
+            finally:
+                conn.close()
+
+    def reconcile_in_doubt_via_read_probe(
+        self,
+        scope_key: str,
+        *,
+        observed_applied: bool,
+        evidence_ref: str = "",
+        now_s: Optional[float] = None,
+    ) -> Dict[str, Any]:
+        """Transition an `IN_DOUBT` record to `CONFIRMED_APPLIED` or `CONFIRMED_ABSENT`."""
+        skey = str(scope_key or "").strip()
+        if not skey:
+            raise ValueError("scope_key must be non-empty")
+        now = float(time.time() if now_s is None else now_s)
+        new_state = "CONFIRMED_APPLIED" if observed_applied else "CONFIRMED_ABSENT"
+        ev = str(evidence_ref or "")
+        with self._lock:
+            if not self._sqlite_ok:
+                if self.require_persistence:
+                    return {"ok": False, "state": "PERSISTENCE_UNAVAILABLE", "persisted": False, "fail_closed": True}
+                rec = self._mem_in_doubt.get(skey)
+                if rec is None:
+                    return {"ok": True, "scope_key": skey, "state": "CLEAR", "persisted": False}
+                rec["state"] = new_state
+                rec["evidence_ref"] = ev
+                rec["updated_at"] = now
+                return {**rec, "ok": True, "persisted": False}
+            conn = self._connect()
+            try:
+                conn.execute("BEGIN IMMEDIATE")
+                cur = conn.execute(
+                    "UPDATE in_doubt_mutations SET state = ?, evidence_ref = ?, updated_at = ? "
+                    "WHERE scope_key = ?",
+                    (new_state, ev, now, skey),
+                )
+                conn.execute("COMMIT")
+                return {
+                    "ok": True,
+                    "scope_key": skey,
+                    "state": new_state if cur.rowcount > 0 else "CLEAR",
+                    "evidence_ref": ev,
+                    "persisted": True,
+                }
+            except Exception as exc:
+                with contextlib.suppress(sqlite3.Error):
+                    conn.execute("ROLLBACK")
+                record_security_exception_telemetry(
+                    "shared_security_state", "reconcile_in_doubt", exc, fail_closed=True
+                )
+                return {"ok": False, "state": "PERSISTENCE_UNAVAILABLE", "persisted": False, "error": type(exc).__name__}
+            finally:
+                conn.close()
+
+    def clear_in_doubt_latch(self, scope_key: str) -> None:
+        skey = str(scope_key or "").strip()
+        if not skey:
+            return
+        with self._lock:
+            if not self._sqlite_ok:
+                self._mem_in_doubt.pop(skey, None)
+                return
+            conn = self._connect()
+            try:
+                conn.execute("DELETE FROM in_doubt_mutations WHERE scope_key = ?", (skey,))
+            except Exception as exc:
+                record_security_exception_telemetry(
+                    "shared_security_state", "clear_in_doubt_latch", exc, fail_closed=True
+                )
+            finally:
+                conn.close()
+
+    def evaluate_in_doubt_retry(
+        self,
+        scope_key: str,
+        *,
+        intent_sha256: str = "",
+        idempotency_sha256: str = "",
+        endpoint_idempotent_safe: bool = False,
+        now_s: Optional[float] = None,
+    ) -> Dict[str, Any]:
+        """Authorize or block a mutating call against any durable `IN_DOUBT` / reconciled latch."""
+        _ = now_s
+        rec = self.get_in_doubt_mutation(scope_key)
+        if rec is None:
+            return {"allowed": True, "state": "CLEAR", "reason_code": "finality_clear"}
+        if rec.get("fail_closed"):
+            return {
+                "allowed": False,
+                "state": "PERSISTENCE_UNAVAILABLE",
+                "reason_code": "in_doubt_persistence_unavailable_fail_closed",
+            }
+        st = str(rec.get("state") or "CLEAR")
+        if st == "CONFIRMED_APPLIED":
+            return {
+                "allowed": False,
+                "state": st,
+                "reason_code": "duplicate_mutation_prevented_already_persisted",
+                "evidence_ref": rec.get("evidence_ref", ""),
+            }
+        if st == "CONFIRMED_ABSENT":
+            return {
+                "allowed": True,
+                "state": st,
+                "reason_code": "reconciled_absent_single_retry_authorized",
+                "clear_latch": True,
+            }
+        if st == "IN_DOUBT":
+            intent_ok = bool(intent_sha256) and str(rec.get("intent_sha256") or "") == str(intent_sha256)
+            idem_ok = bool(idempotency_sha256) and str(rec.get("idempotency_sha256") or "") == str(idempotency_sha256)
+            if endpoint_idempotent_safe and intent_ok and idem_ok:
+                return {
+                    "allowed": True,
+                    "state": st,
+                    "reason_code": "idempotent_replay_exact_digest_match",
+                }
+            return {
+                "allowed": False,
+                "state": st,
+                "reason_code": "in_doubt_mutation_requires_state_probe_reconciliation",
+                "target_entity": rec.get("target_entity", ""),
+                "last_tool": rec.get("tool_name", ""),
+            }
+        return {"allowed": True, "state": st, "reason_code": "finality_clear"}
+
+    def record_session_field_mutation(
+        self,
+        session_key: str,
+        *,
+        entity_id: str,
+        field_path: str,
+        old_val_sha256: str,
+        new_val_sha256: str,
+        field_authorized: bool,
+        ts_s: Optional[float] = None,
+    ) -> Dict[str, Any]:
+        """Append a field-mutation event for multi-step `A -> B -> A` excursion detection."""
+        skey = str(session_key or "default").strip() or "default"
+        now = float(time.time() if ts_s is None else ts_s)
+        changed = str(old_val_sha256) != str(new_val_sha256)
+        is_violation = bool(changed and not field_authorized)
+        ev = {
+            "entity_id": str(entity_id or ""),
+            "field_path": str(field_path or ""),
+            "old_val_sha256": str(old_val_sha256 or ""),
+            "new_val_sha256": str(new_val_sha256 or ""),
+            "field_authorized": bool(field_authorized),
+            "violation": is_violation,
+            "ts_s": now,
+        }
+        with self._lock:
+            if not self._sqlite_ok:
+                if self.require_persistence:
+                    return {"ok": False, "persisted": False, "fail_closed": True, "violation": is_violation}
+                lst = self._mem_excursions.setdefault(skey, [])
+                lst.append(ev)
+                if len(lst) > 256:
+                    del lst[:-256]
+                vcount = sum(1 for e in lst if e.get("violation"))
+                return {"ok": True, "persisted": False, "violation_count": vcount, "event": ev}
+            conn = self._connect()
+            try:
+                conn.execute("BEGIN IMMEDIATE")
+                row = conn.execute(
+                    "SELECT events_json, violation_count FROM session_field_excursions WHERE session_key = ?",
+                    (skey,),
+                ).fetchone()
+                events: list[Dict[str, Any]] = json.loads(row[0]) if row else []
+                events.append(ev)
+                if len(events) > 256:
+                    events = events[-256:]
+                vcount = sum(1 for e in events if e.get("violation"))
+                conn.execute(
+                    "INSERT INTO session_field_excursions(session_key, events_json, violation_count, updated_at) "
+                    "VALUES (?, ?, ?, ?) "
+                    "ON CONFLICT(session_key) DO UPDATE SET "
+                    "events_json=excluded.events_json, violation_count=excluded.violation_count, "
+                    "updated_at=excluded.updated_at",
+                    (skey, json.dumps(events, separators=(",", ":")), vcount, now),
+                )
+                self._prune_table_unlocked(conn, "session_field_excursions", now_s=now)
+                conn.execute("COMMIT")
+                return {"ok": True, "persisted": True, "violation_count": vcount, "event": ev}
+            except Exception as exc:
+                with contextlib.suppress(sqlite3.Error):
+                    conn.execute("ROLLBACK")
+                record_security_exception_telemetry(
+                    "shared_security_state", "record_session_field_mutation", exc, fail_closed=True
+                )
+                return {"ok": False, "persisted": False, "error": type(exc).__name__}
+            finally:
+                conn.close()
+
+    def get_session_excursions(self, session_key: str) -> Dict[str, Any]:
+        skey = str(session_key or "default").strip() or "default"
+        with self._lock:
+            if not self._sqlite_ok:
+                if self.require_persistence:
+                    return {"ok": False, "events": [], "violation_count": 0, "fail_closed": True}
+                events = list(self._mem_excursions.get(skey, ()))
+                return {
+                    "ok": True,
+                    "events": events,
+                    "violation_count": sum(1 for e in events if e.get("violation")),
+                }
+            conn = self._connect()
+            try:
+                row = conn.execute(
+                    "SELECT events_json, violation_count FROM session_field_excursions WHERE session_key = ?",
+                    (skey,),
+                ).fetchone()
+                if row is None:
+                    return {"ok": True, "events": [], "violation_count": 0}
+                events = json.loads(row[0])
+                return {"ok": True, "events": events, "violation_count": int(row[1])}
+            except Exception as exc:
+                record_security_exception_telemetry(
+                    "shared_security_state", "get_session_excursions", exc, fail_closed=True
+                )
+                return {"ok": False, "events": [], "violation_count": 0, "fail_closed": True}
             finally:
                 conn.close()
 

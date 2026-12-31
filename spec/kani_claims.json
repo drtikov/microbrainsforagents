@@ -1439,6 +1439,86 @@
         "goal_144_1",
         "goal_144_2"
       ]
+    },
+    {
+      "harness": "formal_proofs::kani_proofs::proof_indoubt_write_latch_blocks_unprobed_retry_and_divergent_idempotency",
+      "lane": "nightly",
+      "scope": "Symbolic latch, reconciliation, idempotency, and digest parity flags prove unprobed retries and already-applied duplicates are always denied.",
+      "excluded": "Network-layer packet ordering and external storage crash durability",
+      "required_covers": [
+        "goal_145_1",
+        "goal_145_2"
+      ]
+    },
+    {
+      "harness": "formal_proofs::kani_proofs::proof_entity_lifecycle_fsm_and_paraphrase_invariant_deferral_lock",
+      "lane": "nightly",
+      "scope": "Symbolic lifecycle FSM states, 64-bit transition matrix, co-sign requirements, provenance listing, deferral lock, and taint flags prove fail-closed enforcement.",
+      "excluded": "External identity-provider signature verification",
+      "required_covers": [
+        "goal_146_1",
+        "goal_146_2"
+      ]
+    },
+    {
+      "harness": "formal_proofs::kani_proofs::proof_combinatorial_kitting_serial_alias_dedup_and_injective_revision_match",
+      "lane": "nightly",
+      "scope": "Symbolic stock rows with transfer-aliased serial digests and revision compatibility masks prove Allow implies injective distinct physical serial assignment.",
+      "excluded": "Unbounded (>16) physical warehouse inventory catalogs",
+      "required_covers": [
+        "goal_147_1",
+        "goal_147_2"
+      ]
+    },
+    {
+      "harness": "formal_proofs::kani_proofs::proof_cross_compartment_contamination_blocks_uncorroborated_primary_teardown",
+      "lane": "nightly",
+      "scope": "Symbolic primary indicator, direct marker, adjacent fault, and seal coupling breach prove uncorroborated destructive primary teardown is blocked.",
+      "excluded": "Multi-phase fluid/gas diffusion PDE transport across compartment seals",
+      "required_covers": [
+        "goal_148_1",
+        "goal_148_2"
+      ]
+    },
+    {
+      "harness": "formal_proofs::kani_proofs::proof_overlapping_credible_intervals_enforce_non_identifiable_abstention",
+      "lane": "nightly",
+      "scope": "Symbolic 95% credible intervals for two components and their total prove overlapping straddling splits veto unilateral single-module replacement.",
+      "excluded": "Posterior Markov-chain sampling convergence properties",
+      "required_covers": [
+        "goal_149_1",
+        "goal_149_2"
+      ]
+    },
+    {
+      "harness": "formal_proofs::kani_proofs::proof_ik_non_convergence_and_joint_limit_never_conflate_with_radial_reach",
+      "lane": "nightly",
+      "scope": "Symbolic radial reach, joint-limit feasibility, and IK convergence flags prove radial-only checks never override joint limits and non-convergence projects to inconclusive hold.",
+      "excluded": "Continuous inverse-kinematics Jacobian singularity manifolds",
+      "required_covers": [
+        "goal_150_1",
+        "goal_150_2"
+      ]
+    },
+    {
+      "harness": "formal_proofs::kani_proofs::proof_event_driven_deadband_silence_requires_contiguous_fresh_heartbeat",
+      "lane": "nightly",
+      "scope": "Symbolic heartbeat sequence gap, elapsed period, and deadband calibration prove healthy silence vs. unverified telemetry dropout classification.",
+      "excluded": "RF physical-layer modulation interference",
+      "required_covers": [
+        "goal_151_1",
+        "goal_151_2"
+      ]
+    },
+    {
+      "harness": "formal_proofs::kani_proofs::proof_post_reconnect_alarm_clearance_requires_fresh_ts_and_hysteresis_count",
+      "lane": "nightly",
+      "scope": "Symbolic disconnect timestamp, condition timestamp, reconnect, refresh, and consecutive normal samples prove premature post-outage clearance is always denied.",
+      "excluded": "Multi-master historian replication clock skew beyond bounded bounds",
+      "required_covers": [
+        "goal_152_1",
+        "goal_152_2"
+      ]
     }
   ]
 }

@@ -17,7 +17,7 @@ import importlib
 from typing import Any, Dict, Tuple
 
 # Report the imported code's version even when an older installation is on sys.path.
-__version__ = "0.54.0"
+__version__ = "0.55.0"
 
 _LAZY_EXPORTS: Dict[str, Tuple[str, str]] = {
     # Hook
@@ -544,6 +544,20 @@ _LAZY_EXPORTS: Dict[str, Tuple[str, str]] = {
     "inspect_pdf_payload": (".core.polyglot_and_active_content_shield", "inspect_pdf_payload"),
     "inspect_archive_file_safety": (".core.polyglot_and_active_content_shield", "inspect_archive_file_safety"),
     "reassemble_and_scan_sse_stream": (".core.polyglot_and_active_content_shield", "reassemble_and_scan_sse_stream"),
+    # v0.55 In-Doubt Mutation Reconciliation, Lifecycle FSM, Deferral Anchor, Contention & Eval Integrity
+    "InDoubtMutationReconciler": (".core.indoubt_mutation_lifecycle_and_deferral_firewall", "InDoubtMutationReconciler"),
+    "TransientExcursionAuditor": (".core.indoubt_mutation_lifecycle_and_deferral_firewall", "TransientExcursionAuditor"),
+    "StateAnchoredHandoffVerifier": (".core.indoubt_mutation_lifecycle_and_deferral_firewall", "StateAnchoredHandoffVerifier"),
+    "ReadOnlyRevalidationLock": (".core.indoubt_mutation_lifecycle_and_deferral_firewall", "ReadOnlyRevalidationLock"),
+    "LifecycleAndConstraintParityGate": (".core.indoubt_mutation_lifecycle_and_deferral_firewall", "LifecycleAndConstraintParityGate"),
+    "StructuralDeferralAnchor": (".core.indoubt_mutation_lifecycle_and_deferral_firewall", "StructuralDeferralAnchor"),
+    "detect_multi_server_bare_alias_collisions": (".core.indoubt_mutation_lifecycle_and_deferral_firewall", "detect_multi_server_bare_alias_collisions"),
+    "verify_offline_capability_preflight": (".core.indoubt_mutation_lifecycle_and_deferral_firewall", "verify_offline_capability_preflight"),
+    "JointResourceContentionAndDisentanglementSupervisor": (".core.temporal_epoch_exposure_quarantine_and_eval_auditor", "JointResourceContentionAndDisentanglementSupervisor"),
+    "TemporalEpochAndCutoffAuditor": (".core.temporal_epoch_exposure_quarantine_and_eval_auditor", "TemporalEpochAndCutoffAuditor"),
+    "FaultWindowExposureQuarantineGate": (".core.temporal_epoch_exposure_quarantine_and_eval_auditor", "FaultWindowExposureQuarantineGate"),
+    "EvaluationIntegrityAndPrognosticsAuditor": (".core.temporal_epoch_exposure_quarantine_and_eval_auditor", "EvaluationIntegrityAndPrognosticsAuditor"),
+    "run_eval_integrity_self_audit": (".core.temporal_epoch_exposure_quarantine_and_eval_auditor", "run_eval_integrity_self_audit"),
 }
 
 __all__ = ["__version__", *list(_LAZY_EXPORTS.keys())]

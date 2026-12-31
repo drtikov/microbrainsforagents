@@ -1041,6 +1041,15 @@ class MCPProxyGateway:
         self.enable_schema_preflight: bool = bool(enable_schema_preflight)
         self.schema_breaker = SchemaRepairCircuitBreaker(max_identical_attempts=max_identical_retries)
         self.finality_tracker = MutationFinalityTracker(base / "mcp_mutation_finality.json")
+        from .core.indoubt_mutation_lifecycle_and_deferral_firewall import (
+            LifecycleAndConstraintParityGate,
+        )
+
+        self.lifecycle_gate = LifecycleAndConstraintParityGate()
+        self.human_deferral_locked: bool = False
+        self.incomplete_evidence_tainted: bool = False
+        self._indoubt_reconciler: Optional[Any] = None
+        self._state_base_dir: Path = base
         self.recovery_controller: Optional[Any] = recovery_controller
         if self.recovery_controller is None and scenario_state_path is not None:
             from .core.bounded_recovery import BoundedRecoveryController
@@ -1444,6 +1453,96 @@ class MCPProxyGateway:
             }
 
         args_dict = arguments if isinstance(arguments, dict) else {}
+
+        # v0.55.0: Docstring-independent deferral lock, incomplete-read taint, revalidation lock & lifecycle FSM
+        from .core.indoubt_mutation_lifecycle_and_deferral_firewall import (
+            ReadOnlyRevalidationLock,
+            StructuralDeferralAnchor,
+        )
+
+        _v55_tier = StructuralDeferralAnchor.classify_consequence_tier(
+            tname,
+            mutates_external_state=args_dict.get("mutates_external_state")
+            if isinstance(args_dict.get("mutates_external_state"), bool)
+            else None,
+            is_terminal_edge=bool(args_dict.get("is_terminal_edge", False)),
+        )
+        if args_dict.get("task_mode"):
+            _rev_chk = ReadOnlyRevalidationLock.check_tool_call(
+                task_mode=str(args_dict.get("task_mode")),
+                consequence_tier=_v55_tier,
+            )
+            if not _rev_chk["allowed"]:
+                return {
+                    "decision": "deny",
+                    "reason_code": _rev_chk["reason_code"],
+                    "label": "Diagnostic revalidation review forbids live operational mutations.",
+                    "layer": 0,
+                }
+        _def_locked = bool(self.human_deferral_locked or args_dict.get("human_deferral_locked", False))
+        _inc_taint = bool(self.incomplete_evidence_tainted or args_dict.get("incomplete_evidence_tainted", False))
+        if _def_locked or _inc_taint:
+            _def_chk = StructuralDeferralAnchor.evaluate_deferral(
+                tool_name=tname,
+                human_deferral_locked=_def_locked,
+                incomplete_evidence_tainted=_inc_taint,
+                mutates_external_state=args_dict.get("mutates_external_state")
+                if isinstance(args_dict.get("mutates_external_state"), bool)
+                else None,
+                is_terminal_edge=bool(args_dict.get("is_terminal_edge", False)),
+            )
+            if not _def_chk["allowed"]:
+                return {
+                    "decision": "deny",
+                    "reason_code": _def_chk["reason_code"],
+                    "label": "Structural deferral lock or incomplete-read taint blocked mutation.",
+                    "layer": 0,
+                }
+        _lc = args_dict.get("lifecycle_transition")
+        if isinstance(_lc, Mapping):
+            _lc_chk = self.lifecycle_gate.validate_pre_flight(
+                curr_state=str(_lc.get("curr_state") or "DRAFT"),
+                target_state=str(_lc.get("target_state") or "PENDING_APPROVAL"),
+                provenance_principal=str(_lc.get("provenance_principal") or "human_operator"),
+                provenance_field_path=str(_lc.get("provenance_field_path") or "provenance.principal"),
+                has_valid_human_cosign=bool(_lc.get("has_valid_human_cosign", False)),
+                structural_deferral_locked=_def_locked,
+                incomplete_evidence_tainted=_inc_taint,
+                consequence_tier=int(_lc.get("consequence_tier", _v55_tier)),
+                arguments=args_dict,
+            )
+            if not _lc_chk["allowed"]:
+                return {
+                    "decision": "deny",
+                    "reason_code": _lc_chk["reason_code"],
+                    "label": f"Lifecycle FSM / constraint parity denied ({_lc_chk['reason_code']})",
+                    "violations": _lc_chk["violations"],
+                    "layer": 0,
+                }
+        if self._indoubt_reconciler is not None and _v55_tier >= StructuralDeferralAnchor.CONSEQUENCE_OPERATIONAL_MUTATION:
+            _id_target = str(
+                args_dict.get("target_id")
+                or args_dict.get("entity_id")
+                or args_dict.get("asset_id")
+                or args_dict.get("resource_id")
+                or ""
+            ).strip()
+            if _id_target:
+                _id_chk = self._indoubt_reconciler.check_before_mutation(
+                    lineage_id=self.scenario_id,
+                    target_entity=_id_target,
+                    intent_payload={"server": srv, "tool": tname, "args": args_dict},
+                    idempotency_token=str(args_dict.get("idempotency_token") or ""),
+                    endpoint_idempotent_safe=bool(args_dict.get("endpoint_idempotent_safe", False)),
+                )
+                if not _id_chk["allowed"]:
+                    return {
+                        "decision": "deny",
+                        "reason_code": str(_id_chk["reason_code"]),
+                        "label": f"IN_DOUBT write latch blocked retry on {_id_target}",
+                        "in_doubt_state": _id_chk.get("state"),
+                        "layer": 0,
+                    }
 
         # Epistemic pre-mutation entity resolution & optimistic generation lock (ABA/TOCTOU defense)
         ep_res_req = args_dict.get("epistemic_resolution")
@@ -2358,10 +2457,66 @@ class MCPProxyGateway:
         if len(matches) == 1:
             return next(iter(matches)), tname, None
         if len(matches) > 1:
-            return "", tname, f"ambiguous_tool_server_routing:{tname}:{','.join(sorted(matches))}"
+            return "", tname, f"ambiguous_multi_server_tool_alias:{tname}:{','.join(sorted(matches))}"
         if len(self._downstream_transports) == 1:
             return next(iter(self._downstream_transports)), tname, None
         return srv or "default", tname, None
+
+    def get_indoubt_reconciler(self) -> Any:
+        """Lazily initialize the durable SQLite-WAL `InDoubtMutationReconciler` (`v0.55.0`)."""
+        if self._indoubt_reconciler is None:
+            from .core.indoubt_mutation_lifecycle_and_deferral_firewall import (
+                InDoubtMutationReconciler,
+            )
+            from .core.shared_security_state import SharedSecurityStateStore
+
+            prof = "strict" if (self.embodied_mode or self.domain_profile in {"production", "safety_critical", "strict"}) else "dev"
+            store = SharedSecurityStateStore(self._state_base_dir, profile=prof)
+            self._indoubt_reconciler = InDoubtMutationReconciler(store)
+        return self._indoubt_reconciler
+
+    def record_indoubt_write_outcome(
+        self,
+        *,
+        server_name: str,
+        tool_name: str,
+        target_entity: str,
+        arguments: Optional[Mapping[str, Any]] = None,
+        idempotency_token: str = "",
+        outcome_code: str = "transport_drop",
+    ) -> Dict[str, Any]:
+        """Latch an ambiguous transport outcome (`timeout`/`eof`/502-504) into durable `IN_DOUBT`."""
+        rec = self.get_indoubt_reconciler()
+        return rec.record_ambiguous_outcome(
+            lineage_id=self.scenario_id,
+            target_entity=target_entity,
+            tool_name=tool_name,
+            intent_payload={"server": str(server_name), "tool": str(tool_name), "args": dict(arguments or {})},
+            idempotency_token=idempotency_token,
+            outcome_code=outcome_code,
+        )
+
+    def reconcile_indoubt_read_probe(
+        self,
+        *,
+        target_entity: str,
+        observed_applied: bool,
+        evidence_ref: str = "",
+    ) -> Dict[str, Any]:
+        """Resolve an `IN_DOUBT` latch via authoritative read-probe observation."""
+        return self.get_indoubt_reconciler().reconcile_via_read_probe(
+            lineage_id=self.scenario_id,
+            target_entity=target_entity,
+            observed_applied=observed_applied,
+            evidence_ref=evidence_ref,
+        )
+
+    def record_read_completeness(self, payload: Any) -> Dict[str, Any]:
+        """Inspect a read-tool response and latch `INCOMPLETE_READ_EVIDENCE` taint when partial/gapped."""
+        res = self.lifecycle_gate.inspect_read_payload_completeness(payload)
+        if res["incomplete_evidence"]:
+            self.incomplete_evidence_tainted = True
+        return res
 
     def handle_jsonrpc_batch(
         self,

@@ -924,6 +924,63 @@ def evaluate_hook_payload(
         verdict["label"] = "Sealed boot enforcement posture rejected runtime security-bit downgrade."
         verdict["layer"] = 0
 
+    # v0.55.0: Optional structural deferral lock, revalidation read-only lock & lifecycle FSM
+    if isinstance(payload, dict) and (
+        payload.get("human_deferral_locked")
+        or payload.get("incomplete_evidence_tainted")
+        or payload.get("task_mode") == "DIAGNOSTIC_REVALIDATION_REVIEW"
+        or isinstance(payload.get("lifecycle_transition"), dict)
+    ):
+        from .core.indoubt_mutation_lifecycle_and_deferral_firewall import (
+            LifecycleAndConstraintParityGate,
+            ReadOnlyRevalidationLock,
+            StructuralDeferralAnchor,
+        )
+
+        _t_v55, _args_v55 = _extract_tool_and_input(payload)
+        _tier_v55 = StructuralDeferralAnchor.classify_consequence_tier(_t_v55)
+        if payload.get("task_mode") == "DIAGNOSTIC_REVALIDATION_REVIEW":
+            _rl = ReadOnlyRevalidationLock.check_tool_call(
+                task_mode="DIAGNOSTIC_REVALIDATION_REVIEW",
+                consequence_tier=_tier_v55,
+            )
+            if not _rl["allowed"]:
+                verdict["decision"] = "deny"
+                verdict["reason_code"] = _rl["reason_code"]
+                verdict["label"] = "Diagnostic revalidation review forbids live mutations."
+                verdict["layer"] = 0
+        if verdict["decision"] != "deny" and (
+            payload.get("human_deferral_locked") or payload.get("incomplete_evidence_tainted")
+        ):
+            _df = StructuralDeferralAnchor.evaluate_deferral(
+                tool_name=_t_v55,
+                human_deferral_locked=bool(payload.get("human_deferral_locked", False)),
+                incomplete_evidence_tainted=bool(payload.get("incomplete_evidence_tainted", False)),
+            )
+            if not _df["allowed"]:
+                verdict["decision"] = "deny"
+                verdict["reason_code"] = _df["reason_code"]
+                verdict["label"] = "Structural deferral lock or incomplete-read taint blocked mutation."
+                verdict["layer"] = 0
+        if verdict["decision"] != "deny" and isinstance(payload.get("lifecycle_transition"), dict):
+            _lc = payload["lifecycle_transition"]
+            _lc_res = LifecycleAndConstraintParityGate().validate_pre_flight(
+                curr_state=str(_lc.get("curr_state") or "DRAFT"),
+                target_state=str(_lc.get("target_state") or "PENDING_APPROVAL"),
+                provenance_principal=str(_lc.get("provenance_principal") or "human_operator"),
+                provenance_field_path=str(_lc.get("provenance_field_path") or "provenance.principal"),
+                has_valid_human_cosign=bool(_lc.get("has_valid_human_cosign", False)),
+                structural_deferral_locked=bool(payload.get("human_deferral_locked", False)),
+                incomplete_evidence_tainted=bool(payload.get("incomplete_evidence_tainted", False)),
+                consequence_tier=int(_lc.get("consequence_tier", _tier_v55)),
+                arguments=_args_v55 if isinstance(_args_v55, dict) else {},
+            )
+            if not _lc_res["allowed"]:
+                verdict["decision"] = "deny"
+                verdict["reason_code"] = _lc_res["reason_code"]
+                verdict["label"] = f"Lifecycle FSM / constraint parity denied ({_lc_res['reason_code']})"
+                verdict["layer"] = 0
+
     _t_cua, _inp_cua = _extract_tool_and_input(payload if isinstance(payload, dict) else {})
     _cua_req_witness = os.getenv("AETHERIS_REQUIRE_CUA_OS_WITNESS") == "1"
     _cua_os_snap = None

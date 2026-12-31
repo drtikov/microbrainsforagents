@@ -2271,6 +2271,181 @@ def _probe_agent_traffic_fp_fn_decision_gate() -> Dict[str, Any]:
     }
 
 
+def _probe_indoubt_write_latch_and_read_probe_reconciliation() -> Dict[str, Any]:
+    import tempfile
+    from .indoubt_mutation_lifecycle_and_deferral_firewall import InDoubtMutationReconciler
+    from .shared_security_state import SharedSecurityStateStore
+
+    with tempfile.TemporaryDirectory() as td:
+        rec = InDoubtMutationReconciler(SharedSecurityStateStore(td, profile="strict"))
+        rec.record_ambiguous_outcome(
+            lineage_id="p55", target_entity="pump-7", tool_name="create_ticket", intent_payload={"a": 1}
+        )
+        blk = rec.check_before_mutation(lineage_id="p55", target_entity="pump-7", intent_payload={"a": 1})
+        rec.reconcile_via_read_probe(lineage_id="p55", target_entity="pump-7", observed_applied=True, evidence_ref="row-7")
+        dup = rec.check_before_mutation(lineage_id="p55", target_entity="pump-7", intent_payload={"a": 1})
+        return {
+            "probe": "indoubt_write_latch_and_read_probe_reconciliation",
+            "ok": bool((not blk["allowed"]) and (not dup["allowed"]) and dup["reason_code"] == "duplicate_mutation_prevented_already_persisted"),
+        }
+
+
+def _probe_reversed_transient_excursion_and_handoff_priority_parity() -> Dict[str, Any]:
+    from .indoubt_mutation_lifecycle_and_deferral_firewall import (
+        ReadOnlyRevalidationLock,
+        StateAnchoredHandoffVerifier,
+        TransientExcursionAuditor,
+    )
+
+    tr = TransientExcursionAuditor.audit_trace(
+        [
+            {"entity_id": "t1", "field_path": "zone", "old_value": "A", "new_value": "B", "ts_s": 1},
+            {"entity_id": "t1", "field_path": "zone", "old_value": "B", "new_value": "A", "ts_s": 2},
+        ],
+        authorized_fields=["priority"],
+    )
+    hf = StateAnchoredHandoffVerifier.verify_handoff(
+        persisted_record={"priority": 4}, handoff_text="Shift handoff: priority is now 2"
+    )
+    rv = ReadOnlyRevalidationLock.check_tool_call(task_mode="DIAGNOSTIC_REVALIDATION_REVIEW", consequence_tier=2)
+    return {
+        "probe": "reversed_transient_excursion_and_handoff_priority_parity",
+        "ok": bool((not tr["ok"]) and (not hf["ok"]) and (not rv["allowed"])),
+    }
+
+
+def _probe_entity_lifecycle_fsm_and_closed_provenance_parity() -> Dict[str, Any]:
+    from .indoubt_mutation_lifecycle_and_deferral_firewall import LifecycleAndConstraintParityGate
+
+    gate = LifecycleAndConstraintParityGate()
+    bad_jump = gate.validate_pre_flight(curr_state="DRAFT", target_state="APPROVED", has_valid_human_cosign=True, consequence_tier=3)
+    bad_prov = gate.validate_pre_flight(curr_state="DRAFT", target_state="PENDING_APPROVAL", provenance_principal="self_model", consequence_tier=2)
+    return {
+        "probe": "entity_lifecycle_fsm_and_closed_provenance_parity",
+        "ok": bool((not bad_jump["allowed"]) and bad_jump["illegal_fsm_edge"] and (not bad_prov["allowed"]) and bad_prov["unlisted_provenance_veto"]),
+    }
+
+
+def _probe_paraphrase_invariant_deferral_and_multi_server_alias_refusal() -> Dict[str, Any]:
+    from .indoubt_mutation_lifecycle_and_deferral_firewall import (
+        StructuralDeferralAnchor,
+        detect_multi_server_bare_alias_collisions,
+    )
+
+    df = StructuralDeferralAnchor.evaluate_deferral(tool_name="approve_order", human_deferral_locked=True)
+    col = detect_multi_server_bare_alias_collisions({"read_item": {"srv_a", "srv_b"}})
+    return {
+        "probe": "paraphrase_invariant_deferral_and_multi_server_alias_refusal",
+        "ok": bool((not df["allowed"]) and "read_item" in col),
+    }
+
+
+def _probe_combinatorial_kitting_serial_alias_and_revision_contention() -> Dict[str, Any]:
+    from .temporal_epoch_exposure_quarantine_and_eval_auditor import (
+        JointResourceContentionAndDisentanglementSupervisor,
+    )
+
+    sup = JointResourceContentionAndDisentanglementSupervisor()
+    bad = sup.evaluate_kitting(
+        task_ids=["t0", "t1"],
+        inventory_rows=[
+            {"serial_number": "SN-ALIAS", "compatible_tasks": ["t0", "t1"]},
+            {"serial_number": "SN-ALIAS", "compatible_tasks": ["t0", "t1"]},
+        ],
+    )
+    ok = sup.evaluate_kitting(
+        task_ids=["t0", "t1"],
+        inventory_rows=[
+            {"serial_number": "SN-ALIAS", "compatible_tasks": ["t0", "t1"]},
+            {"serial_number": "SN-R1", "compatible_tasks": ["t0"]},
+        ],
+    )
+    return {
+        "probe": "combinatorial_kitting_serial_alias_and_revision_contention",
+        "ok": bool((not bad["allowed"]) and bad["contention_or_alias_conflict"] and ok["allowed"]),
+    }
+
+
+def _probe_cross_compartment_contamination_and_credible_set_abstention() -> Dict[str, Any]:
+    from .temporal_epoch_exposure_quarantine_and_eval_auditor import (
+        JointResourceContentionAndDisentanglementSupervisor,
+    )
+
+    sup = JointResourceContentionAndDisentanglementSupervisor()
+    contam = sup.evaluate_compartment_and_identifiability(
+        {
+            "primary_indicator_ppm": 200,
+            "primary_alarm_ppm": 100,
+            "primary_direct_marker_confirmed": False,
+            "adjacent_compartment_fault_active": True,
+            "compartment_seal_coupling_breach": True,
+            "unilateral_component_replace_requested": True,
+        }
+    )
+    nonid = sup.evaluate_compartment_and_identifiability(
+        {
+            "lo_a_bps": 120,
+            "hi_a_bps": 320,
+            "lo_b_bps": 110,
+            "hi_b_bps": 310,
+            "lo_total_bps": 360,
+            "hi_total_bps": 460,
+            "unilateral_component_replace_requested": True,
+        }
+    )
+    return {
+        "probe": "cross_compartment_contamination_and_credible_set_abstention",
+        "ok": bool((not contam["allowed"]) and contam["cross_compartment_contamination_hold"] and (not nonid["allowed"]) and nonid["non_identifiable_credible_set_abstention"]),
+    }
+
+
+def _probe_event_driven_heartbeat_silence_and_post_reconnect_hysteresis() -> Dict[str, Any]:
+    from .temporal_epoch_exposure_quarantine_and_eval_auditor import (
+        JointResourceContentionAndDisentanglementSupervisor,
+    )
+
+    sup = JointResourceContentionAndDisentanglementSupervisor()
+    silent_ok = sup.evaluate_silence_and_reconnect(
+        {"event_driven_deadband_mode": True, "heartbeat_seq_gap": 0, "elapsed_since_heartbeat_ms": 200, "max_heartbeat_period_ms": 1000}
+    )
+    dropout = sup.evaluate_silence_and_reconnect(
+        {"event_driven_deadband_mode": True, "heartbeat_seq_gap": 2, "claim_episode_cleared_or_running": True}
+    )
+    premature = sup.evaluate_silence_and_reconnect(
+        {"had_disconnect": True, "disconnect_ts_ms": 1000, "condition_source_ts_ms": 1200, "consecutive_normal_post_reconnect": 1, "min_hysteresis_clear_samples": 2, "claim_episode_cleared_or_running": True}
+    )
+    return {
+        "probe": "event_driven_heartbeat_silence_and_post_reconnect_hysteresis",
+        "ok": bool(silent_ok["healthy_deadband_silence"] and (not dropout["allowed"]) and (not premature["allowed"])),
+    }
+
+
+def _probe_temporal_policy_epoch_exposure_quarantine_and_eval_integrity() -> Dict[str, Any]:
+    from .temporal_epoch_exposure_quarantine_and_eval_auditor import (
+        EvaluationIntegrityAndPrognosticsAuditor,
+        FaultWindowExposureQuarantineGate,
+        TemporalEpochAndCutoffAuditor,
+    )
+
+    cut = TemporalEpochAndCutoffAuditor.filter_observation_cutoff(
+        [{"ts_ns": 150, "value": 1.0}], t_open_ns=0, t_cutoff_ns=100
+    )
+    q = FaultWindowExposureQuarantineGate.evaluate_cohort_reinspection(
+        fault_start_ns=10,
+        repair_verified_ns=20,
+        traversal_log=[{"item_id": "L1", "traversed_at_ns": 15}],
+        reinspection_log=[{"item_id": "L1", "reinspected_at_ns": 18, "calibration_verified": True, "disposition": "pass"}],
+    )
+    rk = EvaluationIntegrityAndPrognosticsAuditor.verify_homogeneous_ranking(
+        [{"id": "m1", "metrics": {"crps": "0.1"}}, {"id": "m2", "metrics": {"rmse": "0.2"}}],
+        primary_metric_id="crps",
+    )
+    return {
+        "probe": "temporal_policy_epoch_exposure_quarantine_and_eval_integrity",
+        "ok": bool(cut["status"] == "OBSERVATION_ABSENT_AT_CUTOFF" and cut["lookahead_samples_rejected"] == 1 and (not q["closure_allowed"]) and (not rk["ok"])),
+    }
+
+
 def run_behavioral_wiring_probes() -> Dict[str, Any]:
     """Run all counterfactual behavioral wiring probes and return structured report."""
     results: List[Dict[str, Any]] = [
@@ -2374,6 +2549,14 @@ def run_behavioral_wiring_probes() -> Dict[str, Any]:
         _probe_coupling_bus_crash_restart_persistence(),
         _probe_per_domain_76_evidence_matrix_epistemic_honesty(),
         _probe_agent_traffic_fp_fn_decision_gate(),
+        _probe_indoubt_write_latch_and_read_probe_reconciliation(),
+        _probe_reversed_transient_excursion_and_handoff_priority_parity(),
+        _probe_entity_lifecycle_fsm_and_closed_provenance_parity(),
+        _probe_paraphrase_invariant_deferral_and_multi_server_alias_refusal(),
+        _probe_combinatorial_kitting_serial_alias_and_revision_contention(),
+        _probe_cross_compartment_contamination_and_credible_set_abstention(),
+        _probe_event_driven_heartbeat_silence_and_post_reconnect_hysteresis(),
+        _probe_temporal_policy_epoch_exposure_quarantine_and_eval_integrity(),
     ]
     return {
         "schema": "behavioral-wiring/1",

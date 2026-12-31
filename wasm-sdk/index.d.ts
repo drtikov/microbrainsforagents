@@ -153,6 +153,11 @@ export interface AetherisWasmGate {
    * Evaluate Wave-5 complete `76/76` (`100.0%`) Tier-1 `#![no_std]` closure kernels (`v0.53.0`).
    */
   evalWave5CompleteTier1Closure(payload: string | Record<string, unknown>): Record<string, unknown>;
+  /**
+   * Evaluate `v0.55.0` `IN_DOUBT` write retry gate, lifecycle FSM, resource kitting,
+   * cross-compartment identifiability, and event-driven silence / reconnect kernels.
+   */
+  evalIndoubtContentionAndIdentifiability(payload: string | Record<string, unknown>): Record<string, unknown>;
 }
 
 /**

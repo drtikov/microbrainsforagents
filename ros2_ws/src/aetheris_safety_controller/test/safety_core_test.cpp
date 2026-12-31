@@ -33,7 +33,9 @@ int main() {
   for (unsigned i=0;i<22;++i)
     assert(std::abs(blend(i,20)-aetheris_rt_raised_cosine_blend(i,20))<1e-6);
   const auto alloc_before_cabi = allocations;
-  assert(aetheris_rt_abi_version() == 0x00350001u);
+  assert(aetheris_rt_abi_version() == 0x00360001u);
+  std::uint32_t v55_flags = 0;
+  assert(aetheris_rt_verify_indoubt_and_lifecycle_deferral(1, 0, 0, 0, 1, 1, 1, 2, ~0ULL, 0, 1, 1, 0, 0, 2, &v55_flags) == 2 && (v55_flags & 2u) != 0);
   assert(aetheris_rt_verify_plant_innovation_simplex(0, 0, 0, 10, 500, 1000, 100, 1, 150, 500, 0, 3, 0) == 1);
   std::uint32_t auth_q16 = 0;
   assert(aetheris_rt_verify_fieldbus_dc_sync_and_al_supervisory(40, 50, 500, 2, 2, 8, 0, 0, &auth_q16) == 0 && auth_q16 == 65536u);

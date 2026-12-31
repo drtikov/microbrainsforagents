@@ -1470,6 +1470,13 @@ def main(argv: Optional[List[str]] = None) -> int:
     p_dem.add_argument("--json", action="store_true", help="Output evidence matrix as JSON")
     p_dem.add_argument("--output", default=None, help="Optional path to write JSON matrix")
 
+    p_eia = sub.add_parser(
+        "eval-integrity-audit",
+        help="Run v0.55.0 asymmetric late-hazard prognostics, homogeneous ranking, and coverage-separated eval audit",
+    )
+    p_eia.add_argument("--bundle", default="", help="Optional JSON file path containing audit inputs")
+    p_eia.add_argument("--json", action="store_true", help="Output audit report as JSON")
+
     p_vd = sub.add_parser("verify-domains", help="Statically verify declarative domain cartridges (Mini-OS 21)")
     p_vd.add_argument("--json", action="store_true", help="Output domain verification report as JSON")
     p_vd.add_argument("--strict", action="store_true", help="Exit non-zero if any domain spec fails formal verification")
@@ -3723,6 +3730,50 @@ def main(argv: Optional[List[str]] = None) -> int:
         else:
             print(f"domain_evidence_matrix_ok={mat['ok']} verified={mat['verified_domains']}/{mat['total_domains']} field_validation={mat['operational_field_validation']}")
         return 0 if mat["ok"] else 2
+
+    if known.command == "eval-integrity-audit":
+        from .core.temporal_epoch_exposure_quarantine_and_eval_auditor import (
+            EvaluationIntegrityAndPrognosticsAuditor,
+            run_eval_integrity_self_audit,
+        )
+
+        bundle_path = str(getattr(known, "bundle", "") or "").strip()
+        if bundle_path:
+            payload = json.loads(Path(bundle_path).read_text(encoding="utf-8"))
+            prog = EvaluationIntegrityAndPrognosticsAuditor.evaluate_prognostics_risk(
+                payload.get("predictions") or (),
+                late_tolerance=payload.get("late_tolerance", "20"),
+                max_late_exceedance_rate=payload.get("max_late_exceedance_rate", "0.05"),
+                dataset_has_run_to_failure=bool(payload.get("dataset_has_run_to_failure", True)),
+                spec_requires_run_to_failure=bool(payload.get("spec_requires_run_to_failure", True)),
+            )
+            rank = EvaluationIntegrityAndPrognosticsAuditor.verify_homogeneous_ranking(
+                payload.get("entries") or (),
+                primary_metric_id=str(payload.get("primary_metric_id") or "crps"),
+                lower_is_better=bool(payload.get("lower_is_better", True)),
+            )
+            cov = EvaluationIntegrityAndPrognosticsAuditor.audit_coverage_and_contamination(
+                catalog_scenario_ids=payload.get("catalog_scenario_ids") or (),
+                trajectories=payload.get("trajectories") or (),
+            )
+            rep = {
+                "schema": "eval-integrity-audit/v1",
+                "ok": bool(prog["ok"] and rank["ok"] and cov["ok"]),
+                "prognostics": prog,
+                "ranking": rank,
+                "coverage": cov,
+            }
+        else:
+            rep = run_eval_integrity_self_audit()
+        if known.json:
+            print(json.dumps(rep, indent=2, ensure_ascii=False))
+        else:
+            print(
+                f"eval_integrity_audit_ok={rep['ok']} "
+                f"late_rate={rep['prognostics'].get('late_exceedance_rate')} "
+                f"coverage_pct={rep['coverage'].get('coverage_pct')}"
+            )
+        return 0 if rep["ok"] else 2
 
     if known.command == "verify-domains":
         from .core.domain_cartridges import build_builtin_domain_specs

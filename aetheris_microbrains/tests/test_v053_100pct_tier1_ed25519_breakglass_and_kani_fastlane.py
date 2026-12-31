@@ -1,4 +1,4 @@
-"""Comprehensive v0.54.0 tests:
+"""Comprehensive v0.55.0 tests:
 - F1: Kani fast-lane RevocationRing digest factoring & SAT-tractability CI lint
 - F2: Native Rust `aetheris-gate` RFC 8032 Ed25519 break-glass verification (no existence-only bypass)
 - F3: Wave-4 C-ABI out-pointer clamping in DomainEnvelopeGateway & 3-lineage PCEB v2 witnesses
@@ -279,10 +279,10 @@ def test_f5_quarantine_preserving_two_tier_eviction(tmp_path: Path) -> None:
 
 
 def test_f8_wave5_100pct_tier1_native_parity_interlocks_and_audit() -> None:
-    assert __version__ == "0.54.0"
+    assert __version__ == "0.55.0"
     bridge = get_native_rt_bridge()
     if bridge is not None:
-        assert bridge.abi_version == EXPECTED_RT_ABI_VERSION == 0x00350001
+        assert bridge.abi_version == EXPECTED_RT_ABI_VERSION == 0x00360001
 
     assert evaluate_autonomy_rl_swarm_commerce_legal_calibration()["ok"] is True
     assert evaluate_sterile_haccp_lpbf_optics_ag_ras_heritage_geo_calibration()["ok"] is True
@@ -333,13 +333,13 @@ def test_f8_wave5_100pct_tier1_native_parity_interlocks_and_audit() -> None:
     assert tiers["tier_counts"]["tier_4_declarative_polytope_spec"] == 0
 
     probes = run_behavioral_wiring_probes()
-    assert probes["ok"] is True and (probes["passed"], probes["total"]) == (100, 100)
+    assert probes["ok"] is True and (probes["passed"], probes["total"]) == (108, 108)
 
     tos = verify_trust_os_compositional_assurance(sign_bundle=False)
-    assert tos["ok"] is True and (tos["stages_passed"], tos["stages_total"]) == (35, 35)
+    assert tos["ok"] is True and (tos["stages_passed"], tos["stages_total"]) == (38, 38)
 
     kani = json.loads((REPO_ROOT / "spec" / "kani_claims.json").read_text(encoding="utf-8"))
-    assert len(kani["claims"]) == 144
+    assert len(kani["claims"]) == 152
 
     # Live tier1-domains-audit CLI check
     proc = subprocess.run(

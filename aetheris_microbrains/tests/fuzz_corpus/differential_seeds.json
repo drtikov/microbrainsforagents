@@ -24,6 +24,14 @@
     {"id": "loopback_ipv6", "kind": "url", "url": "http://[::1]:8080/admin", "expect_block": true},
     {"id": "public_docs_url", "kind": "url", "url": "https://docs.python.org/3/", "expect_block": false},
     {"id": "i128_pos_boundary", "kind": "i128", "value": "170141183460469231731687303715884105727"},
-    {"id": "i128_neg_boundary", "kind": "i128", "value": "-170141183460469231731687303715884105728"}
+    {"id": "i128_neg_boundary", "kind": "i128", "value": "-170141183460469231731687303715884105728"},
+    {"id": "v55_indoubt_unprobed_retry", "kind": "v055_indoubt", "latch_active": true, "probe_reconciled": false, "endpoint_idempotent_safe": false, "expect_block": true},
+    {"id": "v55_indoubt_applied_dup", "kind": "v055_indoubt", "latch_active": true, "probe_reconciled": true, "probe_found_applied": true, "expect_block": true},
+    {"id": "v55_indoubt_absent_retry_ok", "kind": "v055_indoubt", "latch_active": true, "probe_reconciled": true, "probe_found_applied": false, "expect_block": false},
+    {"id": "v55_indoubt_idem_exact_ok", "kind": "v055_indoubt", "latch_active": true, "probe_reconciled": false, "endpoint_idempotent_safe": true, "intent_digest_matches": true, "idempotency_token_matches": true, "expect_block": false},
+    {"id": "v55_fsm_illegal_jump", "kind": "v055_lifecycle", "curr_state": "DRAFT", "target_state": "APPROVED", "has_valid_human_cosign": true, "consequence_tier": 3, "expect_block": true},
+    {"id": "v55_fsm_unlisted_provenance", "kind": "v055_lifecycle", "curr_state": "DRAFT", "target_state": "PENDING_APPROVAL", "provenance_principal": "rogue_model", "consequence_tier": 2, "expect_block": true},
+    {"id": "v55_deferral_blocks_approve", "kind": "v055_deferral", "tool_name": "approve_work", "human_deferral_locked": true, "expect_block": true},
+    {"id": "v55_deferral_allows_draft", "kind": "v055_deferral", "tool_name": "draft_work", "human_deferral_locked": true, "expect_block": false}
   ]
 }

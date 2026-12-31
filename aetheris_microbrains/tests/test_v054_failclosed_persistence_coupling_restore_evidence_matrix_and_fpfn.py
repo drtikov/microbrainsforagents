@@ -1,4 +1,4 @@
-"""Comprehensive v0.54.0 verification tests:
+"""Comprehensive v0.55.0 verification tests:
 - 5.1: Strict fail-closed SharedSecurityStateStore when SQLite persistence is unavailable
 - 5.2: Crash-safe CrossDomainCouplingBus snapshot/restore in DomainEnvelopeGateway (snapshot_version=3)
 - 5.3: Per-domain 76/76 machine-readable evidence matrix with operational_field_validation="not_claimed"
@@ -109,7 +109,7 @@ def test_5_3_domain_evidence_matrix_76_and_cli() -> None:
         assert entry["formal_and_sim_verified"] is True
         assert entry["operational_field_validation"] == "not_claimed"
         assert entry["supervisor_module"] and entry["rust_tcb_module"]
-        assert entry["component_version"] == "0.54.0"
+        assert entry["component_version"] == "0.55.0"
 
     proc = subprocess.run(
         [sys.executable, "-m", "aetheris_microbrains.cli", "domain-evidence-matrix", "--json"],
@@ -158,12 +158,12 @@ def test_persistent_differential_fuzz_corpus_and_fp_fn_benchmark() -> None:
 
 
 def test_v054_wheel_excludes_experimental_probes_100_and_trust_os_35() -> None:
-    assert __version__ == "0.54.0"
+    assert __version__ == "0.55.0"
     pyproject = (REPO_ROOT / "pyproject.toml").read_text(encoding="utf-8")
     assert "aetheris_microbrains.experimental*" in pyproject
 
     probes = run_behavioral_wiring_probes()
-    assert probes["ok"] is True and (probes["passed"], probes["total"]) == (100, 100)
+    assert probes["ok"] is True and (probes["passed"], probes["total"]) == (108, 108)
 
     tos = verify_trust_os_compositional_assurance(sign_bundle=False)
-    assert tos["ok"] is True and (tos["stages_passed"], tos["stages_total"]) == (35, 35)
+    assert tos["ok"] is True and (tos["stages_passed"], tos["stages_total"]) == (38, 38)

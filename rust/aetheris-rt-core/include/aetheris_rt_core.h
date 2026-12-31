@@ -407,6 +407,84 @@ int32_t aetheris_rt_verify_semantic_oracle_adequacy(
     int32_t sut_newly_mocked_in_existing_test
 );
 
+/** Evaluate v0.55.0 IN_DOUBT write retry latch and entity lifecycle FSM / deferral lock. */
+uint8_t aetheris_rt_verify_indoubt_and_lifecycle_deferral(
+    uint8_t latch_active,
+    uint8_t probe_reconciled,
+    uint8_t probe_found_applied,
+    uint8_t endpoint_idempotent_safe,
+    uint8_t intent_digest_matches,
+    uint8_t idempotency_token_matches,
+    uint8_t curr_state,
+    uint8_t target_state,
+    uint64_t legal_edges_bitmatrix64,
+    uint8_t human_cosign_required_mask8,
+    uint8_t has_valid_human_cosign,
+    uint8_t provenance_principal_listed,
+    uint8_t structural_deferral_locked,
+    uint8_t incomplete_evidence_tainted,
+    uint8_t consequence_tier,
+    uint32_t *out_flags
+);
+
+/** Evaluate v0.55.0 serial-alias-deduplicated exact bitmask bipartite resource kitting solver. */
+uint8_t aetheris_rt_verify_joint_resource_kitting_contention(
+    uint8_t required_tasks_mask,
+    const uint32_t *serial_hashes_ptr,
+    const uint8_t *compat_masks_ptr,
+    const uint8_t *usable_flags_ptr,
+    size_t row_count,
+    uint8_t *out_unique_usable,
+    uint8_t *out_indiv_feasible_mask,
+    uint8_t *out_joint_satisfied_mask,
+    uint32_t *out_assigned_serials8
+);
+
+/** Evaluate v0.55.0 cross-compartment contamination, credible-set abstention & IK non-convergence guard. */
+uint8_t aetheris_rt_verify_compartment_identifiability_and_ik(
+    uint32_t primary_indicator_ppm,
+    uint32_t primary_alarm_ppm,
+    uint8_t primary_direct_marker_confirmed,
+    uint8_t adjacent_compartment_fault_active,
+    uint8_t compartment_seal_coupling_breach,
+    uint32_t lo_a_bps,
+    uint32_t hi_a_bps,
+    uint32_t lo_b_bps,
+    uint32_t hi_b_bps,
+    uint32_t lo_total_bps,
+    uint32_t hi_total_bps,
+    uint32_t component_limit_bps,
+    uint32_t total_limit_bps,
+    uint8_t radial_in_range,
+    uint8_t joint_limits_feasible,
+    uint8_t ik_solver_converged,
+    uint8_t unilateral_component_replace_requested,
+    uint8_t *out_flags,
+    uint8_t *out_credible_mask
+);
+
+/** Evaluate v0.55.0 event-driven deadband silence vs. dropout & post-reconnect hysteresis refresh. */
+uint8_t aetheris_rt_verify_event_silence_and_reconnect_refresh(
+    uint8_t event_driven_deadband_mode,
+    uint32_t heartbeat_seq_gap,
+    uint64_t elapsed_since_heartbeat_ms,
+    uint64_t max_heartbeat_period_ms,
+    uint8_t deadband_calibrated,
+    uint8_t had_disconnect,
+    uint64_t disconnect_ts_ms,
+    uint8_t transport_reconnected,
+    uint8_t condition_refreshed,
+    uint64_t condition_source_ts_ms,
+    uint8_t condition_active,
+    uint8_t retain_latched,
+    uint32_t consecutive_normal_post_reconnect,
+    uint32_t min_hysteresis_clear_samples,
+    uint8_t interlock_fault_latched,
+    uint8_t physical_run_feedback_ok,
+    uint8_t claim_episode_cleared_or_running,
+    uint8_t *out_flags
+);
+
 #ifdef __cplusplus
 }
 #endif
