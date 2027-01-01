@@ -490,13 +490,32 @@ def export_mission_pceb_v2(host, mission_key):
     ]
     rcpt_ok = claimed and recv.get("receipt") is not None
     obs_ok = bool(v3["observations"].get("pre_dispatch_supported"))
-    # Legacy v2 projection ONLY; effect-bundle/3 rejects orders_db strictly as a physical sensor.
-    phys_witness = {
-        "observations": [
-            {"modality": "receiver_receipt_readback", "sensor_lineage_id": "orders_db", "satisfied": rcpt_ok},
-            {"modality": "inspection_view_evidence", "sensor_lineage_id": "inspection_camera", "satisfied": obs_ok},
-        ]
-    }
+    # Derive independent simulated sensor lineages directly from mission_events
+    # (never equate a database read-back / orders_db to a physical sensor).
+    phys_obs = []
+    try:
+        j_events, _ = Journal(host).read(mission_key)
+        obs_rows = [e["data"] for e in j_events if e.get("kind") == "observation"]
+        if obs_rows:
+            last_pkt = obs_rows[-1].get("response") or {}
+            frame = last_pkt.get("frame") or {}
+            ref = last_pkt.get("reference") or {}
+            cam_lineage = str(frame.get("source") or "inspection_camera")
+            ref_lineage = str(ref.get("source") or "reference_gauge")
+            cam_ok = bool(obs_ok and frame.get("value") is not None and frame.get("calibration") is not None)
+            ref_ok = bool(
+                obs_ok
+                and ref.get("value") is not None
+                and ref.get("calibration") is not None
+                and ref.get("calibration") != frame.get("calibration")
+            )
+            phys_obs = [
+                {"modality": "inspection_view_evidence", "sensor_lineage_id": cam_lineage, "satisfied": cam_ok},
+                {"modality": "reference_gauge_evidence", "sensor_lineage_id": ref_lineage, "satisfied": ref_ok},
+            ]
+    except (ValueError, KeyError, TypeError, OSError):
+        phys_obs = []
+    phys_witness = {"observations": phys_obs} if phys_obs else None
     return build_effect_bundle_v2(
         intent={
             "intent_id": str(ident["intent_id"]),

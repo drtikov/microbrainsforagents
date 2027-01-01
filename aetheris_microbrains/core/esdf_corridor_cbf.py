@@ -681,34 +681,40 @@ class TopologicalHomotopyGuide:
         )
         connect_r = max(2.6 * step_m, 3.0 * float(np.max(self.esdf_grid.voxel_size)))
 
-        diff = nodes[:, np.newaxis, :] - nodes[np.newaxis, :, :]
-        dist_mat = np.sqrt(np.sum(diff * diff, axis=-1))
-
         added_edges: set[Tuple[int, int]] = set()
 
-        def _try_add_edge(u: int, v: int) -> None:
+        def _try_add_edge(u: int, v: int, weight: float) -> None:
             key = (u, v) if u < v else (v, u)
             if u == v or key in added_edges:
                 return
             if self._is_segment_clear(nodes[u], nodes[v]):
-                w = float(dist_mat[u, v])
-                adj[u].append((v, w))
-                adj[v].append((u, w))
+                adj[u].append((v, weight))
+                adj[v].append((u, weight))
                 added_edges.add(key)
 
-        # Connect endpoints (start=0, goal=1) generously to nearest nodes
+        # Compute distances row-wise / in chunks to avoid O(N^2 * 3) dense float64 allocations.
+        connect_r_sq = connect_r * connect_r
         for ep in (0, 1):
-            order = np.argsort(dist_mat[ep])
+            d_ep = np.sqrt(np.sum((nodes - nodes[ep]) ** 2, axis=-1))
+            order = np.argsort(d_ep)
             for nbr in order[1 : min(n_nodes, 28)]:
-                _try_add_edge(ep, int(nbr))
+                ni = int(nbr)
+                _try_add_edge(ep, ni, float(d_ep[ni]))
 
-        # Connect sampled roadmap nodes within connect_r (capped per node)
-        for u in range(2, n_nodes):
-            nbrs = np.where((dist_mat[u] > 1e-9) & (dist_mat[u] <= connect_r))[0]
-            if nbrs.shape[0] > 18:
-                nbrs = nbrs[np.argsort(dist_mat[u, nbrs])[:18]]
-            for v in nbrs:
-                _try_add_edge(u, int(v))
+        chunk_size = 128
+        for start_u in range(2, n_nodes, chunk_size):
+            end_u = min(n_nodes, start_u + chunk_size)
+            diff_chunk = nodes[start_u:end_u, np.newaxis, :] - nodes[np.newaxis, :, :]
+            d2_chunk = np.sum(diff_chunk * diff_chunk, axis=-1)
+            for offset in range(end_u - start_u):
+                u = start_u + offset
+                d2_row = d2_chunk[offset]
+                nbrs = np.where((d2_row > 1e-18) & (d2_row <= connect_r_sq))[0]
+                if nbrs.shape[0] > 18:
+                    nbrs = nbrs[np.argsort(d2_row[nbrs])[:18]]
+                for v in nbrs:
+                    vi = int(v)
+                    _try_add_edge(u, vi, float(np.sqrt(d2_row[vi])))
 
         return nodes, adj
 
