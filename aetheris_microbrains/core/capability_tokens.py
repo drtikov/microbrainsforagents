@@ -22,7 +22,9 @@ import secrets
 import time
 from dataclasses import dataclass
 from enum import Enum
-from typing import Any, Dict, Iterable, List, Mapping, Optional, Sequence, Tuple, Union
+from typing import Any, Callable, Dict, Iterable, List, Mapping, Optional, Sequence, Tuple, Union
+
+ENROLLED_EFFECT_AUDIENCE = "aetheris:enrolled-effect/v1"
 
 
 def _coerce_str_tuple(value: Optional[Iterable[str]], field_name: str) -> Optional[Tuple[str, ...]]:
@@ -232,6 +234,7 @@ class CapabilityCaveat:
     bound_payee: Optional[str] = None
     bound_idempotency_key: Optional[str] = None
     policy_version: Optional[str] = None
+    audience: Optional[str] = None
 
     def __post_init__(self) -> None:
         object.__setattr__(self, "allowed_tools", _coerce_str_tuple(self.allowed_tools, "allowed_tools"))
@@ -286,6 +289,11 @@ class CapabilityCaveat:
             if not norm_pv:
                 raise ValueError("policy_version must not be empty")
             object.__setattr__(self, "policy_version", norm_pv)
+        if self.audience is not None:
+            norm_aud = str(self.audience).strip()
+            if not norm_aud:
+                raise ValueError("audience must not be empty")
+            object.__setattr__(self, "audience", norm_aud)
 
     def to_dict(self) -> Dict[str, Any]:
         """Serialize caveat into a deterministic JSON-compatible mapping."""
@@ -326,6 +334,8 @@ class CapabilityCaveat:
             data["bound_idempotency_key"] = self.bound_idempotency_key
         if self.policy_version is not None:
             data["policy_version"] = self.policy_version
+        if self.audience is not None:
+            data["audience"] = self.audience
         return data
 
     @classmethod
@@ -353,6 +363,7 @@ class CapabilityCaveat:
             bound_payee=data.get("bound_payee"),
             bound_idempotency_key=data.get("bound_idempotency_key"),
             policy_version=data.get("policy_version"),
+            audience=data.get("audience"),
         )
 
 
@@ -862,6 +873,7 @@ def verify_capability_and_authorize(
     idempotency_key: Optional[str] = None,
     consume_single_use: bool = True,
     allow_2pcec_co_commit_burn: bool = False,
+    enrolled_token_checker: Optional[Callable[[str], bool]] = None,
 ) -> Dict[str, Any]:
     """Verify HMAC chain integrity and authorize a requested action against all caveats.
 
@@ -903,6 +915,7 @@ def verify_capability_and_authorize(
     pinned_payee: Optional[str] = None
     pinned_idempotency_key: Optional[str] = None
     pinned_policy_version: Optional[str] = None
+    pinned_audience: Optional[str] = None
 
     for idx, cav in enumerate(token.caveats):
         meta_err, effective_depth, pinned_subagent, effective_expires_at = _advance_chain_metadata(
@@ -995,10 +1008,21 @@ def verify_capability_and_authorize(
                 return _auth_result(False, "policy_version_conflict", subject, chain_depth)
             pinned_policy_version = cav.policy_version
 
+        if cav.audience is not None:
+            if pinned_audience is not None and pinned_audience != cav.audience:
+                return _auth_result(False, "audience_conflict", subject, chain_depth)
+            pinned_audience = cav.audience
+
     if require_expiry and effective_expires_at is None:
         return _auth_result(False, "token_expiry_required", subject, chain_depth)
 
-    if is_single_use and consume_single_use:
+    if pinned_audience == ENROLLED_EFFECT_AUDIENCE and not allow_2pcec_co_commit_burn:
+        if enrolled_token_checker is None:
+            return _auth_result(False, "enrolled_audience_requires_registry_check", subject, chain_depth)
+        if not enrolled_token_checker(token.token_id):
+            return _auth_result(False, "token_already_consumed", subject, chain_depth)
+
+    if is_single_use and consume_single_use and pinned_audience != ENROLLED_EFFECT_AUDIENCE:
         consume_err = _consume_single_use_token(token.token_id)
         if consume_err is not None:
             return _auth_result(False, consume_err, subject, chain_depth)
@@ -1008,6 +1032,8 @@ def verify_capability_and_authorize(
         extra["single_use_consumed"] = bool(consume_single_use)
     if pinned_policy_version is not None:
         extra["policy_version"] = pinned_policy_version
+    if pinned_audience is not None:
+        extra["audience"] = pinned_audience
     if pinned_payee is not None:
         extra["payee"] = pinned_payee
     if pinned_idempotency_key is not None:
@@ -1085,10 +1111,6 @@ def authorize_physical_action(
     effective_depth: Optional[int] = None
     pinned_subagent: Optional[str] = None
     effective_expires_at: Optional[float] = None
-    is_single_use: bool = False
-    pinned_payee: Optional[str] = None
-    pinned_idempotency_key: Optional[str] = None
-    pinned_policy_version: Optional[str] = None
 
     effective_max_vel: Optional[float] = None
     effective_max_ke: Optional[float] = None

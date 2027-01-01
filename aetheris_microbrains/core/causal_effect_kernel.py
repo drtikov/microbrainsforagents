@@ -414,6 +414,531 @@ class FencedTransactionalReceiver:
         return new_rev
 
 
+CEK_SCHEMA_SQL: Tuple[str, ...] = (
+    (
+        "CREATE TABLE IF NOT EXISTS cek_schema("
+        "version INTEGER PRIMARY KEY, applied_at REAL NOT NULL)"
+    ),
+    (
+        "CREATE TABLE IF NOT EXISTS cek_intents("
+        "intent_id TEXT PRIMARY KEY, spec_json TEXT NOT NULL, created_at REAL NOT NULL)"
+    ),
+    (
+        "CREATE TABLE IF NOT EXISTS cek_executions("
+        "execution_id TEXT PRIMARY KEY, intent_id TEXT NOT NULL, deployment_id TEXT NOT NULL, "
+        "descriptor_json TEXT NOT NULL, context_json TEXT NOT NULL, created_at REAL NOT NULL)"
+    ),
+    (
+        "CREATE TABLE IF NOT EXISTS cek_consumed_tokens("
+        "token_id TEXT PRIMARY KEY, slot_id TEXT NOT NULL, execution_id TEXT NOT NULL, "
+        "policy_version TEXT NOT NULL, consumed_at REAL NOT NULL)"
+    ),
+    (
+        "CREATE TABLE IF NOT EXISTS cek_effects("
+        "slot_id TEXT PRIMARY KEY, intent_id TEXT NOT NULL, originating_execution_id TEXT NOT NULL, "
+        "last_attempt_id TEXT NOT NULL, fence_generation INTEGER NOT NULL, token_id TEXT NOT NULL, "
+        "policy_version TEXT NOT NULL, tool_name TEXT NOT NULL, target_resource TEXT NOT NULL, "
+        "payload_sha256 TEXT NOT NULL, payload_json TEXT NOT NULL, state TEXT NOT NULL, "
+        "attempts INTEGER NOT NULL, receiver_watermark INTEGER NOT NULL DEFAULT 0, "
+        "receipt_json TEXT, updated_at REAL NOT NULL)"
+    ),
+    (
+        "CREATE TABLE IF NOT EXISTS cek_events("
+        "seq INTEGER PRIMARY KEY AUTOINCREMENT, slot_id TEXT NOT NULL, execution_id TEXT NOT NULL, "
+        "kind TEXT NOT NULL, body_json TEXT NOT NULL, prev_hash TEXT NOT NULL, event_hash TEXT NOT NULL)"
+    ),
+    "CREATE INDEX IF NOT EXISTS idx_cek_effects_intent ON cek_effects(intent_id)",
+    "CREATE INDEX IF NOT EXISTS idx_cek_events_slot ON cek_events(slot_id, seq)",
+)
+
+
+class CausalEffectTx:
+    """Connection-composable, transaction-aware causal effect kernel (no nested transactions).
+
+    Every mutating method requires an already-active SQLite transaction on ``conn``
+    and never issues ``BEGIN``, ``COMMIT``, ``ROLLBACK``, or ``conn.close()``.
+    """
+
+    @staticmethod
+    def ensure_schema(conn: sqlite3.Connection) -> None:
+        for stmt in CEK_SCHEMA_SQL:
+            conn.execute(stmt)
+        cur_v_row = conn.execute("SELECT MAX(version) AS v FROM cek_schema").fetchone()
+        cur_v = int(cur_v_row[0] or 0) if cur_v_row is not None else 0
+        if cur_v < 2:
+            ts = time.time()
+            if cur_v < 1:
+                conn.execute("INSERT OR IGNORE INTO cek_schema(version, applied_at) VALUES(1, ?)", (ts,))
+            conn.execute("INSERT OR IGNORE INTO cek_schema(version, applied_at) VALUES(2, ?)", (ts,))
+
+    @staticmethod
+    def _require_tx(conn: sqlite3.Connection) -> None:
+        if not conn.in_transaction:
+            raise RuntimeError("CausalEffectTx requires an active transaction")
+
+    @staticmethod
+    def append_event_in_tx(
+        conn: sqlite3.Connection,
+        *,
+        slot_id: str,
+        execution_id: str,
+        kind: str,
+        body: Mapping[str, Any],
+    ) -> str:
+        CausalEffectTx._require_tx(conn)
+        last = conn.execute(
+            "SELECT event_hash FROM cek_events WHERE slot_id=? ORDER BY seq DESC LIMIT 1",
+            (slot_id,),
+        ).fetchone()
+        prev_hash = str(last[0]) if last is not None else ("0" * 64)
+        body_json = canonical_encode(dict(body))
+        ev_hash = canonical_digest([slot_id, execution_id, kind, prev_hash, json.loads(body_json)])
+        conn.execute(
+            "INSERT INTO cek_events(slot_id, execution_id, kind, body_json, prev_hash, event_hash) "
+            "VALUES(?,?,?,?,?,?)",
+            (slot_id, execution_id, kind, body_json, prev_hash, ev_hash),
+        )
+        return ev_hash
+
+    @staticmethod
+    def get_effect_in_tx(conn: sqlite3.Connection, slot_id: str) -> Optional[Dict[str, Any]]:
+        row = conn.execute(
+            "SELECT slot_id, intent_id, originating_execution_id, last_attempt_id, fence_generation, "
+            "token_id, policy_version, tool_name, target_resource, payload_sha256, payload_json, "
+            "state, attempts, receiver_watermark, receipt_json, updated_at "
+            "FROM cek_effects WHERE slot_id=?",
+            (slot_id,),
+        ).fetchone()
+        if row is None:
+            return None
+        cols = (
+            "slot_id", "intent_id", "originating_execution_id", "last_attempt_id", "fence_generation",
+            "token_id", "policy_version", "tool_name", "target_resource", "payload_sha256", "payload_json",
+            "state", "attempts", "receiver_watermark", "receipt_json", "updated_at",
+        )
+        res = dict(zip(cols, row))
+        res["payload"] = json.loads(res["payload_json"])
+        res["receipt"] = json.loads(res["receipt_json"]) if res["receipt_json"] else None
+        return res
+
+    @staticmethod
+    def get_events_in_tx(conn: sqlite3.Connection, slot_id: str) -> List[Dict[str, Any]]:
+        rows = conn.execute(
+            "SELECT seq, slot_id, execution_id, kind, body_json, prev_hash, event_hash "
+            "FROM cek_events WHERE slot_id=? ORDER BY seq ASC",
+            (slot_id,),
+        ).fetchall()
+        out: List[Dict[str, Any]] = []
+        for r in rows:
+            out.append(
+                {
+                    "seq": int(r[0]),
+                    "slot_id": str(r[1]),
+                    "execution_id": str(r[2]),
+                    "kind": str(r[3]),
+                    "body": json.loads(r[4]),
+                    "prev_hash": str(r[5]),
+                    "event_hash": str(r[6]),
+                }
+            )
+        return out
+
+    @staticmethod
+    def register_execution_in_tx(
+        conn: sqlite3.Connection,
+        *,
+        intent: IntentSpec,
+        deployment: DeploymentDescriptor,
+        execution: ExecutionContext,
+        now: Optional[float] = None,
+    ) -> Dict[str, str]:
+        CausalEffectTx._require_tx(conn)
+        intent_id = intent.intent_id()
+        dep_id = deployment.deployment_id()
+        exe_id = execution.execution_id()
+        ts = float(time.time() if now is None else now)
+        conn.execute(
+            "INSERT OR IGNORE INTO cek_intents(intent_id, spec_json, created_at) VALUES(?,?,?)",
+            (intent_id, canonical_encode(intent.to_dict()), ts),
+        )
+        conn.execute(
+            "INSERT OR IGNORE INTO cek_executions("
+            "execution_id, intent_id, deployment_id, descriptor_json, context_json, created_at) "
+            "VALUES(?,?,?,?,?,?)",
+            (
+                exe_id,
+                intent_id,
+                dep_id,
+                canonical_encode(deployment.to_dict()),
+                canonical_encode(execution.to_dict()),
+                ts,
+            ),
+        )
+        return {"intent_id": intent_id, "deployment_id": dep_id, "execution_id": exe_id}
+
+    @staticmethod
+    def reserve_and_burn_in_tx(
+        conn: sqlite3.Connection,
+        *,
+        intent: IntentSpec,
+        deployment: DeploymentDescriptor,
+        execution: ExecutionContext,
+        attempt: AttemptFence,
+        slot: EffectSlot,
+        token: CapabilityToken,
+        root_secret: Union[bytes, str],
+        tool_name: str,
+        payload: Mapping[str, Any],
+        amount_usd: Optional[float] = None,
+        payee: Optional[str] = None,
+        now: Optional[float] = None,
+    ) -> Dict[str, Any]:
+        """Reserve an EffectSlot and burn a single-use token inside caller's transaction."""
+        CausalEffectTx._require_tx(conn)
+        intent_id = intent.intent_id()
+        dep_id = deployment.deployment_id()
+        exe_id = execution.execution_id()
+        att_id = attempt.attempt_id()
+        slot_id = slot.slot_id()
+        if execution.intent_id != intent_id or execution.deployment_id != dep_id:
+            raise ValueError("ExecutionContext does not match IntentSpec / DeploymentDescriptor")
+        if attempt.execution_id != exe_id:
+            raise ValueError("AttemptFence does not match ExecutionContext")
+        if slot.intent_id != intent_id:
+            raise ValueError("EffectSlot does not match IntentSpec")
+
+        norm_payload = json.loads(canonical_encode(dict(payload)))
+        payload_hash = canonical_digest(norm_payload)
+        ts = float(time.time() if now is None else now)
+
+        CausalEffectTx.register_execution_in_tx(
+            conn, intent=intent, deployment=deployment, execution=execution, now=ts
+        )
+        existing = CausalEffectTx.get_effect_in_tx(conn, slot_id)
+        if existing is not None:
+            state = str(existing["state"])
+            orig_exe = str(existing["originating_execution_id"])
+            if state == EffectOutcome.COMMITTED:
+                return {
+                    "ok": True,
+                    "action": "already_committed",
+                    "state": EffectOutcome.COMMITTED,
+                    "slot_id": slot_id,
+                    "originating_execution_id": orig_exe,
+                    "prior_execution": orig_exe != exe_id,
+                    "receipt": existing["receipt"],
+                }
+            if state == EffectOutcome.ISOLATED_VIOLATION:
+                return {
+                    "ok": False,
+                    "action": "deny",
+                    "reason": "effect_slot_latched_isolated",
+                    "state": EffectOutcome.ISOLATED_VIOLATION,
+                    "slot_id": slot_id,
+                }
+            if state in (
+                EffectOutcome.RESERVED_AND_BURNED,
+                EffectOutcome.DISPATCHED,
+                EffectOutcome.IN_DOUBT_FENCED,
+            ):
+                return {
+                    "ok": False,
+                    "action": "reconcile_required",
+                    "reason": "effect_in_doubt_fenced",
+                    "state": EffectOutcome.IN_DOUBT_FENCED,
+                    "slot_id": slot_id,
+                    "originating_execution_id": orig_exe,
+                    "fence_generation": int(existing["fence_generation"]),
+                }
+            if state == EffectOutcome.ABORTED_PROVEN:
+                if attempt.lease_generation <= int(existing["fence_generation"]):
+                    return {
+                        "ok": False,
+                        "action": "deny",
+                        "reason": "retry_requires_higher_fence_generation",
+                        "state": EffectOutcome.ABORTED_PROVEN,
+                        "slot_id": slot_id,
+                    }
+                if str(existing["payload_sha256"]) != payload_hash:
+                    return {
+                        "ok": False,
+                        "action": "deny",
+                        "reason": "intent_payload_drift_on_retry",
+                        "state": EffectOutcome.ISOLATED_VIOLATION,
+                        "slot_id": slot_id,
+                    }
+
+        def _registry_token_available(tid: str) -> bool:
+            return (
+                conn.execute("SELECT 1 FROM cek_consumed_tokens WHERE token_id=?", (tid,)).fetchone()
+                is None
+            )
+
+        auth = verify_capability_and_authorize(
+            token,
+            root_secret,
+            tool_name=tool_name,
+            amount_usd=amount_usd,
+            payee=payee,
+            idempotency_key=slot_id,
+            now=ts,
+            consume_single_use=False,
+            enrolled_token_checker=_registry_token_available,
+        )
+        if not auth.get("authorized"):
+            return {
+                "ok": False,
+                "action": "deny",
+                "reason": str(auth.get("reason") or "capability_denied"),
+                "state": EffectOutcome.PLANNED,
+                "slot_id": slot_id,
+            }
+
+        tok_policy = str(auth.get("policy_version") or deployment.policy_version)
+        if tok_policy != deployment.policy_version:
+            return {
+                "ok": False,
+                "action": "deny",
+                "reason": "policy_version_mismatch",
+                "state": EffectOutcome.PLANNED,
+                "slot_id": slot_id,
+            }
+
+        is_single_use = any(cav.single_use is True for cav in token.caveats)
+        burned_new_token = False
+        if is_single_use:
+            already = conn.execute(
+                "SELECT slot_id FROM cek_consumed_tokens WHERE token_id=?", (token.token_id,)
+            ).fetchone()
+            if already is not None:
+                return {
+                    "ok": False,
+                    "action": "deny",
+                    "reason": "token_already_consumed",
+                    "state": EffectOutcome.PLANNED,
+                    "slot_id": slot_id,
+                }
+            conn.execute(
+                "INSERT INTO cek_consumed_tokens(token_id, slot_id, execution_id, policy_version, consumed_at) "
+                "VALUES(?,?,?,?,?)",
+                (token.token_id, slot_id, exe_id, deployment.policy_version, ts),
+            )
+            burned_new_token = True
+
+        if existing is None:
+            conn.execute(
+                "INSERT INTO cek_effects("
+                "slot_id, intent_id, originating_execution_id, last_attempt_id, fence_generation, "
+                "token_id, policy_version, tool_name, target_resource, payload_sha256, payload_json, "
+                "state, attempts, receiver_watermark, receipt_json, updated_at) "
+                "VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
+                (
+                    slot_id, intent_id, exe_id, att_id, attempt.lease_generation,
+                    token.token_id, deployment.policy_version, tool_name,
+                    intent.target_resource, payload_hash, canonical_encode(norm_payload),
+                    EffectOutcome.RESERVED_AND_BURNED, 1, 0, None, ts,
+                ),
+            )
+        else:
+            conn.execute(
+                "UPDATE cek_effects SET last_attempt_id=?, fence_generation=?, "
+                "token_id=?, policy_version=?, state=?, attempts=attempts+1, updated_at=? WHERE slot_id=?",
+                (
+                    att_id, attempt.lease_generation, token.token_id,
+                    deployment.policy_version, EffectOutcome.RESERVED_AND_BURNED, ts, slot_id,
+                ),
+            )
+
+        ev_hash = CausalEffectTx.append_event_in_tx(
+            conn,
+            slot_id=slot_id,
+            execution_id=exe_id,
+            kind="reserved_and_burned",
+            body={
+                "attempt_id": att_id,
+                "fence_generation": attempt.lease_generation,
+                "token_id": token.token_id,
+                "single_use_burned": burned_new_token,
+                "policy_version": deployment.policy_version,
+                "payload_sha256": payload_hash,
+                "audience": auth.get("audience"),
+            },
+        )
+        return {
+            "ok": True,
+            "action": "reserved",
+            "state": EffectOutcome.RESERVED_AND_BURNED,
+            "slot_id": slot_id,
+            "originating_execution_id": str(existing["originating_execution_id"]) if existing else exe_id,
+            "attempt_id": att_id,
+            "fence_generation": attempt.lease_generation,
+            "payload_sha256": payload_hash,
+            "policy_version": deployment.policy_version,
+            "event_hash": ev_hash,
+            "burned_new_token": burned_new_token,
+            "token_id": token.token_id,
+            "audience": auth.get("audience"),
+        }
+
+    @staticmethod
+    def claim_dispatch_in_tx(
+        conn: sqlite3.Connection,
+        *,
+        slot_id: str,
+        execution_id: str,
+        attempt_id: str,
+        expected_fence_generation: int,
+        now: Optional[float] = None,
+    ) -> Dict[str, Any]:
+        CausalEffectTx._require_tx(conn)
+        row = CausalEffectTx.get_effect_in_tx(conn, slot_id)
+        if row is None:
+            raise KeyError(f"unknown slot_id: {slot_id}")
+        if (
+            str(row["state"]) != EffectOutcome.RESERVED_AND_BURNED
+            or int(row["fence_generation"]) != int(expected_fence_generation)
+        ):
+            return {
+                "ok": False,
+                "state": str(row["state"]),
+                "reason": "claim_cas_failed",
+                "slot_id": slot_id,
+            }
+        ts = float(time.time() if now is None else now)
+        cur = conn.execute(
+            "UPDATE cek_effects SET state=?, last_attempt_id=?, updated_at=? "
+            "WHERE slot_id=? AND state=? AND fence_generation=?",
+            (
+                EffectOutcome.DISPATCHED,
+                attempt_id,
+                ts,
+                slot_id,
+                EffectOutcome.RESERVED_AND_BURNED,
+                int(expected_fence_generation),
+            ),
+        )
+        if cur.rowcount != 1:
+            return {"ok": False, "state": str(row["state"]), "reason": "claim_cas_failed", "slot_id": slot_id}
+        CausalEffectTx.append_event_in_tx(
+            conn,
+            slot_id=slot_id,
+            execution_id=execution_id,
+            kind="dispatched",
+            body={
+                "attempt_id": attempt_id,
+                "fence_generation": int(expected_fence_generation),
+                "target": str(row["target_resource"]),
+            },
+        )
+        return {
+            "ok": True,
+            "state": EffectOutcome.DISPATCHED,
+            "slot_id": slot_id,
+            "attempt_id": attempt_id,
+            "fence_generation": int(expected_fence_generation),
+            "target": str(row["target_resource"]),
+            "payload": row["payload"],
+            "payload_sha256": str(row["payload_sha256"]),
+        }
+
+    @staticmethod
+    def transition_post_io_in_tx(
+        conn: sqlite3.Connection,
+        *,
+        slot_id: str,
+        execution_id: str,
+        new_state: str,
+        receipt: Optional[Mapping[str, Any]],
+        reason: str,
+        expected_fence_generation: Optional[int] = None,
+        allowed_prev_states: Optional[Tuple[str, ...]] = None,
+        new_fence_generation: Optional[int] = None,
+        now: Optional[float] = None,
+    ) -> Dict[str, Any]:
+        CausalEffectTx._require_tx(conn)
+        row = CausalEffectTx.get_effect_in_tx(conn, slot_id)
+        if row is None:
+            raise KeyError(f"unknown slot_id: {slot_id}")
+        orig_exe = str(row["originating_execution_id"])
+        cur_state = str(row["state"])
+        cur_gen = int(row["fence_generation"])
+        target_gen = cur_gen if new_fence_generation is None else int(new_fence_generation)
+
+        if (
+            (expected_fence_generation is not None and cur_gen != int(expected_fence_generation))
+            or (allowed_prev_states is not None and cur_state not in allowed_prev_states)
+        ):
+            CausalEffectTx.append_event_in_tx(
+                conn,
+                slot_id=slot_id,
+                execution_id=execution_id,
+                kind="stale_post_io_fenced_noop",
+                body={
+                    "attempted_state": new_state,
+                    "expected_fence_generation": expected_fence_generation,
+                    "current_fence_generation": cur_gen,
+                    "current_state": cur_state,
+                    "reason": reason,
+                },
+            )
+            return {
+                "ok": False,
+                "state": cur_state,
+                "reason": "fenced_by_concurrent_generation",
+                "fenced_noop": True,
+                "slot_id": slot_id,
+                "originating_execution_id": orig_exe,
+                "prior_execution": orig_exe != execution_id,
+                "receipt": row["receipt"],
+            }
+
+        watermark = int((receipt or {}).get("applied_cursor") or (receipt or {}).get("committed_watermark") or 0)
+        ts = float(time.time() if now is None else now)
+        cur = conn.execute(
+            "UPDATE cek_effects SET state=?, fence_generation=?, receiver_watermark=?, "
+            "receipt_json=?, updated_at=? WHERE slot_id=? AND fence_generation=? AND state=?",
+            (
+                new_state,
+                target_gen,
+                watermark,
+                canonical_encode(dict(receipt)) if receipt is not None else None,
+                ts,
+                slot_id,
+                cur_gen,
+                cur_state,
+            ),
+        )
+        if cur.rowcount != 1:
+            return {
+                "ok": False,
+                "state": cur_state,
+                "reason": "fenced_by_concurrent_generation",
+                "fenced_noop": True,
+                "slot_id": slot_id,
+            }
+        CausalEffectTx.append_event_in_tx(
+            conn,
+            slot_id=slot_id,
+            execution_id=execution_id,
+            kind=new_state,
+            body={
+                "reason": reason,
+                "fence_generation": target_gen,
+                "receipt": dict(receipt) if receipt is not None else None,
+            },
+        )
+        return {
+            "ok": new_state == EffectOutcome.COMMITTED,
+            "state": new_state,
+            "reason": reason,
+            "fenced_noop": False,
+            "slot_id": slot_id,
+            "originating_execution_id": orig_exe,
+            "prior_execution": orig_exe != execution_id,
+            "receipt": dict(receipt) if receipt is not None else None,
+        }
+
+
 class CausalEffectOutbox:
     """Crash-consistent SQLite WAL outbox performing atomic token burn + effect reservation."""
 

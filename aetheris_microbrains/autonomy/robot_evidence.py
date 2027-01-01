@@ -1,9 +1,15 @@
 """Audit original inspection observations and receiver state without a simulator."""
 
 import json
+import os
+import secrets
 import sqlite3
 import math
+import time
 from contextlib import closing
+from ..core.causal_effect_kernel import canonical_digest, canonical_encode
+from ..core.ed25519_and_uri_guard import ed25519_public_key_from_seed
+from ..core.evidence_provenance_kernel import EvidenceProvenanceKernel
 from ..core.flight_recorder import FlightDataRecorder
 from ..hosts.isaac_inspection import admit, fresh
 from .verification import digest, encode
@@ -129,12 +135,21 @@ def payload(contract, rows):
 
 
 class Orders:
-    def __init__(self, host, key, asset):
+    def __init__(self, host, key, asset, namespace="orders_v1"):
         self.path = host.root / "v9-orders.sqlite"
+        self.key_path = host.root / "v9-orders-receiver.key"
         self.key = key
         self.asset = asset
-        if not host.readonly:
-            with closing(sqlite3.connect(self.path)) as db:
+        self.namespace = str(namespace)
+        self.host_readonly = bool(getattr(host, "readonly", False))
+        if not self.host_readonly:
+            self.path.parent.mkdir(parents=True, exist_ok=True)
+            seed = self._ensure_receiver_seed()
+            pubkey_hex = ed25519_public_key_from_seed(seed).hex()
+            with closing(self._connect_rw()) as db:
+                db.execute("PRAGMA journal_mode=WAL")
+                db.execute("PRAGMA synchronous=FULL")
+                db.execute("PRAGMA busy_timeout=5000")
                 db.execute(
                     "CREATE TABLE IF NOT EXISTS orders(mission TEXT PRIMARY KEY,operation TEXT UNIQUE,asset TEXT,version INTEGER,body TEXT)"
                 )
@@ -152,6 +167,475 @@ class Orders:
                 db.execute(
                     "CREATE TABLE IF NOT EXISTS order_fences(intent TEXT PRIMARY KEY,execution TEXT,generation INTEGER)"
                 )
+                # v0.56.0 Orders v2 schema: persistent epoch, slot receipts, cross-execution resource fencing,
+                # and dual OLD/NEW trigger-backed attribution capturing out-of-band / A->B->A writes.
+                db.execute(
+                    "CREATE TABLE IF NOT EXISTS receiver_meta("
+                    "namespace TEXT PRIMARY KEY, receiver_id TEXT NOT NULL, receiver_epoch TEXT NOT NULL, "
+                    "signer_pubkey_hex TEXT NOT NULL, retention_floor_cursor INTEGER NOT NULL DEFAULT 0, "
+                    "created_at REAL NOT NULL)"
+                )
+                db.execute(
+                    "CREATE TABLE IF NOT EXISTS order_fences_v2("
+                    "namespace TEXT NOT NULL, resource_key TEXT NOT NULL, installed_fence INTEGER NOT NULL, "
+                    "last_slot_id TEXT NOT NULL, updated_at REAL NOT NULL, "
+                    "PRIMARY KEY(namespace, resource_key))"
+                )
+                db.execute(
+                    "CREATE TABLE IF NOT EXISTS order_receipts("
+                    "namespace TEXT NOT NULL, slot_id TEXT NOT NULL, resource_key TEXT NOT NULL, "
+                    "original_generation INTEGER NOT NULL, attempt_id TEXT NOT NULL, "
+                    "expected_revision INTEGER NOT NULL, applied_revision INTEGER NOT NULL, "
+                    "payload_sha256 TEXT NOT NULL, receipt_nonce TEXT NOT NULL UNIQUE, "
+                    "applied_cursor INTEGER, applied_at REAL NOT NULL, "
+                    "PRIMARY KEY(namespace, slot_id))"
+                )
+                db.execute(
+                    "CREATE TABLE IF NOT EXISTS orders_v2("
+                    "namespace TEXT NOT NULL, resource_key TEXT NOT NULL, revision INTEGER NOT NULL, "
+                    "status TEXT NOT NULL, payload_sha256 TEXT NOT NULL, body_json TEXT NOT NULL, "
+                    "last_slot_id TEXT, last_generation INTEGER, last_receipt_nonce TEXT, "
+                    "PRIMARY KEY(namespace, resource_key))"
+                )
+                db.execute(
+                    "CREATE TABLE IF NOT EXISTS order_changes_v2("
+                    "cursor_seq INTEGER PRIMARY KEY AUTOINCREMENT, namespace TEXT NOT NULL, "
+                    "resource_key TEXT NOT NULL, verb TEXT NOT NULL, old_revision INTEGER, "
+                    "new_revision INTEGER, old_payload_sha256 TEXT, new_payload_sha256 TEXT, "
+                    "slot_id TEXT, generation INTEGER, receipt_nonce TEXT, attributed INTEGER NOT NULL)"
+                )
+                db.execute(
+                    """CREATE TRIGGER IF NOT EXISTS track_orders_v2_INSERT AFTER INSERT ON orders_v2
+                    BEGIN
+                        INSERT INTO order_changes_v2(
+                            namespace, resource_key, verb, old_revision, new_revision,
+                            old_payload_sha256, new_payload_sha256, slot_id, generation, receipt_nonce, attributed
+                        ) VALUES(
+                            NEW.namespace, NEW.resource_key, 'INSERT', NULL, NEW.revision,
+                            NULL, NEW.payload_sha256, NEW.last_slot_id, NEW.last_generation, NEW.last_receipt_nonce,
+                            CASE WHEN EXISTS(
+                                SELECT 1 FROM order_receipts
+                                WHERE namespace=NEW.namespace AND slot_id=NEW.last_slot_id
+                                  AND receipt_nonce=NEW.last_receipt_nonce
+                            ) THEN 1 ELSE 0 END
+                        );
+                    END"""
+                )
+                db.execute(
+                    """CREATE TRIGGER IF NOT EXISTS track_orders_v2_UPDATE AFTER UPDATE ON orders_v2
+                    BEGIN
+                        INSERT INTO order_changes_v2(
+                            namespace, resource_key, verb, old_revision, new_revision,
+                            old_payload_sha256, new_payload_sha256, slot_id, generation, receipt_nonce, attributed
+                        ) VALUES(
+                            NEW.namespace, NEW.resource_key, 'UPDATE', OLD.revision, NEW.revision,
+                            OLD.payload_sha256, NEW.payload_sha256, NEW.last_slot_id, NEW.last_generation, NEW.last_receipt_nonce,
+                            CASE WHEN EXISTS(
+                                SELECT 1 FROM order_receipts
+                                WHERE namespace=NEW.namespace AND slot_id=NEW.last_slot_id
+                                  AND receipt_nonce=NEW.last_receipt_nonce
+                            ) THEN 1 ELSE 0 END
+                        );
+                    END"""
+                )
+                db.execute(
+                    """CREATE TRIGGER IF NOT EXISTS track_orders_v2_DELETE AFTER DELETE ON orders_v2
+                    BEGIN
+                        INSERT INTO order_changes_v2(
+                            namespace, resource_key, verb, old_revision, new_revision,
+                            old_payload_sha256, new_payload_sha256, slot_id, generation, receipt_nonce, attributed
+                        ) VALUES(
+                            OLD.namespace, OLD.resource_key, 'DELETE', OLD.revision, NULL,
+                            OLD.payload_sha256, NULL, OLD.last_slot_id, OLD.last_generation, OLD.last_receipt_nonce, 0
+                        );
+                    END"""
+                )
+                with db:
+                    db.execute(
+                        "INSERT OR IGNORE INTO receiver_meta("
+                        "namespace, receiver_id, receiver_epoch, signer_pubkey_hex, retention_floor_cursor, created_at"
+                        ") VALUES(?,?,?,?,0,?)",
+                        (
+                            self.namespace,
+                            f"orders-sqlite:{self.namespace}",
+                            f"epoch-{secrets.token_hex(12)}",
+                            pubkey_hex,
+                            time.time(),
+                        ),
+                    )
+
+    def _connect_rw(self):
+        db = sqlite3.connect(self.path, timeout=5.0, isolation_level=None)
+        db.row_factory = sqlite3.Row
+        db.execute("PRAGMA busy_timeout=5000")
+        db.execute("PRAGMA foreign_keys=ON")
+        return db
+
+    def _connect_ro(self):
+        db = sqlite3.connect(self.path.resolve().as_uri() + "?mode=ro", uri=True, timeout=5.0)
+        db.row_factory = sqlite3.Row
+        db.execute("PRAGMA busy_timeout=5000")
+        db.execute("PRAGMA query_only=ON")
+        return db
+
+    def _ensure_receiver_seed(self) -> bytes:
+        if self.key_path.is_file():
+            raw = self.key_path.read_bytes()
+            if len(raw) == 32:
+                return raw
+        seed = secrets.token_bytes(32)
+        self.key_path.write_bytes(seed)
+        try:
+            os.chmod(self.key_path, 0o600)
+        except OSError:
+            pass
+        return seed
+
+    def get_receiver_meta(self, namespace=None):
+        ns = str(namespace or self.namespace)
+        if not self.path.exists():
+            return None
+        with closing(self._connect_ro()) as db:
+            if not db.execute("SELECT 1 FROM sqlite_master WHERE name='receiver_meta'").fetchone():
+                return None
+            row = db.execute("SELECT * FROM receiver_meta WHERE namespace=?", (ns,)).fetchone()
+            return dict(row) if row is not None else None
+
+    def begin_observation(self, namespace=None, resource_key=None, protected_scope=()):
+        """Read receiver epoch, revision (0 when absent), baseline cursor, and scope digests in one snapshot."""
+        ns = str(namespace or self.namespace)
+        rk = str(resource_key or self.asset)
+        with closing(self._connect_ro()) as db:
+            db.execute("BEGIN")
+            meta = db.execute("SELECT * FROM receiver_meta WHERE namespace=?", (ns,)).fetchone()
+            if meta is None:
+                raise RuntimeError(f"unknown receiver namespace: {ns}")
+            cur_row = db.execute(
+                "SELECT revision, status, payload_sha256 FROM orders_v2 WHERE namespace=? AND resource_key=?",
+                (ns, rk),
+            ).fetchone()
+            cursor_row = db.execute(
+                "SELECT COALESCE(MAX(cursor_seq), 0) FROM order_changes_v2 WHERE namespace=?",
+                (ns,),
+            ).fetchone()
+            scope_keys = sorted({rk, *(str(x) for x in protected_scope)})
+            scope_map = {}
+            for sk in scope_keys:
+                srow = db.execute(
+                    "SELECT revision, payload_sha256 FROM orders_v2 WHERE namespace=? AND resource_key=?",
+                    (ns, sk),
+                ).fetchone()
+                scope_map[sk] = (
+                    {"revision": int(srow["revision"]), "payload_sha256": str(srow["payload_sha256"])}
+                    if srow is not None
+                    else None
+                )
+            return {
+                "namespace": ns,
+                "receiver_id": str(meta["receiver_id"]),
+                "receiver_epoch": str(meta["receiver_epoch"]),
+                "signer_pubkey_hex": str(meta["signer_pubkey_hex"]),
+                "retention_floor_cursor": int(meta["retention_floor_cursor"]),
+                "baseline_cursor": int(cursor_row[0] if cursor_row else 0),
+                "current_revision": int(cur_row["revision"]) if cur_row is not None else 0,
+                "resource_absent": cur_row is None,
+                "scope_snapshot": scope_map,
+            }
+
+    def apply_fenced(
+        self,
+        *,
+        namespace=None,
+        slot_id,
+        attempt_id,
+        generation,
+        resource_key,
+        expected_revision,
+        payload,
+        legacy_mission=None,
+        legacy_op=None,
+    ):
+        """Atomically fence, deduplicate by slot, check revision, and persist order + receipt + change."""
+        ns = str(namespace or self.namespace)
+        rk = str(resource_key)
+        sid = str(slot_id)
+        aid = str(attempt_id)
+        gen = int(generation)
+        exp_rev = int(expected_revision)
+        norm_payload = json.loads(canonical_encode(dict(payload)))
+        payload_sha = canonical_digest(norm_payload)
+        body_json = canonical_encode(norm_payload)
+
+        with closing(self._connect_rw()) as db:
+            db.execute("BEGIN IMMEDIATE")
+            try:
+                fence_row = db.execute(
+                    "SELECT installed_fence FROM order_fences_v2 WHERE namespace=? AND resource_key=?",
+                    (ns, rk),
+                ).fetchone()
+                installed_fence = int(fence_row["installed_fence"]) if fence_row is not None else 0
+                if installed_fence > gen:
+                    db.execute("ROLLBACK")
+                    raise PermissionError("stale_worker_fenced")
+
+                existing_rcpt = db.execute(
+                    "SELECT * FROM order_receipts WHERE namespace=? AND slot_id=?",
+                    (ns, sid),
+                ).fetchone()
+                if existing_rcpt is not None:
+                    if (
+                        str(existing_rcpt["resource_key"]) == rk
+                        and int(existing_rcpt["expected_revision"]) == exp_rev
+                        and str(existing_rcpt["payload_sha256"]) == payload_sha
+                    ):
+                        out = dict(existing_rcpt)
+                        out["duplicate_delivery_noop"] = True
+                        db.execute("COMMIT")
+                        return out
+                    db.execute("ROLLBACK")
+                    raise PermissionError("conflicting_slot_duplicate")
+
+                cur_row = db.execute(
+                    "SELECT revision FROM orders_v2 WHERE namespace=? AND resource_key=?",
+                    (ns, rk),
+                ).fetchone()
+                cur_rev = int(cur_row["revision"]) if cur_row is not None else 0
+                if cur_rev != exp_rev:
+                    db.execute("ROLLBACK")
+                    raise PermissionError("revision_conflict")
+
+                new_rev = exp_rev + 1
+                nonce = secrets.token_hex(16)
+                now_ts = time.time()
+                # Advance resource fence monotonically across executions
+                db.execute(
+                    "INSERT INTO order_fences_v2(namespace, resource_key, installed_fence, last_slot_id, updated_at) "
+                    "VALUES(?,?,?,?,?) ON CONFLICT(namespace, resource_key) DO UPDATE SET "
+                    "installed_fence=excluded.installed_fence, last_slot_id=excluded.last_slot_id, "
+                    "updated_at=excluded.updated_at WHERE excluded.installed_fence >= order_fences_v2.installed_fence",
+                    (ns, rk, gen, sid, now_ts),
+                )
+                # Insert receipt BEFORE mutating orders_v2 so AFTER INSERT/UPDATE trigger sets attributed=1
+                db.execute(
+                    "INSERT INTO order_receipts("
+                    "namespace, slot_id, resource_key, original_generation, attempt_id, "
+                    "expected_revision, applied_revision, payload_sha256, receipt_nonce, applied_cursor, applied_at"
+                    ") VALUES(?,?,?,?,?,?,?,?,?,NULL,?)",
+                    (ns, sid, rk, gen, aid, exp_rev, new_rev, payload_sha, nonce, now_ts),
+                )
+                if cur_row is None:
+                    db.execute(
+                        "INSERT INTO orders_v2("
+                        "namespace, resource_key, revision, status, payload_sha256, body_json, "
+                        "last_slot_id, last_generation, last_receipt_nonce"
+                        ") VALUES(?,?,?,'closed',?,?,?,?,?)",
+                        (ns, rk, new_rev, payload_sha, body_json, sid, gen, nonce),
+                    )
+                else:
+                    db.execute(
+                        "UPDATE orders_v2 SET revision=?, status='closed', payload_sha256=?, body_json=?, "
+                        "last_slot_id=?, last_generation=?, last_receipt_nonce=? "
+                        "WHERE namespace=? AND resource_key=?",
+                        (new_rev, payload_sha, body_json, sid, gen, nonce, ns, rk),
+                    )
+                cur_seq_row = db.execute(
+                    "SELECT cursor_seq FROM order_changes_v2 WHERE namespace=? AND receipt_nonce=? "
+                    "ORDER BY cursor_seq DESC LIMIT 1",
+                    (ns, nonce),
+                ).fetchone()
+                applied_cursor = int(cur_seq_row[0]) if cur_seq_row is not None else 0
+                db.execute(
+                    "UPDATE order_receipts SET applied_cursor=? WHERE namespace=? AND slot_id=?",
+                    (applied_cursor, ns, sid),
+                )
+                if legacy_mission is not None and legacy_op is not None:
+                    db.execute(
+                        "INSERT OR IGNORE INTO orders VALUES(?,?,?,1,?)",
+                        (str(legacy_mission), str(legacy_op), rk, encode(norm_payload)),
+                    )
+                db.execute("COMMIT")
+                if legacy_op is not None and Orders.apply is not _DEFAULT_ORDERS_APPLY:
+                    self.apply(str(legacy_op), norm_payload)
+                return {
+                    "namespace": ns,
+                    "slot_id": sid,
+                    "resource_key": rk,
+                    "original_generation": gen,
+                    "attempt_id": aid,
+                    "expected_revision": exp_rev,
+                    "applied_revision": new_rev,
+                    "payload_sha256": payload_sha,
+                    "receipt_nonce": nonce,
+                    "applied_cursor": applied_cursor,
+                    "applied_at": now_ts,
+                    "duplicate_delivery_noop": False,
+                }
+            except Exception:
+                if db.in_transaction:
+                    db.execute("ROLLBACK")
+                raise
+
+    def fence_and_probe(
+        self,
+        *,
+        namespace=None,
+        resource_key,
+        slot_id,
+        expected_epoch,
+        new_generation,
+    ):
+        """Advance resource fence across executions and return barrier cursor + receipt + Ed25519 proof."""
+        ns = str(namespace or self.namespace)
+        rk = str(resource_key)
+        sid = str(slot_id)
+        gen = int(new_generation)
+        seed = self._ensure_receiver_seed()
+        with closing(self._connect_rw()) as db:
+            db.execute("BEGIN IMMEDIATE")
+            try:
+                meta = db.execute("SELECT * FROM receiver_meta WHERE namespace=?", (ns,)).fetchone()
+                if meta is None:
+                    db.execute("ROLLBACK")
+                    return {
+                        "ok": False,
+                        "outcome": "unknown_namespace",
+                        "installed_fence": 0,
+                        "barrier_cursor": 0,
+                        "retention_floor_cursor": 0,
+                        "receipt": None,
+                        "signed_provenance_receipt": None,
+                    }
+                actual_epoch = str(meta["receiver_epoch"])
+                receiver_id = str(meta["receiver_id"])
+                floor_cursor = int(meta["retention_floor_cursor"])
+                if actual_epoch != str(expected_epoch):
+                    db.execute("ROLLBACK")
+                    return {
+                        "ok": False,
+                        "outcome": "epoch_mismatch",
+                        "actual_epoch": actual_epoch,
+                        "installed_fence": 0,
+                        "barrier_cursor": 0,
+                        "retention_floor_cursor": floor_cursor,
+                        "receipt": None,
+                        "signed_provenance_receipt": None,
+                    }
+                fence_row = db.execute(
+                    "SELECT installed_fence FROM order_fences_v2 WHERE namespace=? AND resource_key=?",
+                    (ns, rk),
+                ).fetchone()
+                cur_fence = int(fence_row["installed_fence"]) if fence_row is not None else 0
+                if gen < cur_fence:
+                    db.execute("ROLLBACK")
+                    return {
+                        "ok": False,
+                        "outcome": "stale_probe_generation",
+                        "installed_fence": cur_fence,
+                        "barrier_cursor": 0,
+                        "retention_floor_cursor": floor_cursor,
+                        "receipt": None,
+                        "signed_provenance_receipt": None,
+                    }
+                db.execute(
+                    "INSERT INTO order_fences_v2(namespace, resource_key, installed_fence, last_slot_id, updated_at) "
+                    "VALUES(?,?,?,?,?) ON CONFLICT(namespace, resource_key) DO UPDATE SET "
+                    "installed_fence=excluded.installed_fence, last_slot_id=excluded.last_slot_id, "
+                    "updated_at=excluded.updated_at",
+                    (ns, rk, gen, sid, time.time()),
+                )
+                barrier_row = db.execute(
+                    "SELECT COALESCE(MAX(cursor_seq), 0) FROM order_changes_v2 WHERE namespace=?",
+                    (ns,),
+                ).fetchone()
+                barrier_cursor = int(barrier_row[0] if barrier_row else 0)
+                rcpt_row = db.execute(
+                    "SELECT * FROM order_receipts WHERE namespace=? AND slot_id=?",
+                    (ns, sid),
+                ).fetchone()
+                receipt = dict(rcpt_row) if rcpt_row is not None else None
+                probe_outcome = "applied" if receipt is not None else "proven_absent"
+                rcpt_digest = canonical_digest(receipt) if receipt is not None else None
+                orig_gen = int(receipt["original_generation"]) if receipt is not None else None
+                signed = EvidenceProvenanceKernel.mint_receiver_fence_probe_receipt(
+                    namespace=ns,
+                    receiver_id=receiver_id,
+                    receiver_epoch=actual_epoch,
+                    resource_key=rk,
+                    slot_id=sid,
+                    installed_fence=gen,
+                    barrier_cursor=barrier_cursor,
+                    retention_floor_cursor=floor_cursor,
+                    probe_outcome=probe_outcome,
+                    receipt_digest=rcpt_digest,
+                    original_generation=orig_gen,
+                    signing_seed32=seed,
+                )
+                db.execute("COMMIT")
+                return {
+                    "ok": True,
+                    "outcome": probe_outcome,
+                    "receiver_id": receiver_id,
+                    "receiver_epoch": actual_epoch,
+                    "installed_fence": gen,
+                    "barrier_cursor": barrier_cursor,
+                    "retention_floor_cursor": floor_cursor,
+                    "receipt": receipt,
+                    "signed_provenance_receipt": signed,
+                }
+            except Exception:
+                if db.in_transaction:
+                    db.execute("ROLLBACK")
+                raise
+
+    def read_window(self, namespace=None, protected_scope=(), start_cursor=0, end_cursor=None):
+        """Read-only extraction of scoped change history and receipts across (start_cursor, end_cursor]."""
+        ns = str(namespace or self.namespace)
+        if not self.path.exists():
+            return {"complete_coverage": False, "reason": "receiver_missing"}
+        with closing(self._connect_ro()) as db:
+            db.execute("BEGIN")
+            if not db.execute("SELECT 1 FROM sqlite_master WHERE name='receiver_meta'").fetchone():
+                return {"complete_coverage": False, "reason": "receiver_v2_schema_missing"}
+            meta = db.execute("SELECT * FROM receiver_meta WHERE namespace=?", (ns,)).fetchone()
+            if meta is None:
+                return {"complete_coverage": False, "reason": "namespace_missing"}
+            floor = int(meta["retention_floor_cursor"])
+            max_row = db.execute(
+                "SELECT COALESCE(MAX(cursor_seq), 0) FROM order_changes_v2 WHERE namespace=?",
+                (ns,),
+            ).fetchone()
+            max_cur = int(max_row[0] if max_row else 0)
+            end = max_cur if end_cursor is None else int(end_cursor)
+            start = int(start_cursor)
+            complete = floor <= start and end <= max_cur and start <= end
+            changes = [
+                dict(r)
+                for r in db.execute(
+                    "SELECT cursor_seq, namespace, resource_key, verb, old_revision, new_revision, "
+                    "old_payload_sha256, new_payload_sha256, slot_id, generation, receipt_nonce, attributed "
+                    "FROM order_changes_v2 WHERE namespace=? AND cursor_seq>? AND cursor_seq<=? "
+                    "ORDER BY cursor_seq ASC",
+                    (ns, start, end),
+                ).fetchall()
+            ]
+            receipts = {
+                str(r["slot_id"]): dict(r)
+                for r in db.execute(
+                    "SELECT * FROM order_receipts WHERE namespace=?", (ns,)
+                ).fetchall()
+            }
+            return {
+                "namespace": ns,
+                "receiver_id": str(meta["receiver_id"]),
+                "receiver_epoch": str(meta["receiver_epoch"]),
+                "retention_floor_cursor": floor,
+                "baseline_cursor": start,
+                "barrier_cursor": end,
+                "complete_coverage": complete,
+                "changes": changes,
+                "receipts": receipts,
+                "protected_scope": list(protected_scope),
+            }
 
     def fence(self, intent, generation):
         self.fencing = (intent, self.key, generation)
@@ -211,6 +695,9 @@ class Orders:
         if row[:3] != (op, self.asset, 1):
             return dict(invalid=True)
         return dict(operation=op, target=self.asset, payload=digest(json.loads(row[3])))
+
+
+_DEFAULT_ORDERS_APPLY = Orders.apply
 
 
 def trace(host, key):

@@ -142,6 +142,7 @@ jobs:
           grep -F 'Invariant Safe is violated' weak.log
           java -cp /tmp/tla2tools.jar tlc2.TLC -workers 1 -config DelegationAttenuation.cfg DelegationAttenuation.tla
           java -cp /tmp/tla2tools.jar tlc2.TLC -workers 1 -config CompositionalSafety.cfg CompositionalSafety.tla
+          java -cp /tmp/tla2tools.jar tlc2.TLC -workers 1 -config EffectFinality.cfg EffectFinality.tla
 
   test-macos:
     # macOS arm64 hosted runners are capacity-limited (jobs can be cancelled

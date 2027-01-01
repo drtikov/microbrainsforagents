@@ -1034,9 +1034,13 @@ def main(argv: Optional[List[str]] = None) -> int:
     p_fv.add_argument("--journal-path", default="", help="Optional decision_journal.jsonl path for attestation")
     p_fv.add_argument("--json", action="store_true", help="Output verification/attestation report as JSON")
 
-    p_vb = sub.add_parser("verify-effect-bundle", help="Verify a pinned effect-bundle/2 or inspection-receipt/1 offline")
+    p_vb = sub.add_parser("verify-effect-bundle", help="Verify a pinned effect-bundle/2, effect-bundle/3, or inspection-receipt/1 offline")
     p_vb.add_argument("--bundle", required=True, help="Path to bundle JSON")
     p_vb.add_argument("--pin", required=True, help="Expected SHA-256 bundle pin")
+    p_vb.add_argument("--profile-pin", default=None, help="External assignment profile pin JSON for effect-bundle/3")
+    p_vb.add_argument("--require-claim", action="append", default=[], help="Required effect-bundle/3 claim (repeatable)")
+    p_vb.add_argument("--strict", action="store_true", help="Strict mode: reject consistency-only self-digest checks")
+    p_vb.add_argument("--offline", action="store_true", help="Disable outbound sockets during verification")
     p_vb.add_argument("--trust-anchor", default=None, help="Expected Ed25519 public key hex")
     p_vb.add_argument("--strict-crypto", action="store_true", help="Reject python-stdlib-compat signatures")
     p_vb.add_argument("--json", action="store_true", help="Output verification result as JSON")
@@ -1780,12 +1784,44 @@ def main(argv: Optional[List[str]] = None) -> int:
         return 0
 
     if known.command == "verify-effect-bundle":
+        if bool(getattr(known, "offline", False)):
+            import socket as _sock
+
+            def _offline_deny(*_a, **_kw):
+                raise PermissionError("network_disabled_in_offline_verifier")
+
+            _sock.socket = _offline_deny  # type: ignore[assignment,misc]
         bundle_data = json.loads(Path(known.bundle).read_text(encoding="utf-8"))
-        if bundle_data.get("schema") == "inspection-receipt/1":
+        schema = bundle_data.get("schema")
+        if schema == "inspection-receipt/1":
             from .autonomy.robot_evidence import verify_bundle as _verify_legacy
 
             ok = bool(_verify_legacy(bundle_data, known.pin))
             rep = {"ok": ok, "schema": "inspection-receipt/1", "outcome": "verified" if ok else "invalid_bundle"}
+            exit_code = 0 if ok else 4
+        elif schema == "effect-bundle/3":
+            from .core.effect_bundle import BundleOutcome, verify_effect_bundle_v3
+
+            pp = (
+                json.loads(Path(known.profile_pin).read_text(encoding="utf-8"))
+                if getattr(known, "profile_pin", None)
+                else None
+            )
+            rep = verify_effect_bundle_v3(
+                bundle_data,
+                known.pin,
+                profile_pin=pp,
+                trusted_pubkey_hex=known.trust_anchor,
+                require_claims=list(getattr(known, "require_claim", None) or ()),
+                strict=bool(getattr(known, "strict", False)),
+                strict_crypto=bool(known.strict_crypto),
+            )
+            out_s = rep.get("outcome")
+            exit_code = (
+                0
+                if out_s == BundleOutcome.VERIFIED
+                else (2 if out_s == BundleOutcome.ISOLATED_VIOLATION else (3 if out_s == BundleOutcome.UNRESOLVED_EVIDENCE else 4))
+            )
         else:
             from .core.effect_bundle import verify_effect_bundle_v2
 
@@ -1795,11 +1831,12 @@ def main(argv: Optional[List[str]] = None) -> int:
                 trusted_pubkey_hex=known.trust_anchor,
                 strict_crypto=bool(known.strict_crypto),
             )
+            exit_code = 0 if rep["ok"] else 1
         if known.json:
             print(json.dumps(rep, indent=2))
         else:
             print(f"ok={rep['ok']} outcome={rep.get('outcome')} reasons={rep.get('reasons', [])}")
-        return 0 if rep["ok"] else 1
+        return exit_code
 
     if known.command == "internet-sec-audit":
         import ipaddress

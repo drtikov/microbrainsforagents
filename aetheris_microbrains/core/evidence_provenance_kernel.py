@@ -191,6 +191,122 @@ class EvidenceProvenanceKernel:
             "payload": dict(payload),
         }
 
+    @staticmethod
+    def mint_receiver_fence_probe_receipt(
+        *,
+        namespace: str,
+        receiver_id: str,
+        receiver_epoch: str,
+        resource_key: str,
+        slot_id: str,
+        installed_fence: int,
+        barrier_cursor: int,
+        retention_floor_cursor: int,
+        probe_outcome: str,
+        receipt_digest: Optional[str],
+        original_generation: Optional[int],
+        signing_seed32: bytes,
+        issued_at_ns: Optional[int] = None,
+        ttl_ns: int = 300_000_000_000,
+        nonce: str = "",
+    ) -> Dict[str, Any]:
+        """Mint an Ed25519-signed `receiver_fence_probe_v1` envelope."""
+        payload = {
+            "namespace": str(namespace),
+            "receiver_id": str(receiver_id),
+            "receiver_epoch": str(receiver_epoch),
+            "resource_key": str(resource_key),
+            "slot_id": str(slot_id),
+            "installed_fence": int(installed_fence),
+            "barrier_cursor": int(barrier_cursor),
+            "retention_floor_cursor": int(retention_floor_cursor),
+            "probe_outcome": str(probe_outcome),
+            "receipt_digest": str(receipt_digest) if receipt_digest is not None else None,
+            "original_generation": int(original_generation) if original_generation is not None else None,
+        }
+        return EvidenceProvenanceKernel.mint_signed_receipt(
+            receipt_kind="receiver_fence_probe_v1",
+            payload=payload,
+            signer_principal=f"orders_receiver:{namespace}",
+            signing_seed32=signing_seed32,
+            issued_at_ns=issued_at_ns,
+            ttl_ns=ttl_ns,
+            nonce=nonce,
+        )
+
+    @staticmethod
+    def verify_receiver_fence_probe_receipt(
+        receipt: Any,
+        *,
+        trusted_pubkeys_hex: Sequence[str],
+        expected_namespace: str,
+        expected_receiver_epoch: str,
+        expected_resource_key: str,
+        expected_slot_id: str,
+        min_fence_generation: int,
+        now_ns: Optional[int] = None,
+        seen_nonces: Optional[Set[str]] = None,
+    ) -> Dict[str, Any]:
+        """Verify a signed `receiver_fence_probe_v1` envelope against slot, epoch, and fence bounds."""
+        res = EvidenceProvenanceKernel.verify_signed_receipt(
+            receipt,
+            expected_kind="receiver_fence_probe_v1",
+            trusted_pubkeys_hex=trusted_pubkeys_hex,
+            now_ns=now_ns,
+            seen_nonces=seen_nonces,
+        )
+        if not res.get("ok"):
+            return res
+        p = res["payload"]
+        if str(p.get("namespace") or "") != str(expected_namespace):
+            return {"ok": False, "reason_code": "probe_namespace_mismatch"}
+        if str(p.get("receiver_epoch") or "") != str(expected_receiver_epoch):
+            return {"ok": False, "reason_code": "probe_epoch_mismatch"}
+        if str(p.get("resource_key") or "") != str(expected_resource_key):
+            return {"ok": False, "reason_code": "probe_resource_mismatch"}
+        if str(p.get("slot_id") or "") != str(expected_slot_id):
+            return {"ok": False, "reason_code": "probe_slot_mismatch"}
+        installed = p.get("installed_fence")
+        if isinstance(installed, bool) or not isinstance(installed, int) or installed < int(min_fence_generation):
+            return {"ok": False, "reason_code": "probe_fence_below_required"}
+        return res
+
+    @staticmethod
+    def mint_assignment_profile_pin(
+        *,
+        profile_pin: Mapping[str, Any],
+        signer_principal: str,
+        signing_seed32: bytes,
+        issued_at_ns: Optional[int] = None,
+        ttl_ns: int = 86_400_000_000_000,
+        nonce: str = "",
+    ) -> Dict[str, Any]:
+        """Mint an Ed25519-signed `assignment_profile_pin_v1` harness pre-commitment."""
+        return EvidenceProvenanceKernel.mint_signed_receipt(
+            receipt_kind="assignment_profile_pin_v1",
+            payload=dict(profile_pin),
+            signer_principal=signer_principal,
+            signing_seed32=signing_seed32,
+            issued_at_ns=issued_at_ns,
+            ttl_ns=ttl_ns,
+            nonce=nonce,
+        )
+
+    @staticmethod
+    def verify_assignment_profile_pin(
+        receipt: Any,
+        *,
+        trusted_pubkeys_hex: Sequence[str],
+        now_ns: Optional[int] = None,
+    ) -> Dict[str, Any]:
+        """Verify an Ed25519-signed `assignment_profile_pin_v1` harness pre-commitment."""
+        return EvidenceProvenanceKernel.verify_signed_receipt(
+            receipt,
+            expected_kind="assignment_profile_pin_v1",
+            trusted_pubkeys_hex=trusted_pubkeys_hex,
+            now_ns=now_ns,
+        )
+
 
 __all__ = [
     "DEFAULT_FORBIDDEN_PRINCIPALS",

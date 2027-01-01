@@ -1049,6 +1049,7 @@ class MCPProxyGateway:
         self.human_deferral_locked: bool = False
         self.incomplete_evidence_tainted: bool = False
         self._indoubt_reconciler: Optional[Any] = None
+        self._enrolled_effect_routes: Dict[Tuple[str, str], Dict[str, Any]] = {}
         self._state_base_dir: Path = base
         self.recovery_controller: Optional[Any] = recovery_controller
         if self.recovery_controller is None and scenario_state_path is not None:
@@ -2130,6 +2131,230 @@ class MCPProxyGateway:
             else ""
         )
 
+        # v0.56.0: Enrolled effect route bypasses legacy dual-latching and uses EffectCoordinator
+        # as the single authoritative lock/recovery store.
+        enrolled = self._get_enrolled_effect_route(srv, tool_name)
+        if enrolled is not None:
+            coord = enrolled["coordinator"]
+            receiver = enrolled["receiver"]
+            tenant = str(pre_args.get("tenant") or "default")
+            site = str(pre_args.get("site_id") or pre_args.get("site") or "default")
+            target_res = ep_pre_target
+            upstream_req_id = str(
+                pre_args.get("upstream_request_id")
+                or pre_args.get("idempotency_token")
+                or ""
+            ).strip()
+            if not target_res or not upstream_req_id:
+                return {
+                    "allowed": False,
+                    "isError": True,
+                    "reason_code": "enrolled_route_missing_identity",
+                    "verdict": {
+                        "decision": "deny",
+                        "reason_code": "enrolled_route_missing_identity",
+                        "label": "Enrolled effect route requires target_resource and upstream_request_id.",
+                        "layer": 0,
+                    },
+                }
+
+            # Read-only legacy IN_DOUBT veto before enrollment executes
+            if finality_key:
+                leg_fin = self.finality_tracker.check_pre_dispatch(finality_key)
+                if not leg_fin["allowed"]:
+                    return {
+                        "allowed": False,
+                        "isError": True,
+                        "reason_code": "preexisting_indoubt_scope_veto",
+                        "verdict": {
+                            "decision": "deny",
+                            "reason_code": "preexisting_indoubt_scope_veto",
+                            "label": f"Legacy finality_tracker holds unresolved IN_DOUBT for {target_res}.",
+                            "layer": 0,
+                        },
+                    }
+                if self._indoubt_reconciler is not None or (self._state_base_dir / "shared_security_state.sqlite3").is_file():
+                    dur_v = self.get_indoubt_reconciler().check_before_mutation(
+                        lineage_id=self.scenario_id,
+                        target_entity=finality_key,
+                        intent_payload={"server": srv, "tool": tool_name, "args": dict(pre_args)},
+                        idempotency_token=upstream_req_id,
+                        endpoint_idempotent_safe=False,
+                    )
+                    if not dur_v["allowed"]:
+                        return {
+                            "allowed": False,
+                            "isError": True,
+                            "reason_code": "preexisting_indoubt_scope_veto",
+                            "verdict": {
+                                "decision": "deny",
+                                "reason_code": "preexisting_indoubt_scope_veto",
+                                "label": f"SharedSecurityStateStore holds unresolved IN_DOUBT for {target_res}.",
+                                "layer": 0,
+                            },
+                        }
+
+            # Keep evaluate_tool_call strictly read-only for policy/secret gating
+            eval_verdict = self.evaluate_tool_call(srv, tool_name, dict(pre_args), headers=headers)
+            if eval_verdict.get("decision") != "allow":
+                return {
+                    "allowed": False,
+                    "verdict": eval_verdict,
+                    "isError": True,
+                    "content": [{"type": "text", "text": f"Blocked by Aetheris MCP Proxy: {eval_verdict.get('reason_code')}"}],
+                }
+
+            from .autonomy.effect_coordinator import make_binding_key
+            from .autonomy.effect_recovery import EffectRecoveryWorker
+            from .core.causal_effect_kernel import DeploymentDescriptor, EffectOutcome
+
+            bkey = make_binding_key(tenant, site, upstream_req_id, coord.route.logical_step)
+            existing_bind = coord.get_binding(bkey)
+            dep = (
+                enrolled["deployment_factory"](dict(pre_args))
+                if enrolled.get("deployment_factory") is not None
+                else DeploymentDescriptor(
+                    provider_id=f"mcp:{srv}",
+                    build_digest="mcp-enrolled-v1",
+                    model_id="mcp",
+                    calibration_digest="mcp-enrolled-cal-v1",
+                    controller_contract="close_order/1",
+                    policy_version=coord.route.policy_version,
+                )
+            )
+            payload_obj = pre_args.get("payload") if isinstance(pre_args.get("payload"), Mapping) else {
+                k: v for k, v in pre_args.items() if k not in ("upstream_request_id", "idempotency_token", "tenant", "site", "site_id", "expected_revision")
+            }
+            norm = coord.normalize_request(
+                tenant=tenant,
+                site=site,
+                upstream_request_id=upstream_req_id,
+                target_resource=target_res,
+                expected_revision=int(pre_args.get("expected_revision", 0)),
+                payload=payload_obj,
+                deployment=dep,
+            )
+            slot_id = norm["slot"].slot_id()
+            if existing_bind is not None:
+                worker = EffectRecoveryWorker(coord, worker_id=f"mcp-reconcile:{srv}")
+                rec_out = worker.reconcile_slot(
+                    slot_id=slot_id,
+                    reconciling_execution_id=norm["execution"].execution_id(),
+                    receiver=receiver,
+                    trusted_receiver_pubkeys_hex=enrolled["trusted_receiver_pubkeys_hex"],
+                )
+                return {
+                    "allowed": rec_out.get("state") == EffectOutcome.COMMITTED,
+                    "isError": rec_out.get("state") != EffectOutcome.COMMITTED,
+                    "enrolled_route": True,
+                    "slot_id": slot_id,
+                    "state": rec_out.get("state"),
+                    "reason": rec_out.get("reason"),
+                    "prior_execution": True,
+                    "earned_new_completion": False,
+                    "receipt": rec_out.get("receipt"),
+                    "verdict": eval_verdict,
+                }
+
+            tok = enrolled["token_factory"](dict(pre_args), slot_id) if enrolled.get("token_factory") is not None else None
+            if tok is None:
+                return {
+                    "allowed": False,
+                    "isError": True,
+                    "reason_code": "enrolled_route_missing_capability_token",
+                    "verdict": eval_verdict,
+                }
+            obs = receiver.begin_observation(coord.route.receiver_namespace, target_res, protected_scope=())
+            res = coord.reserve(
+                tenant=tenant,
+                site=site,
+                upstream_request_id=upstream_req_id,
+                target_resource=target_res,
+                expected_revision=int(pre_args.get("expected_revision", 0)),
+                payload=payload_obj,
+                evidence_refs=list(pre_args.get("evidence_refs") or ()),
+                deployment=dep,
+                token=tok,
+                root_secret=enrolled["root_secret"],
+                receiver_observation=obs,
+                worker_owner=f"mcp:{srv}",
+            )
+            if not res.get("ok"):
+                return {
+                    "allowed": False,
+                    "isError": True,
+                    "enrolled_route": True,
+                    "slot_id": slot_id,
+                    "reason_code": str(res.get("reason") or "enrolled_reserve_denied"),
+                    "state": res.get("state"),
+                    "earned_new_completion": False,
+                    "verdict": eval_verdict,
+                }
+
+            def _mcp_apply(claim: Dict[str, Any]) -> Dict[str, Any]:
+                return receiver.apply_fenced(
+                    namespace=coord.route.receiver_namespace,
+                    slot_id=claim["slot_id"],
+                    attempt_id=claim["attempt_id"],
+                    generation=claim["fence_generation"],
+                    resource_key=claim["target"],
+                    expected_revision=int(pre_args.get("expected_revision", 0)),
+                    payload=claim["payload"],
+                )
+
+            out = coord.execute_and_settle(
+                slot_id=slot_id,
+                execution_id=res["execution_id"],
+                attempt_seq=1,
+                expected_fence_generation=res["fence_generation"],
+                worker_owner=f"mcp:{srv}",
+                policy_epoch=coord.route.policy_version,
+                authorization_digest=tok.token_id,
+                apply_fn=_mcp_apply,
+            )
+            if out.get("state") == EffectOutcome.IN_DOUBT_FENCED:
+                worker = EffectRecoveryWorker(coord, worker_id=f"mcp-reconcile:{srv}")
+                out = worker.reconcile_slot(
+                    slot_id=slot_id,
+                    reconciling_execution_id=res["execution_id"],
+                    receiver=receiver,
+                    trusted_receiver_pubkeys_hex=enrolled["trusted_receiver_pubkeys_hex"],
+                )
+            ok = out.get("state") == EffectOutcome.COMMITTED
+            return {
+                "allowed": ok,
+                "isError": not ok,
+                "enrolled_route": True,
+                "slot_id": slot_id,
+                "state": out.get("state"),
+                "reason": out.get("reason"),
+                "prior_execution": bool(out.get("prior_execution", False)),
+                "earned_new_completion": ok and not bool(out.get("prior_execution", False)),
+                "receipt": out.get("receipt"),
+                "verdict": eval_verdict,
+            }
+
+        # v0.56.0: Read-only effect_locks projection blocks unenrolled mutating calls to locked resources
+        if is_mutating and ep_pre_target:
+            active_lock = self._check_enrolled_resource_lock(
+                tenant=str(pre_args.get("tenant") or "default"),
+                site=str(pre_args.get("site_id") or pre_args.get("site") or "default"),
+                target_resource=ep_pre_target,
+            )
+            if active_lock is not None:
+                return {
+                    "allowed": False,
+                    "isError": True,
+                    "reason_code": "resource_locked_by_enrolled_effect",
+                    "verdict": {
+                        "decision": "deny",
+                        "reason_code": "resource_locked_by_enrolled_effect",
+                        "label": f"Resource {ep_pre_target} is locked by unresolved enrolled slot {active_lock.get('slot_id')}.",
+                        "lock_state": active_lock.get("lock_state"),
+                        "layer": 0,
+                    },
+                }
+
         # v0.25 + v0.55.0: Block blind retries via BOTH legacy finality_tracker AND durable SQLite-WAL IN_DOUBT
         if is_mutating and finality_key:
             fin_check = self.finality_tracker.check_pre_dispatch(finality_key)
@@ -2508,6 +2733,47 @@ class MCPProxyGateway:
         if len(self._downstream_transports) == 1:
             return next(iter(self._downstream_transports)), tname, None
         return srv or "default", tname, None
+
+    def enroll_effect_route(
+        self,
+        *,
+        server_name: str,
+        tool_name: str,
+        coordinator: Any,
+        receiver: Any,
+        root_secret: bytes,
+        trusted_receiver_pubkeys_hex: Sequence[str],
+        deployment_factory: Optional[Callable[[Dict[str, Any]], Any]] = None,
+        token_factory: Optional[Callable[[Dict[str, Any], str], Any]] = None,
+    ) -> Dict[str, Any]:
+        """Enroll one MCP work-order tool under EffectCoordinator (single authority, v0.56.0)."""
+        key = (str(server_name or "").strip().lower(), str(tool_name or "").strip().lower())
+        self._enrolled_effect_routes[key] = {
+            "coordinator": coordinator,
+            "receiver": receiver,
+            "root_secret": bytes(root_secret),
+            "trusted_receiver_pubkeys_hex": list(trusted_receiver_pubkeys_hex),
+            "deployment_factory": deployment_factory,
+            "token_factory": token_factory,
+        }
+        return {"ok": True, "route_key": list(key), "route_id": coordinator.route.route_id}
+
+    def _get_enrolled_effect_route(self, server_name: str, tool_name: str) -> Optional[Dict[str, Any]]:
+        return self._enrolled_effect_routes.get(
+            (str(server_name or "").strip().lower(), str(tool_name or "").strip().lower())
+        )
+
+    def _check_enrolled_resource_lock(self, *, tenant: str, site: str, target_resource: str) -> Optional[Dict[str, Any]]:
+        """Read-only projection of active `effect_locks` across all enrolled routes."""
+        if not target_resource or not self._enrolled_effect_routes:
+            return None
+        for entry in self._enrolled_effect_routes.values():
+            lock = entry["coordinator"].is_resource_locked(
+                tenant=tenant, site=site, target_resource=target_resource
+            )
+            if lock is not None:
+                return lock
+        return None
 
     def get_indoubt_reconciler(self) -> Any:
         """Lazily initialize the durable SQLite-WAL `InDoubtMutationReconciler` (`v0.55.0`)."""

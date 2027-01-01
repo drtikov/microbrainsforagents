@@ -315,6 +315,7 @@ CORE_SECURITY_MODULES: Tuple[str, ...] = (
     "core/indoubt_mutation_lifecycle_and_deferral_firewall",
     "core/temporal_epoch_exposure_quarantine_and_eval_auditor",
     "core/evidence_provenance_kernel",
+    "core/effect_evaluator_cli",
 )
 
 LAB_RESEARCH_MODULES: Tuple[str, ...] = (
@@ -526,6 +527,8 @@ EXPERIMENTAL_AND_TOOLS_MODULES: Tuple[str, ...] = (
     "hosts/cosmos_edge",
     "hosts/jetson_orin_runtime",
     "autonomy/effect_store",
+    "autonomy/effect_coordinator",
+    "autonomy/effect_recovery",
     "autonomy/secure_dispatch",
     "autonomy/security_inventory",
     "autonomy/security_trials",

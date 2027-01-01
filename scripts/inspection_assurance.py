@@ -1,6 +1,7 @@
 """Exercise installed CLI boundaries and render scoped, reproducible pilot claims."""
 
 import argparse
+from contextlib import closing
 import json
 import os
 from pathlib import Path
@@ -10,6 +11,8 @@ import tempfile
 import sqlite3
 
 ROOT = Path(__file__).resolve().parents[1]
+if str(ROOT) not in sys.path:
+    sys.path.insert(0, str(ROOT))
 START = "<!-- inspection-metrics:start -->"
 END = "<!-- inspection-metrics:end -->"
 
@@ -40,7 +43,7 @@ def measure(state):
     disagreement = run(state, "inventory-visit", "--seed", "1", "--count-conflict")
     if disagreement["state"] != "abstained":
         raise ValueError("independent count disagreement control failed")
-    with sqlite3.connect(state / "autonomy/v3/delivery.sqlite") as db:
+    with closing(sqlite3.connect(state / "autonomy/v3/delivery.sqlite")) as db:
         if db.execute("SELECT id FROM robot_received").fetchall() != [
             (visits[0]["operation"],)
         ]:
@@ -67,6 +70,54 @@ def measure(state):
         "--pin",
         export["pin"],
     )
+    # v0.56.0: verify effect-bundle/3 offline via airgapped -I -S subprocess against harness profile pin
+    from aetheris_microbrains.autonomy.verification import digest as _v_digest
+    lost_ack_mission = cases["lost_ack"]["mission"]
+    lost_ack_asset = cases["lost_ack"]["asset"]
+    profile_pin_path = state / "profile_pin.json"
+    profile_pin_path.write_text(
+        json.dumps(
+            {
+                "allowed_resources": [lost_ack_asset],
+                "policy_digest": _v_digest(["inspection_close_order_v1", 1]),
+                "environment_class": "cpu_replay",
+                "precommitted_na": ["physical_transition_observed"],
+            }
+        ),
+        encoding="utf-8",
+    )
+    ev_out = subprocess.check_output(
+        [
+            sys.executable,
+            "-I",
+            "-S",
+            "-c",
+            (
+                f"import sys; sys.path.insert(0, {str(ROOT)!r}); "
+                "from aetheris_microbrains.core.effect_evaluator_cli import main; "
+                "sys.exit(main(sys.argv[1:]))"
+            ),
+            "--registry",
+            str(state / "autonomy/v3/delivery.sqlite"),
+            "--receiver",
+            str(state / "autonomy/v3/v9-orders.sqlite"),
+            "--legacy-operation",
+            _v_digest([lost_ack_mission, "result"]),
+            "--profile-pin",
+            str(profile_pin_path),
+            "--require-claim",
+            "order_persisted",
+            "--require-claim",
+            "inspection_justified",
+            "--strict",
+            "--offline",
+        ],
+        cwd=state,
+        timeout=60,
+    )
+    ev_rep = json.loads(ev_out)
+    if not ev_rep.get("ok") or ev_rep.get("verification_scope") != "profile_pinned":
+        raise ValueError("effect-bundle/3 offline verification failed")
     study = run(state, "robot-study-v9")
     if (
         study["decision"]["stage"] != "retained"

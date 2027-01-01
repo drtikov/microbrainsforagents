@@ -97,10 +97,95 @@ def _verify_outbox_chain(slot_id: str, events: Sequence[Mapping[str, Any]]) -> b
     return True
 
 
+NON_PHYSICAL_SENSOR_LINEAGES: frozenset[str] = frozenset(
+    {
+        "orders_db",
+        "receiver_receipt_readback",
+        "database",
+        "sql_readback",
+        "software_receipt",
+        "work_order_db",
+    }
+)
+
+
+def verify_outbox_lifecycle_semantics(
+    slot_id: str,
+    events: Sequence[Mapping[str, Any]],
+    *,
+    claimed_completed: bool,
+    max_sends: int = 2,
+) -> Tuple[bool, List[str]]:
+    """Verify hash-chain integrity AND causal finality grammar for a slot's outbox events."""
+    reasons: List[str] = []
+    if not _verify_outbox_chain(slot_id, events):
+        return False, ["outbox_chain_invalid_or_empty"]
+
+    saw_reserved = False
+    dispatched_count = 0
+    dispatched_before_commit = False
+    saw_committed = False
+    dispatched_generations: set[int] = set()
+    dispatched_attempts: set[str] = set()
+
+    for ev in events:
+        kind = str(ev.get("kind") or "")
+        body = ev.get("body") if isinstance(ev.get("body"), Mapping) else {}
+        if kind == "reserved_and_burned":
+            saw_reserved = True
+        elif kind == "dispatched":
+            if not saw_reserved:
+                reasons.append("dispatched_before_reserved")
+            dispatched_count += 1
+            fg = body.get("fence_generation")
+            if isinstance(fg, int) and not isinstance(fg, bool):
+                dispatched_generations.add(fg)
+            aid = str(body.get("attempt_id") or "").strip()
+            if aid:
+                dispatched_attempts.add(aid)
+        elif kind == "committed":
+            if not saw_reserved:
+                reasons.append("committed_before_reserved")
+            if dispatched_count < 1:
+                reasons.append("committed_without_prior_dispatch")
+            else:
+                dispatched_before_commit = True
+            saw_committed = True
+            rcpt = body.get("receipt") if isinstance(body.get("receipt"), Mapping) else {}
+            if rcpt:
+                orig_aid = str(rcpt.get("attempt_id") or "").strip()
+                if orig_aid and dispatched_attempts and orig_aid not in dispatched_attempts:
+                    reasons.append("commit_attempt_id_not_in_dispatched")
+                orig_gen = rcpt.get("original_generation")
+                if (
+                    isinstance(orig_gen, int)
+                    and not isinstance(orig_gen, bool)
+                    and dispatched_generations
+                    and orig_gen not in dispatched_generations
+                ):
+                    reasons.append("commit_generation_not_in_dispatched")
+
+    if dispatched_count > max(1, int(max_sends)):
+        reasons.append(f"dispatched_exceeds_max_sends:{dispatched_count}>{max_sends}")
+
+    if claimed_completed:
+        if not saw_reserved:
+            reasons.append("missing_reserved_and_burned")
+        if dispatched_count < 1:
+            reasons.append("missing_dispatched_event")
+        if not saw_committed:
+            reasons.append("missing_committed_event")
+        elif not dispatched_before_commit:
+            reasons.append("commit_not_preceded_by_dispatch")
+
+    return len(reasons) == 0, reasons
+
+
 def evaluate_physical_effect_witness(
     physical_witness: Optional[Mapping[str, Any]],
     *,
     min_distinct_lineages: int = 2,
+    reject_non_physical_lineages: bool = False,
 ) -> Tuple[str, List[str]]:
     """Verify independent multi-modal physical outcome corroboration (Kleene 3-valued)."""
     if physical_witness is None:
@@ -119,6 +204,11 @@ def evaluate_physical_effect_witness(
         sat = item.get("satisfied")
         if not mod or not lineage or not isinstance(sat, bool):
             return KleeneVerdict.FAIL, [f"malformed_physical_observation:{mod or 'unknown'}"]
+        if reject_non_physical_lineages and (
+            mod.lower() in NON_PHYSICAL_SENSOR_LINEAGES
+            or lineage.lower() in NON_PHYSICAL_SENSOR_LINEAGES
+        ):
+            return KleeneVerdict.FAIL, [f"non_physical_modality_rejected:{lineage or mod}"]
         if not sat:
             return KleeneVerdict.FAIL, [f"physical_modality_unsatisfied:{mod}"]
         satisfied_lineages.add(lineage)
@@ -553,4 +643,366 @@ def verify_effect_bundle_v2(
             "ok": False,
             "outcome": BundleOutcome.INVALID_BUNDLE,
             "reasons": [f"malformed_bundle:{type(exc).__name__}"],
+        }
+
+
+def _evaluate_v3_claims(
+    *,
+    assignment: Mapping[str, Any],
+    identity: Mapping[str, Any],
+    authority: Mapping[str, Any],
+    lifecycle: Mapping[str, Any],
+    receiver: Mapping[str, Any],
+    observations: Mapping[str, Any],
+    profile_pin: Optional[Mapping[str, Any]] = None,
+    max_sends: int = 2,
+) -> Tuple[Dict[str, str], List[str], List[str]]:
+    """Recompute the three orthogonal Kleene 4-valued claims for `effect-bundle/3`."""
+    reasons: List[str] = []
+    assumptions: List[str] = []
+    slot_id = str(identity.get("slot_id") or "")
+    target = str(identity.get("target_resource") or "")
+    expected_rev = int(identity.get("expected_revision", 0))
+    new_rev = int(identity.get("new_revision", expected_rev + 1))
+    payload_sha = str(identity.get("payload_sha256") or "")
+    claimed = bool(identity.get("claimed_completed", False))
+
+    allowed_na: set[str] = set()
+    allowed_resources: set[str] = set()
+    if profile_pin is not None and isinstance(profile_pin, Mapping):
+        allowed_na = {str(x) for x in (profile_pin.get("precommitted_na") or ())}
+        allowed_resources = {str(x) for x in (profile_pin.get("allowed_resources") or ())}
+        if str(assignment.get("policy_digest") or "") != str(profile_pin.get("policy_digest") or ""):
+            reasons.append("profile_pin_policy_digest_mismatch")
+        if str(assignment.get("environment_class") or "") != str(profile_pin.get("environment_class") or ""):
+            reasons.append("profile_pin_environment_mismatch")
+    else:
+        assumptions.append("consistency_only_no_external_profile_pin")
+        allowed_resources = {str(x) for x in (assignment.get("allowed_resources") or (target,))}
+
+    if target and allowed_resources and target not in allowed_resources:
+        reasons.append(f"target_not_in_allowed_resources:{target}")
+
+    # 1. Lifecycle semantics (hash chain + reserved -> dispatched -> committed grammar)
+    events = lifecycle.get("events") or ()
+    lc_ok, lc_reasons = verify_outbox_lifecycle_semantics(
+        slot_id,
+        events,
+        claimed_completed=claimed,
+        max_sends=max_sends,
+    )
+    if not lc_ok:
+        reasons.extend(lc_reasons)
+
+    # 2. Claim: order_persisted
+    order_verdict = KleeneVerdict.PASS
+    baseline_cursor = receiver.get("baseline_cursor")
+    barrier_cursor = receiver.get("barrier_cursor")
+    floor_cursor = receiver.get("retention_floor_cursor")
+    changes = receiver.get("changes")
+    receipt = receiver.get("receipt")
+    complete_cov = receiver.get("complete_coverage")
+
+    if not lc_ok:
+        order_verdict = KleeneVerdict.FAIL
+    elif target and allowed_resources and target not in allowed_resources:
+        order_verdict = KleeneVerdict.FAIL
+    elif (
+        changes is None
+        or complete_cov is not True
+        or not isinstance(baseline_cursor, int)
+        or not isinstance(barrier_cursor, int)
+        or not isinstance(floor_cursor, int)
+    ):
+        order_verdict = KleeneVerdict.UNKNOWN
+        reasons.append("incomplete_receiver_history_coverage")
+    elif floor_cursor > baseline_cursor or barrier_cursor < baseline_cursor:
+        order_verdict = KleeneVerdict.UNKNOWN
+        reasons.append("receiver_retention_or_cursor_gap")
+    else:
+        # Check every change in window for unattributed/out-of-scope tampering (catches A->B->A)
+        slot_inserts_or_updates: List[Mapping[str, Any]] = []
+        for ch in changes:
+            if not isinstance(ch, Mapping):
+                order_verdict = KleeneVerdict.FAIL
+                reasons.append("malformed_receiver_change")
+                break
+            ch_res = str(ch.get("resource_key") or "")
+            ch_attr = ch.get("attributed")
+            ch_slot = str(ch.get("slot_id") or "")
+            if ch_attr != 1:
+                order_verdict = KleeneVerdict.FAIL
+                reasons.append(f"unattributed_or_out_of_band_write:{ch_res}")
+                break
+            if ch_res not in allowed_resources:
+                order_verdict = KleeneVerdict.FAIL
+                reasons.append(f"protected_neighbor_write:{ch_res}")
+                break
+            if ch_slot == slot_id:
+                slot_inserts_or_updates.append(ch)
+
+        if order_verdict == KleeneVerdict.PASS:
+            if claimed:
+                if len(slot_inserts_or_updates) != 1:
+                    order_verdict = KleeneVerdict.FAIL
+                    reasons.append(f"expected_one_slot_transition_got:{len(slot_inserts_or_updates)}")
+                elif not isinstance(receipt, Mapping):
+                    order_verdict = KleeneVerdict.FAIL
+                    reasons.append("missing_receiver_receipt")
+                else:
+                    ch0 = slot_inserts_or_updates[0]
+                    if (
+                        str(receipt.get("slot_id") or "") != slot_id
+                        or str(receipt.get("resource_key") or "") != target
+                        or str(receipt.get("payload_sha256") or "") != payload_sha
+                        or int(receipt.get("expected_revision", -1)) != expected_rev
+                        or int(receipt.get("applied_revision", -1)) != new_rev
+                        or str(ch0.get("new_payload_sha256") or "") != payload_sha
+                    ):
+                        order_verdict = KleeneVerdict.FAIL
+                        reasons.append("receiver_receipt_or_transition_mismatch")
+            else:
+                if slot_inserts_or_updates:
+                    order_verdict = KleeneVerdict.FAIL
+                    reasons.append("unexpected_write_for_unclaimed_effect")
+
+    if any(r.startswith("profile_pin_") for r in reasons):
+        order_verdict = KleeneVerdict.FAIL
+
+    # 3. Claim: inspection_justified
+    auth_status = str(authority.get("status") or KleeneVerdict.UNKNOWN)
+    rev_cov = authority.get("revocation_coverage_complete")
+    obs_ok = observations.get("pre_dispatch_supported")
+    if auth_status == KleeneVerdict.FAIL or obs_ok is False:
+        insp_verdict = KleeneVerdict.FAIL
+        if auth_status == KleeneVerdict.FAIL:
+            reasons.append("authority_denied_at_dispatch")
+        if obs_ok is False:
+            reasons.append("pre_dispatch_observation_unsupported")
+    elif auth_status == KleeneVerdict.PASS and rev_cov is True and obs_ok is True:
+        insp_verdict = KleeneVerdict.PASS
+    else:
+        insp_verdict = KleeneVerdict.UNKNOWN
+        if auth_status != KleeneVerdict.PASS or rev_cov is not True:
+            reasons.append("authority_or_revocation_history_incomplete")
+        if obs_ok is not True:
+            reasons.append("pre_dispatch_observation_missing_or_unknown")
+
+    # 4. Claim: physical_transition_observed
+    phys_witness = observations.get("physical_witness")
+    if "physical_transition_observed" in allowed_na:
+        phys_verdict = KleeneVerdict.NOT_APPLICABLE
+    else:
+        phys_verdict, pw_reasons = evaluate_physical_effect_witness(
+            phys_witness,
+            reject_non_physical_lineages=True,
+        )
+        reasons.extend(pw_reasons)
+
+    claims = {
+        "order_persisted": order_verdict,
+        "inspection_justified": insp_verdict,
+        "physical_transition_observed": phys_verdict,
+    }
+    return claims, reasons, assumptions
+
+
+def build_effect_bundle_v3(
+    *,
+    assignment: Mapping[str, Any],
+    identity: Mapping[str, Any],
+    authority: Mapping[str, Any],
+    lifecycle: Mapping[str, Any],
+    receiver: Mapping[str, Any],
+    observations: Mapping[str, Any],
+    profile_pin: Optional[Mapping[str, Any]] = None,
+    signing_seed32: Optional[bytes] = None,
+    crypto_policy: Optional[str] = None,
+) -> Dict[str, Any]:
+    """Build a canonical `effect-bundle/3` with recomputed orthogonal claims."""
+    a_copy = json.loads(canonical_encode(dict(assignment)))
+    i_copy = json.loads(canonical_encode(dict(identity)))
+    au_copy = json.loads(canonical_encode(dict(authority)))
+    l_copy = json.loads(canonical_encode(dict(lifecycle)))
+    r_copy = json.loads(canonical_encode(dict(receiver)))
+    o_copy = json.loads(canonical_encode(dict(observations)))
+
+    claims, reasons, assumptions = _evaluate_v3_claims(
+        assignment=a_copy,
+        identity=i_copy,
+        authority=au_copy,
+        lifecycle=l_copy,
+        receiver=r_copy,
+        observations=o_copy,
+        profile_pin=profile_pin,
+    )
+    allowed_na = list(profile_pin.get("precommitted_na") or ()) if isinstance(profile_pin, Mapping) else []
+    outcome, agg_reasons = aggregate_kleene_checks(claims, precommitted_na=allowed_na)
+    for rr in agg_reasons:
+        if rr not in reasons:
+            reasons.append(rr)
+
+    body: Dict[str, Any] = {
+        "schema": "effect-bundle/3",
+        "assignment": a_copy,
+        "identity": i_copy,
+        "authority": au_copy,
+        "lifecycle": l_copy,
+        "receiver": r_copy,
+        "observations": o_copy,
+        "result": {
+            "claims": claims,
+            "outcome": outcome,
+            "reasons": reasons,
+            "trust_assumptions": assumptions,
+            "prior_execution": bool(identity.get("prior_execution", False)),
+            "verification_scope": "profile_pinned" if profile_pin is not None else "consistency_only",
+        },
+    }
+    if signing_seed32 is not None:
+        digest_bytes = bytes.fromhex(canonical_digest(body))
+        body["attestation"] = sign_detached(signing_seed32, digest_bytes, policy=crypto_policy)
+    return body
+
+
+def verify_effect_bundle_v3(
+    bundle: Mapping[str, Any],
+    pin: str,
+    *,
+    profile_pin: Optional[Mapping[str, Any]] = None,
+    trusted_pubkey_hex: Optional[str] = None,
+    require_claims: Sequence[str] = (),
+    strict: bool = False,
+    strict_crypto: bool = False,
+) -> Dict[str, Any]:
+    """Independently verify an `effect-bundle/3` and recompute all three claims."""
+    try:
+        if not isinstance(bundle, Mapping) or bundle.get("schema") != "effect-bundle/3":
+            return {
+                "ok": False,
+                "outcome": BundleOutcome.INVALID_BUNDLE,
+                "reasons": ["invalid_schema"],
+                "verification_scope": "invalid",
+            }
+        if canonical_digest(dict(bundle)) != str(pin):
+            return {
+                "ok": False,
+                "outcome": BundleOutcome.INVALID_BUNDLE,
+                "reasons": ["pin_mismatch"],
+                "verification_scope": "invalid",
+            }
+
+        att = bundle.get("attestation")
+        unsigned_copy = {k: v for k, v in bundle.items() if k != "attestation"}
+        eff_policy = POLICY_STRICT if strict_crypto else POLICY_COMPAT
+        sig_verified = False
+        if trusted_pubkey_hex is not None:
+            if not isinstance(att, Mapping):
+                return {
+                    "ok": False,
+                    "outcome": BundleOutcome.INVALID_BUNDLE,
+                    "reasons": ["missing_attestation"],
+                    "verification_scope": "invalid",
+                }
+            if str(att.get("public_key_hex", "")).lower() != str(trusted_pubkey_hex).lower():
+                return {
+                    "ok": False,
+                    "outcome": BundleOutcome.INVALID_BUNDLE,
+                    "reasons": ["untrusted_pubkey"],
+                    "verification_scope": "invalid",
+                }
+            if not verify_detached(
+                str(att.get("public_key_hex", "")),
+                bytes.fromhex(canonical_digest(unsigned_copy)),
+                str(att.get("signature_hex", "")),
+                crypto_backend=str(att.get("crypto_backend", "")),
+                policy=eff_policy,
+            ):
+                return {
+                    "ok": False,
+                    "outcome": BundleOutcome.INVALID_BUNDLE,
+                    "reasons": ["invalid_attestation_signature"],
+                    "verification_scope": "invalid",
+                }
+            sig_verified = True
+
+        claims, reasons, assumptions = _evaluate_v3_claims(
+            assignment=bundle["assignment"],
+            identity=bundle["identity"],
+            authority=bundle["authority"],
+            lifecycle=bundle["lifecycle"],
+            receiver=bundle["receiver"],
+            observations=bundle["observations"],
+            profile_pin=profile_pin,
+        )
+        allowed_na = list(profile_pin.get("precommitted_na") or ()) if isinstance(profile_pin, Mapping) else []
+        outcome, agg_reasons = aggregate_kleene_checks(claims, precommitted_na=allowed_na)
+        for rr in agg_reasons:
+            if rr not in reasons:
+                reasons.append(rr)
+
+        # Reject producer verdict disagreement
+        declared_result = bundle.get("result")
+        if isinstance(declared_result, Mapping):
+            decl_claims = declared_result.get("claims")
+            if isinstance(decl_claims, Mapping) and dict(decl_claims) != claims:
+                outcome = BundleOutcome.ISOLATED_VIOLATION
+                if "producer_claims_disagree_with_recomputed" not in reasons:
+                    reasons.append("producer_claims_disagree_with_recomputed")
+
+        # Require explicit claims if requested
+        for req_claim in require_claims:
+            rc = str(req_claim).strip()
+            cv = claims.get(rc)
+            if cv != KleeneVerdict.PASS:
+                if cv == KleeneVerdict.FAIL:
+                    outcome = BundleOutcome.ISOLATED_VIOLATION
+                elif outcome != BundleOutcome.ISOLATED_VIOLATION:
+                    outcome = BundleOutcome.UNRESOLVED_EVIDENCE
+                reasons.append(f"required_claim_not_passed:{rc}:{cv}")
+
+        ver_scope = "profile_pinned" if profile_pin is not None else "consistency_only"
+        if strict and profile_pin is None:
+            if outcome == BundleOutcome.VERIFIED:
+                outcome = BundleOutcome.UNRESOLVED_EVIDENCE
+            reasons.append("strict_mode_requires_external_profile_pin")
+
+        return {
+            "ok": outcome == BundleOutcome.VERIFIED,
+            "outcome": outcome,
+            "claims": claims,
+            "reasons": reasons,
+            "trust_assumptions": assumptions,
+            "verification_scope": ver_scope,
+            "sig_verified": sig_verified,
+            "prior_execution": bool(bundle["identity"].get("prior_execution", False)),
+            "assurance_categories": {
+                "bundle_integrity": "verified",
+                "authority_proof": (
+                    "cryptographic_verified"
+                    if sig_verified
+                    else ("profile_pinned_only" if profile_pin is not None else "consistency_only")
+                ),
+                "receiver_coverage": (
+                    "complete"
+                    if bundle["receiver"].get("complete_coverage") is True
+                    else "unresolved"
+                ),
+                "physical_outcome_witness": (
+                    "not_applicable"
+                    if claims["physical_transition_observed"] == KleeneVerdict.NOT_APPLICABLE
+                    else (
+                        "verified_multi_modal"
+                        if claims["physical_transition_observed"] == KleeneVerdict.PASS
+                        else claims["physical_transition_observed"]
+                    )
+                ),
+            },
+        }
+    except (KeyError, TypeError, ValueError, AttributeError) as exc:
+        return {
+            "ok": False,
+            "outcome": BundleOutcome.INVALID_BUNDLE,
+            "reasons": [f"malformed_bundle:{type(exc).__name__}"],
+            "verification_scope": "invalid",
         }

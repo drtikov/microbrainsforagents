@@ -103,6 +103,77 @@ MUTATIONS: Tuple[Tuple[str, str, str, str], ...] = (
             "assert r['allowed'] is False and r.get('capacity_limit_exceeded') is True"
         ),
     ),
+    (
+        "effect_bundle_v3_skip_dispatch_before_commit",
+        "core/effect_bundle.py",
+        "if dispatched_count < 1:\n                reasons.append(\"committed_without_prior_dispatch\")",
+        "if False:\n                reasons.append(\"committed_without_prior_dispatch\")",
+        (
+            "from aetheris_microbrains.core.causal_effect_kernel import canonical_digest; "
+            "from aetheris_microbrains.core.effect_bundle import verify_outbox_lifecycle_semantics; "
+            "p='0'*64; e1=canonical_digest(['s','e','reserved_and_burned',p,{}]); "
+            "e2=canonical_digest(['s','e','committed',e1,{}]); "
+            "ev=[{'seq':1,'slot_id':'s','execution_id':'e','kind':'reserved_and_burned','body':{},'prev_hash':p,'event_hash':e1},"
+            "{'seq':2,'slot_id':'s','execution_id':'e','kind':'committed','body':{},'prev_hash':e1,'event_hash':e2}]; "
+            "ok,rs=verify_outbox_lifecycle_semantics('s',ev,claimed_completed=True); "
+            "assert not ok and 'committed_without_prior_dispatch' in rs"
+        ),
+    ),
+    (
+        "effect_bundle_v3_accept_db_as_physical_sensor",
+        "core/effect_bundle.py",
+        "if reject_non_physical_lineages and (",
+        "if False and (",
+        (
+            "from aetheris_microbrains.core.effect_bundle import KleeneVerdict, evaluate_physical_effect_witness; "
+            "v,_=evaluate_physical_effect_witness({'observations':[{'modality':'receiver_receipt_readback','sensor_lineage_id':'orders_db','satisfied':True},{'modality':'cam','sensor_lineage_id':'camera','satisfied':True}]},reject_non_physical_lineages=True); "
+            "assert v == KleeneVerdict.FAIL"
+        ),
+    ),
+    (
+        "effect_coordinator_ignore_failed_reservation",
+        "autonomy/effect_coordinator.py",
+        "if not res.get(\"ok\"):",
+        "if False:",
+        (
+            "import tempfile, time; from pathlib import Path; "
+            "from aetheris_microbrains.autonomy.deliveries import Host; "
+            "from aetheris_microbrains.autonomy.effect_coordinator import EffectCoordinator; "
+            "from aetheris_microbrains.core.capability_tokens import ENROLLED_EFFECT_AUDIENCE, CapabilityCaveat, mint_root_capability; "
+            "from aetheris_microbrains.core.causal_effect_kernel import DeploymentDescriptor; "
+            "td=tempfile.mkdtemp(); h=Host(Path(td)); c=EffectCoordinator(h); "
+            "tok=mint_root_capability(b'wrong'*7,subject='s',caveat=CapabilityCaveat(allowed_tools=('close',),audience=ENROLLED_EFFECT_AUDIENCE,expires_at=time.time()+60)); "
+            "dep=DeploymentDescriptor('p','b','m','c','k','v9/1'); "
+            "r=c.reserve(tenant='t',site='s',upstream_request_id='u1',target_resource='pump-1',expected_revision=0,payload={'a':1},evidence_refs=['e'],deployment=dep,token=tok,root_secret=b'right'*7,receiver_observation={'receiver_id':'r','receiver_epoch':'ep','baseline_cursor':0}); "
+            "assert not r.get('ok')"
+        ),
+    ),
+    (
+        "effect_recovery_disable_probe_cap",
+        "autonomy/effect_recovery.py",
+        "if int(rec[\"probes_used\"]) >= int(rec[\"max_probes\"]):",
+        "if False:",
+        (
+            "import tempfile, time; from pathlib import Path; "
+            "from aetheris_microbrains.autonomy.deliveries import Host; "
+            "from aetheris_microbrains.autonomy.effect_coordinator import EffectCoordinator, EffectRouteConfig; "
+            "from aetheris_microbrains.autonomy.effect_recovery import EffectRecoveryWorker; "
+            "from aetheris_microbrains.autonomy.robot_evidence import Orders; "
+            "from aetheris_microbrains.core.capability_tokens import ENROLLED_EFFECT_AUDIENCE, CapabilityCaveat, mint_root_capability; "
+            "from aetheris_microbrains.core.causal_effect_kernel import DeploymentDescriptor; "
+            "td=tempfile.mkdtemp(); h=Host(Path(td)); r=Orders(h,'m','pump-1','orders_v1'); "
+            "c=EffectCoordinator(h,EffectRouteConfig(max_probes=1)); dep=DeploymentDescriptor('p','b','m','c','k','v9/1'); "
+            "norm=c.normalize_request(tenant='t',site='s',upstream_request_id='u1',target_resource='pump-1',expected_revision=0,payload={'a':1},deployment=dep); "
+            "sid=norm['slot'].slot_id(); sec=b'k'*32; "
+            "tok=mint_root_capability(sec,subject='s',caveat=CapabilityCaveat(allowed_tools=('close',),bound_payee='pump-1',bound_idempotency_key=sid,single_use=True,policy_version='v9/1',audience=ENROLLED_EFFECT_AUDIENCE,expires_at=time.time()+60)); "
+            "obs=r.begin_observation('orders_v1','pump-1'); "
+            "c.reserve(tenant='t',site='s',upstream_request_id='u1',target_resource='pump-1',expected_revision=0,payload={'a':1},evidence_refs=['e'],deployment=dep,token=tok,root_secret=sec,receiver_observation=obs); "
+            "w=EffectRecoveryWorker(c,worker_id='w1'); "
+            "assert w.acquire_recovery_lease_and_bump_fence(slot_id=sid)['ok'] is True; "
+            "p2=w.acquire_recovery_lease_and_bump_fence(slot_id=sid); "
+            "assert p2['ok'] is False and p2.get('action') == 'parked'"
+        ),
+    ),
 )
 
 

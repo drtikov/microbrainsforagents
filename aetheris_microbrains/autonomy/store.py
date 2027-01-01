@@ -121,6 +121,13 @@ class Registry:
         uri = self.path.resolve().as_uri() + ("?mode=rwc" if write else "?mode=ro")
         with closing(sqlite3.connect(uri, uri=True, timeout=5)) as db:
             db.row_factory = sqlite3.Row
+            db.execute("PRAGMA busy_timeout=5000")
+            if write:
+                db.execute("PRAGMA journal_mode=WAL")
+                db.execute("PRAGMA synchronous=FULL")
+                db.execute("PRAGMA foreign_keys=ON")
+            else:
+                db.execute("PRAGMA query_only=ON")
             with db:
                 db.execute("BEGIN IMMEDIATE" if write else "BEGIN")
                 yield db

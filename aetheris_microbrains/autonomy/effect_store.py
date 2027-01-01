@@ -161,9 +161,47 @@ class Effects:
         head = digest([mission, seq, last["head"] if last else None, body])
         db.execute("INSERT INTO v8_log VALUES(?,?,?,?)", (mission, seq, body, head))
 
+    def _is_enrolled_op(self, db, op):
+        if not db.execute("SELECT 1 FROM sqlite_master WHERE name='effect_bindings'").fetchone():
+            return False
+        return (
+            db.execute("SELECT 1 FROM effect_bindings WHERE legacy_operation=?", (op,)).fetchone()
+            is not None
+        )
+
+    def project_enrolled_reserve_in_tx(self, db, mission, grant_id, op, request):
+        """Update v8_effects compatibility projection inside an active coordinator transaction."""
+        if not db.in_transaction:
+            raise RuntimeError("project_enrolled_reserve_in_tx requires an active transaction")
+        old = db.execute("SELECT * FROM v8_effects WHERE id=?", (op,)).fetchone()
+        if old:
+            return old["state"]
+        db.execute(
+            "INSERT INTO v8_effects VALUES(?,?,?,?,?,0,NULL)",
+            (op, mission, grant_id, encode(request), "reserved"),
+        )
+        self.log(db, mission, "reserved", operation=op, request=request, grant=grant_id)
+        return "reserved"
+
+    def project_enrolled_transition_in_tx(self, db, op, after, receipt=None):
+        """Mirror an enrolled coordinator transition into v8_effects inside the same transaction."""
+        if not db.in_transaction:
+            raise RuntimeError("project_enrolled_transition_in_tx requires an active transaction")
+        row = db.execute("SELECT * FROM v8_effects WHERE id=?", (op,)).fetchone()
+        if not row:
+            return False
+        db.execute(
+            "UPDATE v8_effects SET state=?,attempts=attempts+?,receipt=? WHERE id=?",
+            (after, int(after == "dispatched"), encode(receipt), op),
+        )
+        self.log(db, row["mission"], after, operation=op, receipt=receipt)
+        return True
+
     def reserve(self, mission, grant_id, slot, request, preview=False):
         op = digest([mission, slot])
         with self.host.registry.transaction(True) as db:
+            if not preview and self._is_enrolled_op(db, op):
+                raise PermissionError("enrolled_effect_direct_write_forbidden")
             try:
                 chain = list(self.chain(db, grant_id, mission))
                 if not chain:
@@ -228,6 +266,8 @@ class Effects:
         }.get(before, ()):
             raise ValueError("invalid effect transition")
         with self.host.registry.transaction(True) as db:
+            if self._is_enrolled_op(db, op):
+                raise PermissionError("enrolled_effect_direct_write_forbidden")
             row = db.execute("SELECT * FROM v8_effects WHERE id=?", (op,)).fetchone()
             if not row or row["state"] != before:
                 return False

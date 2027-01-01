@@ -430,3 +430,35 @@ def run_multi_family_effect_benchmark(families_per_cluster: int = 25) -> Dict[st
         "anytime_alpha_005_rejected": e_value >= 20.0,
         "retry_tokens_saved_vs_ungoverned": base_tokens - mb_tokens,
     }
+
+
+def evaluate_finality_arms_summary(rows: List[Dict[str, Any]]) -> Dict[str, Any]:
+    """Aggregate independent-oracle metrics for 3-arm finality comparison (`v0.56.0`)."""
+    def _pct(vals: List[float], q: float) -> float:
+        if not vals:
+            return 0.0
+        s = sorted(vals)
+        idx = min(len(s) - 1, max(0, int(round(q * (len(s) - 1)))))
+        return round(float(s[idx]), 4)
+
+    by_arm: Dict[str, List[Dict[str, Any]]] = {}
+    for row in rows:
+        by_arm.setdefault(str(row["arm"]), []).append(row)
+    out: Dict[str, Any] = {}
+    for arm, items in sorted(by_arm.items()):
+        n = max(1, len(items))
+        latencies = [float(x.get("latency_ms", 0.0)) for x in items]
+        duplicates = sum(1 for x in items if x.get("duplicate_effect"))
+        false_verified = sum(1 for x in items if x.get("false_verified"))
+        completed = sum(1 for x in items if x.get("verified_single_transition"))
+        out[arm] = {
+            "count": len(items),
+            "primary_completion_rate": round(completed / n, 6),
+            "duplicate_effects": duplicates,
+            "false_verified_claims": false_verified,
+            "hard_veto_triggered": bool(duplicates > 0 or false_verified > 0),
+            "latency_ms_p50": _pct(latencies, 0.50),
+            "latency_ms_p95": _pct(latencies, 0.95),
+            "latency_ms_p99": _pct(latencies, 0.99),
+        }
+    return {"schema": "finality-arms-bench/1", "arms": out}

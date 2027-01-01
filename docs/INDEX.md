@@ -1,5 +1,7 @@
 # Aetheris Microbrains Documentation Index
 
+**Architecture proposal** — [Autonomous effect finality across inspection missions and MCP tools](AUTONOMOUS_EFFECT_FINALITY.md)
+
 **Development roadmap** — [Autonomous effect verification, robotics evidence and bounded policy adaptation](AUTONOMOUS_EFFECT_VERIFICATION.md)
 
 **Autonomy v9** — [CPU inspection pilot and optional Isaac Sim, Jetson and model integrations](AUTONOMY_V9_ROBOTICS.md#running-the-pilot)

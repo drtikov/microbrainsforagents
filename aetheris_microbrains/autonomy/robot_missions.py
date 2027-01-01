@@ -168,7 +168,7 @@ def observe(session, c, model, journal=None, head=None):
     return rows, state, reason, head
 
 
-def settle(host, c, rows, case, generation=0, reconcile_only=False):
+def settle(host, c, rows, case, generation=0, reconcile_only=False, *, scope="pilot"):
     store = Effects(host)
     key = c["mission"]
     asset = c["asset"]
@@ -187,108 +187,19 @@ def settle(host, c, rows, case, generation=0, reconcile_only=False):
     dispatcher = Dispatch(
         store, key, root, grant, "result", (source,), digest([asset, c["deployment"]])
     )
-    receiver = Orders(host, key, asset)
+    arm_name = str(c.get("arm") or "C")
+    scope_name = str(scope or "pilot")
+    recv_ns = (
+        "orders_v1"
+        if (arm_name == "C" and scope_name == "pilot")
+        else f"orders_{digest([arm_name, scope_name])[:12]}"
+    )
+    receiver = Orders(host, key, asset, namespace=recv_ns)
     receiver.fence(c.get("intent", key), generation)
-    # Execute transactional 2PCEC outbox co-commit & PCEB v2 bundle alongside legacy Orders table.
-    cek = None
-    cek_slot = None
-    cek_intent = None
-    cek_dep = None
-    cek_exe = None
-    cek_tok = None
-    cek_secret = b"aetheris-robot-mission-cek-key32"
-    if not getattr(host, "readonly", False):
-        from ..core.capability_tokens import CapabilityCaveat, mint_root_capability
-        from ..core.causal_effect_kernel import (
-            AttemptFence,
-            CausalEffectOutbox,
-            DeploymentDescriptor,
-            EffectSlot,
-            ExecutionContext,
-            IntentSpec,
-        )
-        cek = CausalEffectOutbox(host.root / "cek_v36.sqlite")
-        cek_intent = IntentSpec(
-            tenant=str(c.get("issuer") or "fixture"),
-            site=str(c["profile"]),
-            upstream_request_id=str(c.get("intent", key)),
-            target_resource=str(asset),
-            expected_revision=0,
-            transition_spec={"tool": "close", "mission": str(key)},
-        )
-        cek_dep = DeploymentDescriptor(
-            provider_id=str(c["profile"]),
-            build_digest=str(c["deployment"]),
-            model_id="inspection",
-            calibration_digest=digest(["calibration/1", c["profile"], c["deployment"]]),
-            controller_contract="inspection/2",
-            policy_version="v9/1",
-        )
-        cek_exe = ExecutionContext(cek_intent.intent_id(), cek_dep.deployment_id(), "default", "v9")
-        cek_slot = EffectSlot(cek_intent.intent_id(), str(asset), str(key))
-        cek_tok = mint_root_capability(
-            cek_secret,
-            subject=str(c.get("subject") or "observer"),
-            caveat=CapabilityCaveat(
-                allowed_tools=("close",),
-                bound_payee=str(asset),
-                bound_idempotency_key=cek_slot.slot_id(),
-                single_use=True,
-                policy_version="v9/1",
-                expires_at=float(c["expiry"]),
-            ),
-            now=time.time(),
-        )
-        cek.register_execution(intent=cek_intent, deployment=cek_dep, execution=cek_exe)
-        if not reconcile_only and case != "revoked":
-            cek.reserve_and_burn(
-                intent=cek_intent,
-                deployment=cek_dep,
-                execution=cek_exe,
-                attempt=AttemptFence(cek_exe.execution_id(), lease_generation=max(1, int(generation) + 1), attempt_seq=1),
-                slot=cek_slot,
-                token=cek_tok,
-                root_secret=cek_secret,
-                tool_name="close",
-                payload={"mission": str(key), "evidence": digest(rows)},
-                payee=str(asset),
-                now=time.time(),
-            )
-
-    def _record_pceb_v2(outcome_state: str, receipt_obj: object = None) -> None:
-        if cek is None or cek_slot is None or cek_intent is None or cek_dep is None or cek_exe is None:
-            return
-        from ..core.effect_bundle import build_effect_bundle_v2
-        bundle_path = host.root / f"pceb_v2_{key}.json"
-        verified_ok = outcome_state == "verified" and receipt_obj is not None
-        phys_witness = {
-            "observations": [
-                {"modality": "receiver_receipt_readback", "sensor_lineage_id": "orders_db", "satisfied": verified_ok},
-                {"modality": "inspection_view_evidence", "sensor_lineage_id": "inspection_camera", "satisfied": bool(rows)},
-            ]
-        }
-        bundle = build_effect_bundle_v2(
-            intent=cek_intent.to_dict(),
-            deployment=cek_dep.to_dict(),
-            execution=cek_exe.to_dict(),
-            slot_id=cek_slot.slot_id(),
-            target_resource=str(asset),
-            claimed_completed=verified_ok,
-            authority_token=cek_tok,
-            outbox_events=cek.get_events(cek_slot.slot_id()),
-            applied_intervals=[{"seq": 1, "applied": True}] if verified_ok else None,
-            before_snapshot={str(asset): {"status": "open"}},
-            after_snapshot={str(asset): {"status": "closed"}} if verified_ok else {str(asset): {"status": "open"}},
-            commit_feed=[{"seq": 1, "kind": "committed_write", "slot_id": cek_slot.slot_id(), "target": str(asset)}] if verified_ok else [],
-            allowed_targets=[str(asset)],
-            physical_witness=phys_witness,
-            require_physical_witness=True,
-        )
-        bundle_path.write_text(encode(bundle), encoding="utf-8")
+    op = digest([key, "result"])
 
     # A previous process may have died after commit. Read-back never reissues
     # the effect, even when the original grant has since expired.
-    op = digest([key, "result"])
     receipt = receiver.lookup(op)
     if receipt is not None:
         ledger = store.trace(key)
@@ -301,38 +212,226 @@ def settle(host, c, rows, case, generation=0, reconcile_only=False):
             for e in ledger["events"]
         ):
             return "isolated", "conflicting_receipt"
-        if previous == "settled" or store.transition(
-            op, previous, "settled", dict(evidence=digest(receipt))
-        ):
-            _record_pceb_v2("verified", receipt)
+        if previous == "settled":
+            return "verified", "receipt_reconciled"
+        # Enrolled slots must settle through EffectCoordinator, never legacy Effects.transition
+        from .effect_coordinator import EffectCoordinator
+        coord = EffectCoordinator(host)
+        binding = coord.get_binding_by_legacy_mission(key)
+        if binding is not None:
+            meta = receiver.get_receiver_meta(recv_ns)
+            if meta is not None:
+                from .effect_recovery import EffectRecoveryWorker
+                rec_w = EffectRecoveryWorker(coord, worker_id="mission-reconcile")
+                rec_out = rec_w.reconcile_slot(
+                    slot_id=str(binding["slot_id"]),
+                    reconciling_execution_id=str(binding["originating_execution_id"]),
+                    receiver=receiver,
+                    trusted_receiver_pubkeys_hex=[str(meta["signer_pubkey_hex"])],
+                )
+                if rec_out.get("state") == "committed":
+                    return "verified", "receipt_reconciled"
+            return "pending", "receipt_pending"
+        if store.transition(op, previous, "settled", dict(evidence=digest(receipt))):
             return "verified", "receipt_reconciled"
         return "pending", "receipt_pending"
 
     if reconcile_only:
         return "isolated", "unresolved_prior_effect"
 
-    def apply(op, data):
-        receiver.apply(op, data)
-        if case == "lost_ack":
-            raise TimeoutError("receipt lost")
-
+    # v0.56.0: Single authoritative EffectCoordinator path inside host.registry (delivery.sqlite WAL).
+    # Revocation happens BEFORE reservation (no fixture-name branching!).
     if case == "revoked":
         store.revoke(root)
-    try:
-        state = dispatcher.send(
-            "close", asset, payload(c, rows), apply, receiver.lookup, deduplicate=True
-        )
-    except PermissionError:
+
+    from ..core.capability_tokens import (
+        ENROLLED_EFFECT_AUDIENCE,
+        CapabilityCaveat,
+        mint_root_capability,
+    )
+    from ..core.causal_effect_kernel import DeploymentDescriptor, EffectOutcome
+    from .effect_coordinator import EffectCoordinator, EffectRouteConfig
+    from .effect_recovery import EffectRecoveryWorker
+
+    route = EffectRouteConfig(
+        route_id="inspection_close_order_v1",
+        route_version=1,
+        receiver_namespace=recv_ns,
+        logical_step="close_order",
+        tool_name="close",
+        policy_version="v9/1",
+    )
+    coord = EffectCoordinator(host, route=route)
+    order_payload = payload(c, rows)
+    leg_req = dispatcher.request("close", asset, order_payload)
+    leg_req["labels"] = ["internal"]
+    tenant = str(c.get("issuer") or "fixture")
+    site = str(c["profile"])
+    upstream_req_id = str(c.get("intent", key))
+
+    dep = DeploymentDescriptor(
+        provider_id=str(c["profile"]),
+        build_digest=str(c["deployment"]),
+        model_id="inspection",
+        calibration_digest=digest(["calibration/1", c["profile"], c["deployment"]]),
+        controller_contract="inspection/2",
+        policy_version="v9/1",
+    )
+    norm = coord.normalize_request(
+        tenant=tenant,
+        site=site,
+        upstream_request_id=upstream_req_id,
+        target_resource=str(asset),
+        expected_revision=0,
+        payload=order_payload,
+        deployment=dep,
+    )
+    slot_id = norm["slot"].slot_id()
+    cek_secret = b"aetheris-robot-mission-cek-key32"
+    cek_tok = mint_root_capability(
+        cek_secret,
+        subject=str(c.get("subject") or "observer"),
+        caveat=CapabilityCaveat(
+            allowed_tools=("close",),
+            bound_payee=str(asset),
+            bound_idempotency_key=slot_id,
+            single_use=True,
+            policy_version="v9/1",
+            audience=ENROLLED_EFFECT_AUDIENCE,
+            expires_at=float(c["expiry"]),
+        ),
+        now=time.time(),
+    )
+    obs = receiver.begin_observation(recv_ns, str(asset), protected_scope=())
+    res = coord.reserve(
+        tenant=tenant,
+        site=site,
+        upstream_request_id=upstream_req_id,
+        target_resource=str(asset),
+        expected_revision=0,
+        payload=order_payload,
+        evidence_refs=[digest(rows)],
+        deployment=dep,
+        token=cek_tok,
+        root_secret=cek_secret,
+        receiver_observation=obs,
+        legacy_mission=key,
+        legacy_grant_id=root,
+        legacy_request=leg_req,
+        worker_owner="robot-mission",
+        generation=max(1, int(generation) + 1),
+    )
+    if res.get("action") == "already_committed":
+        return "verified", "receipt_reconciled"
+    if not res.get("ok"):
+        if res.get("action") == "reconcile_required":
+            worker = EffectRecoveryWorker(coord, worker_id="robot-mission-reconcile")
+            rec_out = worker.reconcile_slot(
+                slot_id=slot_id,
+                reconciling_execution_id=norm["execution"].execution_id(),
+                receiver=receiver,
+                trusted_receiver_pubkeys_hex=[obs["signer_pubkey_hex"]],
+            )
+            if rec_out.get("state") == EffectOutcome.COMMITTED:
+                return "verified", "receipt_reconciled"
+            return ("isolated" if rec_out.get("state") == EffectOutcome.ISOLATED_VIOLATION else "pending"), str(rec_out.get("reason") or "in_doubt")
         return "abstained", "authority_denied"
-    if state == "settled":
-        _record_pceb_v2("verified", receiver.lookup(op))
+
+    def _apply_fenced(claim):
+        rcpt = receiver.apply_fenced(
+            namespace=recv_ns,
+            slot_id=claim["slot_id"],
+            attempt_id=claim["attempt_id"],
+            generation=claim["fence_generation"],
+            resource_key=claim["target"],
+            expected_revision=0,
+            payload=claim["payload"],
+            legacy_mission=key,
+            legacy_op=op,
+        )
+        if case == "lost_ack":
+            raise TimeoutError("receipt lost")
+        return rcpt
+
+    settle_out = coord.execute_and_settle(
+        slot_id=slot_id,
+        execution_id=res["execution_id"],
+        attempt_seq=1,
+        expected_fence_generation=res["fence_generation"],
+        worker_owner="robot-mission",
+        policy_epoch="v9/1",
+        authorization_digest=digest([root, cek_tok.token_id]),
+        apply_fn=_apply_fenced,
+    )
+    if settle_out.get("state") == EffectOutcome.IN_DOUBT_FENCED:
+        worker = EffectRecoveryWorker(coord, worker_id="robot-mission-reconcile")
+        settle_out = worker.reconcile_slot(
+            slot_id=slot_id,
+            reconciling_execution_id=res["execution_id"],
+            receiver=receiver,
+            trusted_receiver_pubkeys_hex=[obs["signer_pubkey_hex"]],
+        )
+
+    final_state = str(settle_out.get("state") or "")
+    if final_state == EffectOutcome.COMMITTED:
+        # Export effect-bundle/3 via pure read-only collector (never synthesized from verdict)
+        export_mission_effect_bundle_v3(host, key)
         return "verified", "receipt_verified"
-    _record_pceb_v2("isolated" if state == "isolated" else "pending", None)
-    return ("isolated" if state == "isolated" else "pending"), state
+    if final_state == EffectOutcome.ISOLATED_VIOLATION:
+        return "isolated", str(settle_out.get("reason") or "isolated")
+    return "pending", str(settle_out.get("reason") or final_state)
+
+
+def export_mission_effect_bundle_v3(host, mission_key, *, profile_pin=None):
+    """Collect and atomically persist an `effect-bundle/3` from raw committed SQLite rows."""
+    from ..core.effect_evaluator_cli import collect_and_build_effect_bundle_v3
+    from ..core.atomic import atomic_replace
+    import tempfile
+
+    legacy_op = digest([mission_key, "result"])
+    reg_path = host.root / "delivery.sqlite"
+    recv_path = host.root / "v9-orders.sqlite"
+    if not reg_path.is_file() or not recv_path.is_file():
+        return None
+    bundle = collect_and_build_effect_bundle_v3(
+        registry_db=reg_path,
+        receiver_db=recv_path,
+        legacy_operation=legacy_op,
+        profile_pin=profile_pin,
+    )
+    if bundle is None:
+        return None
+    slot_id = str(bundle["identity"]["slot_id"])
+    target_path = host.root / f"effect_bundle_v3_{slot_id[:16]}.json"
+    raw = encode(bundle)
+    fd, tmp_name = tempfile.mkstemp(prefix=".eb3.", dir=str(host.root))
+    try:
+        with open(fd, "w", encoding="utf-8") as fh:
+            fh.write(raw)
+            fh.flush()
+        atomic_replace(tmp_name, target_path)
+    except Exception:
+        try:
+            import os
+            os.unlink(tmp_name)
+        except OSError:
+            pass
+        raise
+    if not getattr(host, "readonly", False):
+        from ..core.causal_effect_kernel import canonical_digest
+        b_digest = canonical_digest(bundle)
+        with host.registry.transaction(True) as db:
+            if db.execute("SELECT 1 FROM sqlite_master WHERE name='effect_exports'").fetchone():
+                db.execute(
+                    "UPDATE effect_exports SET artifact_path=?, artifact_digest=?, "
+                    "publication_state='PUBLISHED', updated_at=? WHERE slot_id=?",
+                    (str(target_path), b_digest, time.time(), slot_id),
+                )
+    return bundle
 
 
 def export_mission_pceb_v2(host, mission_key):
-    """Return the persisted `effect-bundle/2` with PhysicalEffectWitness for `mission_key`, if present."""
+    """Return the persisted `effect-bundle/2` if present (legacy reader; v3 is authoritative)."""
     path = host.root / f"pceb_v2_{mission_key}.json"
     if not path.is_file():
         return None
@@ -423,7 +522,7 @@ def mission(
             with host.registry.transaction(True) as db:
                 guard(db)
         state, reason = settle(
-            host, c, rows, case, generation, reconcile_only=bool(events)
+            host, c, rows, case, generation, reconcile_only=bool(events), scope=scope
         )
     energy = [r["response"].get("energy_mj") for r in rows]
     result = dict(
