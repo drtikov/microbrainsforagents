@@ -226,7 +226,7 @@ def test_zcode_installer_and_cli_integration(tmp_path, capsys, monkeypatch):
     assert merged["hooks"]["enabled"] is True
     pre_groups = merged["hooks"]["events"]["PreToolUse"]
     assert len(pre_groups) == 2
-    assert pre_groups[0]["hooks"][0]["command"] == "echo"
+    assert pre_groups[1]["hooks"][0]["command"] == "echo"
 
     # Remove leaves unrelated user keys and hooks intact
     assert install_zcode.main(["--project-dir", str(tmp_path), "--remove"]) == 0

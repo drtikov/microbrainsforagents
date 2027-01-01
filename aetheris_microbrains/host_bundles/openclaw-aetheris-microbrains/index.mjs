@@ -75,6 +75,7 @@ function _resolveConfig(api, ctx) {
     timeoutMs,
     sandboxWrap: String(raw.sandboxWrap || "none"),
     autoApproveEscalations: Boolean(raw.autoApproveEscalations),
+    clawmetryOtlpEndpoint: raw.clawmetryOtlpEndpoint ? String(raw.clawmetryOtlpEndpoint).replace(/\/+$/, "") : null,
     pythonBin: String(raw.pythonBin || "python"),
     daemonToken: raw.daemonToken ? String(raw.daemonToken) : null,
     matcher,

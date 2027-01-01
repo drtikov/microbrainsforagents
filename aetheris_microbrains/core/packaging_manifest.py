@@ -318,6 +318,9 @@ CORE_SECURITY_MODULES: Tuple[str, ...] = (
     "core/effect_evaluator_cli",
     "core/causal_effect_dag",
     "core/physical_transition_witness",
+    "core/hook_coexistence",
+    "core/clawmetry_bridge",
+    "core/approval_bound_escalation",
 )
 
 LAB_RESEARCH_MODULES: Tuple[str, ...] = (
@@ -537,6 +540,7 @@ EXPERIMENTAL_AND_TOOLS_MODULES: Tuple[str, ...] = (
     "autonomy/effect_dag_coordinator",
     "autonomy/http_effect_receiver",
     "autonomy/http_workorder_service",
+    "autonomy/clawmetry_robotics_exporter",
     "autonomy/secure_dispatch",
     "autonomy/security_inventory",
     "autonomy/security_trials",

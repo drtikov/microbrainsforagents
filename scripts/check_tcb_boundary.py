@@ -152,6 +152,9 @@ TIER0_STRICT_FIREWALL_MODULES: Set[str] = set(MINIMAL_TCB_MODULES) | {
     "core/evidence_provenance_kernel",
     "core/causal_effect_dag",
     "core/physical_transition_witness",
+    "core/hook_coexistence",
+    "core/clawmetry_bridge",
+    "core/approval_bound_escalation",
 }
 
 FORBIDDEN_TIER0_PREFIXES = (

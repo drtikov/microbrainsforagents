@@ -9,6 +9,7 @@ pub mod authenticated_shm_bus;
 pub mod autonomous_swarm_guard;
 pub mod cemcs_killchain_and_nonrigid_robotics_tcb;
 pub mod chunk_tail_arbiter;
+pub mod clawmetry_observability_and_approval_tcb;
 pub mod contact_and_passivity;
 pub mod cooperative_robotics_and_cua_tcb;
 pub mod cross_boundary_finality_and_saga_tcb;

@@ -735,6 +735,40 @@ def verify_trust_os_compositional_assurance(*, sign_bundle: bool = True) -> Dict
         "40_non_compensating_causal_effect_dag_and_lock_rank_tcb": s40_ok,
         "41_embodied_physical_witness_v2_and_single_stroke_ceiling": s41_ok,
     }
+    try:
+        from .hook_coexistence import verify_hook_collision_matrix
+        from .clawmetry_bridge import ClawMetryTelemetryOutbox
+        import tempfile as _cm_tf
+
+        _cm_hc = verify_hook_collision_matrix(use_native=True)
+        with _cm_tf.TemporaryDirectory() as _cm_td:
+            _cm_ob = ClawMetryTelemetryOutbox(state_dir=_cm_td)
+            _cm_ob.enqueue_decision({"tool": "Bash", "decision": "deny", "reason_code": "trust_os_probe"})
+            _cm_ver = _cm_ob.verify_stream_offline(use_native=True)
+        s42_ok = bool(_cm_hc.get("ok") and _cm_ver.get("ok") and _cm_ver.get("attested_complete"))
+    except Exception:
+        s42_ok = False
+    try:
+        from .approval_bound_escalation import create_approval_envelope, verify_approval_envelope_post_wait
+
+        _ab_env = create_approval_envelope(
+            runtime="claude_code", session_id="s_audit", tool_name="Bash",
+            tool_input={"command": "echo ok"}, reason_code="layer2_verification_escalation",
+            policy_epoch=1, taint_mask=0, explicit_paths=[],
+        )
+        _ab_ok = verify_approval_envelope_post_wait(
+            _ab_env, tool_input_now={"command": "echo ok"}, policy_epoch_now=1,
+            taint_mask_now=0, external_decision_allow=True, explicit_paths=[],
+        )
+        _ab_taint = verify_approval_envelope_post_wait(
+            _ab_env, tool_input_now={"command": "echo ok"}, policy_epoch_now=1,
+            taint_mask_now=1, external_decision_allow=True, explicit_paths=[],
+        )
+        s43_ok = bool(_ab_ok.get("allowed") and not _ab_taint.get("allowed") and _ab_taint.get("verdict") == 6)
+    except Exception:
+        s43_ok = False
+    stages["42_clawmetry_hook_coexistence_and_telemetry_attestation"] = s42_ok
+    stages["43_approval_bound_escalation_toctou_and_taint_firewall"] = s43_ok
 
     report = {
         "requirements": [

@@ -331,6 +331,62 @@ MUTATIONS: Tuple[Tuple[str, str, str, str], ...] = (
             "assert rc == 2"
         ),
     ),
+    (
+        "hook_coexistence_allows_foreign_hook_loss",
+        "core/native_rt_bridge.py",
+        "if fa < fb:",
+        "if False and fa < fb:",
+        (
+            "from aetheris_microbrains.core.native_rt_bridge import eval_hook_coexistence_invariants_py; "
+            "rc, allowed, _, _ = eval_hook_coexistence_invariants_py("
+            "foreign_before=2, foreign_after=1, ours_after=1, ours_pre_index=0, "
+            "hook_timeout_s=10, timeout_ceiling_s=28800, is_pre_tool_use=True, use_native=False); "
+            "assert rc == 1 and allowed is False"
+        ),
+    ),
+    (
+        "telemetry_continuity_allows_seq_gap",
+        "core/native_rt_bridge.py",
+        "if int(observed_seq) != int(expected_seq):",
+        "if False and int(observed_seq) != int(expected_seq):",
+        (
+            "from aetheris_microbrains.core.native_rt_bridge import eval_telemetry_stream_continuity_py; "
+            "rc, complete, ok, _ = eval_telemetry_stream_continuity_py("
+            "expected_seq=2, observed_seq=4, prev_hash_matches=True, journal_hash_present=True, "
+            "dropped_total=0, enrolled_effect_ambiguous=False, claims_verified_outcome=False, use_native=False); "
+            "assert rc == 1 and complete is False and ok is False"
+        ),
+    ),
+    (
+        "approval_escalation_allows_toctou_preimage_drift",
+        "core/native_rt_bridge.py",
+        "if not preimage_digest_matches:",
+        "if False and not preimage_digest_matches:",
+        (
+            "from aetheris_microbrains.core.native_rt_bridge import eval_approval_bound_escalation_py; "
+            "rc, allowed, _, _ = eval_approval_bound_escalation_py("
+            "hard_veto_mask=0, action_digest_matches=True, preimage_digest_matches=False, "
+            "policy_epoch_at_ask=1, policy_epoch_now=1, taint_mask_at_ask=0, taint_mask_now=0, "
+            "now_ns=10, expiry_ns=100, nonce_already_consumed=False, external_decision_allow=True, "
+            "use_native=False); "
+            "assert rc == 4 and allowed is False"
+        ),
+    ),
+    (
+        "approval_escalation_allows_hard_veto_to_external_ui",
+        "core/native_rt_bridge.py",
+        "if hv != 0:",
+        "if False and hv != 0:",
+        (
+            "from aetheris_microbrains.core.native_rt_bridge import eval_approval_bound_escalation_py; "
+            "rc, allowed, esc, _ = eval_approval_bound_escalation_py("
+            "hard_veto_mask=1, action_digest_matches=True, preimage_digest_matches=True, "
+            "policy_epoch_at_ask=1, policy_epoch_now=1, taint_mask_at_ask=0, taint_mask_now=0, "
+            "now_ns=10, expiry_ns=100, nonce_already_consumed=False, external_decision_allow=True, "
+            "use_native=False); "
+            "assert rc == 1 and allowed is False and esc is False"
+        ),
+    ),
 )
 
 

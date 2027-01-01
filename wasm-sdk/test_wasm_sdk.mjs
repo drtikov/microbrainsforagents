@@ -508,5 +508,48 @@ describe("@aetheris/gate-wasm SDK", { skip: WASM_MISSING_SKIP }, () => {
       max_residual_um: 1000,
     });
     assert.equal(v58Pw.ok, true);
+
+    const v59Hc = gate.evalClawmetryObservabilityAndApproval({
+      mode: "hook_coexistence",
+      foreign_before: 2,
+      foreign_after: 2,
+      ours_after: 1,
+      ours_pre_index: 0,
+      hook_timeout_s: 604860,
+      timeout_ceiling_s: 28800,
+      is_pre_tool_use: true,
+    });
+    assert.equal(v59Hc.allowed, true);
+    assert.equal(v59Hc.clamped_timeout_s, 28800);
+
+    const v59Tc = gate.evalClawmetryObservabilityAndApproval({
+      mode: "telemetry_continuity",
+      expected_seq: 3,
+      observed_seq: 4,
+      prev_hash_matches: true,
+      journal_hash_present: true,
+      dropped_total: 0,
+      enrolled_effect_ambiguous: false,
+      claims_verified_outcome: false,
+    });
+    assert.equal(v59Tc.attested_complete, false);
+    assert.equal(v59Tc.verdict, 1);
+
+    const v59Ab = gate.evalClawmetryObservabilityAndApproval({
+      mode: "approval_escalation",
+      hard_veto_mask: 0,
+      action_digest_matches: true,
+      preimage_digest_matches: false,
+      policy_epoch_at_ask: 1,
+      policy_epoch_now: 1,
+      taint_mask_at_ask: 0,
+      taint_mask_now: 0,
+      now_ns: 100,
+      expiry_ns: 200,
+      nonce_already_consumed: false,
+      external_decision_allow: true,
+    });
+    assert.equal(v59Ab.allowed, false);
+    assert.equal(v59Ab.verdict, 4);
   });
 });

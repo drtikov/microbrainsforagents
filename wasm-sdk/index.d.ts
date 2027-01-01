@@ -120,6 +120,11 @@ export interface AetherisWasmGate {
   evalTetherThermalAndWave(payload: string | Record<string, unknown>): Record<string, unknown>;
 
   /**
+   * Evaluate `#![no_std]` ClawMetry hook coexistence, telemetry continuity, and approval-bound escalation (`v0.59`).
+   */
+  evalClawmetryObservabilityAndApproval(payload: string | Record<string, unknown>): Record<string, unknown>;
+
+  /**
    * Evaluate `#![no_std]` path-complete trajectory field-frame guard & coupled power parity (`v0.34`).
    */
   evalTrajectoryAndDeception(payload: string | Record<string, unknown>): Record<string, unknown>;

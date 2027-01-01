@@ -284,24 +284,10 @@ def _build_generic_hook_bundle(
 
 
 def _merge_hooks_non_destructively(existing_hooks: Any, new_hooks: Dict[str, Any]) -> Dict[str, Any]:
-    """Merge new Aetheris hook entries per-event without removing unrelated user hooks."""
-    merged: Dict[str, Any] = dict(existing_hooks) if isinstance(existing_hooks, dict) else {}
-    for event_name, new_entries in new_hooks.items():
-        if not isinstance(new_entries, list):
-            merged[event_name] = new_entries
-            continue
-        cur_list = merged.get(event_name)
-        preserved: List[Any] = []
-        if isinstance(cur_list, list):
-            for entry in cur_list:
-                try:
-                    serialized = json.dumps(entry, ensure_ascii=False)
-                except Exception:
-                    serialized = str(entry)
-                if "aetheris_microbrains.hook" not in serialized and "aetheris-gate" not in serialized:
-                    preserved.append(entry)
-        merged[event_name] = [*preserved, *new_entries]
-    return merged
+    """Merge new Aetheris hook entries at hook-command granularity without removing foreign hooks."""
+    from .core.hook_coexistence import merge_hooks_coexistent
+
+    return merge_hooks_coexistent(existing_hooks, new_hooks)
 
 
 def _install_host(args: argparse.Namespace, host: str) -> int:
@@ -1019,6 +1005,35 @@ def main(argv: Optional[List[str]] = None) -> int:
     )
     p_inst.add_argument("--dry-run", action="store_true", help="Print configuration without writing files")
     p_inst.add_argument("--self-test", action="store_true", help="Run host integration self-test")
+
+    p_uninst = sub.add_parser("uninstall", help="Losslessly remove only Aetheris hooks from a host config (preserving ClawMetry/foreign hooks)")
+    p_uninst.add_argument("host", choices=["claude", "codex", "grok", "devin", "mcode", "qoder", "qwen", "zcode"])
+    p_uninst.add_argument("--workspace", default=None, help="Target workspace root")
+    p_uninst.add_argument("--dry-run", action="store_true", help="Print updated config without writing files")
+    p_uninst.add_argument("--json", action="store_true", help="Output result as JSON")
+
+    p_cm = sub.add_parser("clawmetry", help="Plug-and-play ClawMetry observability, hook coexistence, /asimov robotics & telemetry-attestation/1")
+    cm_sub = p_cm.add_subparsers(dest="clawmetry_action")
+    p_cm_en = cm_sub.add_parser("enable", help="Auto-discover ClawMetry and enable DLP-scrubbed OTLP/JSON streaming")
+    p_cm_en.add_argument("--endpoint", default=None, help="Explicit ClawMetry base URL (default: auto-discover)")
+    p_cm_en.add_argument("--escalate", action="store_true", help="Enable opt-in approval-bound escalation bridge")
+    p_cm_en.add_argument("--robotics", action="store_true", help="Enable /asimov clawmetry.robotics.v1 journal export")
+    p_cm_en.add_argument("--workspace", default=None, help="Optional workspace to inspect for co-resident hooks")
+    p_cm_en.add_argument("--json", action="store_true", help="Output JSON")
+    p_cm_st = cm_sub.add_parser("status", help="Show ClawMetry endpoint, outbox lag, hook coexistence & attestation tip")
+    p_cm_st.add_argument("--json", action="store_true", help="Output JSON")
+    p_cm_sy = cm_sub.add_parser("sync", help="Flush telemetry_outbox to ClawMetry and optionally export OCSF / Evidence Pack / robotics")
+    p_cm_sy.add_argument("--endpoint", default=None, help="Override ClawMetry base URL")
+    p_cm_sy.add_argument("--export-ocsf", default=None, help="Write OCSF 1.8.0 Detection Findings JSONL to path")
+    p_cm_sy.add_argument("--export-evidence-pack", default=None, help="Write clawmetry-evidence-pack/v1 to directory")
+    p_cm_sy.add_argument("--json", action="store_true", help="Output JSON")
+    p_cm_vs = cm_sub.add_parser("verify-stream", help="Airgap-verify monotonic telemetry-attestation/1 chain & optional evidence pack")
+    p_cm_vs.add_argument("--offline", action="store_true", help="Verify strictly offline")
+    p_cm_vs.add_argument("--state-dir", default=None, help="Override state directory")
+    p_cm_vs.add_argument("--evidence-pack", default=None, help="Optional clawmetry-evidence-pack/v1 dir to verify")
+    p_cm_vs.add_argument("--json", action="store_true", help="Output JSON")
+    p_cm_di = cm_sub.add_parser("disable", help="Disable live ClawMetry streaming without touching foreign hooks")
+    p_cm_di.add_argument("--json", action="store_true", help="Output JSON")
 
     p_vc = sub.add_parser("verify-core", help="Verify stdlib-only core isolation vs lab research modules")
     p_vc.add_argument("--json", action="store_true", help="Output verification report as JSON")
@@ -4439,6 +4454,146 @@ def main(argv: Optional[List[str]] = None) -> int:
                 rc = max(rc, _install_host(known, h))
             return rc
         return _install_host(known, known.host)
+
+    if known.command == "uninstall":
+        from .core.hook_coexistence import foreign_hook_count, uninstall_aetheris_hooks
+
+        host = str(known.host)
+        ws = Path(known.workspace).expanduser().resolve() if known.workspace else None
+        base_dir = ws if ws is not None else Path.home()
+        if host == "zcode":
+            from .install_zcode import install as zcode_install
+
+            return zcode_install(workspace=ws, remove=True, dry_run=bool(known.dry_run))
+        rel_map = {
+            "claude": Path(".claude") / "settings.local.json",
+            "codex": Path(".codex") / "hooks.json",
+            "grok": Path(".cursor") / "hooks.json",
+            "qoder": Path(".qoder") / ("settings.local.json" if ws is not None else "settings.json"),
+            "qwen": Path(".qwen") / ("settings.local.json" if ws is not None else "settings.json"),
+        }
+        if host == "devin":
+            target = (ws / ".devin" / "hooks.v1.json") if ws is not None else (
+                (Path(os.environ["APPDATA"]) / "devin" / "config.json")
+                if os.name == "nt" and os.environ.get("APPDATA")
+                else (Path.home() / ".config" / "devin" / "config.json")
+            )
+        elif host == "mcode":
+            mm_data = str(os.environ.get("MINIMAX_DATA_DIR") or "").strip()
+            target = (ws / ".minimax" / "hooks.json") if ws is not None else (
+                (Path(mm_data) / "hooks.json") if mm_data else (Path.home() / ".minimax" / "hooks.json")
+            )
+        else:
+            target = base_dir / rel_map[host]
+        if not target.is_file():
+            rep = {"ok": True, "host": host, "path": str(target), "removed": 0, "foreign_preserved": 0}
+            print(json.dumps(rep, indent=2) if known.json else f"No config at {target}")
+            return 0
+        existing = json.loads(target.read_text(encoding="utf-8"))
+        hooks = existing.get("hooks") if isinstance(existing, dict) else {}
+        updated_hooks, removed = uninstall_aetheris_hooks(hooks)
+        foreign_left = sum(
+            foreign_hook_count(v) for v in updated_hooks.values() if isinstance(v, list)
+        )
+        updated = dict(existing) if isinstance(existing, dict) else {}
+        if updated_hooks:
+            updated["hooks"] = updated_hooks
+        else:
+            updated.pop("hooks", None)
+        if not known.dry_run:
+            _atomic_write_json(target, updated)
+        rep = {
+            "ok": True,
+            "host": host,
+            "path": str(target),
+            "removed": removed,
+            "foreign_preserved": foreign_left,
+            "dry_run": bool(known.dry_run),
+        }
+        print(json.dumps(rep, indent=2) if known.json else f"Removed {removed} Aetheris hook(s) from {target} (preserved {foreign_left} foreign)")
+        return 0
+
+    if known.command == "clawmetry":
+        from .core.clawmetry_bridge import (
+            ClawMetryTelemetryOutbox,
+            discover_clawmetry_endpoint,
+            export_clawmetry_evidence_pack_v1,
+            export_ocsf_jsonl,
+            load_clawmetry_config,
+            probe_clawmetry_reachability,
+            save_clawmetry_config,
+            verify_clawmetry_evidence_pack_v1,
+        )
+        from .core.hook_coexistence import verify_hook_collision_matrix
+
+        action = str(getattr(known, "clawmetry_action", "") or "status")
+        if action == "enable":
+            disc = discover_clawmetry_endpoint(explicit=getattr(known, "endpoint", None))
+            cfg = {
+                "enabled": True,
+                "endpoint": disc["endpoint"],
+                "endpoint_source": disc["source"],
+                "escalate_enabled": bool(getattr(known, "escalate", False)),
+                "robotics_enabled": bool(getattr(known, "robotics", False)),
+            }
+            cfg_path = save_clawmetry_config(cfg)
+            matrix = verify_hook_collision_matrix(use_native=True)
+            rep = {
+                "ok": bool(matrix.get("ok")),
+                "config_path": str(cfg_path),
+                "config": cfg,
+                "hook_collision_matrix": {"ok": matrix.get("ok"), "case_count": matrix.get("case_count")},
+            }
+            print(json.dumps(rep, indent=2) if known.json else f"ClawMetry enabled -> {disc['endpoint']} (collision_matrix_ok={matrix.get('ok')})")
+            return 0 if rep["ok"] else 1
+        if action == "disable":
+            cfg = load_clawmetry_config()
+            cfg["enabled"] = False
+            cfg_path = save_clawmetry_config(cfg)
+            rep = {"ok": True, "enabled": False, "config_path": str(cfg_path)}
+            print(json.dumps(rep, indent=2) if known.json else f"ClawMetry streaming disabled ({cfg_path}); foreign hooks untouched.")
+            return 0
+        if action == "status":
+            cfg = load_clawmetry_config()
+            disc = discover_clawmetry_endpoint(explicit=cfg.get("endpoint"))
+            reach = probe_clawmetry_reachability(disc["endpoint"])
+            ob = ClawMetryTelemetryOutbox()
+            rep = {
+                "ok": True,
+                "enabled": bool(cfg.get("enabled")),
+                "config": cfg,
+                "discovery": disc,
+                "reachability": reach,
+                "outbox": ob.status(),
+            }
+            print(json.dumps(rep, indent=2) if known.json else f"clawmetry enabled={rep['enabled']} endpoint={disc['endpoint']} reachable={reach.get('reachable')} pending={rep['outbox']['pending_count']} max_seq={rep['outbox']['max_seq']}")
+            return 0
+        if action == "sync":
+            cfg = load_clawmetry_config()
+            ep = getattr(known, "endpoint", None) or cfg.get("endpoint")
+            ob = ClawMetryTelemetryOutbox()
+            rep: Dict[str, Any] = {"ok": True, "flush": ob.flush_to_clawmetry(endpoint=ep)}
+            entries = ob.load_entries(limit=1000)
+            if getattr(known, "export_ocsf", None):
+                rep["ocsf"] = export_ocsf_jsonl(entries, known.export_ocsf)
+            if getattr(known, "export_evidence_pack", None):
+                rep["evidence_pack"] = export_clawmetry_evidence_pack_v1(
+                    {"session_id": ob.status()["stream_epoch"], "runtime": "aetheris-microbrains"},
+                    entries,
+                    known.export_evidence_pack,
+                )
+            print(json.dumps(rep, indent=2) if known.json else f"clawmetry sync ok={rep['flush'].get('ok')} flushed={rep['flush'].get('flushed_count', 0)}")
+            return 0
+        if action == "verify-stream":
+            ob = ClawMetryTelemetryOutbox(state_dir=getattr(known, "state_dir", None))
+            stream_rep = ob.verify_stream_offline(use_native=True)
+            rep = {"ok": bool(stream_rep.get("ok")), "stream": stream_rep}
+            if getattr(known, "evidence_pack", None):
+                ep_rep = verify_clawmetry_evidence_pack_v1(known.evidence_pack)
+                rep["evidence_pack"] = ep_rep
+                rep["ok"] = bool(rep["ok"] and ep_rep.get("ok"))
+            print(json.dumps(rep, indent=2) if known.json else f"verify-stream ok={rep['ok']} attested_complete={stream_rep.get('attested_complete')} checked={stream_rep.get('checked_count', 0)}")
+            return 0 if rep["ok"] else 2
 
     if known.command == "audit":
         from .audit import main as sub_main

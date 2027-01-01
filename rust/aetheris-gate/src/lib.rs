@@ -1273,10 +1273,10 @@ pub extern "C" fn aetheris_rt_cbf_watchdog_scale(age_ms: f64, ttl_ms: f64, ramp_
     rt_cbf::watchdog_authority_scale(age_ms, ttl_ms, ramp_ms)
 }
 
-/// Returns the packed v0.58.0 real-time C-ABI version (`0x003A0001`).
+/// Returns the packed v0.59.0 real-time C-ABI version (`0x003B0001`).
 #[no_mangle]
 pub extern "C" fn aetheris_rt_abi_version() -> u32 {
-    0x003A_0001
+    0x003B_0001
 }
 
 /// Evaluates the C2 quintic minimum-jerk blend kernel `(alpha, dalpha, ddalpha)` on `s in [0, 1]`.
@@ -7124,6 +7124,234 @@ pub unsafe extern "C" fn aetheris_wasm_eval_cross_boundary_saga_and_physical_fin
     write_output_buf(&res, out_len)
 }
 
+/// C-ABI `v0.59.0` lossless hook-command-granularity coexistence & timeout-clamp evaluator.
+///
+/// # Safety
+/// Non-null output pointers must be valid and writable.
+#[no_mangle]
+pub unsafe extern "C" fn aetheris_eval_hook_coexistence_invariants(
+    foreign_before: u32,
+    foreign_after: u32,
+    ours_after: u32,
+    ours_pre_index: u32,
+    hook_timeout_s: u32,
+    timeout_ceiling_s: u32,
+    is_pre_tool_use: u8,
+    out_allowed: *mut u8,
+    out_clamped_timeout_s: *mut u32,
+    out_flags: *mut u32,
+) -> u8 {
+    let ev = aetheris_rt_core::clawmetry_observability_and_approval_tcb::eval_hook_coexistence_invariants(
+        foreign_before,
+        foreign_after,
+        ours_after,
+        ours_pre_index,
+        hook_timeout_s,
+        timeout_ceiling_s,
+        is_pre_tool_use != 0,
+    );
+    // SAFETY: Caller guarantees non-null pointers are valid and writable.
+    unsafe {
+        if !out_allowed.is_null() {
+            *out_allowed = u8::from(ev.allowed);
+        }
+        if !out_clamped_timeout_s.is_null() {
+            *out_clamped_timeout_s = ev.clamped_timeout_s;
+        }
+        if !out_flags.is_null() {
+            *out_flags = ev.flags;
+        }
+    }
+    ev.verdict
+}
+
+/// C-ABI `v0.59.0` monotonic proof-carrying telemetry continuity evaluator (`telemetry-attestation/1`).
+///
+/// # Safety
+/// Non-null output pointers must be valid and writable.
+#[no_mangle]
+pub unsafe extern "C" fn aetheris_eval_telemetry_stream_continuity(
+    expected_seq: u64,
+    observed_seq: u64,
+    prev_hash_matches: u8,
+    journal_hash_present: u8,
+    dropped_total: u64,
+    enrolled_effect_ambiguous: u8,
+    claims_verified_outcome: u8,
+    out_attested_complete: *mut u8,
+    out_record_integrity_ok: *mut u8,
+    out_flags: *mut u32,
+) -> u8 {
+    let ev = aetheris_rt_core::clawmetry_observability_and_approval_tcb::eval_telemetry_stream_continuity(
+        expected_seq,
+        observed_seq,
+        prev_hash_matches != 0,
+        journal_hash_present != 0,
+        dropped_total,
+        enrolled_effect_ambiguous != 0,
+        claims_verified_outcome != 0,
+    );
+    // SAFETY: Caller guarantees non-null pointers are valid and writable.
+    unsafe {
+        if !out_attested_complete.is_null() {
+            *out_attested_complete = u8::from(ev.attested_complete);
+        }
+        if !out_record_integrity_ok.is_null() {
+            *out_record_integrity_ok = u8::from(ev.record_integrity_ok);
+        }
+        if !out_flags.is_null() {
+            *out_flags = ev.flags;
+        }
+    }
+    ev.verdict
+}
+
+/// C-ABI `v0.59.0` approval-bound compositional escalation evaluator (`approval-envelope/1`).
+///
+/// # Safety
+/// Non-null output pointers must be valid and writable.
+#[no_mangle]
+#[allow(clippy::too_many_arguments)]
+pub unsafe extern "C" fn aetheris_eval_approval_bound_escalation(
+    hard_veto_mask: u32,
+    action_digest_matches: u8,
+    preimage_digest_matches: u8,
+    policy_epoch_at_ask: u64,
+    policy_epoch_now: u64,
+    taint_mask_at_ask: u64,
+    taint_mask_now: u64,
+    now_ns: u64,
+    expiry_ns: u64,
+    nonce_already_consumed: u8,
+    external_decision_allow: u8,
+    out_allowed: *mut u8,
+    out_escalatable: *mut u8,
+    out_flags: *mut u32,
+) -> u8 {
+    let ev = aetheris_rt_core::clawmetry_observability_and_approval_tcb::eval_approval_bound_escalation(
+        hard_veto_mask,
+        action_digest_matches != 0,
+        preimage_digest_matches != 0,
+        policy_epoch_at_ask,
+        policy_epoch_now,
+        taint_mask_at_ask,
+        taint_mask_now,
+        now_ns,
+        expiry_ns,
+        nonce_already_consumed != 0,
+        external_decision_allow != 0,
+    );
+    // SAFETY: Caller guarantees non-null pointers are valid and writable.
+    unsafe {
+        if !out_allowed.is_null() {
+            *out_allowed = u8::from(ev.allowed);
+        }
+        if !out_escalatable.is_null() {
+            *out_escalatable = u8::from(ev.escalatable);
+        }
+        if !out_flags.is_null() {
+            *out_flags = ev.flags;
+        }
+    }
+    ev.verdict
+}
+
+fn eval_clawmetry_observability_and_approval_json(payload: &str) -> String {
+    let parsed = match parse_json(payload) {
+        Ok(v) if v.as_object().is_some() => v,
+        _ => {
+            return to_json_string(&obj(vec![
+                ("ok", JsonValue::Bool(false)),
+                ("error", JsonValue::Str("invalid_json".to_string())),
+            ]));
+        }
+    };
+    let mode = parsed
+        .get("mode")
+        .and_then(|v| v.as_str())
+        .unwrap_or("hook_coexistence");
+    match mode {
+        "hook_coexistence" => {
+            let ev = aetheris_rt_core::clawmetry_observability_and_approval_tcb::eval_hook_coexistence_invariants(
+                parsed.get("foreign_before").and_then(|v| v.as_i64()).unwrap_or(0).max(0) as u32,
+                parsed.get("foreign_after").and_then(|v| v.as_i64()).unwrap_or(0).max(0) as u32,
+                parsed.get("ours_after").and_then(|v| v.as_i64()).unwrap_or(0).max(0) as u32,
+                parsed.get("ours_pre_index").and_then(|v| v.as_i64()).unwrap_or(0).max(0) as u32,
+                parsed.get("hook_timeout_s").and_then(|v| v.as_i64()).unwrap_or(10).max(0) as u32,
+                parsed.get("timeout_ceiling_s").and_then(|v| v.as_i64()).unwrap_or(28_800).max(0) as u32,
+                parsed.get("is_pre_tool_use").and_then(|v| v.as_bool()).unwrap_or(true),
+            );
+            to_json_string(&obj(vec![
+                ("ok", JsonValue::Bool(ev.allowed)),
+                ("verdict", JsonValue::Number(ev.verdict as f64)),
+                ("allowed", JsonValue::Bool(ev.allowed)),
+                ("clamped_timeout_s", JsonValue::Number(ev.clamped_timeout_s as f64)),
+                ("flags", JsonValue::Number(ev.flags as f64)),
+            ]))
+        }
+        "telemetry_continuity" => {
+            let ev = aetheris_rt_core::clawmetry_observability_and_approval_tcb::eval_telemetry_stream_continuity(
+                parsed.get("expected_seq").and_then(|v| v.as_i64()).unwrap_or(0).max(0) as u64,
+                parsed.get("observed_seq").and_then(|v| v.as_i64()).unwrap_or(0).max(0) as u64,
+                parsed.get("prev_hash_matches").and_then(|v| v.as_bool()).unwrap_or(false),
+                parsed.get("journal_hash_present").and_then(|v| v.as_bool()).unwrap_or(false),
+                parsed.get("dropped_total").and_then(|v| v.as_i64()).unwrap_or(0).max(0) as u64,
+                parsed.get("enrolled_effect_ambiguous").and_then(|v| v.as_bool()).unwrap_or(false),
+                parsed.get("claims_verified_outcome").and_then(|v| v.as_bool()).unwrap_or(false),
+            );
+            to_json_string(&obj(vec![
+                ("ok", JsonValue::Bool(ev.attested_complete)),
+                ("verdict", JsonValue::Number(ev.verdict as f64)),
+                ("attested_complete", JsonValue::Bool(ev.attested_complete)),
+                ("record_integrity_ok", JsonValue::Bool(ev.record_integrity_ok)),
+                ("flags", JsonValue::Number(ev.flags as f64)),
+            ]))
+        }
+        "approval_escalation" => {
+            let ev = aetheris_rt_core::clawmetry_observability_and_approval_tcb::eval_approval_bound_escalation(
+                parsed.get("hard_veto_mask").and_then(|v| v.as_i64()).unwrap_or(0).max(0) as u32,
+                parsed.get("action_digest_matches").and_then(|v| v.as_bool()).unwrap_or(false),
+                parsed.get("preimage_digest_matches").and_then(|v| v.as_bool()).unwrap_or(false),
+                parsed.get("policy_epoch_at_ask").and_then(|v| v.as_i64()).unwrap_or(0).max(0) as u64,
+                parsed.get("policy_epoch_now").and_then(|v| v.as_i64()).unwrap_or(0).max(0) as u64,
+                parsed.get("taint_mask_at_ask").and_then(|v| v.as_i64()).unwrap_or(0).max(0) as u64,
+                parsed.get("taint_mask_now").and_then(|v| v.as_i64()).unwrap_or(0).max(0) as u64,
+                parsed.get("now_ns").and_then(|v| v.as_i64()).unwrap_or(0).max(0) as u64,
+                parsed.get("expiry_ns").and_then(|v| v.as_i64()).unwrap_or(0).max(0) as u64,
+                parsed.get("nonce_already_consumed").and_then(|v| v.as_bool()).unwrap_or(false),
+                parsed.get("external_decision_allow").and_then(|v| v.as_bool()).unwrap_or(false),
+            );
+            to_json_string(&obj(vec![
+                ("ok", JsonValue::Bool(ev.allowed)),
+                ("verdict", JsonValue::Number(ev.verdict as f64)),
+                ("allowed", JsonValue::Bool(ev.allowed)),
+                ("escalatable", JsonValue::Bool(ev.escalatable)),
+                ("flags", JsonValue::Number(ev.flags as f64)),
+            ]))
+        }
+        _ => to_json_string(&obj(vec![
+            ("ok", JsonValue::Bool(false)),
+            ("error", JsonValue::Str("unknown_mode".to_string())),
+        ])),
+    }
+}
+
+/// WASM/C-ABI `#![no_std]` `v0.59.0` ClawMetry coexistence, telemetry continuity & approval-bound evaluator.
+///
+/// # Safety
+/// `payload_ptr` must be null or valid for reading `payload_len` bytes; `out_len` must be null or writable.
+#[no_mangle]
+pub unsafe extern "C" fn aetheris_wasm_eval_clawmetry_observability_and_approval(
+    payload_ptr: *const u8,
+    payload_len: usize,
+    out_len: *mut usize,
+) -> *mut u8 {
+    // SAFETY: Caller guarantees `payload_ptr` is null or readable for `payload_len` bytes.
+    let payload = unsafe { read_utf8_cow(payload_ptr, payload_len) };
+    let res = eval_clawmetry_observability_and_approval_json(&payload);
+    write_output_buf(&res, out_len)
+}
+
 fn eval_wave4_infrastructure_and_telecom_json(payload: &str) -> String {
     let parsed = match parse_json(payload) {
         Ok(v) if v.as_object().is_some() => v,
@@ -8975,7 +9203,7 @@ mod tests {
             Some("cua_hotkey_or_pastejacking_escape_blocked")
         );
 
-        assert_eq!(aetheris_rt_abi_version(), 0x003A_0001);
+        assert_eq!(aetheris_rt_abi_version(), 0x003B_0001);
     }
 
     #[test]
@@ -9288,5 +9516,39 @@ mod tests {
             r#"{"mode":"receiver_grade","grade_code":2,"is_physical_actuator":false,"configured_max_sends":2,"sends_used":1,"has_mvcc_tombstone_cas":true,"retention_floor_le_baseline":true}"#,
         );
         assert!(j_r2.contains(r#""allow_retry_dispatch":true"#));
+    }
+
+    #[test]
+    fn v059_clawmetry_observability_and_approval_cabi_exports() {
+        let mut allowed: u8 = 0;
+        let mut clamped: u32 = 0;
+        let mut flags: u32 = 0;
+        let rc_hc = unsafe {
+            aetheris_eval_hook_coexistence_invariants(2, 2, 1, 0, 604_860, 28_800, 1, &mut allowed, &mut clamped, &mut flags)
+        };
+        assert_eq!(rc_hc, 0);
+        assert_eq!(allowed, 1);
+        assert_eq!(clamped, 28_800);
+
+        let mut complete: u8 = 0;
+        let mut integrity: u8 = 0;
+        let rc_tc = unsafe {
+            aetheris_eval_telemetry_stream_continuity(1, 1, 1, 1, 0, 0, 1, &mut complete, &mut integrity, &mut flags)
+        };
+        assert_eq!(rc_tc, 0);
+        assert_eq!(complete, 1);
+        assert_eq!(integrity, 1);
+
+        let mut escalatable: u8 = 0;
+        let rc_ab = unsafe {
+            aetheris_eval_approval_bound_escalation(0, 1, 0, 3, 3, 0, 0, 100, 200, 0, 1, &mut allowed, &mut escalatable, &mut flags)
+        };
+        assert_eq!(rc_ab, 4);
+        assert_eq!(allowed, 0);
+
+        let j = eval_clawmetry_observability_and_approval_json(
+            r#"{"mode":"approval_escalation","hard_veto_mask":1,"action_digest_matches":true,"preimage_digest_matches":true,"policy_epoch_at_ask":1,"policy_epoch_now":1,"taint_mask_at_ask":0,"taint_mask_now":0,"now_ns":10,"expiry_ns":100,"nonce_already_consumed":false,"external_decision_allow":true}"#,
+        );
+        assert!(j.contains(r#""escalatable":false"#));
     }
 }

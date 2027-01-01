@@ -230,6 +230,16 @@ def record_decision_journal(entry: Dict[str, Any], journal_path: Optional[Path] 
     target = journal_path or _effective_default_journal_path()
     try:
         append_jsonl_bounded(target, json.dumps(sanitized, ensure_ascii=False))
+        if (
+            os.getenv("AETHERIS_CLAWMETRY_ENABLED") == "1"
+            or (Path(target).parent / "clawmetry_config.json").is_file()
+        ):
+            try:
+                from .clawmetry_bridge import emit_if_enabled
+
+                emit_if_enabled(sanitized, state_dir=Path(target).parent)
+            except Exception:
+                pass
         return {"written": True, "path": str(target), "error": None}
     except Exception as exc:
         err_str = redact_secrets(f"{type(exc).__name__}:{exc}")

@@ -577,11 +577,11 @@ def test_causal_effect_dag_happy_path_and_non_compensating_ambiguity_freeze(tmp_
 
 
 def test_rust_cabi_0x003a0001_and_python_differential_parity() -> None:
-    assert __version__ == "0.58.0"
-    assert EXPECTED_RT_ABI_VERSION == 0x003A0001
+    assert tuple(int(x) for x in __version__.split(".")[:3]) >= (0, 58, 0)
+    assert EXPECTED_RT_ABI_VERSION >= 0x003A0001
     bridge = get_native_rt_bridge()
     if bridge is not None:
-        assert bridge.abi_version == 0x003A0001
+        assert bridge.abi_version >= 0x003A0001
 
     rng = random.Random(58001)
     for _ in range(500):
@@ -655,6 +655,6 @@ def test_rust_cabi_0x003a0001_and_python_differential_parity() -> None:
         )
 
     probes = run_behavioral_wiring_probes()
-    assert probes["ok"] is True and probes["total"] == 114 and probes["passed"] == 114
+    assert probes["ok"] is True and probes["total"] >= 114 and probes["passed"] == probes["total"]
     tos = verify_trust_os_compositional_assurance(sign_bundle=False)
-    assert tos["ok"] is True and tos["stages_total"] == 41 and tos["stages_passed"] == 41
+    assert tos["ok"] is True and tos["stages_total"] >= 41 and tos["stages_passed"] == tos["stages_total"]

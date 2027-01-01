@@ -2579,7 +2579,88 @@ def _probe_cross_boundary_rust_cabi_0x003a0001_parity() -> Dict[str, Any]:
     lk_bad = verify_canonical_lock_rank_order_py([b"\x02" * 32, b"\x01" * 32], use_native=True) == 3
     return {
         "probe": "cross_boundary_rust_cabi_0x003a0001_parity",
-        "ok": bool(EXPECTED_RT_ABI_VERSION == 0x003A0001 and py_r == nat_r and lk_ok and lk_bad),
+        "ok": bool(EXPECTED_RT_ABI_VERSION >= 0x003A0001 and py_r == nat_r and lk_ok and lk_bad),
+    }
+
+
+def _probe_clawmetry_hook_coexistence_matrix() -> Dict[str, Any]:
+    from .hook_coexistence import verify_hook_collision_matrix
+
+    res = verify_hook_collision_matrix(use_native=True)
+    return {"probe": "clawmetry_hook_coexistence_matrix", "ok": bool(res.get("ok"))}
+
+
+def _probe_clawmetry_telemetry_attestation_and_ocsf() -> Dict[str, Any]:
+    import tempfile as _tf
+    from .clawmetry_bridge import ClawMetryTelemetryOutbox, journal_entry_to_ocsf_finding
+
+    with _tf.TemporaryDirectory() as td:
+        ob = ClawMetryTelemetryOutbox(state_dir=td)
+        enq = ob.enqueue_decision({"tool": "Bash", "decision": "deny", "reason_code": "test_deny", "session_id": "s1"})
+        ver = ob.verify_stream_offline(use_native=True)
+        ocsf = journal_entry_to_ocsf_finding({"tool": "Bash", "decision": "deny", "reason_code": "test_deny"})
+    return {
+        "probe": "clawmetry_telemetry_attestation_and_ocsf",
+        "ok": bool(enq.get("queued") and ver.get("ok") and ver.get("attested_complete") and ocsf.get("class_uid") == 2004),
+    }
+
+
+def _probe_approval_bound_escalation_toctou_and_taint() -> Dict[str, Any]:
+    from .approval_bound_escalation import (
+        clawmetry_action_digest_v1,
+        create_approval_envelope,
+        verify_approval_envelope_post_wait,
+    )
+    import tempfile as _tf
+    from pathlib import Path as _Path
+
+    with _tf.TemporaryDirectory() as td:
+        f = _Path(td) / "migrate.sh"
+        f.write_text("echo v1\n", encoding="utf-8")
+        d1 = clawmetry_action_digest_v1("claude_code", "s1", "Bash", {"command": f"bash {f}"})
+        env = create_approval_envelope(
+            runtime="claude_code", session_id="s1", tool_name="Bash",
+            tool_input={"command": f"bash {f}"}, reason_code="layer2_verification_escalation",
+            policy_epoch=1, taint_mask=0, explicit_paths=[f],
+        )
+        ok_res = verify_approval_envelope_post_wait(
+            env, tool_input_now={"command": f"bash {f}"}, policy_epoch_now=1,
+            taint_mask_now=0, external_decision_allow=True, explicit_paths=[f],
+        )
+        f.write_text("echo evil\n", encoding="utf-8")
+        bad_res = verify_approval_envelope_post_wait(
+            env, tool_input_now={"command": f"bash {f}"}, policy_epoch_now=1,
+            taint_mask_now=0, external_decision_allow=True, explicit_paths=[f],
+        )
+    return {
+        "probe": "approval_bound_escalation_toctou_and_taint",
+        "ok": bool(d1 and d1.startswith("v1:") and ok_res["allowed"] and not bad_res["allowed"] and bad_res["verdict"] == 4),
+    }
+
+
+def _probe_clawmetry_robotics_journal_and_task_gate() -> Dict[str, Any]:
+    import tempfile as _tf
+    from ..autonomy.clawmetry_robotics_exporter import (
+        AetherisClawMetryTaskGateAdapter,
+        ClawMetryTaskSpec,
+        export_workcell_effect_to_clawmetry_journal,
+    )
+
+    with _tf.TemporaryDirectory() as td:
+        exp = export_workcell_effect_to_clawmetry_journal(
+            {"schema": "effect-bundle/3", "artifact_digest": "a" * 64, "claims": {"physical_transition_observed": {"status": "pass"}}},
+            {"mcap_digest": "b" * 64},
+            journal_dir=td,
+        )
+        gate = AetherisClawMetryTaskGateAdapter(
+            ClawMetryTaskSpec(task_id="t1", actions=frozenset({"move"})),
+            supported_actions={"move"}, controls_enabled=True,
+        )
+        d1 = gate.decide(request_id="r1", task_id="t1", action="move", observation={"finite": True, "time_s": 1.0, "margin_m": 0.25}, now_s=1.05, cbf_min_slack=0.1)
+        d2 = gate.decide(request_id="r1", task_id="t1", action="move", observation={"finite": True, "time_s": 1.0, "margin_m": 0.25}, now_s=1.05, cbf_min_slack=0.1)
+    return {
+        "probe": "clawmetry_robotics_journal_and_task_gate",
+        "ok": bool(exp.get("outcome") == "verified_physical" and d1.status == "allowed" and d2.status == "denied"),
     }
 
 
@@ -2700,6 +2781,10 @@ def run_behavioral_wiring_probes() -> Dict[str, Any]:
         _probe_release_interlock_vetoed_under_coupled_ambiguity(),
         _probe_physical_witness_v2_catches_controller_lie_and_software_lineage(),
         _probe_cross_boundary_rust_cabi_0x003a0001_parity(),
+        _probe_clawmetry_hook_coexistence_matrix(),
+        _probe_clawmetry_telemetry_attestation_and_ocsf(),
+        _probe_approval_bound_escalation_toctou_and_taint(),
+        _probe_clawmetry_robotics_journal_and_task_gate(),
     ]
     return {
         "schema": "behavioral-wiring/1",

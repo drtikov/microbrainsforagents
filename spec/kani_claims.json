@@ -8,7 +8,11 @@
       "lane": "nightly",
       "scope": "Four symbolic actions on one device with two owners, fixed priorities and TTL. Exclusive writes, initial admission and final expiry.",
       "excluded": "Long traces and simultaneous devices",
-      "required_covers": ["first_owner", "second_owner", "neither_owner"]
+      "required_covers": [
+        "first_owner",
+        "second_owner",
+        "neither_owner"
+      ]
     },
     {
       "harness": "assurance::kani_proofs::proof_matrix_bounds",
@@ -1578,6 +1582,66 @@
       "required_covers": [
         "goal_158_1",
         "goal_158_2"
+      ]
+    },
+    {
+      "harness": "formal_proofs::kani_proofs::proof_hook_coexistence_never_drops_foreign_hooks",
+      "lane": "fast",
+      "scope": "Symbolic foreign/ours hook counts, PreToolUse index, timeout and ceiling prove hook coexistence never loses foreign hooks, prevents duplicate Aetheris commands, enforces Aetheris-first PreToolUse order, and clamps timeouts.",
+      "excluded": "JSON file parsing and filesystem atomicity outside the count/order kernel",
+      "required_covers": [
+        "goal_159_1",
+        "goal_159_2"
+      ]
+    },
+    {
+      "harness": "formal_proofs::kani_proofs::proof_telemetry_continuity_detects_any_gap_or_forged_digest",
+      "lane": "nightly",
+      "scope": "Symbolic sequence numbers, chain hash validity, journal pin presence, drop counter, and effect honesty prove attested_complete holds iff sequence is contiguous, chain/pin valid, zero drops, and no ambiguous effect misrepresentation.",
+      "excluded": "SHA-256 collision resistance and Ed25519 signature verification",
+      "required_covers": [
+        "goal_160_1",
+        "goal_160_2"
+      ]
+    },
+    {
+      "harness": "formal_proofs::kani_proofs::proof_telemetry_forbids_verified_claim_on_ambiguous_effect",
+      "lane": "nightly",
+      "scope": "Symbolic sequence and drop counters prove claiming a verified outcome while an enrolled effect is ambiguous is unconditionally rejected with verdict 4.",
+      "excluded": "Downstream dashboard rendering semantics",
+      "required_covers": [
+        "goal_161_1",
+        "goal_161_2"
+      ]
+    },
+    {
+      "harness": "formal_proofs::kani_proofs::proof_approval_toctou_preimage_drift_always_vetoed",
+      "lane": "nightly",
+      "scope": "Symbolic hard veto, action digest, epochs, taint masks, timestamps, replay flag, and external decision prove preimage drift after external UI wait never authorizes execution.",
+      "excluded": "OS-level filesystem hashing latency",
+      "required_covers": [
+        "goal_162_1",
+        "goal_162_2"
+      ]
+    },
+    {
+      "harness": "formal_proofs::kani_proofs::proof_approval_taint_escalation_or_epoch_drift_revokes_grant",
+      "lane": "nightly",
+      "scope": "Symbolic policy epochs, IFC taint bitmasks, expiry timestamps, and nonce replay prove allowed execution requires matching epoch, subset taint mask, non-expired timestamp, and unconsumed nonce.",
+      "excluded": "Cross-process SQLite locking outside the decision kernel",
+      "required_covers": [
+        "goal_163_1",
+        "goal_163_2"
+      ]
+    },
+    {
+      "harness": "formal_proofs::kani_proofs::proof_hard_l0_and_physical_retry_never_escalatable_to_external_ui",
+      "lane": "nightly",
+      "scope": "Symbolic non-zero hard_veto_mask proves L0 irreversible/secret, IFC exfil, protected control-plane, and physical-actuator retry vetoes are never escalatable or allowed even when external UI approves.",
+      "excluded": "UI transport authentication outside the TCB",
+      "required_covers": [
+        "goal_164_1",
+        "goal_164_2"
       ]
     }
   ]

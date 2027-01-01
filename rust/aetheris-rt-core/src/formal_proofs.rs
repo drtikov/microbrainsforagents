@@ -6267,6 +6267,162 @@ mod kani_proofs {
         kani::cover!(v != 0, "goal_158_1");
         kani::cover!(v == 0, "goal_158_2");
     }
+
+    #[kani::proof]
+    fn proof_hook_coexistence_never_drops_foreign_hooks() {
+        use crate::clawmetry_observability_and_approval_tcb::eval_hook_coexistence_invariants;
+
+        let foreign_before: u32 = kani::any();
+        let foreign_after: u32 = kani::any();
+        let ours_after: u32 = kani::any();
+        let ours_pre_index: u32 = kani::any();
+        let hook_timeout_s: u32 = kani::any();
+        let ceiling_s: u32 = kani::any();
+        let is_pre: bool = kani::any();
+
+        let d = eval_hook_coexistence_invariants(
+            foreign_before,
+            foreign_after,
+            ours_after,
+            ours_pre_index,
+            hook_timeout_s,
+            ceiling_s,
+            is_pre,
+        );
+        if d.allowed {
+            assert!(foreign_after >= foreign_before);
+            assert!(ours_after <= 1);
+            if is_pre && ours_after == 1 {
+                assert_eq!(ours_pre_index, 0);
+            }
+        }
+        if ceiling_s > 0 {
+            assert!(d.clamped_timeout_s <= ceiling_s || d.clamped_timeout_s == 1);
+        }
+        kani::cover!(d.allowed, "goal_159_1");
+        kani::cover!(!d.allowed, "goal_159_2");
+    }
+
+    #[kani::proof]
+    fn proof_telemetry_continuity_detects_any_gap_or_forged_digest() {
+        use crate::clawmetry_observability_and_approval_tcb::eval_telemetry_stream_continuity;
+
+        let expected_seq: u64 = kani::any();
+        let observed_seq: u64 = kani::any();
+        let prev_ok: bool = kani::any();
+        let journal_ok: bool = kani::any();
+        let dropped: u64 = kani::any();
+        let ambig: bool = kani::any();
+        let claims_ok: bool = kani::any();
+
+        let d = eval_telemetry_stream_continuity(
+            expected_seq,
+            observed_seq,
+            prev_ok,
+            journal_ok,
+            dropped,
+            ambig,
+            claims_ok,
+        );
+        if d.attested_complete {
+            assert_eq!(observed_seq, expected_seq);
+            assert!(prev_ok && journal_ok);
+            assert_eq!(dropped, 0);
+            assert!(!(ambig && claims_ok));
+        }
+        kani::cover!(d.attested_complete, "goal_160_1");
+        kani::cover!(!d.attested_complete, "goal_160_2");
+    }
+
+    #[kani::proof]
+    fn proof_telemetry_forbids_verified_claim_on_ambiguous_effect() {
+        use crate::clawmetry_observability_and_approval_tcb::eval_telemetry_stream_continuity;
+
+        let dropped: u64 = kani::any();
+        let seq: u64 = kani::any();
+        let d = eval_telemetry_stream_continuity(seq, seq, true, true, dropped, true, true);
+        assert!(!d.attested_complete);
+        assert!(!d.record_integrity_ok);
+        assert_eq!(d.verdict, 4);
+        kani::cover!(dropped == 0, "goal_161_1");
+        kani::cover!(dropped > 0, "goal_161_2");
+    }
+
+    #[kani::proof]
+    fn proof_approval_toctou_preimage_drift_always_vetoed() {
+        use crate::clawmetry_observability_and_approval_tcb::eval_approval_bound_escalation;
+
+        let hard_veto: u32 = kani::any();
+        let action_ok: bool = kani::any();
+        let epoch_a: u64 = kani::any();
+        let epoch_n: u64 = kani::any();
+        let taint_a: u64 = kani::any();
+        let taint_n: u64 = kani::any();
+        let now_ns: u64 = kani::any();
+        let expiry_ns: u64 = kani::any();
+        let replayed: bool = kani::any();
+        let ext_allow: bool = kani::any();
+
+        let d = eval_approval_bound_escalation(
+            hard_veto, action_ok, false, epoch_a, epoch_n, taint_a, taint_n, now_ns, expiry_ns,
+            replayed, ext_allow,
+        );
+        assert!(!d.allowed);
+        kani::cover!(d.verdict == 4, "goal_162_1");
+        kani::cover!(d.verdict != 4, "goal_162_2");
+    }
+
+    #[kani::proof]
+    fn proof_approval_taint_escalation_or_epoch_drift_revokes_grant() {
+        use crate::clawmetry_observability_and_approval_tcb::eval_approval_bound_escalation;
+
+        let epoch_a: u64 = kani::any();
+        let epoch_n: u64 = kani::any();
+        let taint_a: u64 = kani::any();
+        let taint_n: u64 = kani::any();
+        let now_ns: u64 = kani::any();
+        let expiry_ns: u64 = kani::any();
+        let replayed: bool = kani::any();
+
+        let d = eval_approval_bound_escalation(
+            0, true, true, epoch_a, epoch_n, taint_a, taint_n, now_ns, expiry_ns, replayed, true,
+        );
+        if d.allowed {
+            assert_eq!(epoch_n, epoch_a);
+            assert_eq!(taint_n & !taint_a, 0);
+            assert!(now_ns <= expiry_ns);
+            assert!(!replayed);
+        }
+        kani::cover!(d.allowed, "goal_163_1");
+        kani::cover!(d.verdict == 5 || d.verdict == 6, "goal_163_2");
+    }
+
+    #[kani::proof]
+    fn proof_hard_l0_and_physical_retry_never_escalatable_to_external_ui() {
+        use crate::clawmetry_observability_and_approval_tcb::eval_approval_bound_escalation;
+
+        let hard_veto: u32 = kani::any();
+        let action_ok: bool = kani::any();
+        let pre_ok: bool = kani::any();
+        let epoch: u64 = kani::any();
+        let taint: u64 = kani::any();
+        let now_ns: u64 = kani::any();
+        let exp_ns: u64 = kani::any();
+        let replayed: bool = kani::any();
+        let ext_allow: bool = kani::any();
+
+        let d = eval_approval_bound_escalation(
+            hard_veto, action_ok, pre_ok, epoch, epoch, taint, taint, now_ns, exp_ns, replayed,
+            ext_allow,
+        );
+        if hard_veto != 0 {
+            assert!(!d.allowed);
+            assert!(!d.escalatable);
+            assert_eq!(d.verdict, 1);
+        }
+        kani::cover!(hard_veto != 0 && ext_allow, "goal_164_1");
+        kani::cover!(hard_veto != 0 && !ext_allow, "goal_164_2");
+    }
 }
 
 #[cfg(test)]

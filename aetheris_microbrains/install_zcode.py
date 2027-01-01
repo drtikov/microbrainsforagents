@@ -85,23 +85,23 @@ def _is_aetheris_group(group: Any) -> bool:
 
 
 def _merge(config: Dict[str, Any], pre: Dict[str, Any], post: Dict[str, Any]) -> Dict[str, Any]:
+    from .core.hook_coexistence import merge_hooks_coexistent
+
     out = dict(config)
     hooks = out.get("hooks")
     hooks_dict = dict(hooks) if isinstance(hooks, dict) else {}
     hooks_dict["enabled"] = True
     events = hooks_dict.get("events")
     events_dict = dict(events) if isinstance(events, dict) else {}
-    for event, entry in (("PreToolUse", pre), ("PostToolUse", post)):
-        existing = events_dict.get(event)
-        groups = [g for g in existing if not _is_aetheris_group(g)] if isinstance(existing, list) else []
-        groups.append(entry)
-        events_dict[event] = groups
-    hooks_dict["events"] = events_dict
+    merged_events = merge_hooks_coexistent(events_dict, {"PreToolUse": [pre], "PostToolUse": [post]})
+    hooks_dict["events"] = merged_events
     out["hooks"] = hooks_dict
     return out
 
 
 def _strip(config: Dict[str, Any]) -> Dict[str, Any]:
+    from .core.hook_coexistence import uninstall_aetheris_hooks
+
     out = dict(config)
     hooks = out.get("hooks")
     if not isinstance(hooks, dict):
@@ -109,15 +109,7 @@ def _strip(config: Dict[str, Any]) -> Dict[str, Any]:
     hooks_dict = dict(hooks)
     events = hooks_dict.get("events")
     if isinstance(events, dict):
-        events_dict = dict(events)
-        for event in ("PreToolUse", "PostToolUse"):
-            existing = events_dict.get(event)
-            if isinstance(existing, list):
-                groups = [g for g in existing if not _is_aetheris_group(g)]
-                if groups:
-                    events_dict[event] = groups
-                else:
-                    events_dict.pop(event, None)
+        events_dict, _removed = uninstall_aetheris_hooks(events)
         if events_dict:
             hooks_dict["events"] = events_dict
         else:

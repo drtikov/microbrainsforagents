@@ -1,0 +1,1008 @@
+"""Zero-Friction ClawMetry Bridge, Proof-Carrying Telemetry Outbox & OCSF/Evidence Pack Exporter (`v0.59.0`).
+
+Pure stdlib, zero bare `assert`. Provides:
+1. Local ClawMetry endpoint auto-discovery (`AETHERIS_CLAWMETRY_ENDPOINT` ->
+   `CLAWMETRY_DASHBOARD_BASE` / `CLAWMETRY_URL` -> `~/.clawmetry/server.json` ->
+   `http://127.0.0.1:8900`, fallback `:4318`) and routing/auth header construction.
+2. Durable SQLite WAL `telemetry_outbox` implementing `telemetry-attestation/1`:
+   monotonic `(stream_epoch, stream_seq)`, SHA-256 hash chain from `GENESIS_HASH`,
+   explicit drop accounting (`dropped_total`), fast-open circuit breaker, HTTP `503
+   Retry-After` respect, Ed25519 signed `telemetry-checkpoint/1`, and airgap
+   offline stream verification backed by the `#![no_std]` Rust/Python TCB.
+3. `OCSF 1.8.0` Detection Finding (`class_uid: 2004`) JSONL export compatible with
+   `clawmetry/ocsf_bridge.py`.
+4. `clawmetry-evidence-pack/v1` export & verification with HMAC-SHA256 + asymmetric
+   Ed25519 detached receipt and 64 KiB entry truncation digest stubs.
+"""
+
+from __future__ import annotations
+
+import hashlib
+import hmac
+import json
+import os
+import secrets
+import sqlite3
+import tempfile
+import time
+import urllib.error
+import urllib.request
+from datetime import datetime, timezone
+from pathlib import Path
+from typing import Any, Dict, Iterable, List, Optional, Sequence
+
+from .ed25519_and_uri_guard import ed25519_public_key_from_seed, ed25519_sign, ed25519_verify
+from .native_rt_bridge import eval_telemetry_stream_continuity_py
+from .otel_exporter import push_otlp_http, push_otlp_logs_http
+from .runtime_paths import get_state_dir
+from .secrets import redact_secrets
+
+GENESIS_HASH = "0" * 64
+TELEMETRY_ATTESTATION_SCHEMA = "telemetry-attestation/1"
+TELEMETRY_CHECKPOINT_SCHEMA = "telemetry-checkpoint/1"
+OCSF_VERSION = "1.8.0"
+OCSF_DETECTION_FINDING_CLASS_UID = 2004
+CLAWMETRY_PACK_FORMAT = "clawmetry-evidence-pack/v1"
+CLAWMETRY_MANIFEST_FORMAT = "clawmetry-session-manifest/v1"
+MAX_PACK_ENTRY_BYTES = 64 * 1024
+DEFAULT_CLAWMETRY_PORT = 8900
+DEFAULT_OTLP_FALLBACK_PORT = 4318
+
+
+def _package_version() -> str:
+    try:
+        from .. import __version__
+
+        return str(__version__ or "0.59.0")
+    except Exception:
+        return "0.59.0"
+
+
+def canonical_json_bytes(data: Any) -> bytes:
+    """Canonical JSON matching `clawmetry.evidence_pack.canonical_json`."""
+    return json.dumps(data, sort_keys=True, separators=(",", ":"), ensure_ascii=True).encode("utf-8")
+
+
+def _sha256_hex(data: bytes) -> str:
+    return hashlib.sha256(data).hexdigest()
+
+
+def _redact_obj(value: Any) -> Any:
+    if isinstance(value, str):
+        return redact_secrets(value)
+    if isinstance(value, dict):
+        return {str(k): _redact_obj(v) for k, v in value.items()}
+    if isinstance(value, list):
+        return [_redact_obj(x) for x in value]
+    return value
+
+
+def _compute_chain_hash(
+    *,
+    prev_hash: str,
+    stream_epoch: str,
+    stream_seq: int,
+    journal_hash: str,
+    payload_digest: str,
+    effect_bundle_digest: str,
+) -> str:
+    material = f"{prev_hash}|{stream_epoch}|{int(stream_seq)}|{journal_hash}|{payload_digest}|{effect_bundle_digest}"
+    return _sha256_hex(material.encode("utf-8"))
+
+
+def get_clawmetry_config_path(state_dir: Optional[Path | str] = None) -> Path:
+    base = Path(state_dir).expanduser() if state_dir is not None else get_state_dir()
+    return base / "clawmetry_config.json"
+
+
+def load_clawmetry_config(state_dir: Optional[Path | str] = None) -> Dict[str, Any]:
+    path = get_clawmetry_config_path(state_dir)
+    if not path.is_file():
+        return {"enabled": os.getenv("AETHERIS_CLAWMETRY_ENABLED") == "1"}
+    try:
+        data = json.loads(path.read_text(encoding="utf-8"))
+        if isinstance(data, dict):
+            return data
+    except Exception:
+        pass
+    return {"enabled": False}
+
+
+def save_clawmetry_config(config: Dict[str, Any], state_dir: Optional[Path | str] = None) -> Path:
+    path = get_clawmetry_config_path(state_dir)
+    path.parent.mkdir(parents=True, exist_ok=True)
+    fd, tmp_name = tempfile.mkstemp(prefix=f".{path.name}.", suffix=".tmp", dir=str(path.parent))
+    try:
+        with os.fdopen(fd, "w", encoding="utf-8") as fh:
+            fh.write(json.dumps(config, indent=2, ensure_ascii=False) + "\n")
+            fh.flush()
+        os.replace(tmp_name, path)
+    except Exception:
+        try:
+            os.unlink(tmp_name)
+        except OSError:
+            pass
+        raise
+    return path
+
+
+def discover_clawmetry_endpoint(
+    explicit: Optional[str] = None,
+    *,
+    server_info_path: Optional[Path | str] = None,
+    environ: Optional[Dict[str, str]] = None,
+) -> Dict[str, Any]:
+    """Auto-discover local ClawMetry dashboard/OTLP base URL without requiring protobuf extras."""
+    env = os.environ if environ is None else environ
+    if explicit and str(explicit).strip():
+        return {
+            "endpoint": str(explicit).strip().rstrip("/"),
+            "source": "explicit",
+            "fallback_endpoint": f"http://127.0.0.1:{DEFAULT_OTLP_FALLBACK_PORT}",
+        }
+    for env_key in ("AETHERIS_CLAWMETRY_ENDPOINT", "CLAWMETRY_DASHBOARD_BASE", "CLAWMETRY_URL"):
+        val = str(env.get(env_key) or "").strip()
+        if val:
+            return {
+                "endpoint": val.rstrip("/"),
+                "source": f"env:{env_key}",
+                "fallback_endpoint": f"http://127.0.0.1:{DEFAULT_OTLP_FALLBACK_PORT}",
+            }
+    info_path = Path(server_info_path).expanduser() if server_info_path else (Path.home() / ".clawmetry" / "server.json")
+    if info_path.is_file():
+        try:
+            info = json.loads(info_path.read_text(encoding="utf-8"))
+            port = int(info.get("port") or 0)
+            if 0 < port < 65536:
+                return {
+                    "endpoint": f"http://127.0.0.1:{port}",
+                    "source": f"server_json:{info_path}",
+                    "fallback_endpoint": f"http://127.0.0.1:{DEFAULT_OTLP_FALLBACK_PORT}",
+                }
+        except Exception:
+            pass
+    return {
+        "endpoint": f"http://127.0.0.1:{DEFAULT_CLAWMETRY_PORT}",
+        "source": "default_loopback",
+        "fallback_endpoint": f"http://127.0.0.1:{DEFAULT_OTLP_FALLBACK_PORT}",
+    }
+
+
+def build_clawmetry_headers(
+    *,
+    runtime: str = "aetheris-microbrains",
+    environment: Optional[str] = None,
+    environ: Optional[Dict[str, str]] = None,
+) -> Dict[str, str]:
+    """Build ClawMetry routing and optional auth headers (`x-clawmetry-runtime`, token/key)."""
+    env = os.environ if environ is None else environ
+    headers: Dict[str, str] = {"x-clawmetry-runtime": str(runtime or "aetheris-microbrains")}
+    env_name = str(environment or env.get("AETHERIS_CLAWMETRY_ENV") or "").strip()
+    if env_name:
+        headers["x-clawmetry-env"] = env_name
+    tok = str(env.get("CLAWMETRY_INGEST_TOKEN") or "").strip()
+    if tok:
+        headers["X-ClawMetry-Token"] = tok
+    key = str(env.get("CLAWMETRY_KEY") or "").strip()
+    if key:
+        headers["x-clawmetry-key"] = key
+    return headers
+
+
+def probe_clawmetry_reachability(endpoint: str, *, timeout: float = 0.75) -> Dict[str, Any]:
+    """Lightweight loopback GET probe for `aetheris clawmetry status`."""
+    base = str(endpoint or "").strip().rstrip("/")
+    if not base:
+        return {"reachable": False, "endpoint": base, "error": "empty_endpoint"}
+    req = urllib.request.Request(f"{base}/api/v1/runtimes", method="GET")
+    try:
+        with urllib.request.urlopen(req, timeout=float(timeout)) as resp:  # noqa: S310
+            return {"reachable": True, "endpoint": base, "status": int(resp.status)}
+    except urllib.error.HTTPError as exc:
+        # 401/402/404 still prove a live HTTP listener is bound on the port.
+        return {"reachable": True, "endpoint": base, "status": int(exc.code)}
+    except Exception as exc:
+        return {"reachable": False, "endpoint": base, "error": f"{type(exc).__name__}: {exc}"}
+
+
+class ClawMetryTelemetryOutbox:
+    """Durable SQLite WAL outbox implementing `telemetry-attestation/1` and fast-open retries."""
+
+    def __init__(
+        self,
+        db_path: Optional[Path | str] = None,
+        *,
+        state_dir: Optional[Path | str] = None,
+        max_rows: int = 50_000,
+    ) -> None:
+        if db_path is not None:
+            self.db_path = Path(db_path).expanduser()
+        else:
+            base = Path(state_dir).expanduser() if state_dir is not None else get_state_dir()
+            self.db_path = base / "clawmetry_telemetry.sqlite"
+        self.db_path.parent.mkdir(parents=True, exist_ok=True)
+        self.max_rows = max(16, int(max_rows))
+        self._init_schema()
+
+    def _connect(self) -> sqlite3.Connection:
+        conn = sqlite3.connect(str(self.db_path), timeout=2.0, isolation_level=None)
+        conn.execute("PRAGMA journal_mode=WAL")
+        conn.execute("PRAGMA synchronous=NORMAL")
+        conn.row_factory = sqlite3.Row
+        return conn
+
+    def _init_schema(self) -> None:
+        conn = self._connect()
+        try:
+            conn.execute("BEGIN IMMEDIATE")
+            conn.execute(
+                """
+                CREATE TABLE IF NOT EXISTS telemetry_meta (
+                    key TEXT PRIMARY KEY,
+                    value TEXT NOT NULL
+                )
+                """
+            )
+            conn.execute(
+                """
+                CREATE TABLE IF NOT EXISTS telemetry_outbox (
+                    stream_seq INTEGER PRIMARY KEY,
+                    stream_epoch TEXT NOT NULL,
+                    prev_hash TEXT NOT NULL,
+                    record_hash TEXT NOT NULL,
+                    journal_hash TEXT NOT NULL,
+                    effect_bundle_digest TEXT NOT NULL,
+                    enrolled_effect_ambiguous INTEGER NOT NULL DEFAULT 0,
+                    claims_verified_outcome INTEGER NOT NULL DEFAULT 0,
+                    signal_kind TEXT NOT NULL,
+                    payload_json TEXT NOT NULL,
+                    created_ns INTEGER NOT NULL,
+                    exported_at_ns INTEGER,
+                    attempts INTEGER NOT NULL DEFAULT 0,
+                    last_error TEXT
+                )
+                """
+            )
+            conn.execute(
+                """
+                CREATE TABLE IF NOT EXISTS telemetry_checkpoints (
+                    checkpoint_id INTEGER PRIMARY KEY AUTOINCREMENT,
+                    stream_epoch TEXT NOT NULL,
+                    max_seq INTEGER NOT NULL,
+                    tip_hash TEXT NOT NULL,
+                    dropped_total INTEGER NOT NULL,
+                    pubkey_hex TEXT,
+                    sig_hex TEXT,
+                    created_ns INTEGER NOT NULL
+                )
+                """
+            )
+            row = conn.execute("SELECT value FROM telemetry_meta WHERE key = 'stream_epoch'").fetchone()
+            if row is None:
+                epoch = f"ep_{secrets.token_hex(8)}"
+                conn.execute("INSERT INTO telemetry_meta(key, value) VALUES ('stream_epoch', ?)", (epoch,))
+                conn.execute("INSERT OR IGNORE INTO telemetry_meta(key, value) VALUES ('dropped_total', '0')")
+                conn.execute("INSERT OR IGNORE INTO telemetry_meta(key, value) VALUES ('open_until_ts', '0')")
+            conn.execute("COMMIT")
+        except Exception:
+            try:
+                conn.execute("ROLLBACK")
+            except Exception:
+                pass
+            raise
+        finally:
+            conn.close()
+
+    def _enqueue_record(
+        self,
+        *,
+        entry: Dict[str, Any],
+        signal_kind: str = "decision",
+        journal_hash: Optional[str] = None,
+        effect_bundle_digest: str = "",
+        enrolled_effect_ambiguous: bool = False,
+        claims_verified_outcome: bool = False,
+    ) -> Dict[str, Any]:
+        scrubbed = _redact_obj(dict(entry))
+        payload_bytes = canonical_json_bytes(scrubbed)
+        payload_digest = _sha256_hex(payload_bytes)
+        j_hash = str(journal_hash or scrubbed.get("journal_hash") or scrubbed.get("input_sha256") or payload_digest)
+        eff_digest = str(effect_bundle_digest or scrubbed.get("effect_bundle_digest") or "")
+
+        conn = self._connect()
+        try:
+            conn.execute("BEGIN IMMEDIATE")
+            total_rows = int(conn.execute("SELECT COUNT(*) FROM telemetry_outbox").fetchone()[0])
+            if total_rows >= self.max_rows:
+                drop_row = conn.execute("SELECT value FROM telemetry_meta WHERE key = 'dropped_total'").fetchone()
+                dropped = int(drop_row[0]) + 1 if drop_row else 1
+                conn.execute(
+                    "INSERT OR REPLACE INTO telemetry_meta(key, value) VALUES ('dropped_total', ?)",
+                    (str(dropped),),
+                )
+                conn.execute("COMMIT")
+                return {
+                    "queued": False,
+                    "dropped": True,
+                    "dropped_total": dropped,
+                    "reason": "outbox_capacity_reached",
+                }
+            epoch = str(conn.execute("SELECT value FROM telemetry_meta WHERE key = 'stream_epoch'").fetchone()[0])
+            last_row = conn.execute(
+                "SELECT stream_seq, record_hash FROM telemetry_outbox ORDER BY stream_seq DESC LIMIT 1"
+            ).fetchone()
+            prev_seq = int(last_row["stream_seq"]) if last_row else 0
+            prev_hash = str(last_row["record_hash"]) if last_row else GENESIS_HASH
+            next_seq = prev_seq + 1
+            dropped_total = int(conn.execute("SELECT value FROM telemetry_meta WHERE key = 'dropped_total'").fetchone()[0])
+            verdict, _complete, integrity_ok, flags = eval_telemetry_stream_continuity_py(
+                expected_seq=next_seq,
+                observed_seq=next_seq,
+                prev_hash_matches=True,
+                journal_hash_present=bool(j_hash.strip()),
+                dropped_total=dropped_total,
+                enrolled_effect_ambiguous=bool(enrolled_effect_ambiguous),
+                claims_verified_outcome=bool(claims_verified_outcome),
+            )
+            if not integrity_ok:
+                conn.execute("ROLLBACK")
+                return {
+                    "queued": False,
+                    "dropped": False,
+                    "verdict": verdict,
+                    "flags": flags,
+                    "reason": "telemetry_continuity_rejected",
+                }
+
+            rec_hash = _compute_chain_hash(
+                prev_hash=prev_hash,
+                stream_epoch=epoch,
+                stream_seq=next_seq,
+                journal_hash=j_hash,
+                payload_digest=payload_digest,
+                effect_bundle_digest=eff_digest,
+            )
+            scrubbed["stream_epoch"] = epoch
+            scrubbed["stream_seq"] = next_seq
+            scrubbed["prev_hash"] = prev_hash
+            scrubbed["record_hash"] = rec_hash
+            if eff_digest:
+                scrubbed["effect_bundle_digest"] = eff_digest
+            now_ns = time.time_ns()
+            conn.execute(
+                """
+                INSERT INTO telemetry_outbox(
+                    stream_seq, stream_epoch, prev_hash, record_hash, journal_hash,
+                    effect_bundle_digest, enrolled_effect_ambiguous, claims_verified_outcome,
+                    signal_kind, payload_json, created_ns
+                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                """,
+                (
+                    next_seq,
+                    epoch,
+                    prev_hash,
+                    rec_hash,
+                    j_hash,
+                    eff_digest,
+                    1 if enrolled_effect_ambiguous else 0,
+                    1 if claims_verified_outcome else 0,
+                    str(signal_kind),
+                    json.dumps(scrubbed, sort_keys=True, separators=(",", ":"), ensure_ascii=False),
+                    now_ns,
+                ),
+            )
+            conn.execute("COMMIT")
+            return {
+                "queued": True,
+                "dropped": False,
+                "stream_epoch": epoch,
+                "stream_seq": next_seq,
+                "record_hash": rec_hash,
+                "dropped_total": dropped_total,
+                "verdict": verdict,
+            }
+        except Exception:
+            try:
+                conn.execute("ROLLBACK")
+            except Exception:
+                pass
+            raise
+        finally:
+            conn.close()
+
+    def enqueue_decision(
+        self,
+        entry: Dict[str, Any],
+        *,
+        journal_hash: Optional[str] = None,
+        effect_bundle_digest: str = "",
+        enrolled_effect_ambiguous: bool = False,
+        claims_verified_outcome: bool = False,
+    ) -> Dict[str, Any]:
+        """Append a DLP-scrubbed decision record into the monotonic attestation outbox."""
+        return self._enqueue_record(
+            entry=entry,
+            signal_kind="decision",
+            journal_hash=journal_hash,
+            effect_bundle_digest=effect_bundle_digest,
+            enrolled_effect_ambiguous=enrolled_effect_ambiguous,
+            claims_verified_outcome=claims_verified_outcome,
+        )
+
+    def enqueue_effect_bundle(
+        self,
+        bundle: Dict[str, Any],
+        *,
+        disposition: str = "",
+    ) -> Dict[str, Any]:
+        """Append an `effect-bundle/3` or `effect-dag-bundle/1` event into the outbox."""
+        disp = str(disposition or bundle.get("disposition") or "").strip().upper()
+        ambiguous = disp in ("IN_DOUBT_FENCED", "PARKED_AMBIGUOUS", "ISOLATED_VIOLATION", "FROZEN_AMBIGUITY")
+        entry = {
+            "tool": str(bundle.get("tool_name") or bundle.get("schema") or "effect_bundle"),
+            "decision": "allow" if disp == "COMMITTED_VERIFIED" else ("deny" if "VIOLATION" in disp else "escalate"),
+            "reason_code": f"effect_{disp.lower() or 'event'}",
+            "host": "effect_service",
+            "layer": "effect_finality",
+            "session_id": str(bundle.get("session_id") or bundle.get("slot_id") or "effect-service"),
+            "effect_bundle_digest": str(bundle.get("artifact_digest") or bundle.get("bundle_digest") or ""),
+            "effect_disposition": disp,
+            "physical_witness_verdict": str(
+                ((bundle.get("claims") or {}).get("physical_transition_observed") or {}).get("status") or ""
+            ),
+            "timestamp": float(time.time()),
+            "latency_ms": 0.0,
+        }
+        return self._enqueue_record(
+            entry=entry,
+            signal_kind="effect_bundle",
+            journal_hash=str(bundle.get("artifact_digest") or ""),
+            effect_bundle_digest=str(bundle.get("artifact_digest") or ""),
+            enrolled_effect_ambiguous=ambiguous,
+            claims_verified_outcome=(disp == "COMMITTED_VERIFIED"),
+        )
+
+    def status(self) -> Dict[str, Any]:
+        conn = self._connect()
+        try:
+            epoch = str(conn.execute("SELECT value FROM telemetry_meta WHERE key = 'stream_epoch'").fetchone()[0])
+            dropped = int(conn.execute("SELECT value FROM telemetry_meta WHERE key = 'dropped_total'").fetchone()[0])
+            open_until = float(conn.execute("SELECT value FROM telemetry_meta WHERE key = 'open_until_ts'").fetchone()[0])
+            last_row = conn.execute(
+                "SELECT stream_seq, record_hash FROM telemetry_outbox ORDER BY stream_seq DESC LIMIT 1"
+            ).fetchone()
+            pending = int(
+                conn.execute("SELECT COUNT(*) FROM telemetry_outbox WHERE exported_at_ns IS NULL").fetchone()[0]
+            )
+            exported = int(
+                conn.execute("SELECT COUNT(*) FROM telemetry_outbox WHERE exported_at_ns IS NOT NULL").fetchone()[0]
+            )
+            return {
+                "schema": TELEMETRY_ATTESTATION_SCHEMA,
+                "db_path": str(self.db_path),
+                "stream_epoch": epoch,
+                "max_seq": int(last_row["stream_seq"]) if last_row else 0,
+                "tip_hash": str(last_row["record_hash"]) if last_row else GENESIS_HASH,
+                "pending_count": pending,
+                "exported_count": exported,
+                "dropped_total": dropped,
+                "circuit_open": time.time() < open_until,
+                "circuit_open_until_ts": open_until,
+            }
+        finally:
+            conn.close()
+
+    def load_entries(self, *, only_pending: bool = False, limit: int = 1000) -> List[Dict[str, Any]]:
+        conn = self._connect()
+        try:
+            sql = "SELECT payload_json FROM telemetry_outbox"
+            if only_pending:
+                sql += " WHERE exported_at_ns IS NULL"
+            sql += " ORDER BY stream_seq ASC LIMIT ?"
+            rows = conn.execute(sql, (max(1, int(limit)),)).fetchall()
+            out: List[Dict[str, Any]] = []
+            for r in rows:
+                try:
+                    parsed = json.loads(str(r["payload_json"]))
+                    if isinstance(parsed, dict):
+                        out.append(parsed)
+                except Exception:
+                    continue
+            return out
+        finally:
+            conn.close()
+
+    def flush_to_clawmetry(
+        self,
+        *,
+        endpoint: Optional[str] = None,
+        headers: Optional[Dict[str, str]] = None,
+        timeout: float = 1.5,
+        max_batch: int = 64,
+        ignore_circuit: bool = False,
+        service_name: str = "aetheris-microbrains",
+    ) -> Dict[str, Any]:
+        """Flush pending outbox entries to ClawMetry `/v1/traces` and `/v1/logs` with 503 circuit breaker."""
+        conn = self._connect()
+        try:
+            open_until = float(conn.execute("SELECT value FROM telemetry_meta WHERE key = 'open_until_ts'").fetchone()[0])
+            if not ignore_circuit and time.time() < open_until:
+                return {"ok": False, "skipped": True, "reason": "circuit_open", "open_until_ts": open_until}
+            rows = conn.execute(
+                "SELECT stream_seq, payload_json FROM telemetry_outbox WHERE exported_at_ns IS NULL ORDER BY stream_seq ASC LIMIT ?",
+                (max(1, int(max_batch)),),
+            ).fetchall()
+            if not rows:
+                return {"ok": True, "flushed_count": 0, "traces": None, "logs": None}
+
+            entries: List[Dict[str, Any]] = []
+            seqs: List[int] = []
+            for r in rows:
+                seqs.append(int(r["stream_seq"]))
+                entries.append(json.loads(str(r["payload_json"])))
+
+            disc = discover_clawmetry_endpoint(explicit=endpoint)
+            ep = disc["endpoint"]
+            hdrs = headers if headers is not None else build_clawmetry_headers(runtime=service_name)
+            t_res = push_otlp_http(entries, endpoint=ep, headers=hdrs, timeout=timeout, service_name=service_name)
+            if not t_res.get("ok") and t_res.get("status") == 503:
+                l_res: Dict[str, Any] = {"ok": False, "skipped": True, "reason": "traces_503_backoff"}
+            else:
+                l_res = push_otlp_logs_http(entries, endpoint=ep, headers=hdrs, timeout=timeout, service_name=service_name)
+            ok = bool(t_res.get("ok") and l_res.get("ok"))
+            now_ns = time.time_ns()
+
+            conn.execute("BEGIN IMMEDIATE")
+            if ok:
+                conn.executemany(
+                    "UPDATE telemetry_outbox SET exported_at_ns = ?, attempts = attempts + 1, last_error = NULL WHERE stream_seq = ?",
+                    [(now_ns, s) for s in seqs],
+                )
+                conn.execute("INSERT OR REPLACE INTO telemetry_meta(key, value) VALUES ('open_until_ts', '0')")
+            else:
+                retry_s = max(
+                    float(t_res.get("retry_after_s") or 0.0),
+                    float(l_res.get("retry_after_s") or 0.0),
+                    5.0,
+                )
+                err = str(t_res.get("error") or l_res.get("error") or "export_failed")[:240]
+                conn.executemany(
+                    "UPDATE telemetry_outbox SET attempts = attempts + 1, last_error = ? WHERE stream_seq = ?",
+                    [(err, s) for s in seqs],
+                )
+                conn.execute(
+                    "INSERT OR REPLACE INTO telemetry_meta(key, value) VALUES ('open_until_ts', ?)",
+                    (str(time.time() + retry_s),),
+                )
+            conn.execute("COMMIT")
+            return {
+                "ok": ok,
+                "endpoint": ep,
+                "flushed_count": len(seqs) if ok else 0,
+                "attempted_count": len(seqs),
+                "traces": t_res,
+                "logs": l_res,
+            }
+        except Exception:
+            try:
+                conn.execute("ROLLBACK")
+            except Exception:
+                pass
+            raise
+        finally:
+            conn.close()
+
+    def emit_checkpoint(self, *, signing_seed32: Optional[bytes] = None) -> Dict[str, Any]:
+        """Emit an optionally Ed25519-signed `telemetry-checkpoint/1` over the current tip."""
+        st = self.status()
+        checkpoint_body = {
+            "schema": TELEMETRY_CHECKPOINT_SCHEMA,
+            "stream_epoch": st["stream_epoch"],
+            "max_seq": st["max_seq"],
+            "tip_hash": st["tip_hash"],
+            "dropped_total": st["dropped_total"],
+            "created_ns": time.time_ns(),
+        }
+        pub_hex: Optional[str] = None
+        sig_hex: Optional[str] = None
+        if signing_seed32 is not None:
+            seed = bytes(signing_seed32)
+            pub = ed25519_public_key_from_seed(seed)
+            sig = ed25519_sign(seed, canonical_json_bytes(checkpoint_body))
+            pub_hex = pub.hex()
+            sig_hex = sig.hex()
+        conn = self._connect()
+        try:
+            conn.execute("BEGIN IMMEDIATE")
+            conn.execute(
+                """
+                INSERT INTO telemetry_checkpoints(
+                    stream_epoch, max_seq, tip_hash, dropped_total, pubkey_hex, sig_hex, created_ns
+                ) VALUES (?, ?, ?, ?, ?, ?, ?)
+                """,
+                (
+                    checkpoint_body["stream_epoch"],
+                    checkpoint_body["max_seq"],
+                    checkpoint_body["tip_hash"],
+                    checkpoint_body["dropped_total"],
+                    pub_hex,
+                    sig_hex,
+                    checkpoint_body["created_ns"],
+                ),
+            )
+            conn.execute("COMMIT")
+        finally:
+            conn.close()
+        out = dict(checkpoint_body)
+        if pub_hex and sig_hex:
+            out["pubkey_hex"] = pub_hex
+            out["sig_hex"] = sig_hex
+        return out
+
+    def verify_stream_offline(
+        self,
+        *,
+        expected_pubkey_hex: Optional[str] = None,
+        use_native: bool = True,
+    ) -> Dict[str, Any]:
+        """Airgap-verify monotonic sequence gap-freeness, hash chain, drops, and Ed25519 checkpoint."""
+        conn = self._connect()
+        try:
+            epoch = str(conn.execute("SELECT value FROM telemetry_meta WHERE key = 'stream_epoch'").fetchone()[0])
+            dropped = int(conn.execute("SELECT value FROM telemetry_meta WHERE key = 'dropped_total'").fetchone()[0])
+            rows = conn.execute(
+                "SELECT * FROM telemetry_outbox ORDER BY stream_seq ASC"
+            ).fetchall()
+            prev_hash = GENESIS_HASH
+            expected_seq = 1
+            for r in rows:
+                obs_seq = int(r["stream_seq"])
+                stored_prev = str(r["prev_hash"])
+                stored_hash = str(r["record_hash"])
+                j_hash = str(r["journal_hash"])
+                eff_digest = str(r["effect_bundle_digest"])
+                payload_obj = json.loads(str(r["payload_json"]))
+                base_payload = {
+                    k: v
+                    for k, v in payload_obj.items()
+                    if k not in ("stream_epoch", "stream_seq", "prev_hash", "record_hash")
+                }
+                if eff_digest and base_payload.get("effect_bundle_digest") == eff_digest:
+                    base_payload.pop("effect_bundle_digest", None)
+                payload_digest = _sha256_hex(canonical_json_bytes(base_payload))
+                recomputed = _compute_chain_hash(
+                    prev_hash=prev_hash,
+                    stream_epoch=epoch,
+                    stream_seq=obs_seq,
+                    journal_hash=j_hash,
+                    payload_digest=payload_digest,
+                    effect_bundle_digest=eff_digest,
+                )
+                prev_ok = (stored_prev == prev_hash) and (stored_hash == recomputed)
+                verdict, _complete, integrity_ok, flags = eval_telemetry_stream_continuity_py(
+                    expected_seq=expected_seq,
+                    observed_seq=obs_seq,
+                    prev_hash_matches=prev_ok,
+                    journal_hash_present=bool(j_hash.strip()),
+                    dropped_total=dropped,
+                    enrolled_effect_ambiguous=bool(r["enrolled_effect_ambiguous"]),
+                    claims_verified_outcome=bool(r["claims_verified_outcome"]),
+                    use_native=use_native,
+                )
+                if not integrity_ok:
+                    return {
+                        "ok": False,
+                        "attested_complete": False,
+                        "verdict": verdict,
+                        "flags": flags,
+                        "failed_at_seq": obs_seq,
+                        "expected_seq": expected_seq,
+                        "dropped_total": dropped,
+                    }
+                prev_hash = stored_hash
+                expected_seq += 1
+
+            cp_row = conn.execute(
+                "SELECT * FROM telemetry_checkpoints ORDER BY checkpoint_id DESC LIMIT 1"
+            ).fetchone()
+            checkpoint_verified: Optional[bool] = None
+            if cp_row is not None and cp_row["sig_hex"] and cp_row["pubkey_hex"]:
+                cp_body = {
+                    "schema": TELEMETRY_CHECKPOINT_SCHEMA,
+                    "stream_epoch": str(cp_row["stream_epoch"]),
+                    "max_seq": int(cp_row["max_seq"]),
+                    "tip_hash": str(cp_row["tip_hash"]),
+                    "dropped_total": int(cp_row["dropped_total"]),
+                    "created_ns": int(cp_row["created_ns"]),
+                }
+                pub_hex = str(expected_pubkey_hex or cp_row["pubkey_hex"])
+                try:
+                    sig_ok = ed25519_verify(
+                        bytes.fromhex(pub_hex),
+                        canonical_json_bytes(cp_body),
+                        bytes.fromhex(str(cp_row["sig_hex"])),
+                    )
+                except Exception:
+                    sig_ok = False
+                checkpoint_verified = bool(
+                    sig_ok
+                    and cp_body["max_seq"] == (expected_seq - 1)
+                    and cp_body["tip_hash"] == prev_hash
+                    and cp_body["dropped_total"] == dropped
+                )
+                if not checkpoint_verified:
+                    return {
+                        "ok": False,
+                        "attested_complete": False,
+                        "verdict": 2,
+                        "reason": "checkpoint_signature_or_tip_mismatch",
+                        "checkpoint_verified": False,
+                        "checked_count": len(rows),
+                    }
+            attested_complete = dropped == 0
+            return {
+                "ok": True,
+                "attested_complete": attested_complete,
+                "verdict": 0 if attested_complete else 5,
+                "stream_epoch": epoch,
+                "checked_count": len(rows),
+                "tip_hash": prev_hash,
+                "dropped_total": dropped,
+                "checkpoint_verified": checkpoint_verified,
+            }
+        finally:
+            conn.close()
+
+
+def emit_if_enabled(
+    entry: Dict[str, Any],
+    *,
+    state_dir: Optional[Path | str] = None,
+    effect_bundle_digest: str = "",
+) -> Optional[Dict[str, Any]]:
+    """Fail-open helper called from live hooks/daemons; zero overhead when disabled."""
+    try:
+        cfg = load_clawmetry_config(state_dir)
+        if not cfg.get("enabled") and os.getenv("AETHERIS_CLAWMETRY_ENABLED") != "1":
+            return None
+        outbox = ClawMetryTelemetryOutbox(state_dir=state_dir)
+        return outbox.enqueue_decision(entry, effect_bundle_digest=effect_bundle_digest)
+    except Exception:
+        return None
+
+
+def journal_entry_to_ocsf_finding(entry: Dict[str, Any]) -> Dict[str, Any]:
+    """Map one decision journal entry to an OCSF 1.8.0 Detection Finding (`class_uid: 2004`)."""
+    dec = str(entry.get("decision") or "unknown").strip().lower()
+    if dec == "deny":
+        sev_id, sev_name = 4, "High"
+    elif dec in ("escalate", "ask"):
+        sev_id, sev_name = 3, "Medium"
+    else:
+        sev_id, sev_name = 1, "Informational"
+    ts_ms = int(float(entry.get("timestamp") or time.time()) * 1000)
+    tool = _redact_obj(str(entry.get("tool") or "unknown"))
+    reason = _redact_obj(str(entry.get("reason_code") or "none"))
+    uid_src = f"{entry.get('input_sha256', '')}:{ts_ms}:{tool}:{reason}"
+    return {
+        "class_uid": OCSF_DETECTION_FINDING_CLASS_UID,
+        "class_name": "Detection Finding",
+        "category_uid": 2,
+        "category_name": "Findings",
+        "activity_id": 1,
+        "activity_name": "Create",
+        "type_uid": OCSF_DETECTION_FINDING_CLASS_UID * 100 + 1,
+        "type_name": "Detection Finding: Create",
+        "severity_id": sev_id,
+        "severity": sev_name,
+        "status_id": 1,
+        "status": "New",
+        "time": ts_ms,
+        "metadata": {
+            "version": OCSF_VERSION,
+            "uid": _sha256_hex(uid_src.encode("utf-8"))[:24],
+            "product": {
+                "name": "Aetheris Microbrains",
+                "vendor_name": "Aetheris",
+                "version": _package_version(),
+            },
+        },
+        "finding_info": {
+            "title": f"Aetheris {dec}: {tool}",
+            "desc": _redact_obj(str(entry.get("label") or f"decision={dec} reason={reason}")),
+        },
+        "unmapped": _redact_obj(
+            {
+                "host": str(entry.get("host") or "unknown"),
+                "layer": str(entry.get("layer") or "unknown"),
+                "reason_code": reason,
+                "session_id": str(entry.get("session_id") or ""),
+                "effect_bundle_digest": str(entry.get("effect_bundle_digest") or ""),
+                "stream_seq": entry.get("stream_seq"),
+            }
+        ),
+    }
+
+
+def export_ocsf_jsonl(entries: Sequence[Dict[str, Any]], output_path: Path | str) -> Dict[str, Any]:
+    """Write DLP-scrubbed OCSF 1.8.0 JSONL compatible with `clawmetry.ocsf_bridge.parse_ocsf_jsonl`."""
+    target = Path(output_path).expanduser()
+    target.parent.mkdir(parents=True, exist_ok=True)
+    lines: List[str] = []
+    for entry in entries:
+        if isinstance(entry, dict):
+            finding = journal_entry_to_ocsf_finding(entry)
+            lines.append(json.dumps(finding, sort_keys=True, separators=(",", ":"), ensure_ascii=False))
+    fd, tmp_name = tempfile.mkstemp(prefix=f".{target.name}.", suffix=".tmp", dir=str(target.parent))
+    try:
+        with os.fdopen(fd, "w", encoding="utf-8") as fh:
+            fh.write("\n".join(lines) + ("\n" if lines else ""))
+            fh.flush()
+        os.replace(tmp_name, target)
+    except Exception:
+        try:
+            os.unlink(tmp_name)
+        except OSError:
+            pass
+        raise
+    return {"written": True, "path": str(target), "finding_count": len(lines), "ocsf_version": OCSF_VERSION}
+
+
+def export_clawmetry_evidence_pack_v1(
+    session_meta: Dict[str, Any],
+    entries: Iterable[Dict[str, Any]],
+    output_dir: Path | str,
+    *,
+    hmac_key: Optional[bytes] = None,
+    ed25519_seed32: Optional[bytes] = None,
+) -> Dict[str, Any]:
+    """Build a `clawmetry-evidence-pack/v1` directory with optional Ed25519 detached receipt."""
+    out = Path(output_dir).expanduser()
+    out.mkdir(parents=True, exist_ok=True)
+    identity = _redact_obj(
+        {
+            "session_id": session_meta.get("session_id") or "aetheris-session",
+            "runtime": session_meta.get("runtime") or "aetheris-microbrains",
+            "node_id": session_meta.get("node_id") or "local",
+            "started_at": session_meta.get("started_at")
+            or datetime.now(timezone.utc).isoformat().replace("+00:00", "Z"),
+            "ended_at": session_meta.get("ended_at"),
+        }
+    )
+    raw_entries: List[Dict[str, Any]] = [{"kind": "session", "event_id": "session-1", "payload": identity}]
+    for idx, item in enumerate(entries, 1):
+        if not isinstance(item, dict):
+            continue
+        payload = _redact_obj(dict(item))
+        if len(canonical_json_bytes(payload)) > MAX_PACK_ENTRY_BYTES:
+            payload = {
+                "truncated": True,
+                "sha256": _sha256_hex(canonical_json_bytes(payload)),
+                "event_type": payload.get("tool") or payload.get("event_type"),
+            }
+        raw_entries.append({"kind": "event", "event_id": f"aetheris-{idx}", "payload": payload})
+
+    records: List[Dict[str, Any]] = []
+    prev_hash = GENESIS_HASH
+    for seq, ent in enumerate(raw_entries, 1):
+        rec = {
+            "seq": seq,
+            "event_id": ent["event_id"],
+            "kind": ent["kind"],
+            "payload": ent["payload"],
+            "prev_hash": prev_hash,
+        }
+        rec["hash"] = _sha256_hex(canonical_json_bytes(rec))
+        prev_hash = rec["hash"]
+        records.append(rec)
+
+    projected = []
+    for rec in records:
+        body = {k: v for k, v in rec.items() if k not in ("seq", "prev_hash", "hash")}
+        projected.append(
+            {
+                "event_id": rec["event_id"],
+                "seq": rec["seq"],
+                "hash": rec["hash"],
+                "content_sha256": _sha256_hex(canonical_json_bytes(body)),
+            }
+        )
+
+    manifest = {
+        "format": CLAWMETRY_MANIFEST_FORMAT,
+        "pack_format": CLAWMETRY_PACK_FORMAT,
+        "source": "records",
+        "record_count": len(records),
+        "tip_hash": prev_hash,
+        "records": projected,
+    }
+    key_bytes = bytes(hmac_key) if hmac_key is not None else secrets.token_bytes(32)
+    bundle_body = canonical_json_bytes({"manifest": manifest, "records": records})
+    mac_hex = hmac.new(key_bytes, bundle_body, hashlib.sha256).hexdigest()
+
+    bundle: Dict[str, Any] = {
+        "format": CLAWMETRY_PACK_FORMAT,
+        "manifest": manifest,
+        "records": records,
+        "signature": {"algorithm": "HMAC-SHA256", "value": mac_hex},
+    }
+    if ed25519_seed32 is not None:
+        seed = bytes(ed25519_seed32)
+        pub = ed25519_public_key_from_seed(seed)
+        sig = ed25519_sign(seed, bundle_body)
+        bundle["ed25519_receipt"] = {
+            "algorithm": "Ed25519",
+            "pubkey_hex": pub.hex(),
+            "signature_hex": sig.hex(),
+        }
+
+    (out / "manifest.json").write_text(json.dumps(manifest, indent=2, sort_keys=True) + "\n", encoding="utf-8")
+    (out / "bundle.json").write_text(json.dumps(bundle, indent=2, sort_keys=True) + "\n", encoding="utf-8")
+    return {
+        "ok": True,
+        "dir": str(out),
+        "record_count": len(records),
+        "tip_hash": prev_hash,
+        "ed25519_signed": ed25519_seed32 is not None,
+        "manifest_sha256": _sha256_hex((out / "manifest.json").read_bytes()),
+    }
+
+
+def verify_clawmetry_evidence_pack_v1(
+    pack_dir: Path | str,
+    *,
+    hmac_key: Optional[bytes] = None,
+    expected_pubkey_hex: Optional[str] = None,
+) -> Dict[str, Any]:
+    """Offline verify `clawmetry-evidence-pack/v1` hash chain, HMAC, and Ed25519 receipt."""
+    out = Path(pack_dir).expanduser()
+    bundle_path = out / "bundle.json"
+    if not bundle_path.is_file():
+        return {"ok": False, "error": "missing_bundle_json"}
+    bundle = json.loads(bundle_path.read_text(encoding="utf-8"))
+    manifest = bundle.get("manifest")
+    records = bundle.get("records")
+    if not isinstance(manifest, dict) or not isinstance(records, list):
+        return {"ok": False, "error": "malformed_bundle"}
+
+    prev_hash = GENESIS_HASH
+    for idx, rec in enumerate(records, 1):
+        if int(rec.get("seq") or 0) != idx or str(rec.get("prev_hash") or "") != prev_hash:
+            return {"ok": False, "error": "chain_break", "seq": idx}
+        body = {k: v for k, v in rec.items() if k != "hash"}
+        recomputed = _sha256_hex(canonical_json_bytes(body))
+        if str(rec.get("hash") or "") != recomputed:
+            return {"ok": False, "error": "record_hash_mismatch", "seq": idx}
+        prev_hash = recomputed
+
+    if str(manifest.get("tip_hash") or "") != prev_hash:
+        return {"ok": False, "error": "manifest_tip_mismatch"}
+
+    bundle_body = canonical_json_bytes({"manifest": manifest, "records": records})
+    if hmac_key is not None:
+        expected_mac = hmac.new(bytes(hmac_key), bundle_body, hashlib.sha256).hexdigest()
+        got_mac = str((bundle.get("signature") or {}).get("value") or "")
+        if not hmac.compare_digest(expected_mac, got_mac):
+            return {"ok": False, "error": "hmac_mismatch"}
+
+    ed_ok: Optional[bool] = None
+    ed_receipt = bundle.get("ed25519_receipt")
+    if isinstance(ed_receipt, dict) and ed_receipt.get("signature_hex"):
+        pub_hex = str(expected_pubkey_hex or ed_receipt.get("pubkey_hex") or "")
+        try:
+            ed_ok = ed25519_verify(
+                bytes.fromhex(pub_hex),
+                bundle_body,
+                bytes.fromhex(str(ed_receipt["signature_hex"])),
+            )
+        except Exception:
+            ed_ok = False
+        if not ed_ok:
+            return {"ok": False, "error": "ed25519_signature_invalid"}
+
+    return {
+        "ok": True,
+        "record_count": len(records),
+        "tip_hash": prev_hash,
+        "ed25519_verified": ed_ok,
+    }

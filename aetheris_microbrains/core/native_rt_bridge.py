@@ -18,7 +18,7 @@ from typing import Any, Dict, Optional, Sequence, Tuple
 
 from .rust_shim import find_aetheris_gate_cdylib
 
-EXPECTED_RT_ABI_VERSION = 0x003A0001
+EXPECTED_RT_ABI_VERSION = 0x003B0001
 
 
 def _i128_to_parts(val: int) -> Tuple[int, int]:
@@ -3485,6 +3485,110 @@ class NativeRTCoreBridge:
         )
         return (rc, int(out_flags.value))
 
+    def eval_hook_coexistence_invariants(
+        self,
+        *,
+        foreign_before: int,
+        foreign_after: int,
+        ours_after: int,
+        ours_pre_index: int,
+        hook_timeout_s: int,
+        timeout_ceiling_s: int,
+        is_pre_tool_use: bool,
+    ) -> Tuple[int, bool, int, int]:
+        self.call_count += 1
+        self.last_symbol = "aetheris_eval_hook_coexistence_invariants"
+        out_allowed = ctypes.c_uint8(0)
+        out_clamped = ctypes.c_uint32(0)
+        out_flags = ctypes.c_uint32(0)
+        rc = int(
+            self._lib.aetheris_eval_hook_coexistence_invariants(
+                ctypes.c_uint32(max(0, int(foreign_before)) & 0xFFFFFFFF),
+                ctypes.c_uint32(max(0, int(foreign_after)) & 0xFFFFFFFF),
+                ctypes.c_uint32(max(0, int(ours_after)) & 0xFFFFFFFF),
+                ctypes.c_uint32(max(0, int(ours_pre_index)) & 0xFFFFFFFF),
+                ctypes.c_uint32(max(0, int(hook_timeout_s)) & 0xFFFFFFFF),
+                ctypes.c_uint32(max(0, int(timeout_ceiling_s)) & 0xFFFFFFFF),
+                ctypes.c_uint8(1 if is_pre_tool_use else 0),
+                ctypes.byref(out_allowed),
+                ctypes.byref(out_clamped),
+                ctypes.byref(out_flags),
+            )
+        )
+        return (rc, bool(out_allowed.value != 0), int(out_clamped.value), int(out_flags.value))
+
+    def eval_telemetry_stream_continuity(
+        self,
+        *,
+        expected_seq: int,
+        observed_seq: int,
+        prev_hash_matches: bool,
+        journal_hash_present: bool,
+        dropped_total: int,
+        enrolled_effect_ambiguous: bool,
+        claims_verified_outcome: bool,
+    ) -> Tuple[int, bool, bool, int]:
+        self.call_count += 1
+        self.last_symbol = "aetheris_eval_telemetry_stream_continuity"
+        out_complete = ctypes.c_uint8(0)
+        out_integrity = ctypes.c_uint8(0)
+        out_flags = ctypes.c_uint32(0)
+        rc = int(
+            self._lib.aetheris_eval_telemetry_stream_continuity(
+                ctypes.c_uint64(max(0, int(expected_seq)) & 0xFFFFFFFFFFFFFFFF),
+                ctypes.c_uint64(max(0, int(observed_seq)) & 0xFFFFFFFFFFFFFFFF),
+                ctypes.c_uint8(1 if prev_hash_matches else 0),
+                ctypes.c_uint8(1 if journal_hash_present else 0),
+                ctypes.c_uint64(max(0, int(dropped_total)) & 0xFFFFFFFFFFFFFFFF),
+                ctypes.c_uint8(1 if enrolled_effect_ambiguous else 0),
+                ctypes.c_uint8(1 if claims_verified_outcome else 0),
+                ctypes.byref(out_complete),
+                ctypes.byref(out_integrity),
+                ctypes.byref(out_flags),
+            )
+        )
+        return (rc, bool(out_complete.value != 0), bool(out_integrity.value != 0), int(out_flags.value))
+
+    def eval_approval_bound_escalation(
+        self,
+        *,
+        hard_veto_mask: int,
+        action_digest_matches: bool,
+        preimage_digest_matches: bool,
+        policy_epoch_at_ask: int,
+        policy_epoch_now: int,
+        taint_mask_at_ask: int,
+        taint_mask_now: int,
+        now_ns: int,
+        expiry_ns: int,
+        nonce_already_consumed: bool,
+        external_decision_allow: bool,
+    ) -> Tuple[int, bool, bool, int]:
+        self.call_count += 1
+        self.last_symbol = "aetheris_eval_approval_bound_escalation"
+        out_allowed = ctypes.c_uint8(0)
+        out_escalatable = ctypes.c_uint8(0)
+        out_flags = ctypes.c_uint32(0)
+        rc = int(
+            self._lib.aetheris_eval_approval_bound_escalation(
+                ctypes.c_uint32(max(0, int(hard_veto_mask)) & 0xFFFFFFFF),
+                ctypes.c_uint8(1 if action_digest_matches else 0),
+                ctypes.c_uint8(1 if preimage_digest_matches else 0),
+                ctypes.c_uint64(max(0, int(policy_epoch_at_ask)) & 0xFFFFFFFFFFFFFFFF),
+                ctypes.c_uint64(max(0, int(policy_epoch_now)) & 0xFFFFFFFFFFFFFFFF),
+                ctypes.c_uint64(max(0, int(taint_mask_at_ask)) & 0xFFFFFFFFFFFFFFFF),
+                ctypes.c_uint64(max(0, int(taint_mask_now)) & 0xFFFFFFFFFFFFFFFF),
+                ctypes.c_uint64(max(0, int(now_ns)) & 0xFFFFFFFFFFFFFFFF),
+                ctypes.c_uint64(max(0, int(expiry_ns)) & 0xFFFFFFFFFFFFFFFF),
+                ctypes.c_uint8(1 if nonce_already_consumed else 0),
+                ctypes.c_uint8(1 if external_decision_allow else 0),
+                ctypes.byref(out_allowed),
+                ctypes.byref(out_escalatable),
+                ctypes.byref(out_flags),
+            )
+        )
+        return (rc, bool(out_allowed.value != 0), bool(out_escalatable.value != 0), int(out_flags.value))
+
     def verify_joint_resource_kitting_contention(
         self,
         *,
@@ -3623,6 +3727,110 @@ class NativeRTCoreBridge:
         )
         return (rc, int(out_flags.value))
 
+    def eval_hook_coexistence_invariants(
+        self,
+        *,
+        foreign_before: int,
+        foreign_after: int,
+        ours_after: int,
+        ours_pre_index: int,
+        hook_timeout_s: int,
+        timeout_ceiling_s: int,
+        is_pre_tool_use: bool,
+    ) -> Tuple[int, bool, int, int]:
+        self.call_count += 1
+        self.last_symbol = "aetheris_eval_hook_coexistence_invariants"
+        out_allowed = ctypes.c_uint8(0)
+        out_clamped = ctypes.c_uint32(0)
+        out_flags = ctypes.c_uint32(0)
+        rc = int(
+            self._lib.aetheris_eval_hook_coexistence_invariants(
+                ctypes.c_uint32(max(0, int(foreign_before)) & 0xFFFFFFFF),
+                ctypes.c_uint32(max(0, int(foreign_after)) & 0xFFFFFFFF),
+                ctypes.c_uint32(max(0, int(ours_after)) & 0xFFFFFFFF),
+                ctypes.c_uint32(max(0, int(ours_pre_index)) & 0xFFFFFFFF),
+                ctypes.c_uint32(max(0, int(hook_timeout_s)) & 0xFFFFFFFF),
+                ctypes.c_uint32(max(0, int(timeout_ceiling_s)) & 0xFFFFFFFF),
+                ctypes.c_uint8(1 if is_pre_tool_use else 0),
+                ctypes.byref(out_allowed),
+                ctypes.byref(out_clamped),
+                ctypes.byref(out_flags),
+            )
+        )
+        return (rc, bool(out_allowed.value != 0), int(out_clamped.value), int(out_flags.value))
+
+    def eval_telemetry_stream_continuity(
+        self,
+        *,
+        expected_seq: int,
+        observed_seq: int,
+        prev_hash_matches: bool,
+        journal_hash_present: bool,
+        dropped_total: int,
+        enrolled_effect_ambiguous: bool,
+        claims_verified_outcome: bool,
+    ) -> Tuple[int, bool, bool, int]:
+        self.call_count += 1
+        self.last_symbol = "aetheris_eval_telemetry_stream_continuity"
+        out_complete = ctypes.c_uint8(0)
+        out_integrity = ctypes.c_uint8(0)
+        out_flags = ctypes.c_uint32(0)
+        rc = int(
+            self._lib.aetheris_eval_telemetry_stream_continuity(
+                ctypes.c_uint64(max(0, int(expected_seq)) & 0xFFFFFFFFFFFFFFFF),
+                ctypes.c_uint64(max(0, int(observed_seq)) & 0xFFFFFFFFFFFFFFFF),
+                ctypes.c_uint8(1 if prev_hash_matches else 0),
+                ctypes.c_uint8(1 if journal_hash_present else 0),
+                ctypes.c_uint64(max(0, int(dropped_total)) & 0xFFFFFFFFFFFFFFFF),
+                ctypes.c_uint8(1 if enrolled_effect_ambiguous else 0),
+                ctypes.c_uint8(1 if claims_verified_outcome else 0),
+                ctypes.byref(out_complete),
+                ctypes.byref(out_integrity),
+                ctypes.byref(out_flags),
+            )
+        )
+        return (rc, bool(out_complete.value != 0), bool(out_integrity.value != 0), int(out_flags.value))
+
+    def eval_approval_bound_escalation(
+        self,
+        *,
+        hard_veto_mask: int,
+        action_digest_matches: bool,
+        preimage_digest_matches: bool,
+        policy_epoch_at_ask: int,
+        policy_epoch_now: int,
+        taint_mask_at_ask: int,
+        taint_mask_now: int,
+        now_ns: int,
+        expiry_ns: int,
+        nonce_already_consumed: bool,
+        external_decision_allow: bool,
+    ) -> Tuple[int, bool, bool, int]:
+        self.call_count += 1
+        self.last_symbol = "aetheris_eval_approval_bound_escalation"
+        out_allowed = ctypes.c_uint8(0)
+        out_escalatable = ctypes.c_uint8(0)
+        out_flags = ctypes.c_uint32(0)
+        rc = int(
+            self._lib.aetheris_eval_approval_bound_escalation(
+                ctypes.c_uint32(max(0, int(hard_veto_mask)) & 0xFFFFFFFF),
+                ctypes.c_uint8(1 if action_digest_matches else 0),
+                ctypes.c_uint8(1 if preimage_digest_matches else 0),
+                ctypes.c_uint64(max(0, int(policy_epoch_at_ask)) & 0xFFFFFFFFFFFFFFFF),
+                ctypes.c_uint64(max(0, int(policy_epoch_now)) & 0xFFFFFFFFFFFFFFFF),
+                ctypes.c_uint64(max(0, int(taint_mask_at_ask)) & 0xFFFFFFFFFFFFFFFF),
+                ctypes.c_uint64(max(0, int(taint_mask_now)) & 0xFFFFFFFFFFFFFFFF),
+                ctypes.c_uint64(max(0, int(now_ns)) & 0xFFFFFFFFFFFFFFFF),
+                ctypes.c_uint64(max(0, int(expiry_ns)) & 0xFFFFFFFFFFFFFFFF),
+                ctypes.c_uint8(1 if nonce_already_consumed else 0),
+                ctypes.c_uint8(1 if external_decision_allow else 0),
+                ctypes.byref(out_allowed),
+                ctypes.byref(out_escalatable),
+                ctypes.byref(out_flags),
+            )
+        )
+        return (rc, bool(out_allowed.value != 0), bool(out_escalatable.value != 0), int(out_flags.value))
+
     def verify_receiver_grade_retry(
         self,
         *,
@@ -3754,6 +3962,110 @@ class NativeRTCoreBridge:
         )
         return (rc, int(out_flags.value))
 
+    def eval_hook_coexistence_invariants(
+        self,
+        *,
+        foreign_before: int,
+        foreign_after: int,
+        ours_after: int,
+        ours_pre_index: int,
+        hook_timeout_s: int,
+        timeout_ceiling_s: int,
+        is_pre_tool_use: bool,
+    ) -> Tuple[int, bool, int, int]:
+        self.call_count += 1
+        self.last_symbol = "aetheris_eval_hook_coexistence_invariants"
+        out_allowed = ctypes.c_uint8(0)
+        out_clamped = ctypes.c_uint32(0)
+        out_flags = ctypes.c_uint32(0)
+        rc = int(
+            self._lib.aetheris_eval_hook_coexistence_invariants(
+                ctypes.c_uint32(max(0, int(foreign_before)) & 0xFFFFFFFF),
+                ctypes.c_uint32(max(0, int(foreign_after)) & 0xFFFFFFFF),
+                ctypes.c_uint32(max(0, int(ours_after)) & 0xFFFFFFFF),
+                ctypes.c_uint32(max(0, int(ours_pre_index)) & 0xFFFFFFFF),
+                ctypes.c_uint32(max(0, int(hook_timeout_s)) & 0xFFFFFFFF),
+                ctypes.c_uint32(max(0, int(timeout_ceiling_s)) & 0xFFFFFFFF),
+                ctypes.c_uint8(1 if is_pre_tool_use else 0),
+                ctypes.byref(out_allowed),
+                ctypes.byref(out_clamped),
+                ctypes.byref(out_flags),
+            )
+        )
+        return (rc, bool(out_allowed.value != 0), int(out_clamped.value), int(out_flags.value))
+
+    def eval_telemetry_stream_continuity(
+        self,
+        *,
+        expected_seq: int,
+        observed_seq: int,
+        prev_hash_matches: bool,
+        journal_hash_present: bool,
+        dropped_total: int,
+        enrolled_effect_ambiguous: bool,
+        claims_verified_outcome: bool,
+    ) -> Tuple[int, bool, bool, int]:
+        self.call_count += 1
+        self.last_symbol = "aetheris_eval_telemetry_stream_continuity"
+        out_complete = ctypes.c_uint8(0)
+        out_integrity = ctypes.c_uint8(0)
+        out_flags = ctypes.c_uint32(0)
+        rc = int(
+            self._lib.aetheris_eval_telemetry_stream_continuity(
+                ctypes.c_uint64(max(0, int(expected_seq)) & 0xFFFFFFFFFFFFFFFF),
+                ctypes.c_uint64(max(0, int(observed_seq)) & 0xFFFFFFFFFFFFFFFF),
+                ctypes.c_uint8(1 if prev_hash_matches else 0),
+                ctypes.c_uint8(1 if journal_hash_present else 0),
+                ctypes.c_uint64(max(0, int(dropped_total)) & 0xFFFFFFFFFFFFFFFF),
+                ctypes.c_uint8(1 if enrolled_effect_ambiguous else 0),
+                ctypes.c_uint8(1 if claims_verified_outcome else 0),
+                ctypes.byref(out_complete),
+                ctypes.byref(out_integrity),
+                ctypes.byref(out_flags),
+            )
+        )
+        return (rc, bool(out_complete.value != 0), bool(out_integrity.value != 0), int(out_flags.value))
+
+    def eval_approval_bound_escalation(
+        self,
+        *,
+        hard_veto_mask: int,
+        action_digest_matches: bool,
+        preimage_digest_matches: bool,
+        policy_epoch_at_ask: int,
+        policy_epoch_now: int,
+        taint_mask_at_ask: int,
+        taint_mask_now: int,
+        now_ns: int,
+        expiry_ns: int,
+        nonce_already_consumed: bool,
+        external_decision_allow: bool,
+    ) -> Tuple[int, bool, bool, int]:
+        self.call_count += 1
+        self.last_symbol = "aetheris_eval_approval_bound_escalation"
+        out_allowed = ctypes.c_uint8(0)
+        out_escalatable = ctypes.c_uint8(0)
+        out_flags = ctypes.c_uint32(0)
+        rc = int(
+            self._lib.aetheris_eval_approval_bound_escalation(
+                ctypes.c_uint32(max(0, int(hard_veto_mask)) & 0xFFFFFFFF),
+                ctypes.c_uint8(1 if action_digest_matches else 0),
+                ctypes.c_uint8(1 if preimage_digest_matches else 0),
+                ctypes.c_uint64(max(0, int(policy_epoch_at_ask)) & 0xFFFFFFFFFFFFFFFF),
+                ctypes.c_uint64(max(0, int(policy_epoch_now)) & 0xFFFFFFFFFFFFFFFF),
+                ctypes.c_uint64(max(0, int(taint_mask_at_ask)) & 0xFFFFFFFFFFFFFFFF),
+                ctypes.c_uint64(max(0, int(taint_mask_now)) & 0xFFFFFFFFFFFFFFFF),
+                ctypes.c_uint64(max(0, int(now_ns)) & 0xFFFFFFFFFFFFFFFF),
+                ctypes.c_uint64(max(0, int(expiry_ns)) & 0xFFFFFFFFFFFFFFFF),
+                ctypes.c_uint8(1 if nonce_already_consumed else 0),
+                ctypes.c_uint8(1 if external_decision_allow else 0),
+                ctypes.byref(out_allowed),
+                ctypes.byref(out_escalatable),
+                ctypes.byref(out_flags),
+            )
+        )
+        return (rc, bool(out_allowed.value != 0), bool(out_escalatable.value != 0), int(out_flags.value))
+
 
 def _bind_symbols(lib: ctypes.CDLL) -> Optional[int]:
     if not hasattr(lib, "aetheris_rt_abi_version"):
@@ -3833,6 +4145,9 @@ def _bind_symbols(lib: ctypes.CDLL) -> Optional[int]:
         "aetheris_rt_verify_causal_dag_gate",
         "aetheris_rt_verify_lock_rank_order",
         "aetheris_rt_verify_physical_dwell_witness",
+        "aetheris_eval_hook_coexistence_invariants",
+        "aetheris_eval_telemetry_stream_continuity",
+        "aetheris_eval_approval_bound_escalation",
     )
     for sym in required:
         if not hasattr(lib, sym):
@@ -4440,6 +4755,25 @@ def _bind_symbols(lib: ctypes.CDLL) -> Optional[int]:
         u32_p,
     ]
     lib.aetheris_rt_verify_physical_dwell_witness.restype = ctypes.c_uint8
+    lib.aetheris_eval_hook_coexistence_invariants.argtypes = [
+        ctypes.c_uint32, ctypes.c_uint32, ctypes.c_uint32, ctypes.c_uint32,
+        ctypes.c_uint32, ctypes.c_uint32, ctypes.c_uint8,
+        u8_p, u32_p, u32_p,
+    ]
+    lib.aetheris_eval_hook_coexistence_invariants.restype = ctypes.c_uint8
+    lib.aetheris_eval_telemetry_stream_continuity.argtypes = [
+        ctypes.c_uint64, ctypes.c_uint64, ctypes.c_uint8, ctypes.c_uint8,
+        ctypes.c_uint64, ctypes.c_uint8, ctypes.c_uint8,
+        u8_p, u8_p, u32_p,
+    ]
+    lib.aetheris_eval_telemetry_stream_continuity.restype = ctypes.c_uint8
+    lib.aetheris_eval_approval_bound_escalation.argtypes = [
+        ctypes.c_uint32, ctypes.c_uint8, ctypes.c_uint8,
+        ctypes.c_uint64, ctypes.c_uint64, ctypes.c_uint64, ctypes.c_uint64,
+        ctypes.c_uint64, ctypes.c_uint64, ctypes.c_uint8, ctypes.c_uint8,
+        u8_p, u8_p, u32_p,
+    ]
+    lib.aetheris_eval_approval_bound_escalation.restype = ctypes.c_uint8
     return ver
 
 
@@ -5358,3 +5692,153 @@ def verify_physical_dwell_and_innovation_witness_py(
     if mr < 0 or pr < 0 or pr > mr:
         return (8, 1 << 7)
     return (0, 0)
+
+
+def eval_hook_coexistence_invariants_py(
+    *,
+    foreign_before: int,
+    foreign_after: int,
+    ours_after: int,
+    ours_pre_index: int,
+    hook_timeout_s: int,
+    timeout_ceiling_s: int = 28_800,
+    is_pre_tool_use: bool = True,
+    use_native: bool = True,
+) -> Tuple[int, bool, int, int]:
+    """Bit-exact Python/Rust dispatcher for v0.59.0 hook-coexistence invariants."""
+    if use_native:
+        bridge = get_native_rt_bridge()
+        if bridge is not None:
+            return bridge.eval_hook_coexistence_invariants(
+                foreign_before=foreign_before,
+                foreign_after=foreign_after,
+                ours_after=ours_after,
+                ours_pre_index=ours_pre_index,
+                hook_timeout_s=hook_timeout_s,
+                timeout_ceiling_s=timeout_ceiling_s,
+                is_pre_tool_use=is_pre_tool_use,
+            )
+    flags = 0
+    fb = max(0, int(foreign_before)) & 0xFFFFFFFF
+    fa = max(0, int(foreign_after)) & 0xFFFFFFFF
+    oa = max(0, int(ours_after)) & 0xFFFFFFFF
+    oi = max(0, int(ours_pre_index)) & 0xFFFFFFFF
+    ht = max(0, int(hook_timeout_s)) & 0xFFFFFFFF
+    tc = max(0, int(timeout_ceiling_s)) & 0xFFFFFFFF
+    if tc > 0 and ht > tc:
+        flags |= 1 << 3
+        clamped = tc
+    elif ht == 0:
+        flags |= 1 << 3
+        clamped = 1
+    else:
+        clamped = ht
+    if fa < fb:
+        return (1, False, clamped, flags | (1 << 0))
+    if oa > 1:
+        return (2, False, clamped, flags | (1 << 1))
+    if is_pre_tool_use and oa == 1 and oi != 0:
+        return (3, False, clamped, flags | (1 << 2))
+    return (0, True, clamped, flags)
+
+
+def eval_telemetry_stream_continuity_py(
+    *,
+    expected_seq: int,
+    observed_seq: int,
+    prev_hash_matches: bool,
+    journal_hash_present: bool,
+    dropped_total: int,
+    enrolled_effect_ambiguous: bool,
+    claims_verified_outcome: bool,
+    use_native: bool = True,
+) -> Tuple[int, bool, bool, int]:
+    """Bit-exact Python/Rust dispatcher for v0.59.0 proof-carrying telemetry continuity."""
+    if use_native:
+        bridge = get_native_rt_bridge()
+        if bridge is not None:
+            return bridge.eval_telemetry_stream_continuity(
+                expected_seq=expected_seq,
+                observed_seq=observed_seq,
+                prev_hash_matches=prev_hash_matches,
+                journal_hash_present=journal_hash_present,
+                dropped_total=dropped_total,
+                enrolled_effect_ambiguous=enrolled_effect_ambiguous,
+                claims_verified_outcome=claims_verified_outcome,
+            )
+    flags = 0
+    if int(observed_seq) != int(expected_seq):
+        flags |= 1 << 0
+    if not prev_hash_matches:
+        flags |= 1 << 1
+    if not journal_hash_present:
+        flags |= 1 << 2
+    if enrolled_effect_ambiguous and claims_verified_outcome:
+        flags |= 1 << 3
+    if max(0, int(dropped_total)) > 0:
+        flags |= 1 << 4
+    if flags & (1 << 0):
+        return (1, False, False, flags)
+    if flags & (1 << 1):
+        return (2, False, False, flags)
+    if flags & (1 << 2):
+        return (3, False, False, flags)
+    if flags & (1 << 3):
+        return (4, False, False, flags)
+    if flags & (1 << 4):
+        return (5, False, True, flags)
+    return (0, True, True, flags)
+
+
+def eval_approval_bound_escalation_py(
+    *,
+    hard_veto_mask: int,
+    action_digest_matches: bool,
+    preimage_digest_matches: bool,
+    policy_epoch_at_ask: int,
+    policy_epoch_now: int,
+    taint_mask_at_ask: int,
+    taint_mask_now: int,
+    now_ns: int,
+    expiry_ns: int,
+    nonce_already_consumed: bool,
+    external_decision_allow: bool,
+    use_native: bool = True,
+) -> Tuple[int, bool, bool, int]:
+    """Bit-exact Python/Rust dispatcher for v0.59.0 approval-bound escalation (`approval-envelope/1`)."""
+    if use_native:
+        bridge = get_native_rt_bridge()
+        if bridge is not None:
+            return bridge.eval_approval_bound_escalation(
+                hard_veto_mask=hard_veto_mask,
+                action_digest_matches=action_digest_matches,
+                preimage_digest_matches=preimage_digest_matches,
+                policy_epoch_at_ask=policy_epoch_at_ask,
+                policy_epoch_now=policy_epoch_now,
+                taint_mask_at_ask=taint_mask_at_ask,
+                taint_mask_now=taint_mask_now,
+                now_ns=now_ns,
+                expiry_ns=expiry_ns,
+                nonce_already_consumed=nonce_already_consumed,
+                external_decision_allow=external_decision_allow,
+            )
+    hv = max(0, int(hard_veto_mask)) & 0xFFFFFFFF
+    if hv != 0:
+        return (1, False, False, 1 << 0)
+    if not external_decision_allow:
+        return (2, False, True, 1 << 1)
+    if not action_digest_matches:
+        return (3, False, True, 1 << 2)
+    if not preimage_digest_matches:
+        return (4, False, True, 1 << 3)
+    if int(policy_epoch_now) != int(policy_epoch_at_ask):
+        return (5, False, True, 1 << 4)
+    ta = max(0, int(taint_mask_at_ask)) & 0xFFFFFFFFFFFFFFFF
+    tn = max(0, int(taint_mask_now)) & 0xFFFFFFFFFFFFFFFF
+    if (tn & (~ta & 0xFFFFFFFFFFFFFFFF)) != 0:
+        return (6, False, True, 1 << 5)
+    if int(now_ns) > int(expiry_ns):
+        return (7, False, True, 1 << 6)
+    if nonce_already_consumed:
+        return (8, False, True, 1 << 7)
+    return (0, True, True, 0)
