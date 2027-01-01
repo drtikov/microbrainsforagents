@@ -166,6 +166,11 @@ def prune_aetheris_hooks(
             continue
         raw_hooks = entry.get("hooks")
         if not isinstance(raw_hooks, list):
+            # Support flat hook dicts (e.g., Cursor/Grok `{"command": ..., "timeout": ...}`).
+            pred = ours_pred or is_aetheris_hook
+            if pred(entry):
+                removed += 1
+                continue
             kept.append(copy.deepcopy(entry))
             continue
         ours, foreign = split_hook_entry(entry, ours_pred=ours_pred)

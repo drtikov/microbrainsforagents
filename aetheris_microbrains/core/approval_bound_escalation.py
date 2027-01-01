@@ -21,6 +21,7 @@ from __future__ import annotations
 
 import hashlib
 import json
+import logging
 import math
 import os
 import secrets
@@ -292,8 +293,8 @@ class ApprovalNonceLedger:
         except Exception:
             try:
                 conn.execute("ROLLBACK")
-            except Exception:
-                pass
+            except Exception as rb_exc:
+                logging.getLogger(__name__).debug("nonce ledger rollback skipped: %s", rb_exc)
             return False
         finally:
             conn.close()

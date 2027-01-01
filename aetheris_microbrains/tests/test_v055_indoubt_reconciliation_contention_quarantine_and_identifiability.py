@@ -227,7 +227,7 @@ def test_pillar2_fsm_deferral_alias_collision_preflight_and_mcp_hook(tmp_path: P
 def test_pillar3_native_cabi_0x003A0001_contention_identifiability_and_silence() -> None:
     bridge = get_native_rt_bridge()
     if bridge is not None:
-        assert bridge.abi_version == EXPECTED_RT_ABI_VERSION == 0x003A0001
+        assert bridge.abi_version == EXPECTED_RT_ABI_VERSION == 0x003B0001
 
     p_res = verify_indoubt_and_lifecycle_parity(
         latch_active=True,
@@ -381,13 +381,13 @@ def test_pillar4_epoch_cutoff_exposure_quarantine_eval_integrity_and_platform_co
     assert proc.returncode == 0, proc.stdout + proc.stderr
     assert json.loads(proc.stdout)["ok"] is True
 
-    assert __version__ == "0.58.0"
+    assert __version__ == "0.59.0"
     probes = run_behavioral_wiring_probes()
-    assert probes["ok"] is True and (probes["passed"], probes["total"]) == (114, 114)
+    assert probes["ok"] is True and (probes["passed"], probes["total"]) == (118, 118)
     tos = verify_trust_os_compositional_assurance(sign_bundle=False)
-    assert tos["ok"] is True and (tos["stages_passed"], tos["stages_total"]) == (41, 41)
+    assert tos["ok"] is True and (tos["stages_passed"], tos["stages_total"]) == (43, 43)
     kani = json.loads((REPO_ROOT / "spec" / "kani_claims.json").read_text(encoding="utf-8"))
-    assert len(kani["claims"]) == 158
+    assert len(kani["claims"]) == 164
 
     # Verify the 8 new v0.55.0 differential fuzz corpus seeds
     corpus = json.loads((Path(__file__).resolve().parent / "fuzz_corpus" / "differential_seeds.json").read_text(encoding="utf-8"))

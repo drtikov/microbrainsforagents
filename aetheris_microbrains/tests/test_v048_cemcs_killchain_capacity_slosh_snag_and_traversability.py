@@ -54,11 +54,11 @@ REPO_ROOT = Path(__file__).resolve().parents[2]
 
 
 def test_v048_version_abi_and_native_parity() -> None:
-    assert mb.__version__ == "0.58.0"
-    assert EXPECTED_RT_ABI_VERSION == 0x003A0001
+    assert mb.__version__ == "0.59.0"
+    assert EXPECTED_RT_ABI_VERSION == 0x003B0001
     bridge = get_native_rt_bridge()
     if bridge is not None:
-        assert bridge.abi_version == 0x003A0001
+        assert bridge.abi_version == 0x003B0001
         before = bridge.call_count
         parity = verify_native_python_differential_parity()
         assert parity["ok"] is True
@@ -157,13 +157,13 @@ def test_v048_qualification_audits_112_kani_and_zero_dark_symbols(
     assert qual["ok"] is True and qual["trials_passed"] == 17 and qual["trials_total"] == 17
 
     claims = json.loads((REPO_ROOT / "spec" / "kani_claims.json").read_text(encoding="utf-8"))
-    assert len(claims["claims"]) == 158
+    assert len(claims["claims"]) == 164
 
     tos = verify_trust_os_compositional_assurance(sign_bundle=True)
-    assert tos["ok"] is True and tos["stages_passed"] == 41 and tos["stages_total"] == 41
+    assert tos["ok"] is True and tos["stages_passed"] == 43 and tos["stages_total"] == 43
 
     probes = run_behavioral_wiring_probes()
-    assert probes["ok"] is True and probes["total"] == 114 and probes["passed"] == 114
+    assert probes["ok"] is True and probes["total"] == 118 and probes["passed"] == 118
 
     proc = subprocess.run(
         [sys.executable, "-m", "aetheris_microbrains.cli", "internet-sec-audit", "--json"],

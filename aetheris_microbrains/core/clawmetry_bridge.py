@@ -20,6 +20,7 @@ from __future__ import annotations
 import hashlib
 import hmac
 import json
+import logging
 import os
 import secrets
 import sqlite3
@@ -103,8 +104,8 @@ def load_clawmetry_config(state_dir: Optional[Path | str] = None) -> Dict[str, A
         data = json.loads(path.read_text(encoding="utf-8"))
         if isinstance(data, dict):
             return data
-    except Exception:
-        pass
+    except Exception as exc:
+        logging.getLogger(__name__).debug("clawmetry config load failed: %s", exc)
     return {"enabled": False}
 
 
@@ -159,8 +160,8 @@ def discover_clawmetry_endpoint(
                     "source": f"server_json:{info_path}",
                     "fallback_endpoint": f"http://127.0.0.1:{DEFAULT_OTLP_FALLBACK_PORT}",
                 }
-        except Exception:
-            pass
+        except Exception as exc:
+            logging.getLogger(__name__).debug("clawmetry server.json read failed: %s", exc)
     return {
         "endpoint": f"http://127.0.0.1:{DEFAULT_CLAWMETRY_PORT}",
         "source": "default_loopback",
@@ -287,8 +288,8 @@ class ClawMetryTelemetryOutbox:
         except Exception:
             try:
                 conn.execute("ROLLBACK")
-            except Exception:
-                pass
+            except Exception as rb_exc:
+                logging.getLogger(__name__).debug("telemetry schema rollback skipped: %s", rb_exc)
             raise
         finally:
             conn.close()
@@ -404,8 +405,8 @@ class ClawMetryTelemetryOutbox:
         except Exception:
             try:
                 conn.execute("ROLLBACK")
-            except Exception:
-                pass
+            except Exception as rb_exc:
+                logging.getLogger(__name__).debug("telemetry schema rollback skipped: %s", rb_exc)
             raise
         finally:
             conn.close()
@@ -506,7 +507,8 @@ class ClawMetryTelemetryOutbox:
                     parsed = json.loads(str(r["payload_json"]))
                     if isinstance(parsed, dict):
                         out.append(parsed)
-                except Exception:
+                except Exception as dec_exc:
+                    logging.getLogger(__name__).debug("telemetry outbox json decode failed: %s", dec_exc)
                     continue
             return out
         finally:
@@ -586,8 +588,8 @@ class ClawMetryTelemetryOutbox:
         except Exception:
             try:
                 conn.execute("ROLLBACK")
-            except Exception:
-                pass
+            except Exception as rb_exc:
+                logging.getLogger(__name__).debug("telemetry schema rollback skipped: %s", rb_exc)
             raise
         finally:
             conn.close()

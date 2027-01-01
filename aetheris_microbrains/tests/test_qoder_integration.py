@@ -140,9 +140,9 @@ def test_qoder_installer_merge_detection_and_self_test(tmp_path, capsys):
     assert merged["model"] == "qoder-default"
     assert merged["hooks"]["Stop"][0]["hooks"][0]["command"] == "echo custom-stop"
     assert len(merged["hooks"]["PreToolUse"]) == 2
-    assert merged["hooks"]["PreToolUse"][0]["hooks"][0]["command"] == "echo custom-pre"
+    assert merged["hooks"]["PreToolUse"][1]["hooks"][0]["command"] == "echo custom-pre"
 
-    pre_hook = merged["hooks"]["PreToolUse"][1]["hooks"][0]
+    pre_hook = merged["hooks"]["PreToolUse"][0]["hooks"][0]
     post_hook = merged["hooks"]["PostToolUse"][0]["hooks"][0]
     assert "--host qoder" in pre_hook["command"]
     assert "--session-state auto" in pre_hook["command"]

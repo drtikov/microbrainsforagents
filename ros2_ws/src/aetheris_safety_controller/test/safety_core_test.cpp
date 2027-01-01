@@ -33,7 +33,7 @@ int main() {
   for (unsigned i=0;i<22;++i)
     assert(std::abs(blend(i,20)-aetheris_rt_raised_cosine_blend(i,20))<1e-6);
   const auto alloc_before_cabi = allocations;
-  assert(aetheris_rt_abi_version() == 0x003A0001u);
+  assert(aetheris_rt_abi_version() == 0x003B0001u);
   std::uint8_t v58_max = 0, v58_retry = 0, v58_cov = 0;
   std::uint32_t v58_flags = 0;
   assert(aetheris_rt_verify_receiver_grade_retry(2, 0, 2, 1, 0, 1, 1, &v58_max, &v58_retry, &v58_cov, &v58_flags) == 0 && v58_retry == 1 && v58_cov == 1);

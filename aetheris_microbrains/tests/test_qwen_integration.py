@@ -141,9 +141,9 @@ def test_qwen_installer_merge_detection_and_self_test(tmp_path: Path, capsys):
     assert merged["model"] == "qwen-coder"
     assert merged["hooks"]["Stop"][0]["hooks"][0]["command"] == "echo custom-stop"
     assert len(merged["hooks"]["PreToolUse"]) == 2
-    assert merged["hooks"]["PreToolUse"][0]["hooks"][0]["command"] == "echo custom-pre"
+    assert merged["hooks"]["PreToolUse"][1]["hooks"][0]["command"] == "echo custom-pre"
 
-    pre_entry = merged["hooks"]["PreToolUse"][1]
+    pre_entry = merged["hooks"]["PreToolUse"][0]
     post_entry = merged["hooks"]["PostToolUse"][0]
     assert "run_shell_command" in pre_entry["matcher"]
     assert "run_shell_command" in post_entry["matcher"]

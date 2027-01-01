@@ -9523,6 +9523,7 @@ mod tests {
         let mut allowed: u8 = 0;
         let mut clamped: u32 = 0;
         let mut flags: u32 = 0;
+        // SAFETY: All output pointers reference initialized local stack variables.
         let rc_hc = unsafe {
             aetheris_eval_hook_coexistence_invariants(2, 2, 1, 0, 604_860, 28_800, 1, &mut allowed, &mut clamped, &mut flags)
         };
@@ -9532,6 +9533,7 @@ mod tests {
 
         let mut complete: u8 = 0;
         let mut integrity: u8 = 0;
+        // SAFETY: All output pointers reference initialized local stack variables.
         let rc_tc = unsafe {
             aetheris_eval_telemetry_stream_continuity(1, 1, 1, 1, 0, 0, 1, &mut complete, &mut integrity, &mut flags)
         };
@@ -9540,6 +9542,7 @@ mod tests {
         assert_eq!(integrity, 1);
 
         let mut escalatable: u8 = 0;
+        // SAFETY: All output pointers reference initialized local stack variables.
         let rc_ab = unsafe {
             aetheris_eval_approval_bound_escalation(0, 1, 0, 3, 3, 0, 0, 100, 200, 0, 1, &mut allowed, &mut escalatable, &mut flags)
         };

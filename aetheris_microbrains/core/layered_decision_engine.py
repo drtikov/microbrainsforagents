@@ -238,8 +238,8 @@ def record_decision_journal(entry: Dict[str, Any], journal_path: Optional[Path] 
                 from .clawmetry_bridge import emit_if_enabled
 
                 emit_if_enabled(sanitized, state_dir=Path(target).parent)
-            except Exception:
-                pass
+            except Exception as cm_exc:
+                log.debug("clawmetry emit_if_enabled failed: %s", cm_exc)
         return {"written": True, "path": str(target), "error": None}
     except Exception as exc:
         err_str = redact_secrets(f"{type(exc).__name__}:{exc}")

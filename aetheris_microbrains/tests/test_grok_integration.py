@@ -143,8 +143,8 @@ def test_grok_installer_writes_host_grok_and_replaces_legacy_cursor_entry(tmp_pa
     assert len(aetheris_cmds) == 1
     assert "--host grok" in aetheris_cmds[0]
     assert "--host cursor" not in aetheris_cmds[0]
-    assert "CallMcpTool" in pre_entries[-1]["matcher"]
-    assert "EditNotebook" in pre_entries[-1]["matcher"]
+    assert "CallMcpTool" in pre_entries[0]["matcher"]
+    assert "EditNotebook" in pre_entries[0]["matcher"]
     assert set(written["hooks"].keys()) == {
         "preToolUse", "postToolUse", "beforeShellExecution", "afterShellExecution",
         "beforeMCPExecution", "afterMCPExecution", "beforeReadFile", "afterFileEdit",
