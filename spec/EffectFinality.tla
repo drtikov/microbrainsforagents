@@ -131,6 +131,12 @@ SettleDirectAck ==
     /\ creditCount' = IF creditCount = 0 THEN 1 ELSE creditCount
     /\ UNCHANGED <<gen, pendingProbeGen, sendsUsed, recvFence, recvCommitted, recvOrigGen, inFlight, probeProvedAbsent>>
 
+TerminalOrHorizonStutter ==
+    /\ (slotState = "COMMITTED"
+        \/ (slotState = "ABORTED_PROVEN" /\ ~lockHeld)
+        \/ (gen = MaxGen /\ pendingProbeGen = MaxGen))
+    /\ UNCHANGED vars
+
 Next ==
     \/ Reserve
     \/ Claim
@@ -141,6 +147,7 @@ Next ==
     \/ PrepareRetry
     \/ CloseRetries
     \/ SettleDirectAck
+    \/ TerminalOrHorizonStutter
 
 Spec == Init /\ [][Next]_vars
 
