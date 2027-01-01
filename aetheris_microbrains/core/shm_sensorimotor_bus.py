@@ -876,10 +876,297 @@ def benchmark_asmb_v2_rt_latency(iterations: int = 1000) -> Dict[str, Any]:
     }
 
 
+_APFX_V3_MAGIC = b"APF3"
+_APFX_V3_VERSION = 3
+_APFX_V3_PER_ACT_FLOATS = 20  # q_p[6], tau_ff_p[6], tail_p[6], kp_mid, kd_mid
+
+
+class CertifiedSplineTokenSlot:
+    """Lock-free Seqlock `APFX v3` shared-memory slot for `20 Hz -> 1 kHz` Bernstein spline tokens.
+
+    Carries up to `128` electric actuators with active `[0, 50 ms]` degree-5 Bernstein
+    position/feedforward splines, impedance `(kp, kd)`, committed `[50 ms, 250 ms]`
+    zero-velocity braking tail, and optional 16-byte HMAC-SHA256 authentication.
+    """
+
+    def __init__(
+        self,
+        name: Optional[str] = None,
+        *,
+        n_actuators: int = 100,
+        active_dt_ns: int = 50_000_000,
+        tail_dt_ns: int = 200_000_000,
+        auth_key: Optional[bytes] = None,
+        bus_epoch: int = 1,
+        generation: int = 1,
+        create: bool = True,
+        unlink_on_exit: bool = False,
+    ) -> None:
+        if n_actuators < 1 or n_actuators > 128:
+            raise ValueError(f"n_actuators must be in [1, 128], got {n_actuators}")
+        if active_dt_ns <= 0 or tail_dt_ns <= 0:
+            raise ValueError("active_dt_ns and tail_dt_ns must be positive")
+        if auth_key is not None and len(auth_key) < 16:
+            raise ValueError("auth_key must be at least 16 bytes for APFX v3")
+        self._closed = False
+        self._unlinked = False
+        self._created = bool(create)
+        self._unlink_on_exit = bool(unlink_on_exit)
+        self.n_actuators = int(n_actuators)
+        self.active_dt_ns = int(active_dt_ns)
+        self.tail_dt_ns = int(tail_dt_ns)
+        self._auth_key: Optional[bytes] = bytes(auth_key) if auth_key is not None else None
+        self.bus_epoch = int(bus_epoch) & 0xFFFF_FFFF
+        self.generation = int(generation) & 0xFFFF_FFFF_FFFF_FFFF
+        self._float_count = self.n_actuators * _APFX_V3_PER_ACT_FLOATS
+        self._hdr_struct = struct.Struct("<4sIIQQQQQId16s")
+        self._payload_struct = struct.Struct(f"<{self._float_count}d")
+        self.total_bytes = _SLOT_SEQ_STRUCT.size + self._hdr_struct.size + self._payload_struct.size
+        if create:
+            self._shm = SharedMemory(name=name, create=True, size=self.total_bytes)
+            self._shm.buf[: self.total_bytes] = b"\x00" * self.total_bytes
+        else:
+            self._shm = SharedMemory(name=name, create=False)
+            if self._shm.size < self.total_bytes:
+                self._shm.close()
+                raise ValueError("APFX v3 spline token slot layout mismatch")
+        self.name = self._shm.name
+
+    def _compute_tag16(
+        self,
+        *,
+        seq: int,
+        t_issued_ns: int,
+        active_dt_ns: int,
+        tail_dt_ns: int,
+        authority_q16: int,
+        payload_bytes: bytes,
+    ) -> bytes:
+        if self._auth_key is None:
+            return b"\x00" * 16
+        p_digest = hashlib.sha256(payload_bytes).digest()
+        meta = struct.pack(
+            "<IIQQQQQI",
+            self.bus_epoch,
+            _APFX_V3_VERSION,
+            self.generation,
+            int(seq),
+            int(t_issued_ns),
+            int(active_dt_ns),
+            int(tail_dt_ns),
+            int(authority_q16),
+        ) + p_digest
+        return hmac.new(self._auth_key, meta, hashlib.sha256).digest()[:16]
+
+    def write_spline_token(
+        self,
+        channels: Sequence[Any],
+        *,
+        t_issued_ns: int,
+        authority_q16: int = 65_536,
+        fallback_kd: float = 2.0,
+    ) -> int:
+        if self._closed:
+            raise RuntimeError("CertifiedSplineTokenSlot is closed")
+        if len(channels) != self.n_actuators:
+            raise ValueError(f"expected {self.n_actuators} channels, got {len(channels)}")
+        if int(t_issued_ns) < 0:
+            raise ValueError("t_issued_ns must be >= 0")
+        kd_fb = _validate_finite_scalar(fallback_kd, "fallback_kd")
+        if kd_fb < 0.0:
+            raise ValueError("fallback_kd must be >= 0")
+
+        flat: list[float] = []
+        for ch in channels:
+            flat.extend(_validate_finite_vector(ch.q_p, 6, "q_p"))
+            flat.extend(_validate_finite_vector(ch.tau_ff_p, 6, "tau_ff_p"))
+            flat.extend(_validate_finite_vector(ch.tail_p, 6, "tail_p"))
+            kp_mid = 0.5 * (float(ch.kp_knots[1]) + float(ch.kp_knots[2]))
+            kd_mid = 0.5 * (float(ch.kd_knots[1]) + float(ch.kd_knots[2]))
+            flat.append(_validate_finite_scalar(kp_mid, "kp_mid"))
+            flat.append(_validate_finite_scalar(kd_mid, "kd_mid"))
+        payload_bytes = self._payload_struct.pack(*flat)
+
+        buf = self._shm.buf
+        cur_seq = _SLOT_SEQ_STRUCT.unpack_from(buf, 0)[0]
+        odd_seq = (cur_seq + 1) | 1
+        even_seq = odd_seq + 1
+        tag16 = self._compute_tag16(
+            seq=even_seq,
+            t_issued_ns=int(t_issued_ns),
+            active_dt_ns=self.active_dt_ns,
+            tail_dt_ns=self.tail_dt_ns,
+            authority_q16=int(authority_q16),
+            payload_bytes=payload_bytes,
+        )
+        _SLOT_SEQ_STRUCT.pack_into(buf, 0, odd_seq)
+        self._hdr_struct.pack_into(
+            buf,
+            _SLOT_SEQ_STRUCT.size,
+            _APFX_V3_MAGIC,
+            _APFX_V3_VERSION,
+            self.n_actuators,
+            self.generation,
+            int(t_issued_ns),
+            self.active_dt_ns,
+            self.tail_dt_ns,
+            self.bus_epoch,
+            int(authority_q16) & 0xFFFF_FFFF,
+            kd_fb,
+            tag16,
+        )
+        p_off = _SLOT_SEQ_STRUCT.size + self._hdr_struct.size
+        buf[p_off : p_off + len(payload_bytes)] = payload_bytes
+        _SLOT_SEQ_STRUCT.pack_into(buf, 0, even_seq)
+        return even_seq
+
+    def read_spline_token(self, *, max_retries: int = 8) -> Optional[Dict[str, Any]]:
+        if self._closed:
+            raise RuntimeError("CertifiedSplineTokenSlot is closed")
+        buf = self._shm.buf
+        p_off = _SLOT_SEQ_STRUCT.size + self._hdr_struct.size
+        p_len = self._payload_struct.size
+        for _ in range(max(1, int(max_retries))):
+            s1 = _SLOT_SEQ_STRUCT.unpack_from(buf, 0)[0]
+            if s1 == 0 or (s1 & 1):
+                continue
+            hdr = self._hdr_struct.unpack_from(buf, _SLOT_SEQ_STRUCT.size)
+            payload_bytes = bytes(buf[p_off : p_off + p_len])
+            s2 = _SLOT_SEQ_STRUCT.unpack_from(buf, 0)[0]
+            if s1 != s2:
+                continue
+            magic, ver, n_act, gen, t_ns, a_dt, t_dt, epoch, auth_q16, kd_fb, tag16 = hdr
+            if magic != _APFX_V3_MAGIC or ver != _APFX_V3_VERSION or n_act != self.n_actuators:
+                return None
+            if epoch != self.bus_epoch or gen != self.generation:
+                return None
+            if self._auth_key is not None:
+                exp = self._compute_tag16(
+                    seq=s2,
+                    t_issued_ns=t_ns,
+                    active_dt_ns=a_dt,
+                    tail_dt_ns=t_dt,
+                    authority_q16=auth_q16,
+                    payload_bytes=payload_bytes,
+                )
+                if not hmac.compare_digest(exp, tag16):
+                    return None
+            flat = self._payload_struct.unpack(payload_bytes)
+            return {
+                "seq": int(s2),
+                "n_actuators": int(n_act),
+                "t_issued_ns": int(t_ns),
+                "active_dt_ns": int(a_dt),
+                "tail_dt_ns": int(t_dt),
+                "authority_q16": int(auth_q16),
+                "fallback_kd": float(kd_fb),
+                "flat": flat,
+            }
+        return None
+
+    def sample_1khz(self, now_ns: int, current_dq: Sequence[float]) -> Dict[str, Any]:
+        from .high_dim_action_token_arbiter import eval_bernstein5_and_deriv
+
+        dq = [float(v) for v in current_dq]
+        n = self.n_actuators
+        snap = self.read_spline_token()
+        if snap is None or snap["active_dt_ns"] <= 0 or snap["tail_dt_ns"] <= 0:
+            kd = snap["fallback_kd"] if snap is not None else 2.0
+            return {
+                "mode": "balanced_zero_vel_hold",
+                "reason": "stale_or_unauthenticated_apfx_v3",
+                "q_des": [0.0] * n,
+                "dq_des": [0.0] * n,
+                "tau_ff": [-kd * (dq[i] if i < len(dq) else 0.0) for i in range(n)],
+                "kp": [0.0] * n,
+                "kd": [kd] * n,
+            }
+        flat = snap["flat"]
+        elapsed = int(now_ns) - snap["t_issued_ns"]
+        active_ns = snap["active_dt_ns"]
+        tail_ns = snap["tail_dt_ns"]
+        kd_fb = snap["fallback_kd"]
+
+        if 0 <= elapsed < active_ns:
+            s = float(elapsed) / float(active_ns)
+            dur_s = float(active_ns) / 1e9
+            q_out, dq_out, tau_out, kp_out, kd_out = [], [], [], [], []
+            for j in range(n):
+                b = j * _APFX_V3_PER_ACT_FLOATS
+                qv, dqv = eval_bernstein5_and_deriv(flat[b : b + 6], s, dur_s)
+                tv, _ = eval_bernstein5_and_deriv(flat[b + 6 : b + 12], s, dur_s)
+                q_out.append(qv)
+                dq_out.append(dqv)
+                tau_out.append(tv)
+                kp_out.append(flat[b + 18])
+                kd_out.append(flat[b + 19])
+            return {
+                "mode": "active_bernstein_50ms",
+                "reason": "ok",
+                "authority_q16": snap["authority_q16"],
+                "q_des": q_out,
+                "dq_des": dq_out,
+                "tau_ff": tau_out,
+                "kp": kp_out,
+                "kd": kd_out,
+            }
+        if active_ns <= elapsed < active_ns + tail_ns:
+            s_t = float(elapsed - active_ns) / float(tail_ns)
+            dur_t = float(tail_ns) / 1e9
+            q_out, dq_out, kp_out, kd_out = [], [], [], []
+            for j in range(n):
+                b = j * _APFX_V3_PER_ACT_FLOATS
+                qv, dqv = eval_bernstein5_and_deriv(flat[b + 12 : b + 18], s_t, dur_t)
+                q_out.append(qv)
+                dq_out.append(dqv)
+                kp_out.append(flat[b + 18])
+                kd_out.append(max(kd_fb, flat[b + 19]))
+            return {
+                "mode": "certified_braking_tail_200ms",
+                "reason": "token_deadline_exceeded_riding_tail",
+                "authority_q16": snap["authority_q16"],
+                "q_des": q_out,
+                "dq_des": dq_out,
+                "tau_ff": [0.0] * n,
+                "kp": kp_out,
+                "kd": kd_out,
+            }
+        q_hold = [flat[j * _APFX_V3_PER_ACT_FLOATS + 17] for j in range(n)]
+        return {
+            "mode": "balanced_zero_vel_hold",
+            "reason": "tail_completed_holding_pose",
+            "authority_q16": snap["authority_q16"],
+            "q_des": q_hold,
+            "dq_des": [0.0] * n,
+            "tau_ff": [-kd_fb * (dq[i] if i < len(dq) else 0.0) for i in range(n)],
+            "kp": [flat[j * _APFX_V3_PER_ACT_FLOATS + 18] for j in range(n)],
+            "kd": [max(kd_fb, flat[j * _APFX_V3_PER_ACT_FLOATS + 19]) for j in range(n)],
+        }
+
+    def close(self, *, unlink: Optional[bool] = None) -> None:
+        if not self._closed:
+            self._shm.close()
+            self._closed = True
+        should_unlink = self._unlink_on_exit if unlink is None else bool(unlink)
+        if should_unlink and not self._unlinked:
+            try:
+                self._shm.unlink()
+            except FileNotFoundError:
+                pass
+            self._unlinked = True
+
+    def __enter__(self) -> "CertifiedSplineTokenSlot":
+        return self
+
+    def __exit__(self, exc_type: Any, exc: Any, tb: Any) -> None:
+        self.close()
+
+
 __all__ = [
     "ASUP_FRAME_BYTES",
     "ASUP_MAGIC",
     "CertifiedPrefixSlot",
+    "CertifiedSplineTokenSlot",
     "SharedMemorySensorimotorBus",
     "SupervisorHeartbeatWriter",
     "benchmark_asmb_v2_rt_latency",

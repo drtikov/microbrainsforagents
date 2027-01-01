@@ -770,6 +770,84 @@ def verify_trust_os_compositional_assurance(*, sign_bundle: bool = True) -> Dict
     stages["42_clawmetry_hook_coexistence_and_telemetry_attestation"] = s42_ok
     stages["43_approval_bound_escalation_toctou_and_taint_firewall"] = s43_ok
 
+    # Stage 44: v0.60.0 Semantic Video Bottleneck & Visuo-Proprioceptive Firewall
+    try:
+        from .semantic_video_bottleneck_guard import SemanticVideoBottleneckFrame, SemanticVideoBottleneckShield
+
+        _sb44 = SemanticVideoBottleneckShield(max_frozen_ticks=1)
+        _f44a = SemanticVideoBottleneckFrame(
+            vectors=((1.0, 2.0, 3.0), (2.0, 1.0, 0.5)),
+            camera_timestamps_ns={"head": 90_000_000, "wrist": 91_000_000},
+            active_camera_mask=0b11,
+            predicted_free_space=True,
+        )
+        _r44_ok = _sb44.evaluate(_f44a, now_ns=100_000_000, joint_velocities_rad_s=[0.5], use_native=True)
+        _f44_fz = SemanticVideoBottleneckFrame(
+            vectors=((1.0, 2.0, 3.0), (2.0, 1.0, 0.5)),
+            camera_timestamps_ns={"head": 140_000_000, "wrist": 141_000_000},
+            active_camera_mask=0b11,
+            predicted_free_space=True,
+        )
+        _r44_fz = _sb44.evaluate(_f44_fz, now_ns=150_000_000, joint_velocities_rad_s=[0.5], use_native=True)
+        _r44_col = _sb44.evaluate(
+            SemanticVideoBottleneckFrame(
+                vectors=((1.5, 2.5, 3.5), (2.5, 1.5, 0.2)),
+                camera_timestamps_ns={"head": 140_000_000, "wrist": 141_000_000},
+                active_camera_mask=0b11,
+                predicted_free_space=True,
+            ),
+            now_ns=150_000_000,
+            proprioceptive_collision=True,
+            use_native=True,
+        )
+        s44_ok = bool(
+            _r44_ok["admit_to_transformer"]
+            and (not _r44_fz["admit_to_transformer"])
+            and _r44_fz["verdict"] == 4
+            and (not _r44_col["admit_to_transformer"])
+            and _r44_col["verdict"] == 6
+        )
+    except Exception:
+        s44_ok = False
+
+    # Stage 45: v0.60.0 10,000-D Bernstein Action Token, APFX v3 & 128-DoF Regen-OVP TCB
+    try:
+        from .high_dim_action_token_arbiter import (
+            ActionToken10kLayout,
+            BernsteinActionTokenArbiter,
+            synthesize_c2_bernstein_token_from_targets,
+        )
+        from .dexterous_thermal_and_fleet_cbf_supervisor import ElectricHumanoid128ActuatorBusSupervisor
+
+        _lay45 = ActionToken10kLayout(n_actuators=100, coords_per_actuator=100)
+        _tok45 = synthesize_c2_bernstein_token_from_targets(
+            layout=_lay45, live_q=[0.0] * 100, live_dq=[0.0] * 100, target_q=[0.02] * 100
+        )
+        _arb45 = BernsteinActionTokenArbiter(
+            layout=_lay45, q_min=[-2.0] * 100, q_max=[2.0] * 100, dq_max=[10.0] * 100
+        )
+        _adm45 = _arb45.admit_token(_tok45, live_q=[0.0] * 100, live_dq=[0.0] * 100, use_native=True)
+        _tail45 = _arb45.evaluate_1khz(60_000_000)
+        _sup45 = ElectricHumanoid128ActuatorBusSupervisor()
+        _ovp45 = _sup45.evaluate_actuator(
+            joint_index=99, allowed_joint_mask_u128=(1 << 128) - 1, bus_voltage_v=60.0, use_native=True
+        )
+        _reg45 = _sup45.evaluate_actuator(
+            joint_index=99, allowed_joint_mask_u128=(1 << 128) - 1, net_bus_power_w=-1600.0, bus_voltage_v=48.0, use_native=True
+        )
+        s45_ok = bool(
+            _adm45["admitted"]
+            and _adm45["token_dim"] == 10_000
+            and _tail45["phase"] == "certified_braking_tail_200ms"
+            and (not _ovp45["permitted"])
+            and _reg45["regen_clamped"]
+        )
+    except Exception:
+        s45_ok = False
+
+    stages["44_semantic_video_bottleneck_and_visuo_proprioceptive_firewall"] = s44_ok
+    stages["45_10kd_bernstein_action_token_apfx_v3_and_128dof_regen_tcb"] = s45_ok
+
     report = {
         "requirements": [
             {

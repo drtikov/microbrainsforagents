@@ -146,6 +146,7 @@ jobs:
           java -cp /tmp/tla2tools.jar tlc2.TLC -workers 1 -config EffectRecoveryLiveness.cfg EffectRecoveryLiveness.tla
           java -cp /tmp/tla2tools.jar tlc2.TLC -workers 1 -config CrossBoundarySagaFinality.cfg CrossBoundarySagaFinality.tla
           java -cp /tmp/tla2tools.jar tlc2.TLC -workers 1 -config ApprovalBoundObservability.cfg ApprovalBoundObservability.tla
+          java -cp /tmp/tla2tools.jar tlc2.TLC -workers 1 -config WorldActionTokenServoSafety.cfg WorldActionTokenServoSafety.tla
 
   test-macos:
     # macOS arm64 hosted runners are capacity-limited (jobs can be cancelled

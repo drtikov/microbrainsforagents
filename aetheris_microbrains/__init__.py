@@ -17,7 +17,7 @@ import importlib
 from typing import Any, Dict, Tuple
 
 # Report the imported code's version even when an older installation is on sys.path.
-__version__ = "0.59.0"
+__version__ = "0.60.0"
 
 _LAZY_EXPORTS: Dict[str, Tuple[str, str]] = {
     # Hook
@@ -559,6 +559,14 @@ _LAZY_EXPORTS: Dict[str, Tuple[str, str]] = {
     "EvaluationIntegrityAndPrognosticsAuditor": (".core.temporal_epoch_exposure_quarantine_and_eval_auditor", "EvaluationIntegrityAndPrognosticsAuditor"),
     "run_eval_integrity_self_audit": (".core.temporal_epoch_exposure_quarantine_and_eval_auditor", "run_eval_integrity_self_audit"),
     "EvidenceProvenanceKernel": (".core.evidence_provenance_kernel", "EvidenceProvenanceKernel"),
+    # v0.60 Semantic Video Bottleneck, 10,000-D Bernstein Action Token & 128-DoF Electric Humanoid TCB
+    "SemanticVideoBottleneckFrame": (".core.semantic_video_bottleneck_guard", "SemanticVideoBottleneckFrame"),
+    "SemanticVideoBottleneckShield": (".core.semantic_video_bottleneck_guard", "SemanticVideoBottleneckShield"),
+    "ActionToken10kLayout": (".core.high_dim_action_token_arbiter", "ActionToken10kLayout"),
+    "HighDimActionTokenDecoder": (".core.high_dim_action_token_arbiter", "HighDimActionTokenDecoder"),
+    "BernsteinActionTokenArbiter": (".core.high_dim_action_token_arbiter", "BernsteinActionTokenArbiter"),
+    "CertifiedSplineTokenSlot": (".core.shm_sensorimotor_bus", "CertifiedSplineTokenSlot"),
+    "ElectricHumanoid128ActuatorBusSupervisor": (".core.dexterous_thermal_and_fleet_cbf_supervisor", "ElectricHumanoid128ActuatorBusSupervisor"),
 }
 
 __all__ = ["__version__", *list(_LAZY_EXPORTS.keys())]

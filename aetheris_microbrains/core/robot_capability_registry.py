@@ -1072,6 +1072,65 @@ def _build_builtin_profiles() -> List[UniversalRobotProfile]:
         )
     )
 
+    # ------------------------------------------------------------------
+    # v0.60 Unified Whole-Body + Dual-Hand Electric Humanoid Classes (L1_PROFILE)
+    # ------------------------------------------------------------------
+    _h74_hand_l = _humanoid_22_hand_joints("left_hand")
+    _h74_hand_r = _humanoid_22_hand_joints("right_hand")
+    _h74_names = _h28_names + ("head_yaw_joint", "head_pitch_joint") + _h74_hand_l + _h74_hand_r
+    profiles.append(
+        _make_profile(
+            "humanoid_74dof_dual_22hand_class", "research_class",
+            "Unified Whole-Body + Dual 22-DoF Dexterous-Hand Humanoid (74-DoF Estimate)", "humanoid",
+            _h74_names,
+            _h28_qmin + (-1.2, -0.6) + (-1.2,) * 44,
+            _h28_qmax + (1.2, 0.6) + (1.6,) * 44,
+            _h28_dq + (6.0, 6.0) + (8.0,) * 44,
+            _h28_tau + (12.0, 12.0) + (2.2,) * 44,
+            _h28_kp + (20.0, 20.0) + (12.0,) * 44,
+            _h28_kd + (1.0, 1.0) + (0.4,) * 44,
+            _h28_nom + (0.0,) * 46,
+            action_scale=0.30, max_linear_vel_mps=1.5, has_floating_base=True, fall_tilt_rad=0.70,
+            nominal_com_z_m=0.95, min_com_z_m=0.52, support_radius_m=0.13, effective_mass_kg=62.0,
+            hand_dof=44, hand_joint_names=_h74_hand_l + _h74_hand_r,
+            protocols=("humanoid", "world_action_token_10k", "ros2", "isaac"),
+            maturity_level=CompatibilityLevel.L1_PROFILE,
+            oem_sdk_public=False, hardware_validated=False, spec_provenance=_research_prov,
+            aliases=("humanoid_74dof_class",),
+            notes="Research unified 74-DoF kinematic-class profile for 20 Hz -> 1 kHz spline token testing.",
+        )
+    )
+
+    _h100_body = _h28_names + (
+        "spine_pitch_joint", "left_toe_joint", "right_toe_joint",
+        "head_yaw_joint", "head_pitch_joint", "head_roll_joint",
+        "left_forearm_aux_joint", "right_forearm_aux_joint",
+    )
+    _h100_hand_l = tuple(f"left_tendon_actuator_{i}" for i in range(32))
+    _h100_hand_r = tuple(f"right_tendon_actuator_{i}" for i in range(32))
+    profiles.append(
+        _make_profile(
+            "humanoid_100dof_full_electric_class", "research_class",
+            "Full-Electric Whole-Body + Dual Tendon-Hand Humanoid (100-DoF Estimate)", "humanoid",
+            _h100_body + _h100_hand_l + _h100_hand_r,
+            _h28_qmin + (-0.8, -0.5, -0.5, -1.2, -0.6, -0.4, -1.0, -1.0) + (-1.2,) * 64,
+            _h28_qmax + (0.8, 0.5, 0.5, 1.2, 0.6, 0.4, 1.0, 1.0) + (1.6,) * 64,
+            _h28_dq + (8.0,) * 8 + (10.0,) * 64,
+            _h28_tau + (60.0, 30.0, 30.0, 12.0, 12.0, 10.0, 15.0, 15.0) + (2.5,) * 64,
+            _h28_kp + (30.0,) * 8 + (12.0,) * 64,
+            _h28_kd + (1.5,) * 8 + (0.4,) * 64,
+            _h28_nom + (0.0,) * 72,
+            action_scale=0.30, max_linear_vel_mps=1.5, has_floating_base=True, fall_tilt_rad=0.70,
+            nominal_com_z_m=0.95, min_com_z_m=0.52, support_radius_m=0.13, effective_mass_kg=65.0,
+            hand_dof=64, hand_joint_names=_h100_hand_l + _h100_hand_r,
+            protocols=("humanoid", "world_action_token_10k", "ros2", "isaac"),
+            maturity_level=CompatibilityLevel.L1_PROFILE,
+            oem_sdk_public=False, hardware_validated=False, spec_provenance=_research_prov,
+            aliases=("humanoid_100dof_class", "electric_humanoid_100dof"),
+            notes="Research 100-actuator profile for 10,000-D (100x100) Bernstein token & regen-OVP testing.",
+        )
+    )
+
     return profiles
 
 

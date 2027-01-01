@@ -1273,10 +1273,10 @@ pub extern "C" fn aetheris_rt_cbf_watchdog_scale(age_ms: f64, ttl_ms: f64, ramp_
     rt_cbf::watchdog_authority_scale(age_ms, ttl_ms, ramp_ms)
 }
 
-/// Returns the packed v0.59.0 real-time C-ABI version (`0x003B0001`).
+/// Returns the packed v0.60.0 real-time C-ABI version (`0x003C0001`).
 #[no_mangle]
 pub extern "C" fn aetheris_rt_abi_version() -> u32 {
-    0x003B_0001
+    0x003C_0001
 }
 
 /// Evaluates the C2 quintic minimum-jerk blend kernel `(alpha, dalpha, ddalpha)` on `s in [0, 1]`.
@@ -7352,6 +7352,362 @@ pub unsafe extern "C" fn aetheris_wasm_eval_clawmetry_observability_and_approval
     write_output_buf(&res, out_len)
 }
 
+/// C-ABI `v0.60.0` semantic video bottleneck firewall (`semantic-bottleneck-shield/1`).
+///
+/// # Safety
+/// Non-null output pointers must be valid and writable.
+#[no_mangle]
+#[allow(clippy::too_many_arguments)]
+pub unsafe extern "C" fn aetheris_eval_semantic_video_bottleneck_shield(
+    oldest_cam_age_us: u64,
+    max_cam_age_us: u64,
+    inter_cam_skew_us: u64,
+    max_skew_us: u64,
+    required_cam_mask: u32,
+    active_cam_mask: u32,
+    latent_l1_delta_q16: u32,
+    freeze_delta_floor_q16: u32,
+    joint_speed_l1_mrad_s: u32,
+    moving_speed_floor_mrad_s: u32,
+    consecutive_frozen_ticks: u16,
+    max_frozen_ticks: u16,
+    min_token_norm_q16: u32,
+    max_token_norm_q16: u32,
+    norm_floor_q16: u32,
+    norm_ceil_q16: u32,
+    ood_score_q16: u32,
+    ood_warn_q16: u32,
+    ood_crit_q16: u32,
+    visual_claims_free_space: u8,
+    proprioceptive_collision_detected: u8,
+    out_admit: *mut u8,
+    out_force_tail: *mut u8,
+    out_authority_q16: *mut u32,
+    out_flags: *mut u32,
+) -> u8 {
+    let ev = aetheris_rt_core::world_action_token_and_128dof_tcb::eval_semantic_video_bottleneck_shield(
+        oldest_cam_age_us,
+        max_cam_age_us,
+        inter_cam_skew_us,
+        max_skew_us,
+        required_cam_mask,
+        active_cam_mask,
+        latent_l1_delta_q16,
+        freeze_delta_floor_q16,
+        joint_speed_l1_mrad_s,
+        moving_speed_floor_mrad_s,
+        consecutive_frozen_ticks,
+        max_frozen_ticks,
+        min_token_norm_q16,
+        max_token_norm_q16,
+        norm_floor_q16,
+        norm_ceil_q16,
+        ood_score_q16,
+        ood_warn_q16,
+        ood_crit_q16,
+        visual_claims_free_space != 0,
+        proprioceptive_collision_detected != 0,
+    );
+    // SAFETY: Caller guarantees non-null pointers are valid and writable.
+    unsafe {
+        if !out_admit.is_null() {
+            *out_admit = u8::from(ev.admit_to_transformer);
+        }
+        if !out_force_tail.is_null() {
+            *out_force_tail = u8::from(ev.force_safe_stop_tail);
+        }
+        if !out_authority_q16.is_null() {
+            *out_authority_q16 = ev.authority_scale_q16;
+        }
+        if !out_flags.is_null() {
+            *out_flags = ev.flags;
+        }
+    }
+    ev.verdict
+}
+
+/// C-ABI `v0.60.0` degree-5 Bernstein convex-hull & hodograph continuous-time bounds evaluator.
+///
+/// # Safety
+/// `p_ptr` must be valid for reading 6 `i64` elements (returns `255` when null).
+/// Non-null output pointers must be valid and writable.
+#[no_mangle]
+#[allow(clippy::too_many_arguments)]
+pub unsafe extern "C" fn aetheris_eval_bernstein5_spline_channel_bounds(
+    p_ptr: *const i64,
+    tail_p4_urad: i64,
+    tail_p5_urad: i64,
+    live_q_urad: i64,
+    live_dq_urad_s: i64,
+    q_min_urad: i64,
+    q_max_urad: i64,
+    dq_max_urad_s: i64,
+    ddq_max_urad_s2: i64,
+    c0_splice_tol_urad: i64,
+    c1_splice_tol_urad_s: i64,
+    duration_ms: u32,
+    authority_scale_q16: u32,
+    out_allowed: *mut u8,
+    out_max_dq_urad_s: *mut u64,
+    out_flags: *mut u32,
+) -> u8 {
+    if p_ptr.is_null() {
+        // SAFETY: Caller guarantees non-null pointers are valid and writable.
+        unsafe {
+            if !out_allowed.is_null() {
+                *out_allowed = 0;
+            }
+            if !out_max_dq_urad_s.is_null() {
+                *out_max_dq_urad_s = 0;
+            }
+            if !out_flags.is_null() {
+                *out_flags = 1 << 0;
+            }
+        }
+        return 255;
+    }
+    // SAFETY: Non-null `p_ptr` verified above; caller guarantees 6 readable `i64` entries.
+    let ps = unsafe { core::slice::from_raw_parts(p_ptr, 6) };
+    let p_arr = [ps[0], ps[1], ps[2], ps[3], ps[4], ps[5]];
+    let ev = aetheris_rt_core::world_action_token_and_128dof_tcb::eval_bernstein5_spline_channel_bounds(
+        &p_arr,
+        tail_p4_urad,
+        tail_p5_urad,
+        live_q_urad,
+        live_dq_urad_s,
+        q_min_urad,
+        q_max_urad,
+        dq_max_urad_s,
+        ddq_max_urad_s2,
+        c0_splice_tol_urad,
+        c1_splice_tol_urad_s,
+        duration_ms,
+        authority_scale_q16,
+    );
+    // SAFETY: Caller guarantees non-null pointers are valid and writable.
+    unsafe {
+        if !out_allowed.is_null() {
+            *out_allowed = u8::from(ev.allowed);
+        }
+        if !out_max_dq_urad_s.is_null() {
+            *out_max_dq_urad_s = ev.max_abs_hodograph_dq_urad_s;
+        }
+        if !out_flags.is_null() {
+            *out_flags = ev.flags;
+        }
+    }
+    ev.verdict
+}
+
+/// C-ABI `v0.60.0` `128-DoF` (`u128`) electric humanoid bidirectional bus / regen-OVP / tendon evaluator.
+///
+/// # Safety
+/// Non-null output pointers must be valid and writable.
+#[no_mangle]
+#[allow(clippy::too_many_arguments)]
+pub unsafe extern "C" fn aetheris_eval_128dof_electric_bus_regen_and_tendon(
+    joint_index: u8,
+    allowed_mask_lo: u64,
+    allowed_mask_hi: u64,
+    priority_tier: u8,
+    is_tendon_drive: u8,
+    tendon_tension_mn: i64,
+    tendon_min_pretension_mn: i64,
+    tendon_max_snap_mn: i64,
+    stiffness_energy_req_mj: u64,
+    tank_available_mj: u64,
+    net_bus_power_mw: i64,
+    max_motoring_power_mw: u64,
+    max_regen_absorb_mw: u64,
+    bus_voltage_mv: u32,
+    bus_uvlo_crit_mv: u32,
+    bus_ovp_regen_crit_mv: u32,
+    tier0_power_req_mw: u64,
+    tier1_power_req_mw: u64,
+    tier2_power_req_mw: u64,
+    out_permitted: *mut u8,
+    out_torque_scale_q16: *mut u32,
+    out_stiffness_scale_q16: *mut u32,
+    out_regen_clamped: *mut u8,
+    out_flags: *mut u32,
+) -> u8 {
+    let ev = aetheris_rt_core::world_action_token_and_128dof_tcb::eval_128dof_electric_bus_regen_and_tendon_tcb(
+        joint_index,
+        allowed_mask_lo,
+        allowed_mask_hi,
+        priority_tier,
+        is_tendon_drive != 0,
+        tendon_tension_mn,
+        tendon_min_pretension_mn,
+        tendon_max_snap_mn,
+        stiffness_energy_req_mj,
+        tank_available_mj,
+        net_bus_power_mw,
+        max_motoring_power_mw,
+        max_regen_absorb_mw,
+        bus_voltage_mv,
+        bus_uvlo_crit_mv,
+        bus_ovp_regen_crit_mv,
+        tier0_power_req_mw,
+        tier1_power_req_mw,
+        tier2_power_req_mw,
+    );
+    // SAFETY: Caller guarantees non-null pointers are valid and writable.
+    unsafe {
+        if !out_permitted.is_null() {
+            *out_permitted = u8::from(ev.permitted);
+        }
+        if !out_torque_scale_q16.is_null() {
+            *out_torque_scale_q16 = ev.torque_scale_q16;
+        }
+        if !out_stiffness_scale_q16.is_null() {
+            *out_stiffness_scale_q16 = ev.stiffness_scale_q16;
+        }
+        if !out_regen_clamped.is_null() {
+            *out_regen_clamped = u8::from(ev.regen_clamped);
+        }
+        if !out_flags.is_null() {
+            *out_flags = ev.flags;
+        }
+    }
+    ev.verdict
+}
+
+fn eval_world_action_token_and_128dof_json(payload: &str) -> String {
+    let parsed = match parse_json(payload) {
+        Ok(v) if v.as_object().is_some() => v,
+        _ => {
+            return to_json_string(&obj(vec![
+                ("ok", JsonValue::Bool(false)),
+                ("error", JsonValue::Str("invalid_json".to_string())),
+            ]));
+        }
+    };
+    let mode = parsed
+        .get("mode")
+        .and_then(|v| v.as_str())
+        .unwrap_or("semantic_bottleneck");
+    match mode {
+        "semantic_bottleneck" => {
+            let ev = aetheris_rt_core::world_action_token_and_128dof_tcb::eval_semantic_video_bottleneck_shield(
+                parsed.get("oldest_cam_age_us").and_then(|v| v.as_i64()).unwrap_or(10_000).max(0) as u64,
+                parsed.get("max_cam_age_us").and_then(|v| v.as_i64()).unwrap_or(35_000).max(0) as u64,
+                parsed.get("inter_cam_skew_us").and_then(|v| v.as_i64()).unwrap_or(1_000).max(0) as u64,
+                parsed.get("max_skew_us").and_then(|v| v.as_i64()).unwrap_or(5_000).max(0) as u64,
+                parsed.get("required_cam_mask").and_then(|v| v.as_i64()).unwrap_or(0b11).max(0) as u32,
+                parsed.get("active_cam_mask").and_then(|v| v.as_i64()).unwrap_or(0b11).max(0) as u32,
+                parsed.get("latent_l1_delta_q16").and_then(|v| v.as_i64()).unwrap_or(5_000).max(0) as u32,
+                parsed.get("freeze_delta_floor_q16").and_then(|v| v.as_i64()).unwrap_or(100).max(0) as u32,
+                parsed.get("joint_speed_l1_mrad_s").and_then(|v| v.as_i64()).unwrap_or(0).max(0) as u32,
+                parsed.get("moving_speed_floor_mrad_s").and_then(|v| v.as_i64()).unwrap_or(50).max(0) as u32,
+                parsed.get("consecutive_frozen_ticks").and_then(|v| v.as_i64()).unwrap_or(0).clamp(0, u16::MAX as i64) as u16,
+                parsed.get("max_frozen_ticks").and_then(|v| v.as_i64()).unwrap_or(2).clamp(0, u16::MAX as i64) as u16,
+                parsed.get("min_token_norm_q16").and_then(|v| v.as_i64()).unwrap_or(10_000).max(0) as u32,
+                parsed.get("max_token_norm_q16").and_then(|v| v.as_i64()).unwrap_or(20_000).max(0) as u32,
+                parsed.get("norm_floor_q16").and_then(|v| v.as_i64()).unwrap_or(1_000).max(0) as u32,
+                parsed.get("norm_ceil_q16").and_then(|v| v.as_i64()).unwrap_or(500_000).max(0) as u32,
+                parsed.get("ood_score_q16").and_then(|v| v.as_i64()).unwrap_or(0).max(0) as u32,
+                parsed.get("ood_warn_q16").and_then(|v| v.as_i64()).unwrap_or(65_536).max(0) as u32,
+                parsed.get("ood_crit_q16").and_then(|v| v.as_i64()).unwrap_or(131_072).max(0) as u32,
+                parsed.get("visual_claims_free_space").and_then(|v| v.as_bool()).unwrap_or(true),
+                parsed.get("proprioceptive_collision_detected").and_then(|v| v.as_bool()).unwrap_or(false),
+            );
+            to_json_string(&obj(vec![
+                ("ok", JsonValue::Bool(ev.admit_to_transformer)),
+                ("verdict", JsonValue::Number(ev.verdict as f64)),
+                ("admit_to_transformer", JsonValue::Bool(ev.admit_to_transformer)),
+                ("force_safe_stop_tail", JsonValue::Bool(ev.force_safe_stop_tail)),
+                ("authority_scale_q16", JsonValue::Number(ev.authority_scale_q16 as f64)),
+                ("flags", JsonValue::Number(ev.flags as f64)),
+            ]))
+        }
+        "bernstein5_bounds" => {
+            let mut p_arr = [0i64; 6];
+            if let Some(JsonValue::Array(arr)) = parsed.get("p_urad") {
+                for (i, item) in arr.iter().take(6).enumerate() {
+                    p_arr[i] = item.as_i64().unwrap_or(0);
+                }
+            }
+            let ev = aetheris_rt_core::world_action_token_and_128dof_tcb::eval_bernstein5_spline_channel_bounds(
+                &p_arr,
+                parsed.get("tail_p4_urad").and_then(|v| v.as_i64()).unwrap_or(p_arr[5]),
+                parsed.get("tail_p5_urad").and_then(|v| v.as_i64()).unwrap_or(p_arr[5]),
+                parsed.get("live_q_urad").and_then(|v| v.as_i64()).unwrap_or(p_arr[0]),
+                parsed.get("live_dq_urad_s").and_then(|v| v.as_i64()).unwrap_or(0),
+                parsed.get("q_min_urad").and_then(|v| v.as_i64()).unwrap_or(-3_141_593),
+                parsed.get("q_max_urad").and_then(|v| v.as_i64()).unwrap_or(3_141_593),
+                parsed.get("dq_max_urad_s").and_then(|v| v.as_i64()).unwrap_or(10_000_000),
+                parsed.get("ddq_max_urad_s2").and_then(|v| v.as_i64()).unwrap_or(500_000_000),
+                parsed.get("c0_splice_tol_urad").and_then(|v| v.as_i64()).unwrap_or(10_000),
+                parsed.get("c1_splice_tol_urad_s").and_then(|v| v.as_i64()).unwrap_or(500_000),
+                parsed.get("duration_ms").and_then(|v| v.as_i64()).unwrap_or(50).max(0) as u32,
+                parsed.get("authority_scale_q16").and_then(|v| v.as_i64()).unwrap_or(65_536).max(0) as u32,
+            );
+            to_json_string(&obj(vec![
+                ("ok", JsonValue::Bool(ev.allowed)),
+                ("verdict", JsonValue::Number(ev.verdict as f64)),
+                ("allowed", JsonValue::Bool(ev.allowed)),
+                ("max_abs_hodograph_dq_urad_s", JsonValue::Number(ev.max_abs_hodograph_dq_urad_s as f64)),
+                ("flags", JsonValue::Number(ev.flags as f64)),
+            ]))
+        }
+        "electric_128dof" => {
+            let mask_lo = parsed.get("allowed_mask_lo").and_then(|v| v.as_i64()).unwrap_or(-1) as u64;
+            let mask_hi = parsed.get("allowed_mask_hi").and_then(|v| v.as_i64()).unwrap_or(-1) as u64;
+            let ev = aetheris_rt_core::world_action_token_and_128dof_tcb::eval_128dof_electric_bus_regen_and_tendon_tcb(
+                parsed.get("joint_index").and_then(|v| v.as_i64()).unwrap_or(0).clamp(0, 255) as u8,
+                mask_lo,
+                mask_hi,
+                parsed.get("priority_tier").and_then(|v| v.as_i64()).unwrap_or(0).clamp(0, 255) as u8,
+                parsed.get("is_tendon_drive").and_then(|v| v.as_bool()).unwrap_or(false),
+                parsed.get("tendon_tension_mn").and_then(|v| v.as_i64()).unwrap_or(0),
+                parsed.get("tendon_min_pretension_mn").and_then(|v| v.as_i64()).unwrap_or(0),
+                parsed.get("tendon_max_snap_mn").and_then(|v| v.as_i64()).unwrap_or(100_000),
+                parsed.get("stiffness_energy_req_mj").and_then(|v| v.as_i64()).unwrap_or(0).max(0) as u64,
+                parsed.get("tank_available_mj").and_then(|v| v.as_i64()).unwrap_or(1_000_000).max(0) as u64,
+                parsed.get("net_bus_power_mw").and_then(|v| v.as_i64()).unwrap_or(0),
+                parsed.get("max_motoring_power_mw").and_then(|v| v.as_i64()).unwrap_or(5_000_000).max(0) as u64,
+                parsed.get("max_regen_absorb_mw").and_then(|v| v.as_i64()).unwrap_or(1_000_000).max(0) as u64,
+                parsed.get("bus_voltage_mv").and_then(|v| v.as_i64()).unwrap_or(48_000).max(0) as u32,
+                parsed.get("bus_uvlo_crit_mv").and_then(|v| v.as_i64()).unwrap_or(40_000).max(0) as u32,
+                parsed.get("bus_ovp_regen_crit_mv").and_then(|v| v.as_i64()).unwrap_or(58_000).max(0) as u32,
+                parsed.get("tier0_power_req_mw").and_then(|v| v.as_i64()).unwrap_or(0).max(0) as u64,
+                parsed.get("tier1_power_req_mw").and_then(|v| v.as_i64()).unwrap_or(0).max(0) as u64,
+                parsed.get("tier2_power_req_mw").and_then(|v| v.as_i64()).unwrap_or(0).max(0) as u64,
+            );
+            to_json_string(&obj(vec![
+                ("ok", JsonValue::Bool(ev.permitted)),
+                ("verdict", JsonValue::Number(ev.verdict as f64)),
+                ("permitted", JsonValue::Bool(ev.permitted)),
+                ("torque_scale_q16", JsonValue::Number(ev.torque_scale_q16 as f64)),
+                ("stiffness_scale_q16", JsonValue::Number(ev.stiffness_scale_q16 as f64)),
+                ("regen_clamped", JsonValue::Bool(ev.regen_clamped)),
+                ("flags", JsonValue::Number(ev.flags as f64)),
+            ]))
+        }
+        _ => to_json_string(&obj(vec![
+            ("ok", JsonValue::Bool(false)),
+            ("error", JsonValue::Str("unknown_mode".to_string())),
+        ])),
+    }
+}
+
+/// WASM/C-ABI `#![no_std]` `v0.60.0` semantic video bottleneck, Bernstein5 & `128-DoF` evaluator.
+///
+/// # Safety
+/// `payload_ptr` must be null or valid for reading `payload_len` bytes; `out_len` must be null or writable.
+#[no_mangle]
+pub unsafe extern "C" fn aetheris_wasm_eval_world_action_token_and_128dof(
+    payload_ptr: *const u8,
+    payload_len: usize,
+    out_len: *mut usize,
+) -> *mut u8 {
+    // SAFETY: Caller guarantees `payload_ptr` is null or readable for `payload_len` bytes.
+    let payload = unsafe { read_utf8_cow(payload_ptr, payload_len) };
+    let res = eval_world_action_token_and_128dof_json(&payload);
+    write_output_buf(&res, out_len)
+}
+
 fn eval_wave4_infrastructure_and_telecom_json(payload: &str) -> String {
     let parsed = match parse_json(payload) {
         Ok(v) if v.as_object().is_some() => v,
@@ -9203,7 +9559,7 @@ mod tests {
             Some("cua_hotkey_or_pastejacking_escape_blocked")
         );
 
-        assert_eq!(aetheris_rt_abi_version(), 0x003B_0001);
+        assert_eq!(aetheris_rt_abi_version(), 0x003C_0001);
     }
 
     #[test]
@@ -9553,5 +9909,70 @@ mod tests {
             r#"{"mode":"approval_escalation","hard_veto_mask":1,"action_digest_matches":true,"preimage_digest_matches":true,"policy_epoch_at_ask":1,"policy_epoch_now":1,"taint_mask_at_ask":0,"taint_mask_now":0,"now_ns":10,"expiry_ns":100,"nonce_already_consumed":false,"external_decision_allow":true}"#,
         );
         assert!(j.contains(r#""escalatable":false"#));
+    }
+
+    #[test]
+    fn v060_world_action_token_and_128dof_cabi_exports() {
+        let mut admit = 0u8;
+        let mut force_tail = 0u8;
+        let mut auth = 0u32;
+        let mut flags = 0u32;
+        // SAFETY: All output pointers reference initialized local stack variables.
+        let rc_sb = unsafe {
+            aetheris_eval_semantic_video_bottleneck_shield(
+                10_000, 35_000, 1_000, 5_000, 0b11, 0b11,
+                10, 100, 1_000, 100, 3, 2,
+                10_000, 20_000, 1_000, 50_000, 0, 1_000, 2_000,
+                1, 0, &mut admit, &mut force_tail, &mut auth, &mut flags,
+            )
+        };
+        assert_eq!(rc_sb, 4);
+        assert_eq!(admit, 0);
+        assert_eq!(force_tail, 1);
+
+        let p = [0i64, 1_000, 2_000, 3_000, 4_000, 5_000];
+        let mut allowed = 0u8;
+        let mut max_dq = 0u64;
+        // SAFETY: `p` has 6 initialized entries and outputs reference stack locals.
+        let rc_b5 = unsafe {
+            aetheris_eval_bernstein5_spline_channel_bounds(
+                p.as_ptr(), 5_000, 5_000, 0, 100_000,
+                -100_000, 100_000, 500_000, 50_000_000,
+                1_000, 50_000, 50, 65_536,
+                &mut allowed, &mut max_dq, &mut flags,
+            )
+        };
+        assert_eq!(rc_b5, 0);
+        assert_eq!(allowed, 1);
+        assert_eq!(max_dq, 100_000);
+
+        let mut perm = 0u8;
+        let mut tq = 0u32;
+        let mut st = 0u32;
+        let mut regen = 0u8;
+        // SAFETY: All output pointers reference initialized local stack variables.
+        let rc_128 = unsafe {
+            aetheris_eval_128dof_electric_bus_regen_and_tendon(
+                99, u64::MAX, u64::MAX, 2,
+                0, 0, 0, 0, 0, 1_000,
+                -2_000_000, 5_000_000, 1_000_000,
+                48_000, 40_000, 58_000,
+                100_000, 100_000, 100_000,
+                &mut perm, &mut tq, &mut st, &mut regen, &mut flags,
+            )
+        };
+        assert_eq!(rc_128, 5);
+        assert_eq!(perm, 1);
+        assert_eq!(regen, 1);
+        assert_eq!(tq, 32_768);
+
+        let j_ovp = eval_world_action_token_and_128dof_json(
+            r#"{"mode":"electric_128dof","joint_index":99,"bus_voltage_mv":60000,"bus_ovp_regen_crit_mv":58000}"#,
+        );
+        assert!(j_ovp.contains(r#""permitted":false"#));
+        let j_b = eval_world_action_token_and_128dof_json(
+            r#"{"mode":"bernstein5_bounds","p_urad":[0,1000,2000,3000,4000,5000],"tail_p4_urad":5000,"tail_p5_urad":5500,"live_dq_urad_s":100000}"#,
+        );
+        assert!(j_b.contains(r#""allowed":false"#));
     }
 }

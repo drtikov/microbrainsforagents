@@ -33,7 +33,14 @@ int main() {
   for (unsigned i=0;i<22;++i)
     assert(std::abs(blend(i,20)-aetheris_rt_raised_cosine_blend(i,20))<1e-6);
   const auto alloc_before_cabi = allocations;
-  assert(aetheris_rt_abi_version() == 0x003B0001u);
+  assert(aetheris_rt_abi_version() == 0x003C0001u);
+  std::uint8_t v60_perm = 0, v60_regen = 0;
+  std::uint32_t v60_tq = 0, v60_st = 0, v60_flags = 0;
+  assert(aetheris_eval_128dof_electric_bus_regen_and_tendon(
+             99, ~0ULL, ~0ULL, 2, 0, 0, 0, 0, 0, 1000, -2000000, 5000000, 1000000,
+             48000, 40000, 58000, 100000, 100000, 100000,
+             &v60_perm, &v60_tq, &v60_st, &v60_regen, &v60_flags) == 5 &&
+         v60_perm == 1 && v60_regen == 1 && v60_tq == 32768u);
   std::uint8_t v58_max = 0, v58_retry = 0, v58_cov = 0;
   std::uint32_t v58_flags = 0;
   assert(aetheris_rt_verify_receiver_grade_retry(2, 0, 2, 1, 0, 1, 1, &v58_max, &v58_retry, &v58_cov, &v58_flags) == 0 && v58_retry == 1 && v58_cov == 1);

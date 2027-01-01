@@ -6,7 +6,7 @@
 **Inspection pilot** — synthetic CPU replay, seed 0. The supervisor verified 7 of 14 assigned missions including injected faults. The study compared 7 strategies on 1 fixture family. Policy decision `retained`.
 <!-- inspection-metrics:end -->
 
-**Kani inventory** — 164 declared, 20 fast, 144 additional nightly. [Scope and required witnesses](docs/KANI_CURRENT.md). Execution requires matching CI evidence.
+**Kani inventory** — 170 declared, 22 fast, 148 additional nightly. [Scope and required witnesses](docs/KANI_CURRENT.md). Execution requires matching CI evidence.
 
 [![Python 3.10+](https://img.shields.io/badge/python-3.10+-blue.svg)](https://www.python.org/downloads/)
 [![License: Apache 2.0](https://img.shields.io/badge/License-Apache_2.0-blue.svg)](LICENSE)
@@ -143,7 +143,7 @@ cd microbrainsforagents
 pip install -e .
 ```
 
-Importing `aetheris_microbrains` is side-effect clean: it does **not** mutate `sys.path` or shadow top-level project modules (`core`, `tools`, `memory`, `evolution`). Base installation (`pip install aetheris-microbrains`) has **zero third-party runtime dependencies**: all **308 security modules** use pure Python stdlib (`aetheris verify-core --strict`).
+Importing `aetheris_microbrains` is side-effect clean: it does **not** mutate `sys.path` or shadow top-level project modules (`core`, `tools`, `memory`, `evolution`). Base installation (`pip install aetheris-microbrains`) has **zero third-party runtime dependencies**: all **310 security modules** use pure Python stdlib (`aetheris verify-core --strict`).
 
 * **Naming clarity:** Repository name is `microbrainsforagents`, `pip` package name is `aetheris-microbrains`, and the Python import package is `aetheris_microbrains`.
 
@@ -167,7 +167,7 @@ See the [fleet evaluation guide](docs/FLEET_EVALUATION.md) for reproducible free
 
 ```bash
 aetheris install <claude|grok|devin|cline|mcode|ouroboros|prime|kimi|zcode|openhands|codex|antigravity|hermes|qoder|qwen|openclaw|opencode|kilocode|pi|omp|dsh|auto>
-aetheris verify-core --strict                                        # Verify pure-stdlib core isolation (308 core / 164 lab)
+aetheris verify-core --strict                                        # Verify pure-stdlib core isolation (310 core / 164 lab)
 aetheris verify-domains --strict --json                              # Statically check declarative domain cartridges (53/53)
 aetheris verify-bundle ./embodied_bundle --strict --json             # Hardware-offline ONNX/manifest policy bundle gate (M1)
 aetheris policy-ir-check                                             # Verify single-source policy_ir.json parity (Python & Rust)
@@ -1010,7 +1010,7 @@ Catching broken syntax, missing variables, or leaked keys locally in 1.3 ms stop
 Shields sensitive files (`.env`, `.ssh/`, `credentials.json`), prevents destructive commands (`rm -rf`, `DROP DATABASE`), and catches hidden code execution tricks (`eval`, `base64` decode into `exec`).
 
 ### 3. ⏱️ Sub-2 ms Overhead Ceiling (Latency Is Only Useful With Clean Abstention)
-Runs strictly on the Python standard library across its **308 core security modules** (plus optional zero-dependency Rust shim `aetheris-gate`), with pure NumPy reserved for optional Layer-2 routing and lab research modules. Sub-2 ms evaluation ensures the gate adds negligible overhead, **but speed alone is worthless if a router guesses wrong and starves the model of a needed tool**. That is why Layer 2 pairs fast routing with explicit conformal abstention (`abstain_reason`, `fallback_triggered`), full-catalog fallback, and empirical per-model capability twins (`economics_ledger.py`).
+Runs strictly on the Python standard library across its **310 core security modules** (plus optional zero-dependency Rust shim `aetheris-gate`), with pure NumPy reserved for optional Layer-2 routing and lab research modules. Sub-2 ms evaluation ensures the gate adds negligible overhead, **but speed alone is worthless if a router guesses wrong and starves the model of a needed tool**. That is why Layer 2 pairs fast routing with explicit conformal abstention (`abstain_reason`, `fallback_triggered`), full-catalog fallback, and empirical per-model capability twins (`economics_ledger.py`).
 
 ### 4. 🧭 Reliable Escalations, Safe Fallbacks & Audit Trail
 - **Safe Timeout Contracts & Fail-Closed Boundaries:** When an action needs human review (`ask`), an explicit timeout is set (default: 300s). If nobody answers, it **fails closed** (`default_on_timeout: "deny"`)—silence never grants permission. Missing context (e.g. unsupplied `file_content` for ambiguous diffs) likewise degrades safely to `"ask"` rather than auto-allowing.
@@ -1116,7 +1116,7 @@ Install `.[world]` for local dynamics experiments. Start with `aetheris world fi
 ## Packaging, Minimal TCB & Pure-Stdlib Core Isolation (`verify-core`)
 
 Aetheris Microbrains strictly decouples the stdlib runtime security core from experimental lab research (`core/packaging_manifest.py`):
-- **308 Core Security Modules:** No required third-party imports on the decision path (NumPy is verified absent by `verify-core --strict`); optional integrations behind guards (tree-sitter, YAML, MuJoCo, torch/ONNX, OpenHands) are lazily imported.
+- **310 Core Security Modules:** No required third-party imports on the decision path (NumPy is verified absent by `verify-core --strict`); optional integrations behind guards (tree-sitter, YAML, MuJoCo, torch/ONNX, OpenHands) are lazily imported.
 - **12 Minimal TCB Modules** are listed in `MINIMAL_TCB_MODULES`. The pull request gate uses the AST, shell and path inspection interfaces. The policy parity command uses the Layer 0 interface. See the [runtime wiring audit](docs/RUNTIME_WIRING_AUDIT.md) for what the import graph measures and which research modules stay isolated.
 - **164 Lab/Research Modules:** Including robotics NumPy controllers, kinematic/dynamics solvers, inverse-motion proprioception, carry contracts, and VLA gating, completely isolated from pre-flight enforcement.
 - **Consolidation Roadmap:** Explicitly maps redundant experimental modules to primary engines (`CONSOLIDATION_OVERLAP_MAP`) to drive architectural pruning over uncurated sprawl.
@@ -1520,7 +1520,7 @@ The repository also includes standalone research modules (including the 18 neuro
 
 ## 🎯 Scope, Where It Fits & Alternatives
 
-* **Where Microbrains Fits:** A **pure-stdlib security core (308 modules with zero third-party runtime dependencies via `aetheris verify-core --strict`; optional `.[router]` adds `numpy` for Layer-2 routing)** for custom/local agents or harnesses that want polyglot AST diff checks, deferred-execution guards, secret brokering, allowlist-first `shlex` shell gating, Top-K tool narrowing, transactional `WorkspaceVFS`, hardware-offline embodied bundle verification, and robotics/cross-domain runtime envelopes without wiring separate cloud services.
+* **Where Microbrains Fits:** A **pure-stdlib security core (310 modules with zero third-party runtime dependencies via `aetheris verify-core --strict`; optional `.[router]` adds `numpy` for Layer-2 routing)** for custom/local agents or harnesses that want polyglot AST diff checks, deferred-execution guards, secret brokering, allowlist-first `shlex` shell gating, Top-K tool narrowing, transactional `WorkspaceVFS`, hardware-offline embodied bundle verification, and robotics/cross-domain runtime envelopes without wiring separate cloud services.
 * **Established Alternatives by Component:**
 
 | Capability | Microbrains Approach | Established Specialized Alternatives |
@@ -1564,7 +1564,7 @@ pytest aetheris_microbrains/tests -q
 
 | Area | Current Evidence Base | Explicitly Open / Not Claimed |
 | :--- | :--- | :--- |
-| **Stdlib Core, Mini-OS 1–25, SEC-1–8, M1–M3, 76 Domains** | Verified in `pytest` (unit/crash-recovery/differential-fuzz/API tests), `verify-core --strict` (`308` core / `164` lab), and `verify-domains --strict --conformance --paired-hazards` (`53/53` static cartridge spec checks, `76/76` software contract checks stratified across Tiers 1–4 in `spec/capability_tiers.json`, `90/90` synthetic paired controls). | Domain envelopes/cartridges are software policy guardrails, not certified SCADA/SIL-4/medical/fusion interlocks; SEC-2/SEC-7 enforce mandatory replay sequence binding when `prod`/`embodied` profiles or `require_replay_guard=True` are active, and `sealed_taints` prevent subagent Macaroon taint laundering; SEC-5/SEC-6 add strict prime-order subgroup (`[8]P != O`, `[L]P == O`) & canonicality Ed25519 verification + DNS-pinned content-addressed asset resolution. Pure-Python `PyLong` signing is non-constant-time (`AETHERIS_ED25519_FORBID_PYTHON_SIGN=1` / `AETHERIS_ED25519_EXTERNAL_SIGN_ONLY=1` / HSM `precomputed_signature` recommended for high-value keys). |
+| **Stdlib Core, Mini-OS 1–25, SEC-1–8, M1–M3, 76 Domains** | Verified in `pytest` (unit/crash-recovery/differential-fuzz/API tests), `verify-core --strict` (`310` core / `164` lab), and `verify-domains --strict --conformance --paired-hazards` (`53/53` static cartridge spec checks, `76/76` software contract checks stratified across Tiers 1–4 in `spec/capability_tiers.json`, `90/90` synthetic paired controls). | Domain envelopes/cartridges are software policy guardrails, not certified SCADA/SIL-4/medical/fusion interlocks; SEC-2/SEC-7 enforce mandatory replay sequence binding when `prod`/`embodied` profiles or `require_replay_guard=True` are active, and `sealed_taints` prevent subagent Macaroon taint laundering; SEC-5/SEC-6 add strict prime-order subgroup (`[8]P != O`, `[L]P == O`) & canonicality Ed25519 verification + DNS-pinned content-addressed asset resolution. Pure-Python `PyLong` signing is non-constant-time (`AETHERIS_ED25519_FORBID_PYTHON_SIGN=1` / `AETHERIS_ED25519_EXTERNAL_SIGN_ONLY=1` / HSM `precomputed_signature` recommended for high-value keys). |
 | **Rust Kernel, WASM & `#![no_std]` TCB** | `cargo test` (`aetheris-rt-core` & `aetheris-gate`), `cargo clippy`, Node WASM SDK tests, 200-trial Rust↔Python differential fuzzing (`SEC-8`), and Rust↔Python FFI parity (`R17`–`R21`). | [Bounded verification scope](docs/KANI_CURRENT.md). ChaCha20-Poly1305 WAL and custom `#![no_std]` / Python Ed25519 implementations have not yet had independent third-party cryptographic review; `ebpf_lsm_manifest` is an `export_spec` JSON manifest. |
 | **Robotics (`R1–R18`) & Isaac/ROS 2** | Unit/FFI math tests (`pytest`), `aetheris robo-bench` (`6/6` synthetic scenarios), and `aetheris robo-hil-bench` (analytical fallback / optional MuJoCo). | Live physical robot braking trials ($T_0 \to T_1 \to T_2$), live Isaac Sim GPU validation, live CycloneDDS hardware validation, and ISO 10218/15066 certification remain open. |
 | **Coding Agent Efficiency** | Deterministic 7-host trace suite (`benchmark_harness.py`, `420` calls), offline `SWE-bench Lite` patch checks, and single exploratory $N=1$ Codex run (`-58.3%` input tokens). | Multi-task live-LLM SWE-bench A/B trials ($N \ge 10$ per task across hosts) remain planned (Phase IX). |

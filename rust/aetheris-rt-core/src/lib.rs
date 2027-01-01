@@ -52,6 +52,7 @@ pub mod wave2_sre_iam_clinical_and_mobility_tcb;
 pub mod wave3_industrial_sis_cryo_fab_and_env_lockdown_tcb;
 pub mod wave4_maritime_civil_water_telecom_and_ui_witness_tcb;
 pub mod wave5_complete_tier1_autonomy_sterile_ag_and_governance_tcb;
+pub mod world_action_token_and_128dof_tcb;
 
 #[cfg(any(test, kani))]
 mod assurance;

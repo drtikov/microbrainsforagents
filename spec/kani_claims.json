@@ -1643,6 +1643,66 @@
         "goal_164_1",
         "goal_164_2"
       ]
+    },
+    {
+      "harness": "formal_proofs::kani_proofs::proof_semantic_bottleneck_frozen_or_skewed_camera_vetoes_blind_motion",
+      "lane": "fast",
+      "scope": "Symbolic multi-camera quorum, AoI age, inter-camera skew, and frozen-latent delta under motion prove any blind-vision fault denies transformer admission and forces the safe-stop tail.",
+      "excluded": "Raw pixel-to-latent neural encoder weights",
+      "required_covers": [
+        "goal_165_1",
+        "goal_165_2"
+      ]
+    },
+    {
+      "harness": "formal_proofs::kani_proofs::proof_visuo_proprioceptive_collision_contradiction_forces_safe_tail_or_derate",
+      "lane": "nightly",
+      "scope": "Symbolic visual free-space claim, proprioceptive collision detection, and conformal OOD score prove contradictions force safe-stop tail (verdict 6), critical OOD denies (verdict 7), and mild OOD derates authority in [1, 65536].",
+      "excluded": "Multi-modal sensor fusion calibration distributions",
+      "required_covers": [
+        "goal_166_1",
+        "goal_166_2"
+      ]
+    },
+    {
+      "harness": "formal_proofs::kani_proofs::proof_bernstein5_convex_hull_and_hodograph_guarantee_continuous_bounds",
+      "lane": "fast",
+      "scope": "Symbolic degree-5 Bernstein control points and continuous normalized time s_q16 prove accepted spline channels remain strictly within [q_min, q_max] at every interpolated instant.",
+      "excluded": "Higher-order (>=6) polynomial spline families",
+      "required_covers": [
+        "goal_167_1",
+        "goal_167_2"
+      ]
+    },
+    {
+      "harness": "formal_proofs::kani_proofs::proof_bernstein5_tail_rejects_nonzero_terminal_velocity_or_c1_jump",
+      "lane": "nightly",
+      "scope": "Symbolic tail terminal control points and onset velocity derivative prove non-zero terminal tail velocity or C1 discontinuity always rejects admission.",
+      "excluded": "Continuous-time motor current loop dynamics below 1 kHz",
+      "required_covers": [
+        "goal_168_1",
+        "goal_168_2"
+      ]
+    },
+    {
+      "harness": "formal_proofs::kani_proofs::proof_u128_joint_mask_enforces_exact_0_to_127_actuator_isolation",
+      "lane": "nightly",
+      "scope": "Symbolic actuator index (0..255) and u128 mask halves (lo, hi) prove indices >= 128 are always rejected and indices 0..127 match the exact capability bit.",
+      "excluded": "Actuator banks exceeding 128 drives",
+      "required_covers": [
+        "goal_169_1",
+        "goal_169_2"
+      ]
+    },
+    {
+      "harness": "formal_proofs::kani_proofs::proof_128dof_bidirectional_bus_prevents_regen_ovp_and_preserves_balance_priority",
+      "lane": "nightly",
+      "scope": "Symbolic regenerative braking power, DC-bus voltage, motoring ceiling, and tier demands prove OVP hard cutoff, bounded regen clamping, and monotonic Balance >= Arm >= Hand power priority.",
+      "excluded": "Switching inverter parasitic inductance transients",
+      "required_covers": [
+        "goal_170_1",
+        "goal_170_2"
+      ]
     }
   ]
 }

@@ -18,7 +18,7 @@ from typing import Any, Dict, Optional, Sequence, Tuple
 
 from .rust_shim import find_aetheris_gate_cdylib
 
-EXPECTED_RT_ABI_VERSION = 0x003B0001
+EXPECTED_RT_ABI_VERSION = 0x003C0001
 
 
 def _i128_to_parts(val: int) -> Tuple[int, int]:
@@ -4066,6 +4066,188 @@ class NativeRTCoreBridge:
         )
         return (rc, bool(out_allowed.value != 0), bool(out_escalatable.value != 0), int(out_flags.value))
 
+    def eval_semantic_video_bottleneck_shield(
+        self,
+        *,
+        oldest_cam_age_us: int,
+        max_cam_age_us: int,
+        inter_cam_skew_us: int,
+        max_skew_us: int,
+        required_cam_mask: int,
+        active_cam_mask: int,
+        latent_l1_delta_q16: int,
+        freeze_delta_floor_q16: int,
+        joint_speed_l1_mrad_s: int,
+        moving_speed_floor_mrad_s: int,
+        consecutive_frozen_ticks: int,
+        max_frozen_ticks: int,
+        min_token_norm_q16: int,
+        max_token_norm_q16: int,
+        norm_floor_q16: int,
+        norm_ceil_q16: int,
+        ood_score_q16: int,
+        ood_warn_q16: int,
+        ood_crit_q16: int,
+        visual_claims_free_space: bool,
+        proprioceptive_collision_detected: bool,
+    ) -> Tuple[int, bool, bool, int, int]:
+        self.call_count += 1
+        self.last_symbol = "aetheris_eval_semantic_video_bottleneck_shield"
+        out_admit = ctypes.c_uint8(0)
+        out_force_tail = ctypes.c_uint8(0)
+        out_auth = ctypes.c_uint32(0)
+        out_flags = ctypes.c_uint32(0)
+        rc = int(
+            self._lib.aetheris_eval_semantic_video_bottleneck_shield(
+                ctypes.c_uint64(max(0, int(oldest_cam_age_us)) & 0xFFFF_FFFF_FFFF_FFFF),
+                ctypes.c_uint64(max(0, int(max_cam_age_us)) & 0xFFFF_FFFF_FFFF_FFFF),
+                ctypes.c_uint64(max(0, int(inter_cam_skew_us)) & 0xFFFF_FFFF_FFFF_FFFF),
+                ctypes.c_uint64(max(0, int(max_skew_us)) & 0xFFFF_FFFF_FFFF_FFFF),
+                ctypes.c_uint32(max(0, int(required_cam_mask)) & 0xFFFF_FFFF),
+                ctypes.c_uint32(max(0, int(active_cam_mask)) & 0xFFFF_FFFF),
+                ctypes.c_uint32(max(0, int(latent_l1_delta_q16)) & 0xFFFF_FFFF),
+                ctypes.c_uint32(max(0, int(freeze_delta_floor_q16)) & 0xFFFF_FFFF),
+                ctypes.c_uint32(max(0, int(joint_speed_l1_mrad_s)) & 0xFFFF_FFFF),
+                ctypes.c_uint32(max(0, int(moving_speed_floor_mrad_s)) & 0xFFFF_FFFF),
+                ctypes.c_uint16(max(0, int(consecutive_frozen_ticks)) & 0xFFFF),
+                ctypes.c_uint16(max(0, int(max_frozen_ticks)) & 0xFFFF),
+                ctypes.c_uint32(max(0, int(min_token_norm_q16)) & 0xFFFF_FFFF),
+                ctypes.c_uint32(max(0, int(max_token_norm_q16)) & 0xFFFF_FFFF),
+                ctypes.c_uint32(max(0, int(norm_floor_q16)) & 0xFFFF_FFFF),
+                ctypes.c_uint32(max(0, int(norm_ceil_q16)) & 0xFFFF_FFFF),
+                ctypes.c_uint32(max(0, int(ood_score_q16)) & 0xFFFF_FFFF),
+                ctypes.c_uint32(max(0, int(ood_warn_q16)) & 0xFFFF_FFFF),
+                ctypes.c_uint32(max(0, int(ood_crit_q16)) & 0xFFFF_FFFF),
+                ctypes.c_uint8(1 if visual_claims_free_space else 0),
+                ctypes.c_uint8(1 if proprioceptive_collision_detected else 0),
+                ctypes.byref(out_admit),
+                ctypes.byref(out_force_tail),
+                ctypes.byref(out_auth),
+                ctypes.byref(out_flags),
+            )
+        )
+        return (
+            rc,
+            bool(out_admit.value != 0),
+            bool(out_force_tail.value != 0),
+            int(out_auth.value),
+            int(out_flags.value),
+        )
+
+    def eval_bernstein5_spline_channel_bounds(
+        self,
+        *,
+        p_urad: Sequence[int],
+        tail_p4_urad: int,
+        tail_p5_urad: int,
+        live_q_urad: int,
+        live_dq_urad_s: int,
+        q_min_urad: int,
+        q_max_urad: int,
+        dq_max_urad_s: int,
+        ddq_max_urad_s2: int,
+        c0_splice_tol_urad: int,
+        c1_splice_tol_urad_s: int,
+        duration_ms: int,
+        authority_scale_q16: int,
+    ) -> Tuple[int, bool, int, int]:
+        if len(p_urad) != 6:
+            return (1, False, 0, 1 << 0)
+        self.call_count += 1
+        self.last_symbol = "aetheris_eval_bernstein5_spline_channel_bounds"
+        p_arr = (ctypes.c_int64 * 6)(*(int(x) for x in p_urad))
+        out_allowed = ctypes.c_uint8(0)
+        out_max_dq = ctypes.c_uint64(0)
+        out_flags = ctypes.c_uint32(0)
+        rc = int(
+            self._lib.aetheris_eval_bernstein5_spline_channel_bounds(
+                p_arr,
+                ctypes.c_int64(int(tail_p4_urad)),
+                ctypes.c_int64(int(tail_p5_urad)),
+                ctypes.c_int64(int(live_q_urad)),
+                ctypes.c_int64(int(live_dq_urad_s)),
+                ctypes.c_int64(int(q_min_urad)),
+                ctypes.c_int64(int(q_max_urad)),
+                ctypes.c_int64(int(dq_max_urad_s)),
+                ctypes.c_int64(int(ddq_max_urad_s2)),
+                ctypes.c_int64(int(c0_splice_tol_urad)),
+                ctypes.c_int64(int(c1_splice_tol_urad_s)),
+                ctypes.c_uint32(max(0, int(duration_ms)) & 0xFFFF_FFFF),
+                ctypes.c_uint32(max(0, int(authority_scale_q16)) & 0xFFFF_FFFF),
+                ctypes.byref(out_allowed),
+                ctypes.byref(out_max_dq),
+                ctypes.byref(out_flags),
+            )
+        )
+        return (rc, bool(out_allowed.value != 0), int(out_max_dq.value), int(out_flags.value))
+
+    def eval_128dof_electric_bus_regen_and_tendon(
+        self,
+        *,
+        joint_index: int,
+        allowed_mask_lo: int,
+        allowed_mask_hi: int,
+        priority_tier: int,
+        is_tendon_drive: bool,
+        tendon_tension_mn: int,
+        tendon_min_pretension_mn: int,
+        tendon_max_snap_mn: int,
+        stiffness_energy_req_mj: int,
+        tank_available_mj: int,
+        net_bus_power_mw: int,
+        max_motoring_power_mw: int,
+        max_regen_absorb_mw: int,
+        bus_voltage_mv: int,
+        bus_uvlo_crit_mv: int,
+        bus_ovp_regen_crit_mv: int,
+        tier0_power_req_mw: int,
+        tier1_power_req_mw: int,
+        tier2_power_req_mw: int,
+    ) -> Tuple[int, bool, int, int, bool, int]:
+        self.call_count += 1
+        self.last_symbol = "aetheris_eval_128dof_electric_bus_regen_and_tendon"
+        out_perm = ctypes.c_uint8(0)
+        out_tq = ctypes.c_uint32(0)
+        out_st = ctypes.c_uint32(0)
+        out_regen = ctypes.c_uint8(0)
+        out_flags = ctypes.c_uint32(0)
+        rc = int(
+            self._lib.aetheris_eval_128dof_electric_bus_regen_and_tendon(
+                ctypes.c_uint8(max(0, int(joint_index)) & 0xFF),
+                ctypes.c_uint64(int(allowed_mask_lo) & 0xFFFF_FFFF_FFFF_FFFF),
+                ctypes.c_uint64(int(allowed_mask_hi) & 0xFFFF_FFFF_FFFF_FFFF),
+                ctypes.c_uint8(max(0, int(priority_tier)) & 0xFF),
+                ctypes.c_uint8(1 if is_tendon_drive else 0),
+                ctypes.c_int64(int(tendon_tension_mn)),
+                ctypes.c_int64(int(tendon_min_pretension_mn)),
+                ctypes.c_int64(int(tendon_max_snap_mn)),
+                ctypes.c_uint64(max(0, int(stiffness_energy_req_mj)) & 0xFFFF_FFFF_FFFF_FFFF),
+                ctypes.c_uint64(max(0, int(tank_available_mj)) & 0xFFFF_FFFF_FFFF_FFFF),
+                ctypes.c_int64(int(net_bus_power_mw)),
+                ctypes.c_uint64(max(0, int(max_motoring_power_mw)) & 0xFFFF_FFFF_FFFF_FFFF),
+                ctypes.c_uint64(max(0, int(max_regen_absorb_mw)) & 0xFFFF_FFFF_FFFF_FFFF),
+                ctypes.c_uint32(max(0, int(bus_voltage_mv)) & 0xFFFF_FFFF),
+                ctypes.c_uint32(max(0, int(bus_uvlo_crit_mv)) & 0xFFFF_FFFF),
+                ctypes.c_uint32(max(0, int(bus_ovp_regen_crit_mv)) & 0xFFFF_FFFF),
+                ctypes.c_uint64(max(0, int(tier0_power_req_mw)) & 0xFFFF_FFFF_FFFF_FFFF),
+                ctypes.c_uint64(max(0, int(tier1_power_req_mw)) & 0xFFFF_FFFF_FFFF_FFFF),
+                ctypes.c_uint64(max(0, int(tier2_power_req_mw)) & 0xFFFF_FFFF_FFFF_FFFF),
+                ctypes.byref(out_perm),
+                ctypes.byref(out_tq),
+                ctypes.byref(out_st),
+                ctypes.byref(out_regen),
+                ctypes.byref(out_flags),
+            )
+        )
+        return (
+            rc,
+            bool(out_perm.value != 0),
+            int(out_tq.value),
+            int(out_st.value),
+            bool(out_regen.value != 0),
+            int(out_flags.value),
+        )
+
 
 def _bind_symbols(lib: ctypes.CDLL) -> Optional[int]:
     if not hasattr(lib, "aetheris_rt_abi_version"):
@@ -4148,6 +4330,9 @@ def _bind_symbols(lib: ctypes.CDLL) -> Optional[int]:
         "aetheris_eval_hook_coexistence_invariants",
         "aetheris_eval_telemetry_stream_continuity",
         "aetheris_eval_approval_bound_escalation",
+        "aetheris_eval_semantic_video_bottleneck_shield",
+        "aetheris_eval_bernstein5_spline_channel_bounds",
+        "aetheris_eval_128dof_electric_bus_regen_and_tendon",
     )
     for sym in required:
         if not hasattr(lib, sym):
@@ -4774,6 +4959,38 @@ def _bind_symbols(lib: ctypes.CDLL) -> Optional[int]:
         u8_p, u8_p, u32_p,
     ]
     lib.aetheris_eval_approval_bound_escalation.restype = ctypes.c_uint8
+    i64_p = ctypes.POINTER(ctypes.c_int64)
+    u64_p = ctypes.POINTER(ctypes.c_uint64)
+    lib.aetheris_eval_semantic_video_bottleneck_shield.argtypes = [
+        ctypes.c_uint64, ctypes.c_uint64, ctypes.c_uint64, ctypes.c_uint64,
+        ctypes.c_uint32, ctypes.c_uint32, ctypes.c_uint32, ctypes.c_uint32,
+        ctypes.c_uint32, ctypes.c_uint32, ctypes.c_uint16, ctypes.c_uint16,
+        ctypes.c_uint32, ctypes.c_uint32, ctypes.c_uint32, ctypes.c_uint32,
+        ctypes.c_uint32, ctypes.c_uint32, ctypes.c_uint32,
+        ctypes.c_uint8, ctypes.c_uint8,
+        u8_p, u8_p, u32_p, u32_p,
+    ]
+    lib.aetheris_eval_semantic_video_bottleneck_shield.restype = ctypes.c_uint8
+    lib.aetheris_eval_bernstein5_spline_channel_bounds.argtypes = [
+        i64_p,
+        ctypes.c_int64, ctypes.c_int64, ctypes.c_int64, ctypes.c_int64,
+        ctypes.c_int64, ctypes.c_int64, ctypes.c_int64, ctypes.c_int64,
+        ctypes.c_int64, ctypes.c_int64,
+        ctypes.c_uint32, ctypes.c_uint32,
+        u8_p, u64_p, u32_p,
+    ]
+    lib.aetheris_eval_bernstein5_spline_channel_bounds.restype = ctypes.c_uint8
+    lib.aetheris_eval_128dof_electric_bus_regen_and_tendon.argtypes = [
+        ctypes.c_uint8, ctypes.c_uint64, ctypes.c_uint64, ctypes.c_uint8,
+        ctypes.c_uint8,
+        ctypes.c_int64, ctypes.c_int64, ctypes.c_int64,
+        ctypes.c_uint64, ctypes.c_uint64,
+        ctypes.c_int64, ctypes.c_uint64, ctypes.c_uint64,
+        ctypes.c_uint32, ctypes.c_uint32, ctypes.c_uint32,
+        ctypes.c_uint64, ctypes.c_uint64, ctypes.c_uint64,
+        u8_p, u32_p, u32_p, u8_p, u32_p,
+    ]
+    lib.aetheris_eval_128dof_electric_bus_regen_and_tendon.restype = ctypes.c_uint8
     return ver
 
 
@@ -5842,3 +6059,319 @@ def eval_approval_bound_escalation_py(
     if nonce_already_consumed:
         return (8, False, True, 1 << 7)
     return (0, True, True, 0)
+
+
+_Q16_ONE_V60 = 65_536
+
+
+def _ratio_q16_v60(avail: int, req: int) -> int:
+    if req <= 0 or avail >= req:
+        return _Q16_ONE_V60
+    if avail <= 0:
+        return 0
+    return min(_Q16_ONE_V60, (int(avail) * _Q16_ONE_V60) // int(req))
+
+
+def eval_semantic_video_bottleneck_shield_py(
+    *,
+    oldest_cam_age_us: int,
+    max_cam_age_us: int = 35_000,
+    inter_cam_skew_us: int = 0,
+    max_skew_us: int = 5_000,
+    required_cam_mask: int = 0b11,
+    active_cam_mask: int = 0b11,
+    latent_l1_delta_q16: int = 5_000,
+    freeze_delta_floor_q16: int = 100,
+    joint_speed_l1_mrad_s: int = 0,
+    moving_speed_floor_mrad_s: int = 50,
+    consecutive_frozen_ticks: int = 0,
+    max_frozen_ticks: int = 2,
+    min_token_norm_q16: int = 10_000,
+    max_token_norm_q16: int = 20_000,
+    norm_floor_q16: int = 1_000,
+    norm_ceil_q16: int = 500_000,
+    ood_score_q16: int = 0,
+    ood_warn_q16: int = 65_536,
+    ood_crit_q16: int = 131_072,
+    visual_claims_free_space: bool = True,
+    proprioceptive_collision_detected: bool = False,
+    use_native: bool = True,
+) -> Tuple[int, bool, bool, int, int]:
+    """Bit-exact Python/Rust dispatcher for v0.60.0 semantic video bottleneck firewall."""
+    if use_native:
+        bridge = get_native_rt_bridge()
+        if bridge is not None:
+            return bridge.eval_semantic_video_bottleneck_shield(
+                oldest_cam_age_us=oldest_cam_age_us,
+                max_cam_age_us=max_cam_age_us,
+                inter_cam_skew_us=inter_cam_skew_us,
+                max_skew_us=max_skew_us,
+                required_cam_mask=required_cam_mask,
+                active_cam_mask=active_cam_mask,
+                latent_l1_delta_q16=latent_l1_delta_q16,
+                freeze_delta_floor_q16=freeze_delta_floor_q16,
+                joint_speed_l1_mrad_s=joint_speed_l1_mrad_s,
+                moving_speed_floor_mrad_s=moving_speed_floor_mrad_s,
+                consecutive_frozen_ticks=consecutive_frozen_ticks,
+                max_frozen_ticks=max_frozen_ticks,
+                min_token_norm_q16=min_token_norm_q16,
+                max_token_norm_q16=max_token_norm_q16,
+                norm_floor_q16=norm_floor_q16,
+                norm_ceil_q16=norm_ceil_q16,
+                ood_score_q16=ood_score_q16,
+                ood_warn_q16=ood_warn_q16,
+                ood_crit_q16=ood_crit_q16,
+                visual_claims_free_space=visual_claims_free_space,
+                proprioceptive_collision_detected=proprioceptive_collision_detected,
+            )
+    flags = 0
+    req_m = max(0, int(required_cam_mask)) & 0xFFFF_FFFF
+    act_m = max(0, int(active_cam_mask)) & 0xFFFF_FFFF
+    if (req_m & (~act_m & 0xFFFF_FFFF)) != 0:
+        flags |= 1 << 0
+    age = max(0, int(oldest_cam_age_us))
+    m_age = max(0, int(max_cam_age_us))
+    if m_age == 0 or age > m_age:
+        flags |= 1 << 1
+    if max(0, int(inter_cam_skew_us)) > max(0, int(max_skew_us)):
+        flags |= 1 << 2
+    eff_fz = max(1, max(0, int(max_frozen_ticks)) & 0xFFFF)
+    if (
+        max(0, int(joint_speed_l1_mrad_s)) > max(0, int(moving_speed_floor_mrad_s))
+        and max(0, int(latent_l1_delta_q16)) <= max(0, int(freeze_delta_floor_q16))
+        and (max(0, int(consecutive_frozen_ticks)) & 0xFFFF) >= eff_fz
+    ):
+        flags |= 1 << 3
+    nf = max(0, int(norm_floor_q16))
+    nc = max(0, int(norm_ceil_q16))
+    n_lo = max(0, int(min_token_norm_q16))
+    n_hi = max(0, int(max_token_norm_q16))
+    if nf > nc or n_lo < nf or n_hi > nc:
+        flags |= 1 << 4
+    if visual_claims_free_space and proprioceptive_collision_detected:
+        flags |= 1 << 5
+    ow = max(0, int(ood_warn_q16)) & 0xFFFF_FFFF
+    oc = max(0, int(ood_crit_q16)) & 0xFFFF_FFFF
+    eff_crit = min(0xFFFF_FFFF, ow + 1) if oc <= ow else oc
+    oscore = max(0, int(ood_score_q16)) & 0xFFFF_FFFF
+    if oscore >= eff_crit:
+        flags |= 1 << 6
+    elif oscore > ow:
+        flags |= 1 << 7
+
+    for bit in range(7):
+        if flags & (1 << bit):
+            return (bit + 1, False, True, 0, flags)
+    if flags & (1 << 7):
+        span = eff_crit - ow
+        rem = eff_crit - oscore
+        raw = (rem * _Q16_ONE_V60) // span
+        scale = max(1, min(_Q16_ONE_V60, raw))
+        return (8, True, False, scale, flags)
+    return (0, True, False, _Q16_ONE_V60, 0)
+
+
+def eval_bernstein5_spline_channel_bounds_py(
+    *,
+    p_urad: Sequence[int],
+    tail_p4_urad: int,
+    tail_p5_urad: int,
+    live_q_urad: int,
+    live_dq_urad_s: int,
+    q_min_urad: int,
+    q_max_urad: int,
+    dq_max_urad_s: int,
+    ddq_max_urad_s2: int,
+    c0_splice_tol_urad: int,
+    c1_splice_tol_urad_s: int,
+    duration_ms: int = 50,
+    authority_scale_q16: int = _Q16_ONE_V60,
+    use_native: bool = True,
+) -> Tuple[int, bool, int, int]:
+    """Bit-exact Python/Rust dispatcher for v0.60.0 degree-5 Bernstein continuous bounds."""
+    if len(p_urad) != 6:
+        return (1, False, 0, 1 << 0)
+    if use_native:
+        bridge = get_native_rt_bridge()
+        if bridge is not None:
+            return bridge.eval_bernstein5_spline_channel_bounds(
+                p_urad=p_urad,
+                tail_p4_urad=tail_p4_urad,
+                tail_p5_urad=tail_p5_urad,
+                live_q_urad=live_q_urad,
+                live_dq_urad_s=live_dq_urad_s,
+                q_min_urad=q_min_urad,
+                q_max_urad=q_max_urad,
+                dq_max_urad_s=dq_max_urad_s,
+                ddq_max_urad_s2=ddq_max_urad_s2,
+                c0_splice_tol_urad=c0_splice_tol_urad,
+                c1_splice_tol_urad_s=c1_splice_tol_urad_s,
+                duration_ms=duration_ms,
+                authority_scale_q16=authority_scale_q16,
+            )
+    dur = int(duration_ms)
+    qlo, qhi = int(q_min_urad), int(q_max_urad)
+    dqm, ddqm = int(dq_max_urad_s), int(ddq_max_urad_s2)
+    c0t, c1t = int(c0_splice_tol_urad), int(c1_splice_tol_urad_s)
+    auth = int(authority_scale_q16)
+    if dur <= 0 or dur > 10_000 or qlo > qhi or dqm <= 0 or ddqm <= 0 or c0t < 0 or c1t < 0 or auth <= 0 or auth > _Q16_ONE_V60:
+        return (1, False, 0, 1 << 0)
+    ps = [int(x) for x in p_urad]
+    flags = 0
+    if abs(ps[0] - int(live_q_urad)) > c0t:
+        flags |= 1 << 1
+    if abs(5_000 * (ps[1] - ps[0]) - int(live_dq_urad_s) * dur) > c1t * dur:
+        flags |= 1 << 2
+    for pv in ps:
+        if pv < qlo or pv > qhi:
+            flags |= 1 << 3
+    eff_dq_max = (dqm * auth) // _Q16_ONE_V60
+    max_dq = 0
+    for j in range(5):
+        diff = abs(ps[j + 1] - ps[j])
+        dq_j = (5_000 * diff) // dur
+        if dq_j > max_dq:
+            max_dq = dq_j
+        if 5_000 * diff > eff_dq_max * dur:
+            flags |= 1 << 4
+    dur_sq = dur * dur
+    for k in range(4):
+        d2 = abs(ps[k + 2] - 2 * ps[k + 1] + ps[k])
+        if 20_000_000 * d2 > ddqm * dur_sq:
+            flags |= 1 << 5
+    tp4, tp5 = int(tail_p4_urad), int(tail_p5_urad)
+    if tp5 != tp4 or tp5 < qlo or tp5 > qhi:
+        flags |= 1 << 6
+    for bit in range(1, 7):
+        if flags & (1 << bit):
+            return (bit + 1, False, min(0xFFFF_FFFF_FFFF_FFFF, max_dq), flags)
+    return (0, True, min(0xFFFF_FFFF_FFFF_FFFF, max_dq), 0)
+
+
+def sample_bernstein5_q16_py(p_urad: Sequence[int], s_q16: int) -> int:
+    """Bit-exact integer 5-stage De Casteljau evaluation on `s_q16 in [0, 65536]`."""
+    s = max(0, min(_Q16_ONE_V60, int(s_q16)))
+    oms = _Q16_ONE_V60 - s
+    buf = [int(x) for x in p_urad[:6]]
+    level = 5
+    while level > 0:
+        for i in range(level):
+            a, b = buf[i], buf[i + 1]
+            lo, hi = (a, b) if a < b else (b, a)
+            # Match Rust truncated-toward-zero division for exact parity.
+            num = oms * a + s * b
+            interp = int(num / _Q16_ONE_V60) if num < 0 else (num // _Q16_ONE_V60)
+            buf[i] = max(lo, min(hi, interp))
+        level -= 1
+    return buf[0]
+
+
+def eval_128dof_electric_bus_regen_and_tendon_py(
+    *,
+    joint_index: int,
+    allowed_mask_lo: int,
+    allowed_mask_hi: int,
+    priority_tier: int = 0,
+    is_tendon_drive: bool = False,
+    tendon_tension_mn: int = 0,
+    tendon_min_pretension_mn: int = 0,
+    tendon_max_snap_mn: int = 100_000,
+    stiffness_energy_req_mj: int = 0,
+    tank_available_mj: int = 1_000_000,
+    net_bus_power_mw: int = 0,
+    max_motoring_power_mw: int = 5_000_000,
+    max_regen_absorb_mw: int = 1_000_000,
+    bus_voltage_mv: int = 48_000,
+    bus_uvlo_crit_mv: int = 40_000,
+    bus_ovp_regen_crit_mv: int = 58_000,
+    tier0_power_req_mw: int = 0,
+    tier1_power_req_mw: int = 0,
+    tier2_power_req_mw: int = 0,
+    use_native: bool = True,
+) -> Tuple[int, bool, int, int, bool, int]:
+    """Bit-exact Python/Rust dispatcher for v0.60.0 `128-DoF` (`u128`) electric bus/regen/tendon TCB."""
+    if use_native:
+        bridge = get_native_rt_bridge()
+        if bridge is not None:
+            return bridge.eval_128dof_electric_bus_regen_and_tendon(
+                joint_index=joint_index,
+                allowed_mask_lo=allowed_mask_lo,
+                allowed_mask_hi=allowed_mask_hi,
+                priority_tier=priority_tier,
+                is_tendon_drive=is_tendon_drive,
+                tendon_tension_mn=tendon_tension_mn,
+                tendon_min_pretension_mn=tendon_min_pretension_mn,
+                tendon_max_snap_mn=tendon_max_snap_mn,
+                stiffness_energy_req_mj=stiffness_energy_req_mj,
+                tank_available_mj=tank_available_mj,
+                net_bus_power_mw=net_bus_power_mw,
+                max_motoring_power_mw=max_motoring_power_mw,
+                max_regen_absorb_mw=max_regen_absorb_mw,
+                bus_voltage_mv=bus_voltage_mv,
+                bus_uvlo_crit_mv=bus_uvlo_crit_mv,
+                bus_ovp_regen_crit_mv=bus_ovp_regen_crit_mv,
+                tier0_power_req_mw=tier0_power_req_mw,
+                tier1_power_req_mw=tier1_power_req_mw,
+                tier2_power_req_mw=tier2_power_req_mw,
+            )
+    ji = max(0, int(joint_index)) & 0xFF
+    mlo = int(allowed_mask_lo) & 0xFFFF_FFFF_FFFF_FFFF
+    mhi = int(allowed_mask_hi) & 0xFFFF_FFFF_FFFF_FFFF
+    if ji < 64:
+        mask_ok = bool((mlo >> ji) & 1)
+    elif ji < 128:
+        mask_ok = bool((mhi >> (ji - 64)) & 1)
+    else:
+        mask_ok = False
+    if not mask_ok:
+        return (1, False, 0, 0, False, 1 << 0)
+
+    if is_tendon_drive:
+        tmin, tmax, tcur = int(tendon_min_pretension_mn), int(tendon_max_snap_mn), int(tendon_tension_mn)
+        if tmin < 0 or tmin > tmax or tcur < tmin or tcur > tmax:
+            return (2, False, 0, 0, False, 1 << 1)
+
+    bv = max(0, int(bus_voltage_mv))
+    uvlo = max(0, int(bus_uvlo_crit_mv))
+    ovp = max(0, int(bus_ovp_regen_crit_mv))
+    if uvlo >= ovp or bv >= ovp:
+        return (4, False, 0, 0, True, 1 << 3)
+    if bv <= uvlo:
+        return (3, False, 0, 0, False, 1 << 2)
+
+    flags = 0
+    stiff_q16 = _ratio_q16_v60(max(0, int(tank_available_mj)), max(0, int(stiffness_energy_req_mj)))
+    if stiff_q16 < _Q16_ONE_V60:
+        flags |= 1 << 4
+
+    regen_clamped = False
+    regen_scale = _Q16_ONE_V60
+    net_p = int(net_bus_power_mw)
+    max_reg = max(0, int(max_regen_absorb_mw))
+    if net_p < 0 and (-net_p) > max_reg:
+        regen_clamped = True
+        flags |= 1 << 5
+        regen_scale = _ratio_q16_v60(max_reg, -net_p)
+
+    max_mot = max(0, int(max_motoring_power_mw))
+    t0 = max(0, int(tier0_power_req_mw))
+    t1 = max(0, int(tier1_power_req_mw))
+    t2 = max(0, int(tier2_power_req_mw))
+    t0_s = _ratio_q16_v60(max_mot, t0)
+    rem1 = max(0, max_mot - t0)
+    t1_s = _ratio_q16_v60(rem1, t1)
+    rem2 = max(0, rem1 - t1)
+    t2_s = _ratio_q16_v60(rem2, t2)
+    pt = max(0, int(priority_tier)) & 0xFF
+    tier_scale = t0_s if pt == 0 else (t1_s if pt == 1 else t2_s)
+    if tier_scale < _Q16_ONE_V60:
+        flags |= 1 << 6
+
+    torque_scale = min(tier_scale, regen_scale)
+    if regen_clamped:
+        verdict = 5
+    elif torque_scale < _Q16_ONE_V60 or stiff_q16 < _Q16_ONE_V60:
+        verdict = 6
+    else:
+        verdict = 0
+    return (verdict, True, torque_scale, stiff_q16, regen_clamped, flags)

@@ -58,7 +58,7 @@ from aetheris_microbrains.core.otel_exporter import build_otlp_logs_payload, bui
 def test_v059_rust_cabi_and_python_parity() -> None:
     bridge = get_native_rt_bridge()
     if bridge is not None:
-        assert bridge.abi_version == EXPECTED_RT_ABI_VERSION == 0x003B0001
+        assert bridge.abi_version == EXPECTED_RT_ABI_VERSION == 0x003C0001
 
     py_hc = eval_hook_coexistence_invariants_py(
         foreign_before=2,

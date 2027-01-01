@@ -155,6 +155,8 @@ TIER0_STRICT_FIREWALL_MODULES: Set[str] = set(MINIMAL_TCB_MODULES) | {
     "core/hook_coexistence",
     "core/clawmetry_bridge",
     "core/approval_bound_escalation",
+    "core/semantic_video_bottleneck_guard",
+    "core/high_dim_action_token_arbiter",
 }
 
 FORBIDDEN_TIER0_PREFIXES = (

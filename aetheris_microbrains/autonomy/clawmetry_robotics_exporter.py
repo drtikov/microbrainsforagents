@@ -291,6 +291,7 @@ def export_workcell_effect_to_clawmetry_journal(
     environment: str = "simulation",
     journal_dir: Optional[Path | str] = None,
     sample_joints: Optional[Sequence[Dict[str, Any]]] = None,
+    vla_token_witness: Optional[Dict[str, Any]] = None,
 ) -> Dict[str, Any]:
     """Export an enrolled workcell `effect-bundle/3` + `physical-witness/2` into `/asimov` format."""
     res_block = effect_bundle_v3.get("result") if isinstance(effect_bundle_v3.get("result"), dict) else {}
@@ -337,15 +338,23 @@ def export_workcell_effect_to_clawmetry_journal(
             mcap_digest=mcap_digest,
         ),
     )
-    exp.emit(
-        "command.witnessed",
-        {
-            "effect_bundle_digest": bundle_digest,
-            "physical_transition_observed": pw_status,
-            "physical_witness": pw_eff,
-            "max_sends_ceiling": 1,
-        },
-    )
+    cmd_payload: Dict[str, Any] = {
+        "effect_bundle_digest": bundle_digest,
+        "physical_transition_observed": pw_status,
+        "physical_witness": pw_eff,
+        "max_sends_ceiling": 1,
+    }
+    if isinstance(vla_token_witness, dict):
+        cmd_payload["vla_token_witness"] = {
+            "schema": vla_token_witness.get("schema"),
+            "token_dim": vla_token_witness.get("token_dim"),
+            "n_actuators": vla_token_witness.get("n_actuators"),
+            "authority_scale_q16": vla_token_witness.get("authority_scale_q16"),
+            "bottleneck_verdict": vla_token_witness.get("bottleneck_verdict"),
+            "regen_clamped": vla_token_witness.get("regen_clamped"),
+            "raw_action_token_sha256": vla_token_witness.get("raw_action_token_sha256"),
+        }
+    exp.emit("command.witnessed", cmd_payload)
     outcome = "verified_physical" if pw_status == "pass" else ("failed_physical" if pw_status == "fail" else "unknown")
     st = exp.close(outcome=outcome, physical_witness_verdict=pw_status)
     return {"ok": True, "outcome": outcome, "status": st}

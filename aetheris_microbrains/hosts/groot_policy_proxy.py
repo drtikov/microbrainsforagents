@@ -70,6 +70,8 @@ class GR00TPolicySafetyProxy:
         max_aoi_s: float = 0.15,
         step_dt_ns: int = 20_000_000,
         apfx_slot: Optional[CertifiedPrefixSlot] = None,
+        apfx_v3_slot: Optional[Any] = None,
+        semantic_bottleneck_shield: Optional[Any] = None,
         fallback_kd: float = 2.0,
     ) -> None:
         self.policy_client = policy_client
@@ -79,6 +81,8 @@ class GR00TPolicySafetyProxy:
         self.max_aoi_s = float(max_aoi_s)
         self.step_dt_ns = int(step_dt_ns)
         self.apfx_slot = apfx_slot
+        self.apfx_v3_slot = apfx_v3_slot
+        self.semantic_bottleneck_shield = semantic_bottleneck_shield
         self.fallback_kd = float(fallback_kd)
 
     def get_action(
@@ -166,6 +170,71 @@ class GR00TPolicySafetyProxy:
         raw_action = self.policy_client.get_action(dict(observations))
         elapsed = (time.monotonic_ns() - started) / 1e9
         eff_now += elapsed
+        if observations.get("control_mode") == "world_action_token_10k":
+            from ..core.high_dim_action_token_arbiter import ActionToken10kLayout, BernsteinActionTokenArbiter
+
+            eff_ns = time.monotonic_ns() if t_issued_ns is None else int(t_issued_ns)
+            auth_q16 = 65_536
+            sem_rep = None
+            bf = observations.get("semantic_bottleneck_frame")
+            if bf is not None and self.semantic_bottleneck_shield is not None:
+                sem_rep = self.semantic_bottleneck_shield.evaluate(
+                    bf,
+                    now_ns=eff_ns,
+                    joint_velocities_rad_s=observations.get("current_dq") or (),
+                    proprioceptive_collision=bool(observations.get("proprioceptive_collision", False)),
+                    gmo_residual_nm=float(observations.get("gmo_residual_nm", 0.0)),
+                )
+                if not sem_rep["admit_to_transformer"]:
+                    return {
+                        "allowed": False,
+                        "reason": sem_rep["reason"],
+                        "safe_action": None,
+                        "k_safe": 0,
+                        "apfx_seq": None,
+                        "semantic_bottleneck": sem_rep,
+                    }
+                auth_q16 = int(sem_rep["authority_scale_q16"])
+            c_per_act = int(observations.get("coords_per_actuator", 100))
+            n_act = self.profile.n_dof
+            arb = BernsteinActionTokenArbiter(
+                layout=ActionToken10kLayout(n_actuators=n_act, coords_per_actuator=c_per_act),
+                q_min=self.profile.q_min,
+                q_max=self.profile.q_max,
+                dq_max=self.profile.dq_max,
+                fallback_kd=self.fallback_kd,
+            )
+            adm = arb.admit_token(
+                raw_action,
+                live_q=observations.get("current_q") or [0.0] * n_act,
+                live_dq=observations.get("current_dq") or [0.0] * n_act,
+                authority_scale_q16=auth_q16,
+                semantic_digest=str(sem_rep["semantic_digest"]) if sem_rep else "",
+                cam_frame_set_hash=str(sem_rep["frame_set_sha256"]) if sem_rep else "",
+            )
+            if not adm["admitted"]:
+                return {
+                    "allowed": False,
+                    "reason": adm["reason"],
+                    "safe_action": None,
+                    "k_safe": 0,
+                    "apfx_seq": None,
+                    "semantic_bottleneck": sem_rep,
+                }
+            seq_v3 = None
+            if self.apfx_v3_slot is not None:
+                seq_v3 = self.apfx_v3_slot.write_spline_token(
+                    adm["channels"], t_issued_ns=eff_ns, authority_q16=auth_q16, fallback_kd=self.fallback_kd
+                )
+            return {
+                "allowed": True,
+                "reason": "world_action_token_10k_certified",
+                "safe_action": raw_action,
+                "k_safe": 1,
+                "apfx_seq": seq_v3,
+                "semantic_bottleneck": sem_rep,
+                "vla_token_witness": adm["vla_token_witness"],
+            }
         if obs_ts is not None and eff_now - obs_f >= self.max_aoi_s:
             return refuse("groot_stale_observation")
         if self.apfx_slot is not None:

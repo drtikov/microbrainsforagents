@@ -387,6 +387,49 @@ MUTATIONS: Tuple[Tuple[str, str, str, str], ...] = (
             "assert rc == 1 and allowed is False and esc is False"
         ),
     ),
+    (
+        "semantic_bottleneck_ignores_frozen_encoder_while_moving",
+        "core/native_rt_bridge.py",
+        "and (max(0, int(consecutive_frozen_ticks)) & 0xFFFF) >= eff_fz",
+        "and False and (max(0, int(consecutive_frozen_ticks)) & 0xFFFF) >= eff_fz",
+        (
+            "from aetheris_microbrains.core.native_rt_bridge import eval_semantic_video_bottleneck_shield_py; "
+            "rc, admit, tail, auth, _ = eval_semantic_video_bottleneck_shield_py("
+            "oldest_cam_age_us=10_000, latent_l1_delta_q16=0, joint_speed_l1_mrad_s=1_000, "
+            "consecutive_frozen_ticks=3, max_frozen_ticks=2, use_native=False); "
+            "assert rc == 4 and admit is False and tail is True and auth == 0"
+        ),
+    ),
+    (
+        "bernstein5_skips_hodograph_velocity_bound",
+        "core/native_rt_bridge.py",
+        "if 5_000 * diff > eff_dq_max * dur:",
+        "if False and 5_000 * diff > eff_dq_max * dur:",
+        (
+            "from aetheris_microbrains.core.native_rt_bridge import eval_bernstein5_spline_channel_bounds_py; "
+            "rc, allowed, _, _ = eval_bernstein5_spline_channel_bounds_py("
+            "p_urad=[0, 0, 50_000, 50_000, 50_000, 50_000], tail_p4_urad=50_000, tail_p5_urad=50_000, "
+            "live_q_urad=0, live_dq_urad_s=0, q_min_urad=-1_000_000, q_max_urad=1_000_000, "
+            "dq_max_urad_s=500_000, ddq_max_urad_s2=1_000_000_000, "
+            "c0_splice_tol_urad=10_000, c1_splice_tol_urad_s=100_000, "
+            "duration_ms=50, authority_scale_q16=65_536, use_native=False); "
+            "assert rc == 5 and allowed is False"
+        ),
+    ),
+    (
+        "electric_128dof_ignores_regen_ovp_trip",
+        "core/native_rt_bridge.py",
+        "if uvlo >= ovp or bv >= ovp:",
+        "if False and (uvlo >= ovp or bv >= ovp):",
+        (
+            "from aetheris_microbrains.core.native_rt_bridge import eval_128dof_electric_bus_regen_and_tendon_py; "
+            "rc, permitted, _, _, _, _ = eval_128dof_electric_bus_regen_and_tendon_py("
+            "joint_index=99, allowed_mask_lo=(1 << 64) - 1, allowed_mask_hi=(1 << 64) - 1, "
+            "bus_voltage_mv=60_000, bus_uvlo_crit_mv=40_000, bus_ovp_regen_crit_mv=58_000, "
+            "use_native=False); "
+            "assert rc == 4 and permitted is False"
+        ),
+    ),
 )
 
 

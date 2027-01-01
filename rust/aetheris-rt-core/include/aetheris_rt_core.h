@@ -543,6 +543,83 @@ uint8_t aetheris_rt_verify_physical_dwell_witness(
     uint32_t *out_flags
 );
 
+/** Evaluate v0.60.0 semantic video bottleneck firewall (`semantic-bottleneck-shield/1`). */
+uint8_t aetheris_eval_semantic_video_bottleneck_shield(
+    uint64_t oldest_cam_age_us,
+    uint64_t max_cam_age_us,
+    uint64_t inter_cam_skew_us,
+    uint64_t max_skew_us,
+    uint32_t required_cam_mask,
+    uint32_t active_cam_mask,
+    uint32_t latent_l1_delta_q16,
+    uint32_t freeze_delta_floor_q16,
+    uint32_t joint_speed_l1_mrad_s,
+    uint32_t moving_speed_floor_mrad_s,
+    uint16_t consecutive_frozen_ticks,
+    uint16_t max_frozen_ticks,
+    uint32_t min_token_norm_q16,
+    uint32_t max_token_norm_q16,
+    uint32_t norm_floor_q16,
+    uint32_t norm_ceil_q16,
+    uint32_t ood_score_q16,
+    uint32_t ood_warn_q16,
+    uint32_t ood_crit_q16,
+    uint8_t visual_claims_free_space,
+    uint8_t proprioceptive_collision_detected,
+    uint8_t *out_admit,
+    uint8_t *out_force_tail,
+    uint32_t *out_authority_q16,
+    uint32_t *out_flags
+);
+
+/** Evaluate v0.60.0 degree-5 Bernstein convex-hull & hodograph continuous-time bounds. */
+uint8_t aetheris_eval_bernstein5_spline_channel_bounds(
+    const int64_t *p_ptr,
+    int64_t tail_p4_urad,
+    int64_t tail_p5_urad,
+    int64_t live_q_urad,
+    int64_t live_dq_urad_s,
+    int64_t q_min_urad,
+    int64_t q_max_urad,
+    int64_t dq_max_urad_s,
+    int64_t ddq_max_urad_s2,
+    int64_t c0_splice_tol_urad,
+    int64_t c1_splice_tol_urad_s,
+    uint32_t duration_ms,
+    uint32_t authority_scale_q16,
+    uint8_t *out_allowed,
+    uint64_t *out_max_dq_urad_s,
+    uint32_t *out_flags
+);
+
+/** Evaluate v0.60.0 128-DoF (u128) electric humanoid bidirectional bus / regen-OVP / tendon TCB. */
+uint8_t aetheris_eval_128dof_electric_bus_regen_and_tendon(
+    uint8_t joint_index,
+    uint64_t allowed_mask_lo,
+    uint64_t allowed_mask_hi,
+    uint8_t priority_tier,
+    uint8_t is_tendon_drive,
+    int64_t tendon_tension_mn,
+    int64_t tendon_min_pretension_mn,
+    int64_t tendon_max_snap_mn,
+    uint64_t stiffness_energy_req_mj,
+    uint64_t tank_available_mj,
+    int64_t net_bus_power_mw,
+    uint64_t max_motoring_power_mw,
+    uint64_t max_regen_absorb_mw,
+    uint32_t bus_voltage_mv,
+    uint32_t bus_uvlo_crit_mv,
+    uint32_t bus_ovp_regen_crit_mv,
+    uint64_t tier0_power_req_mw,
+    uint64_t tier1_power_req_mw,
+    uint64_t tier2_power_req_mw,
+    uint8_t *out_permitted,
+    uint32_t *out_torque_scale_q16,
+    uint32_t *out_stiffness_scale_q16,
+    uint8_t *out_regen_clamped,
+    uint32_t *out_flags
+);
+
 #ifdef __cplusplus
 }
 #endif

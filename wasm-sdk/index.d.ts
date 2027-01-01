@@ -168,6 +168,15 @@ export interface AetherisWasmGate {
    * bounded 16-node `CausalEffectDAG` ambiguity freeze, canonical lock order, and physical dwell witness.
    */
   evalCrossBoundarySagaAndPhysicalFinality(payload: string | Record<string, unknown>): Record<string, unknown>;
+  /**
+   * Evaluate `v0.59.0` ClawMetry hook coexistence, telemetry continuity & approval-bound escalation.
+   */
+  evalClawmetryObservabilityAndApproval(payload: string | Record<string, unknown>): Record<string, unknown>;
+  /**
+   * Evaluate `v0.60.0` semantic video bottleneck firewall, degree-5 Bernstein continuous bounds,
+   * and `128-DoF` (`u128`) electric humanoid bidirectional bus / regen-OVP / tendon TCB.
+   */
+  evalWorldActionTokenAnd128Dof(payload: string | Record<string, unknown>): Record<string, unknown>;
 }
 
 /**

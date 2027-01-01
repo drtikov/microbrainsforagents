@@ -6423,6 +6423,227 @@ mod kani_proofs {
         kani::cover!(hard_veto != 0 && ext_allow, "goal_164_1");
         kani::cover!(hard_veto != 0 && !ext_allow, "goal_164_2");
     }
+
+    #[kani::proof]
+    fn proof_semantic_bottleneck_frozen_or_skewed_camera_vetoes_blind_motion() {
+        use crate::world_action_token_and_128dof_tcb::eval_semantic_video_bottleneck_shield;
+
+        let oldest_age: u64 = kani::any();
+        let max_age: u64 = kani::any();
+        let skew: u64 = kani::any();
+        let max_skew: u64 = kani::any();
+        let req_mask: u32 = kani::any();
+        let act_mask: u32 = kani::any();
+        let lat_delta: u32 = kani::any();
+        let freeze_floor: u32 = kani::any();
+        let speed: u32 = kani::any();
+        let speed_floor: u32 = kani::any();
+        let frozen_ticks: u16 = kani::any();
+        let max_frozen: u16 = kani::any();
+
+        let d = eval_semantic_video_bottleneck_shield(
+            oldest_age, max_age, skew, max_skew, req_mask, act_mask,
+            lat_delta, freeze_floor, speed, speed_floor, frozen_ticks, max_frozen,
+            10_000, 20_000, 1_000, 50_000, 100, 1_000, 2_000,
+            false, false,
+        );
+        let eff_max_frozen = if max_frozen == 0 { 1 } else { max_frozen };
+        let bad_quorum = (req_mask & !act_mask) != 0;
+        let bad_age = max_age == 0 || oldest_age > max_age;
+        let bad_skew = skew > max_skew;
+        let is_frozen = speed > speed_floor && lat_delta <= freeze_floor && frozen_ticks >= eff_max_frozen;
+        if bad_quorum || bad_age || bad_skew || is_frozen {
+            assert!(!d.admit_to_transformer);
+            assert!(d.force_safe_stop_tail);
+            assert_eq!(d.authority_scale_q16, 0);
+        }
+        kani::cover!(d.admit_to_transformer, "goal_165_1");
+        kani::cover!(is_frozen && !d.admit_to_transformer, "goal_165_2");
+    }
+
+    #[kani::proof]
+    fn proof_visuo_proprioceptive_collision_contradiction_forces_safe_tail_or_derate() {
+        use crate::world_action_token_and_128dof_tcb::{
+            eval_semantic_video_bottleneck_shield, Q16_ONE_U32,
+        };
+
+        let ood: u32 = kani::any();
+        let warn: u32 = kani::any();
+        let crit: u32 = kani::any();
+        let vis_free: bool = kani::any();
+        let prop_hit: bool = kani::any();
+
+        let d = eval_semantic_video_bottleneck_shield(
+            10_000, 35_000, 1_000, 5_000, 0b11, 0b11,
+            5_000, 100, 1_000, 100, 0, 3,
+            10_000, 20_000, 1_000, 50_000, ood, warn, crit,
+            vis_free, prop_hit,
+        );
+        let eff_crit = if crit <= warn { warn.saturating_add(1) } else { crit };
+        if vis_free && prop_hit {
+            assert!(!d.admit_to_transformer);
+            assert!(d.force_safe_stop_tail);
+            assert_eq!(d.verdict, 6);
+        } else if ood >= eff_crit {
+            assert!(!d.admit_to_transformer);
+            assert!(d.force_safe_stop_tail);
+            assert_eq!(d.verdict, 7);
+        } else if ood > warn {
+            assert!(d.admit_to_transformer);
+            assert!(!d.force_safe_stop_tail);
+            assert!(d.authority_scale_q16 >= 1 && d.authority_scale_q16 <= Q16_ONE_U32);
+            assert_eq!(d.verdict, 8);
+        }
+        kani::cover!(vis_free && prop_hit, "goal_166_1");
+        kani::cover!(!vis_free && ood > warn && ood < eff_crit, "goal_166_2");
+    }
+
+    #[kani::proof]
+    #[kani::unwind(8)]
+    fn proof_bernstein5_convex_hull_and_hodograph_guarantee_continuous_bounds() {
+        use crate::world_action_token_and_128dof_tcb::{
+            eval_bernstein5_spline_channel_bounds, sample_bernstein5_q16, Q16_ONE_U32,
+        };
+
+        let p0: i16 = kani::any();
+        let p1: i16 = kani::any();
+        let p2: i16 = kani::any();
+        let p3: i16 = kani::any();
+        let p4: i16 = kani::any();
+        let p5: i16 = kani::any();
+        let s_q16: u32 = kani::any();
+        let q_min: i16 = kani::any();
+        let q_max: i16 = kani::any();
+        let p = [
+            p0 as i64, p1 as i64, p2 as i64, p3 as i64, p4 as i64, p5 as i64,
+        ];
+        let d = eval_bernstein5_spline_channel_bounds(
+            &p, p5 as i64, p5 as i64, p0 as i64, 0,
+            q_min as i64, q_max as i64, 1_000_000, 100_000_000,
+            100_000, 10_000_000, 50, Q16_ONE_U32,
+        );
+        if d.allowed {
+            let q_s = sample_bernstein5_q16(&p, s_q16);
+            assert!(q_s >= q_min as i64 && q_s <= q_max as i64);
+        }
+        kani::cover!(d.allowed, "goal_167_1");
+        kani::cover!(!d.allowed, "goal_167_2");
+    }
+
+    #[kani::proof]
+    #[kani::unwind(8)]
+    fn proof_bernstein5_tail_rejects_nonzero_terminal_velocity_or_c1_jump() {
+        use crate::world_action_token_and_128dof_tcb::{
+            eval_bernstein5_spline_channel_bounds, Q16_ONE_U32,
+        };
+
+        let tail_p4: i32 = kani::any();
+        let tail_p5: i32 = kani::any();
+        let p1: i32 = kani::any();
+        let p = [0i64, p1 as i64, 0, 0, 0, 0];
+        let d = eval_bernstein5_spline_channel_bounds(
+            &p, tail_p4 as i64, tail_p5 as i64, 0, 0,
+            -1_000_000, 1_000_000, 5_000_000, 500_000_000,
+            10_000, 50_000, 50, Q16_ONE_U32,
+        );
+        if tail_p4 != tail_p5 {
+            assert!(!d.allowed);
+        }
+        let c1_jump = (5_000i128 * (p1 as i128)).abs() > 50_000i128 * 50i128;
+        if c1_jump {
+            assert!(!d.allowed);
+        }
+        kani::cover!(tail_p4 != tail_p5 && !d.allowed, "goal_168_1");
+        kani::cover!(c1_jump && !d.allowed, "goal_168_2");
+    }
+
+    #[kani::proof]
+    fn proof_u128_joint_mask_enforces_exact_0_to_127_actuator_isolation() {
+        use crate::world_action_token_and_128dof_tcb::eval_128dof_electric_bus_regen_and_tendon_tcb;
+
+        let idx: u8 = kani::any();
+        let lo: u64 = kani::any();
+        let hi: u64 = kani::any();
+
+        let d = eval_128dof_electric_bus_regen_and_tendon_tcb(
+            idx, lo, hi, 0,
+            false, 0, 0, 0,
+            100, 1_000,
+            10_000, 100_000, 50_000,
+            48_000, 40_000, 60_000,
+            10_000, 10_000, 10_000,
+        );
+        let bit_ok = if idx < 64 {
+            ((lo >> idx) & 1) != 0
+        } else if idx < 128 {
+            ((hi >> (idx - 64)) & 1) != 0
+        } else {
+            false
+        };
+        assert_eq!(d.permitted, bit_ok);
+        if idx >= 128 {
+            assert!(!d.permitted);
+            assert_eq!(d.verdict, 1);
+        }
+        kani::cover!(idx >= 64 && idx < 128 && d.permitted, "goal_169_1");
+        kani::cover!(idx >= 128 && !d.permitted, "goal_169_2");
+    }
+
+    #[kani::proof]
+    fn proof_128dof_bidirectional_bus_prevents_regen_ovp_and_preserves_balance_priority() {
+        use crate::world_action_token_and_128dof_tcb::{
+            eval_128dof_electric_bus_regen_and_tendon_tcb, Q16_ONE_U32,
+        };
+
+        let regen_mag: u32 = kani::any();
+        let max_regen: u32 = kani::any();
+        let bus_v: u32 = kani::any();
+        let max_mot: u32 = kani::any();
+        let tier_req: u32 = kani::any();
+
+        let d_ovp = eval_128dof_electric_bus_regen_and_tendon_tcb(
+            99, u64::MAX, u64::MAX, 0,
+            false, 0, 0, 0,
+            10, 100,
+            -(regen_mag as i64), max_mot as u64, max_regen as u64,
+            bus_v, 40_000, 60_000,
+            tier_req as u64, tier_req as u64, tier_req as u64,
+        );
+        if bus_v >= 60_000 {
+            assert!(!d_ovp.permitted);
+            assert_eq!(d_ovp.verdict, 4);
+        } else if bus_v > 40_000 && (regen_mag as u64) > (max_regen as u64) {
+            assert!(d_ovp.regen_clamped);
+            assert!(((regen_mag as u128) * (d_ovp.torque_scale_q16 as u128)) / (Q16_ONE_U32 as u128) <= max_regen as u128);
+        }
+
+        let d0 = eval_128dof_electric_bus_regen_and_tendon_tcb(
+            0, u64::MAX, u64::MAX, 0,
+            false, 0, 0, 0, 0, 100,
+            1_000, max_mot as u64, 50_000,
+            48_000, 40_000, 60_000,
+            tier_req as u64, tier_req as u64, tier_req as u64,
+        );
+        let d1 = eval_128dof_electric_bus_regen_and_tendon_tcb(
+            36, u64::MAX, u64::MAX, 1,
+            false, 0, 0, 0, 0, 100,
+            1_000, max_mot as u64, 50_000,
+            48_000, 40_000, 60_000,
+            tier_req as u64, tier_req as u64, tier_req as u64,
+        );
+        let d2 = eval_128dof_electric_bus_regen_and_tendon_tcb(
+            99, u64::MAX, u64::MAX, 2,
+            false, 0, 0, 0, 0, 100,
+            1_000, max_mot as u64, 50_000,
+            48_000, 40_000, 60_000,
+            tier_req as u64, tier_req as u64, tier_req as u64,
+        );
+        assert!(d0.torque_scale_q16 >= d1.torque_scale_q16);
+        assert!(d1.torque_scale_q16 >= d2.torque_scale_q16);
+
+        kani::cover!(bus_v >= 60_000, "goal_170_1");
+        kani::cover!(bus_v > 40_000 && bus_v < 60_000 && d_ovp.regen_clamped, "goal_170_2");
+    }
 }
 
 #[cfg(test)]

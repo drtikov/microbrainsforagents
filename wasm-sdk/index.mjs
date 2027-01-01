@@ -95,6 +95,7 @@ export async function loadAetherisWasm(wasmPath = undefined) {
   const wasmEvalIndoubtContentionAndIdentifiability = exports.aetheris_wasm_eval_indoubt_contention_and_identifiability ?? null;
   const wasmEvalCrossBoundarySagaAndPhysicalFinality = exports.aetheris_wasm_eval_cross_boundary_saga_and_physical_finality ?? null;
   const wasmEvalClawmetryObservabilityAndApproval = exports.aetheris_wasm_eval_clawmetry_observability_and_approval ?? null;
+  const wasmEvalWorldActionTokenAnd128Dof = exports.aetheris_wasm_eval_world_action_token_and_128dof ?? null;
 
   /**
    * Allocate and copy a UTF-8 string into WASM linear memory.
@@ -575,6 +576,14 @@ export async function loadAetherisWasm(wasmPath = undefined) {
     );
   }
 
+  function evalWorldActionTokenAnd128Dof(payload) {
+    return _callJsonExport(
+      wasmEvalWorldActionTokenAnd128Dof,
+      "aetheris_wasm_eval_world_action_token_and_128dof",
+      payload,
+    );
+  }
+
   return {
     evalPretool,
     evalPretoolWithBundle,
@@ -595,6 +604,7 @@ export async function loadAetherisWasm(wasmPath = undefined) {
     evalIndoubtContentionAndIdentifiability,
     evalCrossBoundarySagaAndPhysicalFinality,
     evalClawmetryObservabilityAndApproval,
+    evalWorldActionTokenAnd128Dof,
     scrub,
     filterTeleopCbf,
     watchdogScale,

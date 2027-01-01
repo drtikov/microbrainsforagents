@@ -551,5 +551,53 @@ describe("@aetheris/gate-wasm SDK", { skip: WASM_MISSING_SKIP }, () => {
     });
     assert.equal(v59Ab.allowed, false);
     assert.equal(v59Ab.verdict, 4);
+
+    const v60Sb = gate.evalWorldActionTokenAnd128Dof({
+      mode: "semantic_bottleneck",
+      oldest_cam_age_us: 10000,
+      max_cam_age_us: 35000,
+      inter_cam_skew_us: 1000,
+      max_skew_us: 5000,
+      required_cam_mask: 3,
+      active_cam_mask: 3,
+      latent_l1_delta_q16: 5,
+      freeze_delta_floor_q16: 100,
+      joint_speed_l1_mrad_s: 1200,
+      moving_speed_floor_mrad_s: 50,
+      consecutive_frozen_ticks: 3,
+      max_frozen_ticks: 2,
+    });
+    assert.equal(v60Sb.admit_to_transformer, false);
+    assert.equal(v60Sb.force_safe_stop_tail, true);
+    assert.equal(v60Sb.verdict, 4);
+
+    const v60B5 = gate.evalWorldActionTokenAnd128Dof({
+      mode: "bernstein5_bounds",
+      p_urad: [0, 1000, 2000, 3000, 4000, 5000],
+      tail_p4_urad: 5000,
+      tail_p5_urad: 5000,
+      live_q_urad: 0,
+      live_dq_urad_s: 100000,
+      duration_ms: 50,
+      authority_scale_q16: 65536,
+    });
+    assert.equal(v60B5.allowed, true);
+    assert.equal(v60B5.verdict, 0);
+
+    const v60E128 = gate.evalWorldActionTokenAnd128Dof({
+      mode: "electric_128dof",
+      joint_index: 99,
+      allowed_mask_lo: -1,
+      allowed_mask_hi: -1,
+      priority_tier: 2,
+      net_bus_power_mw: -2000000,
+      max_regen_absorb_mw: 1000000,
+      bus_voltage_mv: 48000,
+      bus_uvlo_crit_mv: 40000,
+      bus_ovp_regen_crit_mv: 58000,
+    });
+    assert.equal(v60E128.permitted, true);
+    assert.equal(v60E128.regen_clamped, true);
+    assert.equal(v60E128.torque_scale_q16, 32768);
   });
 });

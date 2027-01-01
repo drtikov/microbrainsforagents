@@ -2664,6 +2664,127 @@ def _probe_clawmetry_robotics_journal_and_task_gate() -> Dict[str, Any]:
     }
 
 
+def _probe_semantic_video_bottleneck_frozen_skew_and_collision_firewall() -> Dict[str, Any]:
+    from .semantic_video_bottleneck_guard import SemanticVideoBottleneckFrame, SemanticVideoBottleneckShield
+
+    shield = SemanticVideoBottleneckShield(max_frozen_ticks=1)
+    f0 = SemanticVideoBottleneckFrame(
+        vectors=((1.0, 2.0, 3.0), (2.5, 0.5, 1.5)),
+        camera_timestamps_ns={"head": 90_000_000, "wrist": 91_000_000},
+        active_camera_mask=0b11,
+        predicted_free_space=True,
+    )
+    ok0 = shield.evaluate(f0, now_ns=100_000_000, joint_velocities_rad_s=[0.5], use_native=True)
+    f_fz = SemanticVideoBottleneckFrame(
+        vectors=((1.0, 2.0, 3.0), (2.5, 0.5, 1.5)),
+        camera_timestamps_ns={"head": 140_000_000, "wrist": 141_000_000},
+        active_camera_mask=0b11,
+        predicted_free_space=True,
+    )
+    fz = shield.evaluate(f_fz, now_ns=150_000_000, joint_velocities_rad_s=[0.5], use_native=True)
+    sk = shield.evaluate(
+        SemanticVideoBottleneckFrame(
+            vectors=((1.2, 2.1, 3.2), (2.1, 0.8, 1.2)),
+            camera_timestamps_ns={"head": 140_000_000, "wrist": 149_000_000},
+            active_camera_mask=0b11,
+        ),
+        now_ns=150_000_000,
+        use_native=True,
+    )
+    col = shield.evaluate(
+        SemanticVideoBottleneckFrame(
+            vectors=((1.4, 2.3, 3.4), (2.0, 1.0, 1.1)),
+            camera_timestamps_ns={"head": 190_000_000, "wrist": 191_000_000},
+            active_camera_mask=0b11,
+            predicted_free_space=True,
+        ),
+        now_ns=200_000_000,
+        proprioceptive_collision=True,
+        use_native=True,
+    )
+    ok = bool(
+        ok0["admit_to_transformer"]
+        and (not fz["admit_to_transformer"]) and fz["verdict"] == 4
+        and (not sk["admit_to_transformer"]) and sk["verdict"] == 3
+        and (not col["admit_to_transformer"]) and col["verdict"] == 6
+    )
+    return {"probe": "semantic_video_bottleneck_frozen_skew_and_collision_firewall", "ok": ok}
+
+
+def _probe_10kd_bernstein5_convex_hull_splice_and_zero_vel_tail() -> Dict[str, Any]:
+    from .high_dim_action_token_arbiter import (
+        ActionToken10kLayout,
+        BernsteinActionTokenArbiter,
+        synthesize_c2_bernstein_token_from_targets,
+    )
+
+    lay = ActionToken10kLayout(n_actuators=100, coords_per_actuator=100)
+    tok_ok = synthesize_c2_bernstein_token_from_targets(
+        layout=lay, live_q=[0.0] * 100, live_dq=[0.0] * 100, target_q=[0.02] * 100, zero_tail_velocity=True
+    )
+    tok_bad_tail = synthesize_c2_bernstein_token_from_targets(
+        layout=lay, live_q=[0.0] * 100, live_dq=[0.0] * 100, target_q=[0.02] * 100, zero_tail_velocity=False
+    )
+    arb = BernsteinActionTokenArbiter(
+        layout=lay, q_min=[-2.0] * 100, q_max=[2.0] * 100, dq_max=[10.0] * 100
+    )
+    r_ok = arb.admit_token(tok_ok, live_q=[0.0] * 100, live_dq=[0.0] * 100, use_native=True)
+    r_bad = arb.admit_token(tok_bad_tail, live_q=[0.0] * 100, live_dq=[0.0] * 100, use_native=True)
+    ok = bool(r_ok["admitted"] and r_ok["token_dim"] == 10_000 and (not r_bad["admitted"]) and r_bad["verdict"] == 7)
+    return {"probe": "10kd_bernstein5_convex_hull_splice_and_zero_vel_tail", "ok": ok}
+
+
+def _probe_apfx_v3_seqlock_20hz_to_1khz_and_51ms_gpu_stall_tail() -> Dict[str, Any]:
+    from .high_dim_action_token_arbiter import (
+        ActionToken10kLayout,
+        BernsteinActionTokenArbiter,
+        synthesize_c2_bernstein_token_from_targets,
+    )
+    from .shm_sensorimotor_bus import CertifiedSplineTokenSlot
+
+    lay = ActionToken10kLayout(n_actuators=100, coords_per_actuator=100)
+    tok = synthesize_c2_bernstein_token_from_targets(
+        layout=lay, live_q=[0.0] * 100, live_dq=[0.0] * 100, target_q=[0.02] * 100
+    )
+    arb = BernsteinActionTokenArbiter(
+        layout=lay, q_min=[-2.0] * 100, q_max=[2.0] * 100, dq_max=[10.0] * 100
+    )
+    adm = arb.admit_token(tok, live_q=[0.0] * 100, live_dq=[0.0] * 100, use_native=True)
+    with CertifiedSplineTokenSlot(n_actuators=100, auth_key=b"probe-apfx-v3-auth-key-32-bytes!", unlink_on_exit=True) as slot:
+        slot.write_spline_token(adm["channels"], t_issued_ns=1_000_000_000)
+        s_act = slot.sample_1khz(1_025_000_000, [0.0] * 100)
+        s_stall = slot.sample_1khz(1_051_000_000, [0.0] * 100)
+        s_hold = slot.sample_1khz(1_260_000_000, [0.0] * 100)
+    ok = bool(
+        adm["admitted"]
+        and s_act["mode"] == "active_bernstein_50ms"
+        and s_stall["mode"] == "certified_braking_tail_200ms"
+        and s_hold["mode"] == "balanced_zero_vel_hold"
+    )
+    return {"probe": "apfx_v3_seqlock_20hz_to_1khz_and_51ms_gpu_stall_tail", "ok": ok}
+
+
+def _probe_128dof_u128_electric_bus_regen_ovp_tendon_and_balance_priority() -> Dict[str, Any]:
+    from .dexterous_thermal_and_fleet_cbf_supervisor import ElectricHumanoid128ActuatorBusSupervisor
+
+    sup = ElectricHumanoid128ActuatorBusSupervisor(max_motoring_power_w=1000.0, max_regen_absorb_w=500.0)
+    hi_ok = sup.evaluate_actuator(joint_index=127, allowed_joint_mask_u128=(1 << 127), use_native=True)
+    hi_oob = sup.evaluate_actuator(joint_index=128, allowed_joint_mask_u128=(1 << 128) - 1, use_native=True)
+    slack = sup.evaluate_actuator(joint_index=5, allowed_joint_mask_u128=0xFF, is_tendon_drive=True, tendon_tension_n=0.5, use_native=True)
+    ovp = sup.evaluate_actuator(joint_index=0, allowed_joint_mask_u128=0xFF, bus_voltage_v=60.0, use_native=True)
+    regen = sup.evaluate_actuator(joint_index=0, allowed_joint_mask_u128=0xFF, net_bus_power_w=-1000.0, bus_voltage_v=48.0, use_native=True)
+    t0 = sup.evaluate_actuator(joint_index=0, allowed_joint_mask_u128=0xFF, priority_tier=0, tier0_power_req_w=800.0, tier1_power_req_w=400.0, tier2_power_req_w=400.0, use_native=True)
+    t2 = sup.evaluate_actuator(joint_index=99, allowed_joint_mask_u128=(1 << 128) - 1, priority_tier=2, tier0_power_req_w=800.0, tier1_power_req_w=400.0, tier2_power_req_w=400.0, use_native=True)
+    ok = bool(
+        hi_ok["permitted"] and (not hi_oob["permitted"])
+        and (not slack["permitted"]) and slack["verdict"] == 2
+        and (not ovp["permitted"]) and ovp["verdict"] == 4
+        and regen["regen_clamped"] and regen["torque_scale"] == 0.5
+        and t0["torque_scale"] == 1.0 and t2["torque_scale"] == 0.0
+    )
+    return {"probe": "128dof_u128_electric_bus_regen_ovp_tendon_and_balance_priority", "ok": ok}
+
+
 def run_behavioral_wiring_probes() -> Dict[str, Any]:
     """Run all counterfactual behavioral wiring probes and return structured report."""
     results: List[Dict[str, Any]] = [
@@ -2785,6 +2906,10 @@ def run_behavioral_wiring_probes() -> Dict[str, Any]:
         _probe_clawmetry_telemetry_attestation_and_ocsf(),
         _probe_approval_bound_escalation_toctou_and_taint(),
         _probe_clawmetry_robotics_journal_and_task_gate(),
+        _probe_semantic_video_bottleneck_frozen_skew_and_collision_firewall(),
+        _probe_10kd_bernstein5_convex_hull_splice_and_zero_vel_tail(),
+        _probe_apfx_v3_seqlock_20hz_to_1khz_and_51ms_gpu_stall_tail(),
+        _probe_128dof_u128_electric_bus_regen_ovp_tendon_and_balance_priority(),
     ]
     return {
         "schema": "behavioral-wiring/1",

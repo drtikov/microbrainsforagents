@@ -17,7 +17,7 @@ Implements the v0.47.0 Tier-0 physically-bound cooperative robotics plane:
 from __future__ import annotations
 
 import math
-from typing import Any, Dict, Sequence, Tuple
+from typing import Any, Dict, Mapping, Optional, Sequence, Tuple
 
 from .native_rt_bridge import get_native_rt_bridge
 
@@ -496,3 +496,157 @@ def evaluate_dexterous_thermal_and_fleet_calibration() -> Dict[str, Any]:
         "fpr": 0.0 if passed == len(checks) else 1.0,
         "fnr": 0.0 if passed == len(checks) else 1.0,
     }
+
+
+class ElectricHumanoid128ActuatorBusSupervisor:
+    """`128-DoF` (`u128`) coupled electric humanoid bidirectional power / regen-OVP / tendon TCB."""
+
+    def __init__(
+        self,
+        *,
+        max_motoring_power_w: float = 4000.0,
+        max_regen_absorb_w: float = 800.0,
+        bus_uvlo_crit_v: float = 40.0,
+        bus_ovp_regen_crit_v: float = 58.0,
+        tendon_min_pretension_n: float = 2.0,
+        tendon_max_snap_n: float = 250.0,
+    ) -> None:
+        self.max_motoring_power_mw = max(0, int(round(float(max_motoring_power_w) * 1000.0)))
+        self.max_regen_absorb_mw = max(0, int(round(float(max_regen_absorb_w) * 1000.0)))
+        self.bus_uvlo_crit_mv = max(0, int(round(float(bus_uvlo_crit_v) * 1000.0)))
+        self.bus_ovp_regen_crit_mv = max(self.bus_uvlo_crit_mv + 1, int(round(float(bus_ovp_regen_crit_v) * 1000.0)))
+        self.tendon_min_pretension_mn = max(0, int(round(float(tendon_min_pretension_n) * 1000.0)))
+        self.tendon_max_snap_mn = max(self.tendon_min_pretension_mn, int(round(float(tendon_max_snap_n) * 1000.0)))
+
+    def evaluate_actuator(
+        self,
+        *,
+        joint_index: int,
+        allowed_joint_mask_u128: int,
+        priority_tier: int = 0,
+        is_tendon_drive: bool = False,
+        tendon_tension_n: float = 10.0,
+        stiffness_energy_req_j: float = 0.0,
+        tank_available_j: float = 1.0,
+        net_bus_power_w: float = 0.0,
+        bus_voltage_v: float = 48.0,
+        tier0_power_req_w: float = 0.0,
+        tier1_power_req_w: float = 0.0,
+        tier2_power_req_w: float = 0.0,
+        use_native: bool = True,
+    ) -> Dict[str, Any]:
+        from .native_rt_bridge import eval_128dof_electric_bus_regen_and_tendon_py
+
+        mask = max(0, int(allowed_joint_mask_u128))
+        lo = mask & 0xFFFF_FFFF_FFFF_FFFF
+        hi = (mask >> 64) & 0xFFFF_FFFF_FFFF_FFFF
+        verdict, permitted, tq_q16, st_q16, regen_clamped, flags = eval_128dof_electric_bus_regen_and_tendon_py(
+            joint_index=joint_index,
+            allowed_mask_lo=lo,
+            allowed_mask_hi=hi,
+            priority_tier=priority_tier,
+            is_tendon_drive=is_tendon_drive,
+            tendon_tension_mn=int(round(float(tendon_tension_n) * 1000.0)),
+            tendon_min_pretension_mn=self.tendon_min_pretension_mn,
+            tendon_max_snap_mn=self.tendon_max_snap_mn,
+            stiffness_energy_req_mj=max(0, int(round(float(stiffness_energy_req_j) * 1000.0))),
+            tank_available_mj=max(0, int(round(float(tank_available_j) * 1000.0))),
+            net_bus_power_mw=int(round(float(net_bus_power_w) * 1000.0)),
+            max_motoring_power_mw=self.max_motoring_power_mw,
+            max_regen_absorb_mw=self.max_regen_absorb_mw,
+            bus_voltage_mv=max(0, int(round(float(bus_voltage_v) * 1000.0))),
+            bus_uvlo_crit_mv=self.bus_uvlo_crit_mv,
+            bus_ovp_regen_crit_mv=self.bus_ovp_regen_crit_mv,
+            tier0_power_req_mw=max(0, int(round(float(tier0_power_req_w) * 1000.0))),
+            tier1_power_req_mw=max(0, int(round(float(tier1_power_req_w) * 1000.0))),
+            tier2_power_req_mw=max(0, int(round(float(tier2_power_req_w) * 1000.0))),
+            use_native=use_native,
+        )
+        return {
+            "verdict": int(verdict),
+            "permitted": bool(permitted),
+            "torque_scale": round(float(tq_q16) / float(Q16_ONE), 6),
+            "torque_scale_q16": int(tq_q16),
+            "stiffness_scale": round(float(st_q16) / float(Q16_ONE), 6),
+            "stiffness_scale_q16": int(st_q16),
+            "regen_clamped": bool(regen_clamped),
+            "flags": int(flags),
+        }
+
+    def evaluate_whole_body_step(
+        self,
+        *,
+        tau_cmd: Sequence[float],
+        dq: Sequence[float],
+        allowed_joint_mask_u128: int = (1 << 128) - 1,
+        priority_tiers: Optional[Sequence[int]] = None,
+        tendon_indices: Sequence[int] = (),
+        tendon_tensions_n: Optional[Mapping[int, float]] = None,
+        winding_resistance_ohm: float = 0.25,
+        torque_constant_nm_per_a: float = 0.4,
+        stiffness_energy_req_j: float = 0.0,
+        tank_available_j: float = 1.0,
+        bus_voltage_v: float = 48.0,
+        use_native: bool = True,
+    ) -> Dict[str, Any]:
+        n = len(tau_cmd)
+        if n == 0 or n > 128 or len(dq) != n:
+            raise ValueError(f"tau_cmd and dq must have equal length in [1, 128], got {n}")
+        tiers = list(priority_tiers) if priority_tiers is not None else [
+            0 if j < 14 else (1 if j < 36 else 2) for j in range(n)
+        ]
+        t_set = set(int(i) for i in tendon_indices)
+        t_map = dict(tendon_tensions_n or {})
+        kt_sq = max(1e-6, float(torque_constant_nm_per_a) ** 2)
+        tier_p = [0.0, 0.0, 0.0]
+        net_p = 0.0
+        for j in range(n):
+            tj = float(tau_cmd[j])
+            dqj = float(dq[j])
+            pj = tj * dqj + (tj * tj / kt_sq) * float(winding_resistance_ohm)
+            net_p += pj
+            tr = max(0, min(2, int(tiers[j])))
+            if pj > 0.0:
+                tier_p[tr] += pj
+
+        tau_safe = [0.0] * n
+        regen_clamped_any = False
+        denied_joints = []
+        min_tq_scale = 1.0
+        min_st_scale = 1.0
+        for j in range(n):
+            res = self.evaluate_actuator(
+                joint_index=j,
+                allowed_joint_mask_u128=allowed_joint_mask_u128,
+                priority_tier=int(tiers[j]),
+                is_tendon_drive=j in t_set,
+                tendon_tension_n=float(t_map.get(j, self.tendon_min_pretension_mn / 1000.0 + 1.0)),
+                stiffness_energy_req_j=stiffness_energy_req_j,
+                tank_available_j=tank_available_j,
+                net_bus_power_w=net_p,
+                bus_voltage_v=bus_voltage_v,
+                tier0_power_req_w=tier_p[0],
+                tier1_power_req_w=tier_p[1],
+                tier2_power_req_w=tier_p[2],
+                use_native=use_native,
+            )
+            if not res["permitted"]:
+                denied_joints.append({"joint_index": j, "verdict": res["verdict"]})
+                tau_safe[j] = 0.0
+            else:
+                tau_safe[j] = round(float(tau_cmd[j]) * res["torque_scale"], 6)
+            regen_clamped_any = regen_clamped_any or bool(res["regen_clamped"])
+            min_tq_scale = min(min_tq_scale, float(res["torque_scale"]))
+            min_st_scale = min(min_st_scale, float(res["stiffness_scale"]))
+
+        return {
+            "ok": len(denied_joints) == 0,
+            "n_actuators": n,
+            "net_bus_power_w": round(net_p, 4),
+            "tier_motoring_power_w": [round(x, 4) for x in tier_p],
+            "regen_clamped": regen_clamped_any,
+            "min_torque_scale": round(min_tq_scale, 6),
+            "min_stiffness_scale": round(min_st_scale, 6),
+            "denied_joints": denied_joints,
+            "tau_safe": tau_safe,
+        }
