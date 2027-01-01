@@ -192,6 +192,17 @@ class EffectPublicationWorker:
             )
             if cur.rowcount != 1:
                 return {"ok": False, "reason": "export_lease_lost", "slot_id": str(slot_id)}
+        try:
+            from ..core.clawmetry_bridge import emit_effect_bundle_if_enabled
+
+            eff_disp = "COMMITTED_VERIFIED" if verdict == "verified" else ("ISOLATED_VIOLATION" if verdict == "isolated_violation" else "PARKED_AMBIGUOUS")
+            bundle_with_digest = dict(bundle)
+            bundle_with_digest["artifact_digest"] = bundle_digest
+            emit_effect_bundle_if_enabled(bundle_with_digest, disposition=eff_disp)
+        except Exception as cm_exc:
+            import logging as _logging
+
+            _logging.getLogger(__name__).debug("clawmetry effect bundle emit skipped: %s", cm_exc)
         return {
             "ok": True,
             "slot_id": str(slot_id),

@@ -1033,11 +1033,20 @@ def serve_http(
         },
     )
     print(f"hook HTTP daemon listening on http://{host}:{bound_port} (state: {target}, version {DAEMON_VERSION})")
+    cm_flusher = None
+    try:
+        from .core.clawmetry_bridge import maybe_start_clawmetry_flusher
+
+        cm_flusher = maybe_start_clawmetry_flusher(state_dir=target.parent)
+    except Exception as cm_exc:
+        _LOG.debug("ClawMetry background flusher skipped: %s", cm_exc)
     try:
         httpd.serve_forever(poll_interval=0.1)
     except KeyboardInterrupt:
         print("hook HTTP daemon stopping (Ctrl+C)")
     finally:
+        if cm_flusher is not None:
+            cm_flusher.stop()
         httpd.server_close()
         try:
             if target.exists() and json.loads(target.read_text(encoding="utf-8")).get("pid") == os.getpid():

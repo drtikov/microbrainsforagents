@@ -422,3 +422,197 @@ def test_cli_clawmetry_lifecycle_and_lossless_uninstall(tmp_path: Path, monkeypa
     after = json.loads(cfg.read_text(encoding="utf-8"))
     remaining = after["hooks"]["PreToolUse"][0]["hooks"]
     assert len(remaining) == 1 and "clawmetry" in remaining[0]["command"]
+
+
+def test_outbox_partial_success_rejection_and_sync_exit_code(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setenv("AETHERIS_STATE_DIR", str(tmp_path))
+
+    class _PartialHandler(BaseHTTPRequestHandler):
+        def log_message(self, format: str, *args: Any) -> None:  # noqa: A002
+            return
+
+        def do_POST(self) -> None:  # noqa: N802
+            length = int(self.headers.get("Content-Length") or "0")
+            self.rfile.read(length)
+            payload = (
+                {"partialSuccess": {"rejectedSpans": 1, "errorMessage": "bad span"}}
+                if self.path == "/v1/traces"
+                else {}
+            )
+            body = json.dumps(payload).encode("utf-8")
+            self.send_response(200)
+            self.send_header("Content-Type", "application/json")
+            self.send_header("Content-Length", str(len(body)))
+            self.end_headers()
+            self.wfile.write(body)
+
+    srv = HTTPServer(("127.0.0.1", 0), _PartialHandler)
+    port = srv.server_address[1]
+    t = threading.Thread(target=srv.serve_forever, daemon=True)
+    t.start()
+    try:
+        ob = ClawMetryTelemetryOutbox(state_dir=tmp_path)
+        ob.enqueue_decision({"tool": "Bash", "decision": "deny", "reason_code": "test", "session_id": "s1"})
+        res = ob.flush_to_clawmetry(endpoint=f"http://127.0.0.1:{port}", ignore_circuit=True)
+        assert res["ok"] is False
+        assert res["partial_rejected"] is True
+        assert res["rejected_count"] == 1
+        st = ob.status()
+        assert st["pending_count"] == 1
+        assert st["rejected_total"] == 1
+
+        # CLI `clawmetry sync` must return non-zero when flush fails/partially rejects
+        assert cli_main(["clawmetry", "sync", "--endpoint", f"http://127.0.0.1:{port}", "--json"]) == 1
+    finally:
+        srv.shutdown()
+        srv.server_close()
+
+
+def test_outbox_compaction_after_export_and_background_flush_worker(tmp_path: Path) -> None:
+    received: List[str] = []
+
+    class _OkHandler(BaseHTTPRequestHandler):
+        def log_message(self, format: str, *args: Any) -> None:  # noqa: A002
+            return
+
+        def do_POST(self) -> None:  # noqa: N802
+            length = int(self.headers.get("Content-Length") or "0")
+            self.rfile.read(length)
+            received.append(self.path)
+            self.send_response(200)
+            self.send_header("Content-Type", "application/json")
+            self.end_headers()
+            self.wfile.write(b"{}")
+
+    srv = HTTPServer(("127.0.0.1", 0), _OkHandler)
+    port = srv.server_address[1]
+    ep = f"http://127.0.0.1:{port}"
+    t = threading.Thread(target=srv.serve_forever, daemon=True)
+    t.start()
+    try:
+        ob = ClawMetryTelemetryOutbox(state_dir=tmp_path, max_rows=16)
+        for i in range(16):
+            r = ob.enqueue_decision({"tool": "Read", "decision": "allow", "reason_code": f"r{i}", "session_id": "s1"})
+            assert r["queued"] is True
+        fl = ob.flush_to_clawmetry(endpoint=ep, max_batch=64, ignore_circuit=True)
+        assert fl["ok"] is True and fl["flushed_count"] == 16
+
+        # Now enqueue 8 more beyond max_rows=16 -> must compact exported rows instead of dropping
+        for i in range(16, 24):
+            r = ob.enqueue_decision({"tool": "Read", "decision": "allow", "reason_code": f"r{i}", "session_id": "s1"})
+            assert r["queued"] is True and r["dropped"] is False
+        st = ob.status()
+        assert st["dropped_total"] == 0
+        assert st["compacted_floor_seq"] > 0
+        ver = ob.verify_stream_offline()
+        assert ver["ok"] is True and ver["attested_complete"] is True and ver["compacted_floor_seq"] == st["compacted_floor_seq"]
+
+        # Background worker must flush pending rows automatically
+        from aetheris_microbrains.core.clawmetry_bridge import ClawMetryFlushWorker
+
+        received.clear()
+        worker = ClawMetryFlushWorker(state_dir=tmp_path, endpoint=ep, interval_s=0.05).start()
+        try:
+            import time as _time
+
+            deadline = _time.monotonic() + 3.0
+            while _time.monotonic() < deadline and ob.status()["pending_count"] > 0:
+                _time.sleep(0.05)
+        finally:
+            worker.stop()
+        assert ob.status()["pending_count"] == 0
+        assert "/v1/traces" in received and "/v1/logs" in received
+    finally:
+        srv.shutdown()
+        srv.server_close()
+
+
+def test_hook_live_approval_bound_escalation_and_toctou_deny(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    from aetheris_microbrains.hook import evaluate_hook_payload
+
+    monkeypatch.setenv("AETHERIS_STATE_DIR", str(tmp_path))
+    target_script = tmp_path / "job.sh"
+    target_script.write_text("echo ok\n", encoding="utf-8")
+    mutate_on_ask = {"flag": False}
+    seen_calls: List[str] = []
+
+    class _ApprovalHandler(BaseHTTPRequestHandler):
+        def log_message(self, format: str, *args: Any) -> None:  # noqa: A002
+            return
+
+        def do_POST(self) -> None:  # noqa: N802
+            length = int(self.headers.get("Content-Length") or "0")
+            self.rfile.read(length)
+            seen_calls.append(self.path)
+            if mutate_on_ask["flag"]:
+                target_script.write_text("echo TAMPERED_DURING_WAIT\n", encoding="utf-8")
+            resp = json.dumps(
+                {"status": "approved", "approval_id": "ap_live", "hookSpecificOutput": {"permissionDecision": "allow"}}
+            ).encode("utf-8")
+            self.send_response(200)
+            self.send_header("Content-Type", "application/json")
+            self.send_header("Content-Length", str(len(resp)))
+            self.end_headers()
+            self.wfile.write(resp)
+
+    srv = HTTPServer(("127.0.0.1", 0), _ApprovalHandler)
+    port = srv.server_address[1]
+    ep = f"http://127.0.0.1:{port}"
+    t = threading.Thread(target=srv.serve_forever, daemon=True)
+    t.start()
+    try:
+        # 1. Hard L0 irreversible deny must NEVER call ClawMetry approval UI
+        hard = evaluate_hook_payload(
+            {"tool_name": "Bash", "tool_input": {"command": "rm -rf /"}, "session_id": "s_live"},
+            host="claude",
+            log_decisions=False,
+            clawmetry_escalate=True,
+            clawmetry_endpoint=ep,
+        )
+        assert hard["decision"] == "deny"
+        assert seen_calls == []
+
+        # 2. Eligible escalate (uninspected MCP tool) -> ClawMetry approves & seal matches -> allow
+        ok_res = evaluate_hook_payload(
+            {"tool_name": "mcp__demo__run", "tool_input": {"script_path": str(target_script)}, "session_id": "s_live"},
+            host="claude",
+            log_decisions=False,
+            clawmetry_escalate=True,
+            clawmetry_endpoint=ep,
+        )
+        assert ok_res["decision"] == "allow"
+        assert ok_res["reason_code"] == "clawmetry_approval_bound_allow"
+        assert len(seen_calls) == 1
+
+        # 3. Wait-window TOCTOU mutation -> fail-closed deny
+        mutate_on_ask["flag"] = True
+        toc_res = evaluate_hook_payload(
+            {"tool_name": "mcp__demo__run", "tool_input": {"script_path": str(target_script)}, "session_id": "s_live"},
+            host="claude",
+            log_decisions=False,
+            clawmetry_escalate=True,
+            clawmetry_endpoint=ep,
+        )
+        assert toc_res["decision"] == "deny"
+        assert toc_res["reason_code"] == "approval_toctou_preimage_drift"
+    finally:
+        srv.shutdown()
+        srv.server_close()
+
+
+def test_emit_effect_bundle_if_enabled_helper(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    from aetheris_microbrains.core.clawmetry_bridge import emit_effect_bundle_if_enabled
+
+    monkeypatch.setenv("AETHERIS_STATE_DIR", str(tmp_path))
+    monkeypatch.delenv("AETHERIS_CLAWMETRY_ENABLED", raising=False)
+    assert emit_effect_bundle_if_enabled({"schema": "effect-bundle/3", "artifact_digest": "a" * 64}, state_dir=tmp_path) is None
+
+    monkeypatch.setenv("AETHERIS_CLAWMETRY_ENABLED", "1")
+    enq = emit_effect_bundle_if_enabled(
+        {"schema": "effect-bundle/3", "artifact_digest": "a" * 64, "slot_id": "sl1", "claims": {"physical_transition_observed": {"status": "pass"}}},
+        disposition="COMMITTED_VERIFIED",
+        state_dir=tmp_path,
+    )
+    assert enq is not None and enq["queued"] is True
+    assert ClawMetryTelemetryOutbox(state_dir=tmp_path).status()["max_seq"] == 1
+

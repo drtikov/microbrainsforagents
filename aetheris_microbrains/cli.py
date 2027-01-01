@@ -4572,7 +4572,9 @@ def main(argv: Optional[List[str]] = None) -> int:
             cfg = load_clawmetry_config()
             ep = getattr(known, "endpoint", None) or cfg.get("endpoint")
             ob = ClawMetryTelemetryOutbox()
-            rep: Dict[str, Any] = {"ok": True, "flush": ob.flush_to_clawmetry(endpoint=ep)}
+            flush_rep = ob.flush_to_clawmetry(endpoint=ep)
+            flush_ok = bool(flush_rep.get("ok"))
+            rep: Dict[str, Any] = {"ok": flush_ok, "flush": flush_rep}
             entries = ob.load_entries(limit=1000)
             if getattr(known, "export_ocsf", None):
                 rep["ocsf"] = export_ocsf_jsonl(entries, known.export_ocsf)
@@ -4582,8 +4584,8 @@ def main(argv: Optional[List[str]] = None) -> int:
                     entries,
                     known.export_evidence_pack,
                 )
-            print(json.dumps(rep, indent=2) if known.json else f"clawmetry sync ok={rep['flush'].get('ok')} flushed={rep['flush'].get('flushed_count', 0)}")
-            return 0
+            print(json.dumps(rep, indent=2) if known.json else f"clawmetry sync ok={flush_ok} flushed={flush_rep.get('flushed_count', 0)}")
+            return 0 if rep["ok"] else 1
         if action == "verify-stream":
             ob = ClawMetryTelemetryOutbox(state_dir=getattr(known, "state_dir", None))
             stream_rep = ob.verify_stream_offline(use_native=True)

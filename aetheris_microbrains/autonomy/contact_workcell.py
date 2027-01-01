@@ -733,7 +733,28 @@ def run_enrolled_workcell_effect(
             "SELECT route_suspended, max_sends, allow_auto_retry FROM effect_routes_config WHERE route_id=?",
             (route_id,),
         ).fetchone()
-    return {
+    cm_robotics_export = None
+    if bundle is not None:
+        try:
+            import os as _os
+            from ..core.clawmetry_bridge import load_clawmetry_config
+
+            if _os.getenv("AETHERIS_CLAWMETRY_ROBOTICS") == "1" or bool(
+                load_clawmetry_config().get("robotics_enabled")
+            ):
+                from .clawmetry_robotics_exporter import export_workcell_effect_to_clawmetry_journal
+
+                pw_v2 = bundle.get("physical_witness") if isinstance(bundle.get("physical_witness"), dict) else None
+                cm_robotics_export = export_workcell_effect_to_clawmetry_journal(
+                    bundle,
+                    pw_v2,
+                    environment="simulation" if physics_backend != "hardware" else "hardware",
+                )
+        except Exception as cm_exc:
+            import logging as _logging
+
+            _logging.getLogger(__name__).debug("clawmetry robotics export skipped: %s", cm_exc)
+    out = {
         "ok": bundle is not None and bundle["result"]["outcome"] == "verified",
         "slot_id": slot_id,
         "assignment_id": assign_id,
@@ -752,3 +773,6 @@ def run_enrolled_workcell_effect(
         "effective_max_sends": int(rec_row[1]) if rec_row else 0,
         "route_suspended": bool(rt_row[0]) if rt_row else False,
     }
+    if cm_robotics_export is not None:
+        out["clawmetry_robotics_export"] = cm_robotics_export
+    return out

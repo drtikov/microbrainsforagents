@@ -25,6 +25,7 @@ import os
 import secrets
 import sqlite3
 import tempfile
+import threading
 import time
 import urllib.error
 import urllib.request
@@ -76,6 +77,32 @@ def _redact_obj(value: Any) -> Any:
     if isinstance(value, list):
         return [_redact_obj(x) for x in value]
     return value
+
+
+def _extract_rejected_count(res: Dict[str, Any]) -> int:
+    """Count refused OTLP items reported inside `partialSuccess` (camelCase or snake_case)."""
+    if not isinstance(res, dict):
+        return 0
+    ps = res.get("partial_success")
+    if not isinstance(ps, dict):
+        return 0
+    total = 0
+    for key in (
+        "rejectedSpans",
+        "rejected_spans",
+        "rejectedLogRecords",
+        "rejected_log_records",
+        "rejectedDataPoints",
+        "rejected_data_points",
+    ):
+        val = ps.get(key)
+        if val is None or isinstance(val, bool):
+            continue
+        try:
+            total += max(0, int(val))
+        except (TypeError, ValueError):
+            continue
+    return total
 
 
 def _compute_chain_hash(
@@ -282,8 +309,14 @@ class ClawMetryTelemetryOutbox:
             if row is None:
                 epoch = f"ep_{secrets.token_hex(8)}"
                 conn.execute("INSERT INTO telemetry_meta(key, value) VALUES ('stream_epoch', ?)", (epoch,))
-                conn.execute("INSERT OR IGNORE INTO telemetry_meta(key, value) VALUES ('dropped_total', '0')")
-                conn.execute("INSERT OR IGNORE INTO telemetry_meta(key, value) VALUES ('open_until_ts', '0')")
+            conn.execute("INSERT OR IGNORE INTO telemetry_meta(key, value) VALUES ('dropped_total', '0')")
+            conn.execute("INSERT OR IGNORE INTO telemetry_meta(key, value) VALUES ('rejected_total', '0')")
+            conn.execute("INSERT OR IGNORE INTO telemetry_meta(key, value) VALUES ('open_until_ts', '0')")
+            conn.execute("INSERT OR IGNORE INTO telemetry_meta(key, value) VALUES ('compacted_floor_seq', '0')")
+            conn.execute(
+                "INSERT OR IGNORE INTO telemetry_meta(key, value) VALUES ('compacted_floor_hash', ?)",
+                (GENESIS_HASH,),
+            )
             conn.execute("COMMIT")
         except Exception:
             try:
@@ -314,6 +347,33 @@ class ClawMetryTelemetryOutbox:
         try:
             conn.execute("BEGIN IMMEDIATE")
             total_rows = int(conn.execute("SELECT COUNT(*) FROM telemetry_outbox").fetchone()[0])
+            if total_rows >= self.max_rows:
+                # Compact oldest already-exported rows while keeping the highest stream_seq tip intact.
+                max_row = conn.execute("SELECT MAX(stream_seq) FROM telemetry_outbox").fetchone()
+                max_seq = int(max_row[0]) if (max_row and max_row[0] is not None) else 0
+                compact_limit = max(1, self.max_rows // 4)
+                evictable = conn.execute(
+                    "SELECT stream_seq, record_hash FROM telemetry_outbox "
+                    "WHERE exported_at_ns IS NOT NULL AND stream_seq < ? "
+                    "ORDER BY stream_seq ASC LIMIT ?",
+                    (max_seq, compact_limit),
+                ).fetchall()
+                if evictable:
+                    floor_seq = int(evictable[-1]["stream_seq"])
+                    floor_hash = str(evictable[-1]["record_hash"])
+                    conn.execute(
+                        "INSERT OR REPLACE INTO telemetry_meta(key, value) VALUES ('compacted_floor_seq', ?)",
+                        (str(floor_seq),),
+                    )
+                    conn.execute(
+                        "INSERT OR REPLACE INTO telemetry_meta(key, value) VALUES ('compacted_floor_hash', ?)",
+                        (floor_hash,),
+                    )
+                    conn.executemany(
+                        "DELETE FROM telemetry_outbox WHERE stream_seq = ?",
+                        [(int(r["stream_seq"]),) for r in evictable],
+                    )
+                    total_rows = int(conn.execute("SELECT COUNT(*) FROM telemetry_outbox").fetchone()[0])
             if total_rows >= self.max_rows:
                 drop_row = conn.execute("SELECT value FROM telemetry_meta WHERE key = 'dropped_total'").fetchone()
                 dropped = int(drop_row[0]) + 1 if drop_row else 1
@@ -468,6 +528,10 @@ class ClawMetryTelemetryOutbox:
         try:
             epoch = str(conn.execute("SELECT value FROM telemetry_meta WHERE key = 'stream_epoch'").fetchone()[0])
             dropped = int(conn.execute("SELECT value FROM telemetry_meta WHERE key = 'dropped_total'").fetchone()[0])
+            rej_row = conn.execute("SELECT value FROM telemetry_meta WHERE key = 'rejected_total'").fetchone()
+            rejected_total = int(rej_row[0]) if rej_row else 0
+            floor_row = conn.execute("SELECT value FROM telemetry_meta WHERE key = 'compacted_floor_seq'").fetchone()
+            compacted_floor_seq = int(floor_row[0]) if floor_row else 0
             open_until = float(conn.execute("SELECT value FROM telemetry_meta WHERE key = 'open_until_ts'").fetchone()[0])
             last_row = conn.execute(
                 "SELECT stream_seq, record_hash FROM telemetry_outbox ORDER BY stream_seq DESC LIMIT 1"
@@ -482,11 +546,13 @@ class ClawMetryTelemetryOutbox:
                 "schema": TELEMETRY_ATTESTATION_SCHEMA,
                 "db_path": str(self.db_path),
                 "stream_epoch": epoch,
-                "max_seq": int(last_row["stream_seq"]) if last_row else 0,
+                "max_seq": int(last_row["stream_seq"]) if last_row else compacted_floor_seq,
                 "tip_hash": str(last_row["record_hash"]) if last_row else GENESIS_HASH,
                 "pending_count": pending,
                 "exported_count": exported,
                 "dropped_total": dropped,
+                "rejected_total": rejected_total,
+                "compacted_floor_seq": compacted_floor_seq,
                 "circuit_open": time.time() < open_until,
                 "circuit_open_until_ts": open_until,
             }
@@ -551,7 +617,11 @@ class ClawMetryTelemetryOutbox:
                 l_res: Dict[str, Any] = {"ok": False, "skipped": True, "reason": "traces_503_backoff"}
             else:
                 l_res = push_otlp_logs_http(entries, endpoint=ep, headers=hdrs, timeout=timeout, service_name=service_name)
-            ok = bool(t_res.get("ok") and l_res.get("ok"))
+            rejected_t = _extract_rejected_count(t_res)
+            rejected_l = _extract_rejected_count(l_res)
+            rejected_batch = rejected_t + rejected_l
+            partial_rejected = rejected_batch > 0
+            ok = bool(t_res.get("ok") and l_res.get("ok") and not partial_rejected)
             now_ns = time.time_ns()
 
             conn.execute("BEGIN IMMEDIATE")
@@ -561,6 +631,22 @@ class ClawMetryTelemetryOutbox:
                     [(now_ns, s) for s in seqs],
                 )
                 conn.execute("INSERT OR REPLACE INTO telemetry_meta(key, value) VALUES ('open_until_ts', '0')")
+            elif partial_rejected:
+                rej_row = conn.execute("SELECT value FROM telemetry_meta WHERE key = 'rejected_total'").fetchone()
+                new_rej = (int(rej_row[0]) if rej_row else 0) + rejected_batch
+                conn.execute(
+                    "INSERT OR REPLACE INTO telemetry_meta(key, value) VALUES ('rejected_total', ?)",
+                    (str(new_rej),),
+                )
+                err = f"otlp_partial_rejected:traces={rejected_t},logs={rejected_l}"
+                conn.executemany(
+                    "UPDATE telemetry_outbox SET attempts = attempts + 1, last_error = ? WHERE stream_seq = ?",
+                    [(err, s) for s in seqs],
+                )
+                conn.execute(
+                    "INSERT OR REPLACE INTO telemetry_meta(key, value) VALUES ('open_until_ts', ?)",
+                    (str(time.time() + 5.0),),
+                )
             else:
                 retry_s = max(
                     float(t_res.get("retry_after_s") or 0.0),
@@ -577,7 +663,7 @@ class ClawMetryTelemetryOutbox:
                     (str(time.time() + retry_s),),
                 )
             conn.execute("COMMIT")
-            return {
+            result: Dict[str, Any] = {
                 "ok": ok,
                 "endpoint": ep,
                 "flushed_count": len(seqs) if ok else 0,
@@ -585,6 +671,10 @@ class ClawMetryTelemetryOutbox:
                 "traces": t_res,
                 "logs": l_res,
             }
+            if partial_rejected:
+                result["partial_rejected"] = True
+                result["rejected_count"] = rejected_batch
+            return result
         except Exception:
             try:
                 conn.execute("ROLLBACK")
@@ -652,11 +742,15 @@ class ClawMetryTelemetryOutbox:
         try:
             epoch = str(conn.execute("SELECT value FROM telemetry_meta WHERE key = 'stream_epoch'").fetchone()[0])
             dropped = int(conn.execute("SELECT value FROM telemetry_meta WHERE key = 'dropped_total'").fetchone()[0])
+            floor_seq_row = conn.execute("SELECT value FROM telemetry_meta WHERE key = 'compacted_floor_seq'").fetchone()
+            floor_hash_row = conn.execute("SELECT value FROM telemetry_meta WHERE key = 'compacted_floor_hash'").fetchone()
+            compacted_floor_seq = int(floor_seq_row[0]) if floor_seq_row else 0
+            compacted_floor_hash = str(floor_hash_row[0]) if floor_hash_row else GENESIS_HASH
             rows = conn.execute(
                 "SELECT * FROM telemetry_outbox ORDER BY stream_seq ASC"
             ).fetchall()
-            prev_hash = GENESIS_HASH
-            expected_seq = 1
+            prev_hash = compacted_floor_hash
+            expected_seq = compacted_floor_seq + 1
             for r in rows:
                 obs_seq = int(r["stream_seq"])
                 stored_prev = str(r["prev_hash"])
@@ -748,6 +842,7 @@ class ClawMetryTelemetryOutbox:
                 "verdict": 0 if attested_complete else 5,
                 "stream_epoch": epoch,
                 "checked_count": len(rows),
+                "compacted_floor_seq": compacted_floor_seq,
                 "tip_hash": prev_hash,
                 "dropped_total": dropped,
                 "checkpoint_verified": checkpoint_verified,
@@ -769,7 +864,88 @@ def emit_if_enabled(
             return None
         outbox = ClawMetryTelemetryOutbox(state_dir=state_dir)
         return outbox.enqueue_decision(entry, effect_bundle_digest=effect_bundle_digest)
-    except Exception:
+    except Exception as exc:
+        logging.getLogger(__name__).debug("clawmetry emit_if_enabled skipped: %s", exc)
+        return None
+
+
+def emit_effect_bundle_if_enabled(
+    bundle: Dict[str, Any],
+    *,
+    disposition: str = "",
+    state_dir: Optional[Path | str] = None,
+) -> Optional[Dict[str, Any]]:
+    """Fail-open helper forwarding published `effect-bundle/3` proofs when ClawMetry is enabled."""
+    try:
+        cfg = load_clawmetry_config(state_dir)
+        if not cfg.get("enabled") and os.getenv("AETHERIS_CLAWMETRY_ENABLED") != "1":
+            return None
+        outbox = ClawMetryTelemetryOutbox(state_dir=state_dir)
+        return outbox.enqueue_effect_bundle(bundle, disposition=disposition)
+    except Exception as exc:
+        logging.getLogger(__name__).debug("clawmetry emit_effect_bundle_if_enabled skipped: %s", exc)
+        return None
+
+
+class ClawMetryFlushWorker:
+    """Background daemon thread periodically flushing `ClawMetryTelemetryOutbox`."""
+
+    def __init__(
+        self,
+        *,
+        state_dir: Optional[Path | str] = None,
+        endpoint: Optional[str] = None,
+        interval_s: float = 5.0,
+        max_batch: int = 64,
+    ) -> None:
+        self.state_dir = state_dir
+        self.endpoint = endpoint
+        self.interval_s = max(0.05, float(interval_s))
+        self.max_batch = max(1, int(max_batch))
+        self._stop = threading.Event()
+        self._thread: Optional[threading.Thread] = None
+
+    def flush_now(self) -> Dict[str, Any]:
+        cfg = load_clawmetry_config(self.state_dir)
+        ep = self.endpoint or cfg.get("endpoint")
+        outbox = ClawMetryTelemetryOutbox(state_dir=self.state_dir)
+        return outbox.flush_to_clawmetry(endpoint=ep, max_batch=self.max_batch)
+
+    def _run(self) -> None:
+        while not self._stop.is_set():
+            try:
+                self.flush_now()
+            except Exception as exc:
+                logging.getLogger(__name__).debug("clawmetry background flush error: %s", exc)
+            self._stop.wait(self.interval_s)
+
+    def start(self) -> "ClawMetryFlushWorker":
+        if self._thread is None or not self._thread.is_alive():
+            self._stop.clear()
+            self._thread = threading.Thread(target=self._run, name="aetheris-clawmetry-flush", daemon=True)
+            self._thread.start()
+        return self
+
+    def stop(self, timeout: float = 2.0) -> None:
+        self._stop.set()
+        if self._thread is not None and self._thread.is_alive():
+            self._thread.join(timeout=float(timeout))
+
+
+def maybe_start_clawmetry_flusher(
+    *,
+    state_dir: Optional[Path | str] = None,
+    endpoint: Optional[str] = None,
+    interval_s: float = 5.0,
+) -> Optional[ClawMetryFlushWorker]:
+    """Start `ClawMetryFlushWorker` only when ClawMetry streaming is enabled."""
+    try:
+        cfg = load_clawmetry_config(state_dir)
+        if not cfg.get("enabled") and os.getenv("AETHERIS_CLAWMETRY_ENABLED") != "1":
+            return None
+        return ClawMetryFlushWorker(state_dir=state_dir, endpoint=endpoint, interval_s=interval_s).start()
+    except Exception as exc:
+        logging.getLogger(__name__).debug("clawmetry flusher startup skipped: %s", exc)
         return None
 
 

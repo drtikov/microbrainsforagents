@@ -807,6 +807,8 @@ def evaluate_hook_payload(
     hypervisor: bool = False,
     domain: Optional[str] = None,
     domain_policy_path: Optional[str] = None,
+    clawmetry_escalate: bool = False,
+    clawmetry_endpoint: Optional[str] = None,
 ) -> Dict[str, Any]:
     """Evaluate a PreToolUse hook payload and return host-adapted verdict + exit_code."""
     PolicyConfig, decide, is_protected_path = _load_decision_engine()
@@ -1916,6 +1918,106 @@ def evaluate_hook_payload(
             verdict["decision"] = "allow"
             verdict["reason_code"] = "auto_approve_escalations"
             verdict["label"] = f"Auto-approved escalation: {rc_curr}"
+    elif (
+        dec == "escalate"
+        and not shadow_mode
+        and not codex_escalate_deny
+        and verdict.get("decision_kind") != "routing_recommendation"
+        and (
+            clawmetry_escalate
+            or os.getenv("AETHERIS_CLAWMETRY_ESCALATE") == "1"
+            or (
+                (os.getenv("AETHERIS_CLAWMETRY_ENABLED") == "1" or (get_state_dir() / "clawmetry_config.json").is_file())
+            )
+        )
+    ):
+        _cm_use_esc = bool(clawmetry_escalate or os.getenv("AETHERIS_CLAWMETRY_ESCALATE") == "1")
+        _cm_cfg_ep = clawmetry_endpoint
+        if not _cm_use_esc:
+            try:
+                from .core.clawmetry_bridge import load_clawmetry_config as _load_cm_cfg
+
+                _cm_cfg = _load_cm_cfg()
+                _cm_use_esc = bool(_cm_cfg.get("enabled") and _cm_cfg.get("escalate_enabled"))
+                if not _cm_cfg_ep and _cm_cfg.get("endpoint"):
+                    _cm_cfg_ep = str(_cm_cfg["endpoint"])
+            except Exception as _cm_cfg_exc:
+                _LOG.debug("clawmetry config check skipped: %s", _cm_cfg_exc)
+        if _cm_use_esc:
+            from .core.approval_bound_escalation import (
+                ApprovalNonceLedger,
+                classify_hard_veto_mask,
+                create_approval_envelope,
+                request_clawmetry_approval,
+                verify_approval_envelope_post_wait,
+            )
+
+            _rc_curr = str(verdict.get("reason_code") or "")
+            if classify_hard_veto_mask(_rc_curr) == 0:
+                _t_input = payload.get("tool_input") if isinstance(payload.get("tool_input"), dict) else {}
+                _sess = _extract_session_id(payload) or "default"
+                _cwd = str(payload.get("cwd") or os.getcwd())
+                _t_name = str(norm.get("tool") or tool_raw or "unknown")
+                _taint_now = 0
+                try:
+                    from .core.agent_lineage_memory_and_spotlighting_guard import TAINT_BIT_MAP as _TBM_CM
+
+                    for _t_lbl_cm in (_cur_taints if "_cur_taints" in locals() else ()):
+                        _taint_now |= int(_TBM_CM.get(_t_lbl_cm, 0))
+                except Exception as _t_exc:
+                    _LOG.debug("taint mask read skipped: %s", _t_exc)
+                _pol_epoch = int(os.getenv("AETHERIS_POLICY_EPOCH") or "1")
+                _env = create_approval_envelope(
+                    runtime=resolved_host,
+                    session_id=_sess,
+                    tool_name=_t_name,
+                    tool_input=_t_input,
+                    cwd=_cwd,
+                    tool_use_id=str(payload.get("tool_use_id") or ""),
+                    reason_code=_rc_curr,
+                    policy_epoch=_pol_epoch,
+                    taint_mask=_taint_now,
+                )
+                _ap = request_clawmetry_approval(_env, _t_input, endpoint=_cm_cfg_ep)
+                if _ap.get("status") == "approved" and _ap.get("allow") is True:
+                    _taint_post = _taint_now
+                    try:
+                        if session_state_path:
+                            from .core.agent_lineage_memory_and_spotlighting_guard import TAINT_BIT_MAP as _TBM_CM2
+                            from .core.layered_decision_engine import SessionSecurityState as _SSS_CM
+
+                            _reloaded_st = _SSS_CM.load(Path(session_state_path))
+                            _t_post_acc = 0
+                            for _t_lbl_post in getattr(_reloaded_st, "tainted_sources", ()):
+                                _t_post_acc |= int(_TBM_CM2.get(_t_lbl_post, 0))
+                            _taint_post = _t_post_acc
+                    except Exception as _tp_exc:
+                        _LOG.debug("post-wait taint mask read skipped: %s", _tp_exc)
+                    _pol_epoch_post = int(os.getenv("AETHERIS_POLICY_EPOCH") or "1")
+                    _post = verify_approval_envelope_post_wait(
+                        _env,
+                        tool_input_now=_t_input,
+                        policy_epoch_now=_pol_epoch_post,
+                        taint_mask_now=_taint_post,
+                        external_decision_allow=True,
+                        nonce_ledger=ApprovalNonceLedger(),
+                    )
+                    if _post.get("allowed"):
+                        dec = "allow"
+                        verdict["decision"] = "allow"
+                        verdict["reason_code"] = "clawmetry_approval_bound_allow"
+                        verdict["approval_digest"] = _env.get("action_digest_v1")
+                        verdict["label"] = f"Approved via ClawMetry (sealed {_env.get('action_digest_v1', '')[:16]})"
+                    else:
+                        dec = "deny"
+                        verdict["decision"] = "deny"
+                        verdict["reason_code"] = str(_post.get("reason_code") or "approval_post_wait_denied")
+                        verdict["label"] = f"Blocked after ClawMetry approval: {verdict['reason_code']}"
+                elif _ap.get("status") == "denied":
+                    dec = "deny"
+                    verdict["decision"] = "deny"
+                    verdict["reason_code"] = "clawmetry_approval_denied"
+                    verdict["label"] = "Denied via ClawMetry approval UI"
     elif (
         dec == "escalate"
         and use_approve_once
@@ -3534,6 +3636,16 @@ def main(argv: Optional[list[str]] = None) -> int:
             help="With --host codex, treat escalated actions as deny (exit 2) instead of emitting empty stdout (which leaves decisions to Codex's configured approval policy and does not prompt under auto-approve)",
         )
         parser.add_argument(
+            "--clawmetry-escalate",
+            action="store_true",
+            help="Delegate eligible escalations to ClawMetry approval UI with post-wait TOCTOU/taint seal verification (or set AETHERIS_CLAWMETRY_ESCALATE=1)",
+        )
+        parser.add_argument(
+            "--clawmetry-endpoint",
+            default=str(os.getenv("AETHERIS_CLAWMETRY_ENDPOINT") or "").strip() or None,
+            help="Override ClawMetry approval/OTLP endpoint URL",
+        )
+        parser.add_argument(
             "--profile",
             choices=["strict", "dev", "guardrails", "prod", "embodied"],
             default=str(os.getenv("AETHERIS_PROFILE") or "").strip().lower() or None,
@@ -3663,6 +3775,10 @@ def main(argv: Optional[list[str]] = None) -> int:
         auto_approve_escalations = bool(
             args.auto_approve_escalations or os.getenv("AETHERIS_AUTO_APPROVE_ESCALATIONS") == "1"
         )
+        clawmetry_escalate = bool(
+            getattr(args, "clawmetry_escalate", False) or os.getenv("AETHERIS_CLAWMETRY_ESCALATE") == "1"
+        )
+        clawmetry_endpoint = getattr(args, "clawmetry_endpoint", None)
         hypervisor_mode = bool(getattr(args, "hypervisor", False) or os.getenv("AETHERIS_HYPERVISOR") == "1")
         domain_arg = str(getattr(args, "domain", None) or os.getenv("AETHERIS_DOMAIN") or "").strip() or None
         domain_policy_arg = str(getattr(args, "domain_policy", None) or os.getenv("AETHERIS_DOMAIN_POLICY") or "").strip() or None
@@ -4055,6 +4171,8 @@ def main(argv: Optional[list[str]] = None) -> int:
                 hypervisor=hypervisor_mode,
                 domain=domain_arg,
                 domain_policy_path=domain_policy_arg,
+                clawmetry_escalate=clawmetry_escalate,
+                clawmetry_endpoint=clawmetry_endpoint,
             )
         if shadow_mode:
             if result.get("journal_written") is False:
