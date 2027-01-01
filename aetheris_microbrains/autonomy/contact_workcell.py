@@ -744,7 +744,10 @@ def run_enrolled_workcell_effect(
             ):
                 from .clawmetry_robotics_exporter import export_workcell_effect_to_clawmetry_journal
 
-                pw_v2 = bundle.get("physical_witness") if isinstance(bundle.get("physical_witness"), dict) else None
+                _obs_b = bundle.get("observations") if isinstance(bundle.get("observations"), dict) else {}
+                pw_v2 = _obs_b.get("physical_witness") or (
+                    bundle.get("physical_witness") if isinstance(bundle.get("physical_witness"), dict) else None
+                )
                 cm_robotics_export = export_workcell_effect_to_clawmetry_journal(
                     bundle,
                     pw_v2,

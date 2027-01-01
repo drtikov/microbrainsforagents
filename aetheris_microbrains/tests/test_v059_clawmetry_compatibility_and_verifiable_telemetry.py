@@ -458,10 +458,12 @@ def test_outbox_partial_success_rejection_and_sync_exit_code(tmp_path: Path, mon
         assert res["partial_rejected"] is True
         assert res["rejected_count"] == 1
         st = ob.status()
-        assert st["pending_count"] == 1
+        assert st["pending_count"] == 0
+        assert st["dead_letter_count"] == 1
         assert st["rejected_total"] == 1
 
-        # CLI `clawmetry sync` must return non-zero when flush fails/partially rejects
+        # Enqueue a second poisoned batch so CLI `clawmetry sync` attempts and fails with exit code 1
+        ob.enqueue_decision({"tool": "Bash", "decision": "deny", "reason_code": "test2", "session_id": "s1"})
         assert cli_main(["clawmetry", "sync", "--endpoint", f"http://127.0.0.1:{port}", "--json"]) == 1
     finally:
         srv.shutdown()
@@ -507,9 +509,10 @@ def test_outbox_compaction_after_export_and_background_flush_worker(tmp_path: Pa
         ver = ob.verify_stream_offline()
         assert ver["ok"] is True and ver["attested_complete"] is True and ver["compacted_floor_seq"] == st["compacted_floor_seq"]
 
-        # Background worker must flush pending rows automatically
-        from aetheris_microbrains.core.clawmetry_bridge import ClawMetryFlushWorker
+        # Background worker must flush pending rows automatically when ClawMetry is enabled
+        from aetheris_microbrains.core.clawmetry_bridge import ClawMetryFlushWorker, save_clawmetry_config
 
+        save_clawmetry_config({"enabled": True, "endpoint": ep}, state_dir=tmp_path)
         received.clear()
         worker = ClawMetryFlushWorker(state_dir=tmp_path, endpoint=ep, interval_s=0.05).start()
         try:
@@ -615,4 +618,190 @@ def test_emit_effect_bundle_if_enabled_helper(tmp_path: Path, monkeypatch: pytes
     )
     assert enq is not None and enq["queued"] is True
     assert ClawMetryTelemetryOutbox(state_dir=tmp_path).status()["max_seq"] == 1
+
+
+def test_effect_bundle_hash_integrity_and_real_v3_nested_schema(tmp_path: Path) -> None:
+    real_v3_bundle = {
+        "schema": "effect-bundle/3",
+        "artifact_digest": "f" * 64,
+        "subject": {"slot_id": "slot-real-v3"},
+        "result": {
+            "outcome": "verified",
+            "claims": {"physical_transition_observed": {"status": "pass"}},
+        },
+        "observations": {
+            "physical_witness": {"schema": "physical-witness/2", "mcap_summary_digest": "e" * 64},
+        },
+    }
+    ob = ClawMetryTelemetryOutbox(state_dir=tmp_path)
+    enq = ob.enqueue_effect_bundle(real_v3_bundle, disposition="COMMITTED_VERIFIED")
+    assert enq["queued"] is True
+    ver = ob.verify_stream_offline(use_native=True)
+    assert ver["ok"] is True and ver["attested_complete"] is True and ver["verdict"] == 0
+
+    entry = ob.load_entries()[0]
+    assert entry["session_id"] == "slot-real-v3"
+    assert entry["physical_witness_verdict"] == "pass"
+
+    rob = export_workcell_effect_to_clawmetry_journal(real_v3_bundle, journal_dir=tmp_path / "rob")
+    assert rob["outcome"] == "verified_physical"
+    lines = [json.loads(ln) for ln in Path(rob["status"]["path"]).read_text(encoding="utf-8").splitlines()]
+    state_ev = next(ln for ln in lines if ln["kind"] == "state.observed")
+    assert state_ev["data"]["aetheris_mcap_digest"] == "e" * 64
+
+
+def test_hook_post_wait_session_taint_escalation_denies(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    from aetheris_microbrains.hook import evaluate_hook_payload
+
+    monkeypatch.setenv("AETHERIS_STATE_DIR", str(tmp_path))
+    sess_file = tmp_path / "session_state.json"
+    sess_file.write_text(json.dumps({"untrusted_external_ingested": False}), encoding="utf-8")
+
+    class _TaintMutatingHandler(BaseHTTPRequestHandler):
+        def log_message(self, format: str, *args: Any) -> None:  # noqa: A002
+            return
+
+        def do_POST(self) -> None:  # noqa: N802
+            length = int(self.headers.get("Content-Length") or "0")
+            self.rfile.read(length)
+            # Simulate mid-wait prompt injection mutating the persisted session state
+            sess_file.write_text(
+                json.dumps({"untrusted_external_ingested": True, "prompt_injection_seen": True}),
+                encoding="utf-8",
+            )
+            resp = json.dumps(
+                {"status": "approved", "approval_id": "ap_taint", "hookSpecificOutput": {"permissionDecision": "allow"}}
+            ).encode("utf-8")
+            self.send_response(200)
+            self.send_header("Content-Type", "application/json")
+            self.send_header("Content-Length", str(len(resp)))
+            self.end_headers()
+            self.wfile.write(resp)
+
+    srv = HTTPServer(("127.0.0.1", 0), _TaintMutatingHandler)
+    port = srv.server_address[1]
+    t = threading.Thread(target=srv.serve_forever, daemon=True)
+    t.start()
+    try:
+        res = evaluate_hook_payload(
+            {"tool_name": "mcp__demo__run", "tool_input": {"arg": "1"}},
+            host="claude",
+            log_decisions=False,
+            session_state_path=str(sess_file),
+            clawmetry_escalate=True,
+            clawmetry_endpoint=f"http://127.0.0.1:{port}",
+        )
+        assert res["decision"] == "deny"
+        assert res["reason_code"] == "approval_taint_escalated"
+    finally:
+        srv.shutdown()
+        srv.server_close()
+
+
+def test_flush_worker_stops_on_disable_and_dead_letters_bad_batches(tmp_path: Path) -> None:
+    from aetheris_microbrains.core.clawmetry_bridge import ClawMetryFlushWorker, save_clawmetry_config
+
+    hits: List[str] = []
+
+    class _CountingHandler(BaseHTTPRequestHandler):
+        def log_message(self, format: str, *args: Any) -> None:  # noqa: A002
+            return
+
+        def do_POST(self) -> None:  # noqa: N802
+            length = int(self.headers.get("Content-Length") or "0")
+            body = self.rfile.read(length).decode("utf-8", errors="ignore")
+            hits.append(self.path)
+            if "BAD_POISON" in body and self.path == "/v1/traces":
+                resp = json.dumps({"partialSuccess": {"rejectedSpans": 1}}).encode("utf-8")
+            else:
+                resp = b"{}"
+            self.send_response(200)
+            self.send_header("Content-Type", "application/json")
+            self.send_header("Content-Length", str(len(resp)))
+            self.end_headers()
+            self.wfile.write(resp)
+
+    srv = HTTPServer(("127.0.0.1", 0), _CountingHandler)
+    port = srv.server_address[1]
+    ep = f"http://127.0.0.1:{port}"
+    t = threading.Thread(target=srv.serve_forever, daemon=True)
+    t.start()
+    try:
+        save_clawmetry_config({"enabled": True, "endpoint": ep}, state_dir=tmp_path)
+        ob = ClawMetryTelemetryOutbox(state_dir=tmp_path)
+        ob.enqueue_decision({"tool": "Bash", "decision": "deny", "reason_code": "BAD_POISON", "session_id": "s1"})
+        bad_fl = ob.flush_to_clawmetry(endpoint=ep, max_batch=1, ignore_circuit=True)
+        assert bad_fl["ok"] is False and bad_fl["partial_rejected"] is True
+        assert ob.status()["dead_letter_count"] == 1 and ob.status()["pending_count"] == 0
+
+        # Subsequent valid event must flush cleanly past dead-lettered row
+        ob.enqueue_decision({"tool": "Read", "decision": "allow", "reason_code": "GOOD_EVENT", "session_id": "s1"})
+        good_fl = ob.flush_to_clawmetry(endpoint=ep, max_batch=10, ignore_circuit=True)
+        assert good_fl["ok"] is True and good_fl["flushed_count"] == 1
+        assert ob.verify_stream_offline()["ok"] is True
+
+        # Disable config must stop a running worker immediately from making HTTP calls
+        save_clawmetry_config({"enabled": False, "endpoint": ep}, state_dir=tmp_path)
+        ob.enqueue_decision({"tool": "Read", "decision": "allow", "reason_code": "AFTER_DISABLE", "session_id": "s1"})
+        hits.clear()
+        worker = ClawMetryFlushWorker(state_dir=tmp_path, endpoint=ep, interval_s=0.05)
+        res = worker.flush_now()
+        assert res["skipped"] is True and res["reason"] == "disabled"
+        assert hits == []
+        assert ob.status()["pending_count"] == 1
+    finally:
+        srv.shutdown()
+        srv.server_close()
+
+
+def test_outbox_concurrent_enqueue_and_flush_stress(tmp_path: Path) -> None:
+    class _SinkHandler(BaseHTTPRequestHandler):
+        def log_message(self, format: str, *args: Any) -> None:  # noqa: A002
+            return
+
+        def do_POST(self) -> None:  # noqa: N802
+            length = int(self.headers.get("Content-Length") or "0")
+            self.rfile.read(length)
+            self.send_response(200)
+            self.send_header("Content-Type", "application/json")
+            self.end_headers()
+            self.wfile.write(b"{}")
+
+    srv = HTTPServer(("127.0.0.1", 0), _SinkHandler)
+    port = srv.server_address[1]
+    ep = f"http://127.0.0.1:{port}"
+    t = threading.Thread(target=srv.serve_forever, daemon=True)
+    t.start()
+    errors: List[Exception] = []
+    try:
+        ob = ClawMetryTelemetryOutbox(state_dir=tmp_path)
+
+        def _writer(wid: int) -> None:
+            try:
+                for i in range(15):
+                    ob.enqueue_decision({"tool": "Read", "decision": "allow", "reason_code": f"w{wid}_{i}", "session_id": "s1"})
+            except Exception as exc:
+                errors.append(exc)
+
+        def _flusher() -> None:
+            try:
+                for _ in range(10):
+                    ob.flush_to_clawmetry(endpoint=ep, max_batch=10, ignore_circuit=True)
+            except Exception as exc:
+                errors.append(exc)
+
+        threads = [threading.Thread(target=_writer, args=(w,)) for w in range(4)] + [
+            threading.Thread(target=_flusher) for _ in range(2)
+        ]
+        for th in threads:
+            th.start()
+        for th in threads:
+            th.join(timeout=15.0)
+        assert not errors
+        ob.flush_to_clawmetry(endpoint=ep, max_batch=200, ignore_circuit=True)
+        ver = ob.verify_stream_offline()
+        assert ver["ok"] is True and ver["attested_complete"] is True and ver["checked_count"] == 60
+    finally:
+        srv.shutdown()
+        srv.server_close()
 

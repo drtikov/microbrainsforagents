@@ -105,6 +105,15 @@ def _extract_rejected_count(res: Dict[str, Any]) -> int:
     return total
 
 
+def _canonical_base_payload(payload_obj: Dict[str, Any]) -> Dict[str, Any]:
+    """Strip chain/envelope metadata fields so enqueue and verify hash the exact same dict."""
+    return {
+        k: v
+        for k, v in payload_obj.items()
+        if k not in ("stream_epoch", "stream_seq", "prev_hash", "record_hash", "effect_bundle_digest")
+    }
+
+
 def _compute_chain_hash(
     *,
     prev_hash: str,
@@ -253,7 +262,8 @@ class ClawMetryTelemetryOutbox:
         self._init_schema()
 
     def _connect(self) -> sqlite3.Connection:
-        conn = sqlite3.connect(str(self.db_path), timeout=2.0, isolation_level=None)
+        conn = sqlite3.connect(str(self.db_path), timeout=5.0, isolation_level=None)
+        conn.execute("PRAGMA busy_timeout=5000")
         conn.execute("PRAGMA journal_mode=WAL")
         conn.execute("PRAGMA synchronous=NORMAL")
         conn.row_factory = sqlite3.Row
@@ -286,11 +296,18 @@ class ClawMetryTelemetryOutbox:
                     payload_json TEXT NOT NULL,
                     created_ns INTEGER NOT NULL,
                     exported_at_ns INTEGER,
+                    dead_letter_at_ns INTEGER,
                     attempts INTEGER NOT NULL DEFAULT 0,
                     last_error TEXT
                 )
                 """
             )
+            cols = {
+                str(r[1])
+                for r in conn.execute("PRAGMA table_info(telemetry_outbox)").fetchall()
+            }
+            if "dead_letter_at_ns" not in cols:
+                conn.execute("ALTER TABLE telemetry_outbox ADD COLUMN dead_letter_at_ns INTEGER")
             conn.execute(
                 """
                 CREATE TABLE IF NOT EXISTS telemetry_checkpoints (
@@ -338,7 +355,8 @@ class ClawMetryTelemetryOutbox:
         claims_verified_outcome: bool = False,
     ) -> Dict[str, Any]:
         scrubbed = _redact_obj(dict(entry))
-        payload_bytes = canonical_json_bytes(scrubbed)
+        base_payload = _canonical_base_payload(scrubbed)
+        payload_bytes = canonical_json_bytes(base_payload)
         payload_digest = _sha256_hex(payload_bytes)
         j_hash = str(journal_hash or scrubbed.get("journal_hash") or scrubbed.get("input_sha256") or payload_digest)
         eff_digest = str(effect_bundle_digest or scrubbed.get("effect_bundle_digest") or "")
@@ -499,26 +517,38 @@ class ClawMetryTelemetryOutbox:
         """Append an `effect-bundle/3` or `effect-dag-bundle/1` event into the outbox."""
         disp = str(disposition or bundle.get("disposition") or "").strip().upper()
         ambiguous = disp in ("IN_DOUBT_FENCED", "PARKED_AMBIGUOUS", "ISOLATED_VIOLATION", "FROZEN_AMBIGUITY")
+        res_block = bundle.get("result") if isinstance(bundle.get("result"), dict) else {}
+        claims = res_block.get("claims") if isinstance(res_block.get("claims"), dict) else (
+            bundle.get("claims") if isinstance(bundle.get("claims"), dict) else {}
+        )
+        subj_block = bundle.get("subject") if isinstance(bundle.get("subject"), dict) else {}
+        int_block = bundle.get("integrity") if isinstance(bundle.get("integrity"), dict) else {}
+        eff_digest = str(
+            bundle.get("artifact_digest")
+            or bundle.get("bundle_digest")
+            or int_block.get("artifact_digest")
+            or ""
+        )
+        slot_id = str(subj_block.get("slot_id") or bundle.get("session_id") or bundle.get("slot_id") or "effect-service")
+        pw_verdict = str((claims.get("physical_transition_observed") or {}).get("status") or "")
         entry = {
             "tool": str(bundle.get("tool_name") or bundle.get("schema") or "effect_bundle"),
             "decision": "allow" if disp == "COMMITTED_VERIFIED" else ("deny" if "VIOLATION" in disp else "escalate"),
             "reason_code": f"effect_{disp.lower() or 'event'}",
             "host": "effect_service",
             "layer": "effect_finality",
-            "session_id": str(bundle.get("session_id") or bundle.get("slot_id") or "effect-service"),
-            "effect_bundle_digest": str(bundle.get("artifact_digest") or bundle.get("bundle_digest") or ""),
+            "session_id": slot_id,
+            "effect_bundle_digest": eff_digest,
             "effect_disposition": disp,
-            "physical_witness_verdict": str(
-                ((bundle.get("claims") or {}).get("physical_transition_observed") or {}).get("status") or ""
-            ),
+            "physical_witness_verdict": pw_verdict,
             "timestamp": float(time.time()),
             "latency_ms": 0.0,
         }
         return self._enqueue_record(
             entry=entry,
             signal_kind="effect_bundle",
-            journal_hash=str(bundle.get("artifact_digest") or ""),
-            effect_bundle_digest=str(bundle.get("artifact_digest") or ""),
+            journal_hash=eff_digest,
+            effect_bundle_digest=eff_digest,
             enrolled_effect_ambiguous=ambiguous,
             claims_verified_outcome=(disp == "COMMITTED_VERIFIED"),
         )
@@ -537,7 +567,14 @@ class ClawMetryTelemetryOutbox:
                 "SELECT stream_seq, record_hash FROM telemetry_outbox ORDER BY stream_seq DESC LIMIT 1"
             ).fetchone()
             pending = int(
-                conn.execute("SELECT COUNT(*) FROM telemetry_outbox WHERE exported_at_ns IS NULL").fetchone()[0]
+                conn.execute(
+                    "SELECT COUNT(*) FROM telemetry_outbox WHERE exported_at_ns IS NULL AND dead_letter_at_ns IS NULL"
+                ).fetchone()[0]
+            )
+            dead_letter = int(
+                conn.execute(
+                    "SELECT COUNT(*) FROM telemetry_outbox WHERE dead_letter_at_ns IS NOT NULL"
+                ).fetchone()[0]
             )
             exported = int(
                 conn.execute("SELECT COUNT(*) FROM telemetry_outbox WHERE exported_at_ns IS NOT NULL").fetchone()[0]
@@ -549,6 +586,7 @@ class ClawMetryTelemetryOutbox:
                 "max_seq": int(last_row["stream_seq"]) if last_row else compacted_floor_seq,
                 "tip_hash": str(last_row["record_hash"]) if last_row else GENESIS_HASH,
                 "pending_count": pending,
+                "dead_letter_count": dead_letter,
                 "exported_count": exported,
                 "dropped_total": dropped,
                 "rejected_total": rejected_total,
@@ -597,7 +635,9 @@ class ClawMetryTelemetryOutbox:
             if not ignore_circuit and time.time() < open_until:
                 return {"ok": False, "skipped": True, "reason": "circuit_open", "open_until_ts": open_until}
             rows = conn.execute(
-                "SELECT stream_seq, payload_json FROM telemetry_outbox WHERE exported_at_ns IS NULL ORDER BY stream_seq ASC LIMIT ?",
+                "SELECT stream_seq, payload_json FROM telemetry_outbox "
+                "WHERE exported_at_ns IS NULL AND dead_letter_at_ns IS NULL "
+                "ORDER BY stream_seq ASC LIMIT ?",
                 (max(1, int(max_batch)),),
             ).fetchall()
             if not rows:
@@ -621,31 +661,35 @@ class ClawMetryTelemetryOutbox:
             rejected_l = _extract_rejected_count(l_res)
             rejected_batch = rejected_t + rejected_l
             partial_rejected = rejected_batch > 0
+            perm_400 = (t_res.get("status") == 400) or (l_res.get("status") == 400)
             ok = bool(t_res.get("ok") and l_res.get("ok") and not partial_rejected)
             now_ns = time.time_ns()
 
             conn.execute("BEGIN IMMEDIATE")
             if ok:
                 conn.executemany(
-                    "UPDATE telemetry_outbox SET exported_at_ns = ?, attempts = attempts + 1, last_error = NULL WHERE stream_seq = ?",
+                    "UPDATE telemetry_outbox SET exported_at_ns = ?, attempts = attempts + 1, last_error = NULL "
+                    "WHERE stream_seq = ? AND exported_at_ns IS NULL",
                     [(now_ns, s) for s in seqs],
                 )
                 conn.execute("INSERT OR REPLACE INTO telemetry_meta(key, value) VALUES ('open_until_ts', '0')")
-            elif partial_rejected:
+            elif partial_rejected or perm_400:
                 rej_row = conn.execute("SELECT value FROM telemetry_meta WHERE key = 'rejected_total'").fetchone()
-                new_rej = (int(rej_row[0]) if rej_row else 0) + rejected_batch
+                inc_rej = rejected_batch if partial_rejected else len(seqs)
+                new_rej = (int(rej_row[0]) if rej_row else 0) + inc_rej
                 conn.execute(
                     "INSERT OR REPLACE INTO telemetry_meta(key, value) VALUES ('rejected_total', ?)",
                     (str(new_rej),),
                 )
-                err = f"otlp_partial_rejected:traces={rejected_t},logs={rejected_l}"
-                conn.executemany(
-                    "UPDATE telemetry_outbox SET attempts = attempts + 1, last_error = ? WHERE stream_seq = ?",
-                    [(err, s) for s in seqs],
+                err = (
+                    f"otlp_partial_rejected:traces={rejected_t},logs={rejected_l}"
+                    if partial_rejected
+                    else "otlp_http_400_dead_letter"
                 )
-                conn.execute(
-                    "INSERT OR REPLACE INTO telemetry_meta(key, value) VALUES ('open_until_ts', ?)",
-                    (str(time.time() + 5.0),),
+                conn.executemany(
+                    "UPDATE telemetry_outbox SET dead_letter_at_ns = ?, attempts = attempts + 1, last_error = ? "
+                    "WHERE stream_seq = ? AND exported_at_ns IS NULL",
+                    [(now_ns, err, s) for s in seqs],
                 )
             else:
                 retry_s = max(
@@ -758,13 +802,7 @@ class ClawMetryTelemetryOutbox:
                 j_hash = str(r["journal_hash"])
                 eff_digest = str(r["effect_bundle_digest"])
                 payload_obj = json.loads(str(r["payload_json"]))
-                base_payload = {
-                    k: v
-                    for k, v in payload_obj.items()
-                    if k not in ("stream_epoch", "stream_seq", "prev_hash", "record_hash")
-                }
-                if eff_digest and base_payload.get("effect_bundle_digest") == eff_digest:
-                    base_payload.pop("effect_bundle_digest", None)
+                base_payload = _canonical_base_payload(payload_obj)
                 payload_digest = _sha256_hex(canonical_json_bytes(base_payload))
                 recomputed = _compute_chain_hash(
                     prev_hash=prev_hash,
@@ -907,6 +945,8 @@ class ClawMetryFlushWorker:
 
     def flush_now(self) -> Dict[str, Any]:
         cfg = load_clawmetry_config(self.state_dir)
+        if not cfg.get("enabled") and os.getenv("AETHERIS_CLAWMETRY_ENABLED") != "1":
+            return {"ok": True, "skipped": True, "reason": "disabled", "flushed_count": 0}
         ep = self.endpoint or cfg.get("endpoint")
         outbox = ClawMetryTelemetryOutbox(state_dir=self.state_dir)
         return outbox.flush_to_clawmetry(endpoint=ep, max_batch=self.max_batch)

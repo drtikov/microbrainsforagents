@@ -293,6 +293,20 @@ def export_workcell_effect_to_clawmetry_journal(
     sample_joints: Optional[Sequence[Dict[str, Any]]] = None,
 ) -> Dict[str, Any]:
     """Export an enrolled workcell `effect-bundle/3` + `physical-witness/2` into `/asimov` format."""
+    res_block = effect_bundle_v3.get("result") if isinstance(effect_bundle_v3.get("result"), dict) else {}
+    claims = res_block.get("claims") if isinstance(res_block.get("claims"), dict) else (
+        effect_bundle_v3.get("claims") if isinstance(effect_bundle_v3.get("claims"), dict) else {}
+    )
+    obs_block = effect_bundle_v3.get("observations") if isinstance(effect_bundle_v3.get("observations"), dict) else {}
+    pw_eff = physical_witness_v2 if physical_witness_v2 is not None else (
+        obs_block.get("physical_witness") or effect_bundle_v3.get("physical_witness")
+    )
+    int_block = effect_bundle_v3.get("integrity") if isinstance(effect_bundle_v3.get("integrity"), dict) else {}
+    bundle_digest = (
+        effect_bundle_v3.get("artifact_digest")
+        or effect_bundle_v3.get("bundle_digest")
+        or int_block.get("artifact_digest")
+    )
     exp = ClawMetryRoboticsJournalExporter(
         robot_id=robot_id,
         source_kind="aetheris_physical_witness",
@@ -300,14 +314,18 @@ def export_workcell_effect_to_clawmetry_journal(
         directory=journal_dir,
         metadata={
             "effect_bundle_schema": effect_bundle_v3.get("schema"),
-            "effect_bundle_digest": effect_bundle_v3.get("artifact_digest"),
+            "effect_bundle_digest": bundle_digest,
         },
     )
     pw_status = str(
-        ((effect_bundle_v3.get("claims") or {}).get("physical_transition_observed") or {}).get("status")
-        or ("unknown" if physical_witness_v2 is None else "evaluated")
+        (claims.get("physical_transition_observed") or {}).get("status")
+        or ("unknown" if pw_eff is None else "evaluated")
     )
-    mcap_digest = (physical_witness_v2 or {}).get("mcap_digest") if isinstance(physical_witness_v2, dict) else None
+    mcap_digest = (
+        (pw_eff.get("mcap_digest") or pw_eff.get("mcap_summary_digest"))
+        if isinstance(pw_eff, dict)
+        else None
+    )
     exp.emit(
         "state.observed",
         normalize_robotics_state_sample(
@@ -319,9 +337,9 @@ def export_workcell_effect_to_clawmetry_journal(
     exp.emit(
         "command.witnessed",
         {
-            "effect_bundle_digest": effect_bundle_v3.get("artifact_digest"),
+            "effect_bundle_digest": bundle_digest,
             "physical_transition_observed": pw_status,
-            "physical_witness": physical_witness_v2,
+            "physical_witness": pw_eff,
             "max_sends_ceiling": 1,
         },
     )

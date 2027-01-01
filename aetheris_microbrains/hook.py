@@ -1958,14 +1958,40 @@ def evaluate_hook_payload(
                 _sess = _extract_session_id(payload) or "default"
                 _cwd = str(payload.get("cwd") or os.getcwd())
                 _t_name = str(norm.get("tool") or tool_raw or "unknown")
-                _taint_now = 0
-                try:
-                    from .core.agent_lineage_memory_and_spotlighting_guard import TAINT_BIT_MAP as _TBM_CM
+                def _read_session_taint_mask(_sp, _sid, _extra):
+                    _mask = 0
+                    try:
+                        from .core.agent_lineage_memory_and_spotlighting_guard import TAINT_BIT_MAP as _TBM_R
 
-                    for _t_lbl_cm in (_cur_taints if "_cur_taints" in locals() else ()):
-                        _taint_now |= int(_TBM_CM.get(_t_lbl_cm, 0))
-                except Exception as _t_exc:
-                    _LOG.debug("taint mask read skipped: %s", _t_exc)
+                        for _lbl in _extra or ():
+                            _mask |= int(_TBM_R.get(_lbl, 0))
+                        if _sid:
+                            from .core.layered_decision_engine import get_default_ifc_taint_lattice as _get_lat
+
+                            for _lbl in _get_lat().get_taints(_sid):
+                                _mask |= int(_TBM_R.get(_lbl, 0))
+                    except Exception as _lat_exc:
+                        _LOG.debug("ifc taint mask read skipped: %s", _lat_exc)
+                    if _sp:
+                        try:
+                            from .core.mcp_security import SessionSecurityState as _SSS_R
+
+                            _st_r = _SSS_R(Path(_sp))
+                            if _st_r.untrusted_external_ingested:
+                                _mask |= 1 << 16
+                            if _st_r.sensitive_local_read:
+                                _mask |= 1 << 17
+                            if _st_r.prompt_injection_seen:
+                                _mask |= 1 << 18
+                            if _st_r.corrupted:
+                                _mask |= 1 << 19
+                        except Exception as _st_exc:
+                            _LOG.debug("session state taint read skipped: %s", _st_exc)
+                    return _mask
+
+                _sess_path_cm = ctx.get("session_state_path") or session_state_path
+                _cur_taints_cm = _cur_taints if "_cur_taints" in locals() else ()
+                _taint_now = _read_session_taint_mask(_sess_path_cm, str(raw_sid or ""), _cur_taints_cm)
                 _pol_epoch = int(os.getenv("AETHERIS_POLICY_EPOCH") or "1")
                 _env = create_approval_envelope(
                     runtime=resolved_host,
@@ -1980,19 +2006,7 @@ def evaluate_hook_payload(
                 )
                 _ap = request_clawmetry_approval(_env, _t_input, endpoint=_cm_cfg_ep)
                 if _ap.get("status") == "approved" and _ap.get("allow") is True:
-                    _taint_post = _taint_now
-                    try:
-                        if session_state_path:
-                            from .core.agent_lineage_memory_and_spotlighting_guard import TAINT_BIT_MAP as _TBM_CM2
-                            from .core.layered_decision_engine import SessionSecurityState as _SSS_CM
-
-                            _reloaded_st = _SSS_CM.load(Path(session_state_path))
-                            _t_post_acc = 0
-                            for _t_lbl_post in getattr(_reloaded_st, "tainted_sources", ()):
-                                _t_post_acc |= int(_TBM_CM2.get(_t_lbl_post, 0))
-                            _taint_post = _t_post_acc
-                    except Exception as _tp_exc:
-                        _LOG.debug("post-wait taint mask read skipped: %s", _tp_exc)
+                    _taint_post = _read_session_taint_mask(_sess_path_cm, str(raw_sid or ""), ())
                     _pol_epoch_post = int(os.getenv("AETHERIS_POLICY_EPOCH") or "1")
                     _post = verify_approval_envelope_post_wait(
                         _env,
