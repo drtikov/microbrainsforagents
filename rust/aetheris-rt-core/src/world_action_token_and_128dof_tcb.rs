@@ -293,8 +293,6 @@ pub fn sample_bernstein5_q16(p_urad: &[i64; 6], s_q16: u32) -> i64 {
     } else {
         s_q16
     }) as i128;
-    let one = Q16_ONE_U32 as i128;
-    let oms = one - s;
     let mut buf = [
         p_urad[0] as i128,
         p_urad[1] as i128,
@@ -311,7 +309,7 @@ pub fn sample_bernstein5_q16(p_urad: &[i64; 6], s_q16: u32) -> i64 {
             let b = buf[i + 1];
             let lo = if a < b { a } else { b };
             let hi = if a > b { a } else { b };
-            let interp = (oms * a + s * b) / one;
+            let interp = a + ((s * (b - a)) >> 16);
             buf[i] = if interp < lo {
                 lo
             } else if interp > hi {

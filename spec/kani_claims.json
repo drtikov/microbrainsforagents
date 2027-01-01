@@ -1666,7 +1666,7 @@
     },
     {
       "harness": "formal_proofs::kani_proofs::proof_bernstein5_convex_hull_and_hodograph_guarantee_continuous_bounds",
-      "lane": "fast",
+      "lane": "nightly",
       "scope": "Symbolic degree-5 Bernstein control points and continuous normalized time s_q16 prove accepted spline channels remain strictly within [q_min, q_max] at every interpolated instant.",
       "excluded": "Higher-order (>=6) polynomial spline families",
       "required_covers": [
@@ -1686,7 +1686,7 @@
     },
     {
       "harness": "formal_proofs::kani_proofs::proof_u128_joint_mask_enforces_exact_0_to_127_actuator_isolation",
-      "lane": "nightly",
+      "lane": "fast",
       "scope": "Symbolic actuator index (0..255) and u128 mask halves (lo, hi) prove indices >= 128 are always rejected and indices 0..127 match the exact capability bit.",
       "excluded": "Actuator banks exceeding 128 drives",
       "required_covers": [

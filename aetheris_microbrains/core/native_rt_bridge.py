@@ -6251,16 +6251,13 @@ def eval_bernstein5_spline_channel_bounds_py(
 def sample_bernstein5_q16_py(p_urad: Sequence[int], s_q16: int) -> int:
     """Bit-exact integer 5-stage De Casteljau evaluation on `s_q16 in [0, 65536]`."""
     s = max(0, min(_Q16_ONE_V60, int(s_q16)))
-    oms = _Q16_ONE_V60 - s
     buf = [int(x) for x in p_urad[:6]]
     level = 5
     while level > 0:
         for i in range(level):
             a, b = buf[i], buf[i + 1]
             lo, hi = (a, b) if a < b else (b, a)
-            # Match Rust truncated-toward-zero division for exact parity.
-            num = oms * a + s * b
-            interp = int(num / _Q16_ONE_V60) if num < 0 else (num // _Q16_ONE_V60)
+            interp = a + ((s * (b - a)) >> 16)
             buf[i] = max(lo, min(hi, interp))
         level -= 1
     return buf[0]
