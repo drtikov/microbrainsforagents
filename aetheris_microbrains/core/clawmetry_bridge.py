@@ -105,6 +105,15 @@ def _extract_rejected_count(res: Dict[str, Any]) -> int:
     return total
 
 
+def _extract_claim_status(val: Any) -> str:
+    """Handle both real `effect-bundle/3` string claims (`"pass"`) and dict claims (`{"status": "pass"}`)."""
+    if isinstance(val, str):
+        return val.strip()
+    if isinstance(val, dict):
+        return str(val.get("status") or "").strip()
+    return ""
+
+
 def _canonical_base_payload(payload_obj: Dict[str, Any]) -> Dict[str, Any]:
     """Strip chain/envelope metadata fields so enqueue and verify hash the exact same dict."""
     return {
@@ -297,6 +306,7 @@ class ClawMetryTelemetryOutbox:
                     created_ns INTEGER NOT NULL,
                     exported_at_ns INTEGER,
                     dead_letter_at_ns INTEGER,
+                    flush_lease_until_ns INTEGER NOT NULL DEFAULT 0,
                     attempts INTEGER NOT NULL DEFAULT 0,
                     last_error TEXT
                 )
@@ -308,6 +318,10 @@ class ClawMetryTelemetryOutbox:
             }
             if "dead_letter_at_ns" not in cols:
                 conn.execute("ALTER TABLE telemetry_outbox ADD COLUMN dead_letter_at_ns INTEGER")
+            if "flush_lease_until_ns" not in cols:
+                conn.execute(
+                    "ALTER TABLE telemetry_outbox ADD COLUMN flush_lease_until_ns INTEGER NOT NULL DEFAULT 0"
+                )
             conn.execute(
                 """
                 CREATE TABLE IF NOT EXISTS telemetry_checkpoints (
@@ -366,16 +380,26 @@ class ClawMetryTelemetryOutbox:
             conn.execute("BEGIN IMMEDIATE")
             total_rows = int(conn.execute("SELECT COUNT(*) FROM telemetry_outbox").fetchone()[0])
             if total_rows >= self.max_rows:
-                # Compact oldest already-exported rows while keeping the highest stream_seq tip intact.
+                # Compact strictly a contiguous prefix of exported, non-dead-lettered rows
+                # starting from the lowest stream_seq, stopping at the first gap/pending/dead-letter row.
                 max_row = conn.execute("SELECT MAX(stream_seq) FROM telemetry_outbox").fetchone()
                 max_seq = int(max_row[0]) if (max_row and max_row[0] is not None) else 0
                 compact_limit = max(1, self.max_rows // 4)
-                evictable = conn.execute(
-                    "SELECT stream_seq, record_hash FROM telemetry_outbox "
-                    "WHERE exported_at_ns IS NOT NULL AND stream_seq < ? "
-                    "ORDER BY stream_seq ASC LIMIT ?",
-                    (max_seq, compact_limit),
+                prefix_rows = conn.execute(
+                    "SELECT stream_seq, record_hash, exported_at_ns, dead_letter_at_ns "
+                    "FROM telemetry_outbox ORDER BY stream_seq ASC LIMIT ?",
+                    (compact_limit,),
                 ).fetchall()
+                evictable = []
+                for r in prefix_rows:
+                    if (
+                        r["exported_at_ns"] is not None
+                        and r["dead_letter_at_ns"] is None
+                        and int(r["stream_seq"]) < max_seq
+                    ):
+                        evictable.append(r)
+                    else:
+                        break
                 if evictable:
                     floor_seq = int(evictable[-1]["stream_seq"])
                     floor_hash = str(evictable[-1]["record_hash"])
@@ -521,6 +545,7 @@ class ClawMetryTelemetryOutbox:
         claims = res_block.get("claims") if isinstance(res_block.get("claims"), dict) else (
             bundle.get("claims") if isinstance(bundle.get("claims"), dict) else {}
         )
+        id_block = bundle.get("identity") if isinstance(bundle.get("identity"), dict) else {}
         subj_block = bundle.get("subject") if isinstance(bundle.get("subject"), dict) else {}
         int_block = bundle.get("integrity") if isinstance(bundle.get("integrity"), dict) else {}
         eff_digest = str(
@@ -529,8 +554,14 @@ class ClawMetryTelemetryOutbox:
             or int_block.get("artifact_digest")
             or ""
         )
-        slot_id = str(subj_block.get("slot_id") or bundle.get("session_id") or bundle.get("slot_id") or "effect-service")
-        pw_verdict = str((claims.get("physical_transition_observed") or {}).get("status") or "")
+        slot_id = str(
+            id_block.get("slot_id")
+            or subj_block.get("slot_id")
+            or bundle.get("session_id")
+            or bundle.get("slot_id")
+            or "effect-service"
+        )
+        pw_verdict = _extract_claim_status(claims.get("physical_transition_observed"))
         entry = {
             "tool": str(bundle.get("tool_name") or bundle.get("schema") or "effect_bundle"),
             "decision": "allow" if disp == "COMMITTED_VERIFIED" else ("deny" if "VIOLATION" in disp else "escalate"),
@@ -634,20 +665,28 @@ class ClawMetryTelemetryOutbox:
             open_until = float(conn.execute("SELECT value FROM telemetry_meta WHERE key = 'open_until_ts'").fetchone()[0])
             if not ignore_circuit and time.time() < open_until:
                 return {"ok": False, "skipped": True, "reason": "circuit_open", "open_until_ts": open_until}
+            claim_now_ns = time.time_ns()
+            lease_ttl_ns = int(max(5.0, float(timeout) * 4.0) * 1_000_000_000)
+            conn.execute("BEGIN IMMEDIATE")
             rows = conn.execute(
                 "SELECT stream_seq, payload_json FROM telemetry_outbox "
-                "WHERE exported_at_ns IS NULL AND dead_letter_at_ns IS NULL "
+                "WHERE exported_at_ns IS NULL AND dead_letter_at_ns IS NULL AND flush_lease_until_ns <= ? "
                 "ORDER BY stream_seq ASC LIMIT ?",
-                (max(1, int(max_batch)),),
+                (claim_now_ns, max(1, int(max_batch))),
             ).fetchall()
             if not rows:
+                conn.execute("COMMIT")
                 return {"ok": True, "flushed_count": 0, "traces": None, "logs": None}
-
             entries: List[Dict[str, Any]] = []
             seqs: List[int] = []
             for r in rows:
                 seqs.append(int(r["stream_seq"]))
                 entries.append(json.loads(str(r["payload_json"])))
+            conn.executemany(
+                "UPDATE telemetry_outbox SET flush_lease_until_ns = ? WHERE stream_seq = ?",
+                [(claim_now_ns + lease_ttl_ns, s) for s in seqs],
+            )
+            conn.execute("COMMIT")
 
             disc = discover_clawmetry_endpoint(explicit=endpoint)
             ep = disc["endpoint"]
@@ -668,7 +707,8 @@ class ClawMetryTelemetryOutbox:
             conn.execute("BEGIN IMMEDIATE")
             if ok:
                 conn.executemany(
-                    "UPDATE telemetry_outbox SET exported_at_ns = ?, attempts = attempts + 1, last_error = NULL "
+                    "UPDATE telemetry_outbox SET exported_at_ns = ?, flush_lease_until_ns = 0, "
+                    "attempts = attempts + 1, last_error = NULL "
                     "WHERE stream_seq = ? AND exported_at_ns IS NULL",
                     [(now_ns, s) for s in seqs],
                 )
@@ -687,7 +727,8 @@ class ClawMetryTelemetryOutbox:
                     else "otlp_http_400_dead_letter"
                 )
                 conn.executemany(
-                    "UPDATE telemetry_outbox SET dead_letter_at_ns = ?, attempts = attempts + 1, last_error = ? "
+                    "UPDATE telemetry_outbox SET dead_letter_at_ns = ?, flush_lease_until_ns = 0, "
+                    "attempts = attempts + 1, last_error = ? "
                     "WHERE stream_seq = ? AND exported_at_ns IS NULL",
                     [(now_ns, err, s) for s in seqs],
                 )
@@ -699,7 +740,8 @@ class ClawMetryTelemetryOutbox:
                 )
                 err = str(t_res.get("error") or l_res.get("error") or "export_failed")[:240]
                 conn.executemany(
-                    "UPDATE telemetry_outbox SET attempts = attempts + 1, last_error = ? WHERE stream_seq = ?",
+                    "UPDATE telemetry_outbox SET flush_lease_until_ns = 0, attempts = attempts + 1, last_error = ? "
+                    "WHERE stream_seq = ?",
                     [(err, s) for s in seqs],
                 )
                 conn.execute(
@@ -868,19 +910,53 @@ class ClawMetryTelemetryOutbox:
                     return {
                         "ok": False,
                         "attested_complete": False,
+                        "local_integrity_verified": True,
+                        "local_completeness_verified": bool(dropped == 0),
+                        "delivery_complete": False,
+                        "receiver_verified": False,
+                        "checkpoint_authenticated": False,
                         "verdict": 2,
                         "reason": "checkpoint_signature_or_tip_mismatch",
                         "checkpoint_verified": False,
                         "checked_count": len(rows),
                     }
-            attested_complete = dropped == 0
+            pending_count = int(
+                conn.execute(
+                    "SELECT COUNT(*) FROM telemetry_outbox WHERE exported_at_ns IS NULL AND dead_letter_at_ns IS NULL"
+                ).fetchone()[0]
+            )
+            dead_letter_count = int(
+                conn.execute(
+                    "SELECT COUNT(*) FROM telemetry_outbox WHERE dead_letter_at_ns IS NOT NULL"
+                ).fetchone()[0]
+            )
+            exported_count = int(
+                conn.execute("SELECT COUNT(*) FROM telemetry_outbox WHERE exported_at_ns IS NOT NULL").fetchone()[0]
+            )
+            rej_row = conn.execute("SELECT value FROM telemetry_meta WHERE key = 'rejected_total'").fetchone()
+            rejected_total = int(rej_row[0]) if rej_row else 0
+            local_complete = dropped == 0
+            delivery_complete = bool(dropped == 0 and pending_count == 0 and dead_letter_count == 0)
+            receiver_verified = bool(
+                delivery_complete and rejected_total == 0 and (exported_count > 0 or compacted_floor_seq > 0)
+            )
+            attested_complete = local_complete
             return {
                 "ok": True,
                 "attested_complete": attested_complete,
+                "local_integrity_verified": True,
+                "local_completeness_verified": local_complete,
+                "delivery_complete": delivery_complete,
+                "receiver_verified": receiver_verified,
+                "checkpoint_authenticated": bool(checkpoint_verified is True),
                 "verdict": 0 if attested_complete else 5,
                 "stream_epoch": epoch,
                 "checked_count": len(rows),
                 "compacted_floor_seq": compacted_floor_seq,
+                "pending_count": pending_count,
+                "dead_letter_count": dead_letter_count,
+                "exported_count": exported_count,
+                "rejected_total": rejected_total,
                 "tip_hash": prev_hash,
                 "dropped_total": dropped,
                 "checkpoint_verified": checkpoint_verified,

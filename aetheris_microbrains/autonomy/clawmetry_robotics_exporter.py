@@ -317,10 +317,13 @@ def export_workcell_effect_to_clawmetry_journal(
             "effect_bundle_digest": bundle_digest,
         },
     )
-    pw_status = str(
-        (claims.get("physical_transition_observed") or {}).get("status")
-        or ("unknown" if pw_eff is None else "evaluated")
-    )
+    raw_pw_claim = claims.get("physical_transition_observed")
+    if isinstance(raw_pw_claim, str):
+        pw_status = raw_pw_claim.strip() or ("unknown" if pw_eff is None else "evaluated")
+    elif isinstance(raw_pw_claim, dict):
+        pw_status = str(raw_pw_claim.get("status") or ("unknown" if pw_eff is None else "evaluated"))
+    else:
+        pw_status = "unknown" if pw_eff is None else "evaluated"
     mcap_digest = (
         (pw_eff.get("mcap_digest") or pw_eff.get("mcap_summary_digest"))
         if isinstance(pw_eff, dict)

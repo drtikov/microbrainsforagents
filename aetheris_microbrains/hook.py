@@ -1966,9 +1966,9 @@ def evaluate_hook_payload(
                         for _lbl in _extra or ():
                             _mask |= int(_TBM_R.get(_lbl, 0))
                         if _sid:
-                            from .core.layered_decision_engine import get_default_ifc_taint_lattice as _get_lat
+                            from .core.ifc_journal import IFCTaintLattice as _IFCLat_R
 
-                            for _lbl in _get_lat().get_taints(_sid):
+                            for _lbl in _IFCLat_R().get_taints(_sid):
                                 _mask |= int(_TBM_R.get(_lbl, 0))
                     except Exception as _lat_exc:
                         _LOG.debug("ifc taint mask read skipped: %s", _lat_exc)

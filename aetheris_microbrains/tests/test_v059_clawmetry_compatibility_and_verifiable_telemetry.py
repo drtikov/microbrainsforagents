@@ -508,6 +508,7 @@ def test_outbox_compaction_after_export_and_background_flush_worker(tmp_path: Pa
         assert st["compacted_floor_seq"] > 0
         ver = ob.verify_stream_offline()
         assert ver["ok"] is True and ver["attested_complete"] is True and ver["compacted_floor_seq"] == st["compacted_floor_seq"]
+        assert ver["local_integrity_verified"] is True and ver["local_completeness_verified"] is True
 
         # Background worker must flush pending rows automatically when ClawMetry is enabled
         from aetheris_microbrains.core.clawmetry_bridge import ClawMetryFlushWorker, save_clawmetry_config
@@ -755,13 +756,27 @@ def test_flush_worker_stops_on_disable_and_dead_letters_bad_batches(tmp_path: Pa
 
 
 def test_outbox_concurrent_enqueue_and_flush_stress(tmp_path: Path) -> None:
+    delivered_seqs: List[int] = []
+    seq_lock = threading.Lock()
+
     class _SinkHandler(BaseHTTPRequestHandler):
         def log_message(self, format: str, *args: Any) -> None:  # noqa: A002
             return
 
         def do_POST(self) -> None:  # noqa: N802
             length = int(self.headers.get("Content-Length") or "0")
-            self.rfile.read(length)
+            raw = self.rfile.read(length).decode("utf-8", errors="ignore")
+            if self.path == "/v1/traces":
+                try:
+                    obj = json.loads(raw)
+                    spans = obj["resourceSpans"][0]["scopeSpans"][0]["spans"]
+                    with seq_lock:
+                        for sp in spans:
+                            for attr in sp.get("attributes") or []:
+                                if attr.get("key") == "aetheris.stream.seq":
+                                    delivered_seqs.append(int(attr["value"]["intValue"]))
+                except Exception:
+                    pass
             self.send_response(200)
             self.send_header("Content-Type", "application/json")
             self.end_headers()
@@ -801,6 +816,123 @@ def test_outbox_concurrent_enqueue_and_flush_stress(tmp_path: Path) -> None:
         ob.flush_to_clawmetry(endpoint=ep, max_batch=200, ignore_circuit=True)
         ver = ob.verify_stream_offline()
         assert ver["ok"] is True and ver["attested_complete"] is True and ver["checked_count"] == 60
+        assert ver["local_integrity_verified"] is True
+        assert ver["local_completeness_verified"] is True
+        assert ver["delivery_complete"] is True
+        assert ver["receiver_verified"] is True
+        assert ver["checkpoint_authenticated"] is False
+        # Lease-protected claiming must prevent duplicate delivery across concurrent flushers
+        assert len(delivered_seqs) == 60 and len(set(delivered_seqs)) == 60
+    finally:
+        srv.shutdown()
+        srv.server_close()
+
+
+def test_real_effect_bundle_v3_string_claims_and_prefix_compaction_with_dlq(tmp_path: Path) -> None:
+    # Exact real effect_bundle.py shape where claims are STRINGS ("pass"), not dicts
+    real_string_v3 = {
+        "schema": "effect-bundle/3",
+        "artifact_digest": "d" * 64,
+        "identity": {"slot_id": "slot-real-str-v3"},
+        "result": {
+            "outcome": "verified",
+            "claims": {
+                "order_persisted": "pass",
+                "inspection_justified": "pass",
+                "physical_transition_observed": "pass",
+            },
+        },
+        "observations": {
+            "physical_witness": {"schema": "physical-witness/2", "mcap_summary_digest": "c" * 64},
+        },
+    }
+    ob_str = ClawMetryTelemetryOutbox(state_dir=tmp_path / "str_v3")
+    enq = ob_str.enqueue_effect_bundle(real_string_v3, disposition="COMMITTED_VERIFIED")
+    assert enq["queued"] is True
+    assert ob_str.load_entries()[0]["physical_witness_verdict"] == "pass"
+    assert ob_str.load_entries()[0]["session_id"] == "slot-real-str-v3"
+    assert ob_str.verify_stream_offline()["ok"] is True
+
+    rob = export_workcell_effect_to_clawmetry_journal(real_string_v3, journal_dir=tmp_path / "rob_str")
+    assert rob["outcome"] == "verified_physical"
+
+    # Exact 4.3 counterexample: row 1 dead-lettered, rows 2..16 exported, enqueue row 17 at max_rows=16
+    class _DlqHandler(BaseHTTPRequestHandler):
+        def log_message(self, format: str, *args: Any) -> None:  # noqa: A002
+            return
+
+        def do_POST(self) -> None:  # noqa: N802
+            length = int(self.headers.get("Content-Length") or "0")
+            body = self.rfile.read(length).decode("utf-8", errors="ignore")
+            if "POISON_1" in body and self.path == "/v1/traces":
+                resp = json.dumps({"partialSuccess": {"rejectedSpans": 1}}).encode("utf-8")
+            else:
+                resp = b"{}"
+            self.send_response(200)
+            self.send_header("Content-Type", "application/json")
+            self.send_header("Content-Length", str(len(resp)))
+            self.end_headers()
+            self.wfile.write(resp)
+
+    srv = HTTPServer(("127.0.0.1", 0), _DlqHandler)
+    ep = f"http://127.0.0.1:{srv.server_address[1]}"
+    threading.Thread(target=srv.serve_forever, daemon=True).start()
+    try:
+        ob = ClawMetryTelemetryOutbox(state_dir=tmp_path / "dlq_prefix", max_rows=16)
+        ob.enqueue_decision({"tool": "Bash", "decision": "deny", "reason_code": "POISON_1", "session_id": "s1"})
+        ob.flush_to_clawmetry(endpoint=ep, max_batch=1, ignore_circuit=True)
+        for i in range(2, 17):
+            ob.enqueue_decision({"tool": "Read", "decision": "allow", "reason_code": f"ok_{i}", "session_id": "s1"})
+        ob.flush_to_clawmetry(endpoint=ep, max_batch=32, ignore_circuit=True)
+        # Attempt enqueue #17: MUST NOT skip over dead-lettered row 1 and delete row 2!
+        ob.enqueue_decision({"tool": "Read", "decision": "allow", "reason_code": "ok_17", "session_id": "s1"})
+        ver = ob.verify_stream_offline()
+        assert ver["local_integrity_verified"] is True
+        assert ver["compacted_floor_seq"] == 0
+        assert ver["delivery_complete"] is False
+        assert ver["receiver_verified"] is False
+    finally:
+        srv.shutdown()
+        srv.server_close()
+
+
+def test_hook_post_wait_ifc_taint_lattice_escalation_denies(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    from aetheris_microbrains.core.ifc_journal import IFCTaintLattice, TAINT_UNTRUSTED_WEB
+    from aetheris_microbrains.hook import evaluate_hook_payload
+
+    monkeypatch.setenv("AETHERIS_STATE_DIR", str(tmp_path))
+    sid = "sess-ifc-post-wait"
+
+    class _IfcMutatingHandler(BaseHTTPRequestHandler):
+        def log_message(self, format: str, *args: Any) -> None:  # noqa: A002
+            return
+
+        def do_POST(self) -> None:  # noqa: N802
+            length = int(self.headers.get("Content-Length") or "0")
+            self.rfile.read(length)
+            IFCTaintLattice().add_taint(sid, TAINT_UNTRUSTED_WEB)
+            resp = json.dumps(
+                {"status": "approved", "approval_id": "ap_ifc", "hookSpecificOutput": {"permissionDecision": "allow"}}
+            ).encode("utf-8")
+            self.send_response(200)
+            self.send_header("Content-Type", "application/json")
+            self.send_header("Content-Length", str(len(resp)))
+            self.end_headers()
+            self.wfile.write(resp)
+
+    srv = HTTPServer(("127.0.0.1", 0), _IfcMutatingHandler)
+    ep = f"http://127.0.0.1:{srv.server_address[1]}"
+    threading.Thread(target=srv.serve_forever, daemon=True).start()
+    try:
+        res = evaluate_hook_payload(
+            {"tool_name": "mcp__demo__run", "tool_input": {"arg": "1"}, "session_id": sid},
+            host="claude",
+            log_decisions=False,
+            clawmetry_escalate=True,
+            clawmetry_endpoint=ep,
+        )
+        assert res["decision"] == "deny"
+        assert res["reason_code"] == "approval_taint_escalated"
     finally:
         srv.shutdown()
         srv.server_close()

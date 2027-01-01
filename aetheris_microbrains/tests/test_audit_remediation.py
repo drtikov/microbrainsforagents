@@ -324,6 +324,7 @@ def test_lde_decomposition_acyclic_imports_and_reexport_parity():
     # Import in strict leaf-to-orchestrator order inside an isolated process without numpy.
     code = (
         "import sys\n"
+        f"sys.path.insert(0, {str(REPO_ROOT)!r})\n"
         "from aetheris_microbrains.core import lde_policy_paths\n"
         "from aetheris_microbrains.core import lde_code_analyzer\n"
         "from aetheris_microbrains.core import lde_shell_analyzer\n"
