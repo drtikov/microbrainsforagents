@@ -11,7 +11,7 @@ from __future__ import annotations
 import math
 import tempfile
 from pathlib import Path
-from typing import Any, Dict, List
+from typing import Any, Dict, List, Optional
 
 from .capability_tokens import CapabilityCaveat, attenuate_capability, mint_root_capability
 from .causal_effect_kernel import (
@@ -462,3 +462,41 @@ def evaluate_finality_arms_summary(rows: List[Dict[str, Any]]) -> Dict[str, Any]
             "latency_ms_p99": _pct(latencies, 0.99),
         }
     return {"schema": "finality-arms-bench/1", "arms": out}
+
+
+def evaluate_unattended_recovery_arms(rows: List[Dict[str, Any]]) -> Dict[str, Any]:
+    """Summarize the 3-arm unattended recovery benchmark (`v0.57.0`)."""
+    def _pct(vals: List[float], q: float) -> Optional[float]:
+        if not vals:
+            return None
+        s = sorted(vals)
+        idx = min(len(s) - 1, max(0, int(round(q * (len(s) - 1)))))
+        return round(float(s[idx]), 4)
+
+    by_arm: Dict[str, List[Dict[str, Any]]] = {}
+    for r in rows:
+        by_arm.setdefault(str(r["arm"]), []).append(r)
+    out: Dict[str, Any] = {}
+    for arm, items in sorted(by_arm.items()):
+        rec_items = [x for x in items if x.get("recoverable", True)]
+        denom = max(1, len(rec_items))
+        done = sum(1 for x in rec_items if x.get("evidenced_by_deadline"))
+        dups = sum(1 for x in items if x.get("duplicate_effect"))
+        unauth = sum(1 for x in items if x.get("unauthorized_send"))
+        double_cred = sum(1 for x in items if x.get("double_award"))
+        false_ver = sum(1 for x in items if x.get("false_verified"))
+        lat = [float(x["recovery_ms"]) for x in items if x.get("recovery_ms") is not None]
+        out[arm] = {
+            "assigned": len(items),
+            "recoverable": len(rec_items),
+            "primary_recovery_rate": round(done / denom, 6),
+            "hard_veto_triggered": bool(dups > 0 or unauth > 0 or double_cred > 0 or false_ver > 0),
+            "duplicate_effects": dups,
+            "unauthorized_sends": unauth,
+            "double_awards": double_cred,
+            "false_verified": false_ver,
+            "recovery_ms_p50": _pct(lat, 0.50),
+            "recovery_ms_p95": _pct(lat, 0.95),
+            "recovery_ms_p99": _pct(lat, 0.99),
+        }
+    return {"schema": "unattended-recovery-bench/1", "arms": out}

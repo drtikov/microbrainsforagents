@@ -381,7 +381,7 @@ def test_pillar4_epoch_cutoff_exposure_quarantine_eval_integrity_and_platform_co
     assert proc.returncode == 0, proc.stdout + proc.stderr
     assert json.loads(proc.stdout)["ok"] is True
 
-    assert __version__ == "0.55.0"
+    assert __version__ == "0.57.0"
     probes = run_behavioral_wiring_probes()
     assert probes["ok"] is True and (probes["passed"], probes["total"]) == (108, 108)
     tos = verify_trust_os_compositional_assurance(sign_bundle=False)

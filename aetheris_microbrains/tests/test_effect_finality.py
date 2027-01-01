@@ -552,7 +552,7 @@ c.execute_and_settle(slot_id=sid, execution_id=res['execution_id'], attempt_seq=
         expected_revision=0, payload={"a": 1}, deployment=dep,
     )
     sid = norm["slot"].slot_id()
-    # Receiver must have 0 rows; recovery worker proves absence and allows retry at gen = probe_gen + 1 (3)
+    # Receiver must have 0 rows; recovery worker proves absence after lease expiry
     worker = EffectRecoveryWorker(coord, worker_id="rec-f2")
     rec_out = worker.reconcile_slot(
         slot_id=sid,
@@ -560,6 +560,7 @@ c.execute_and_settle(slot_id=sid, execution_id=res['execution_id'], attempt_seq=
         receiver=receiver,
         trusted_receiver_pubkeys_hex=[pubkey],
         has_valid_authority_for_retry=True,
+        now=time.time() + 120.0,
     )
     assert rec_out["state"] == EffectOutcome.ABORTED_PROVEN
     assert rec_out["next_generation"] == 3
@@ -583,11 +584,12 @@ def test_fault_f5_stale_zombie_reply_fenced_noop(tmp_path: Path):
         slot_id=sid, execution_id=res["execution_id"], attempt_seq=1,
         expected_fence_generation=1, worker_owner="w1", policy_epoch="v9/1", authorization_digest=tok.token_id,
     )
-    # Recovery bumps fence to 2
+    # Recovery bumps fence to 2 after simulated lease expiry
     worker = EffectRecoveryWorker(coord, worker_id="w2")
     rec_out = worker.reconcile_slot(
         slot_id=sid, reconciling_execution_id="exe-2", receiver=receiver,
-        trusted_receiver_pubkeys_hex=[pubkey], has_valid_authority_for_retry=False, force_close_retries=True,
+        trusted_receiver_pubkeys_hex=[pubkey], has_valid_authority_for_retry=False,
+        force_close_retries=True, now=time.time() + 120.0,
     )
     assert rec_out["state"] == EffectOutcome.ABORTED_PROVEN
     # Delayed zombie gen=1 write at receiver is rejected by fence=2
@@ -629,9 +631,10 @@ def test_fault_f9_probe_cap_parks_and_keeps_lock_unrelated_continues(tmp_path: P
         token=tok1, root_secret=secret, receiver_observation=obs,
     )
     worker = EffectRecoveryWorker(coord, worker_id="w-park")
-    assert worker.acquire_recovery_lease_and_bump_fence(slot_id=sid1)["ok"] is True
-    assert worker.acquire_recovery_lease_and_bump_fence(slot_id=sid1)["ok"] is True
-    parked = worker.acquire_recovery_lease_and_bump_fence(slot_id=sid1)
+    t_after = time.time() + 120.0
+    assert worker.acquire_recovery_lease_and_bump_fence(slot_id=sid1, now=t_after)["ok"] is True
+    assert worker.acquire_recovery_lease_and_bump_fence(slot_id=sid1, now=t_after + 5.0)["ok"] is True
+    parked = worker.acquire_recovery_lease_and_bump_fence(slot_id=sid1, now=t_after + 15.0)
     assert not parked["ok"] and parked["action"] == "parked" and parked["lock_retained"] is True
     assert coord.is_resource_locked(tenant="t", site="s", target_resource="pump-1") is not None
 
@@ -670,7 +673,8 @@ def test_fault_f9b_epoch_mismatch_blocks_false_absence(tmp_path: Path):
         db.execute("UPDATE receiver_meta SET receiver_epoch='epoch-wiped-new' WHERE namespace='orders_v1'")
     worker = EffectRecoveryWorker(coord, worker_id="w-ep")
     out = worker.reconcile_slot(
-        slot_id=sid, reconciling_execution_id="exe-ep", receiver=receiver, trusted_receiver_pubkeys_hex=[pubkey]
+        slot_id=sid, reconciling_execution_id="exe-ep", receiver=receiver,
+        trusted_receiver_pubkeys_hex=[pubkey], now=time.time() + 120.0,
     )
     assert not out["ok"] and out["reason"] == "epoch_mismatch" and out["lock_retained"] is True
     assert coord.is_resource_locked(tenant="t", site="s", target_resource="pump-1") is not None
@@ -770,6 +774,7 @@ c.execute_and_settle(slot_id=sid, execution_id=res['execution_id'], attempt_seq=
         reconciling_execution_id=norm_v2["execution"].execution_id(),
         receiver=receiver,
         trusted_receiver_pubkeys_hex=[pubkey],
+        now=time.time() + 120.0,
     )
     assert rec_out["state"] == EffectOutcome.COMMITTED
     assert rec_out["prior_execution"] is True
@@ -849,6 +854,7 @@ def test_fault_f6_revocation_after_dispatch_allows_readonly_reconcile_forbids_re
         trusted_receiver_pubkeys_hex=[pubkey],
         retry_apply_fn=lambda _cl: resend_called.append(True) or {},
         has_valid_authority_for_retry=False,
+        now=time.time() + 120.0,
     )
     assert out["state"] == EffectOutcome.ABORTED_PROVEN
     assert out["reason"] == "fenced_non_arrival_retries_closed"

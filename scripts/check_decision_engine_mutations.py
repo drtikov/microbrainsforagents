@@ -174,6 +174,106 @@ MUTATIONS: Tuple[Tuple[str, str, str, str], ...] = (
             "assert p2['ok'] is False and p2.get('action') == 'parked'"
         ),
     ),
+    (
+        "retry_ignores_closed_final_disposition",
+        "autonomy/effect_coordinator.py",
+        "if bind[\"final_disposition\"] is not None:",
+        "if False:",
+        (
+            "import tempfile, time; from pathlib import Path; "
+            "from aetheris_microbrains.autonomy.deliveries import Host; "
+            "from aetheris_microbrains.autonomy.effect_coordinator import EffectCoordinator; "
+            "from aetheris_microbrains.autonomy.effect_recovery import EffectRecoveryWorker; "
+            "from aetheris_microbrains.autonomy.robot_evidence import Orders; "
+            "from aetheris_microbrains.core.capability_tokens import ENROLLED_EFFECT_AUDIENCE, CapabilityCaveat, mint_root_capability; "
+            "from aetheris_microbrains.core.causal_effect_kernel import DeploymentDescriptor; "
+            "td=tempfile.mkdtemp(); h=Host(Path(td)); r=Orders(h,'m','pump-1','orders_v1'); c=EffectCoordinator(h); "
+            "dep=DeploymentDescriptor('p','b','m','c','k','v9/1'); "
+            "norm=c.normalize_request(tenant='t',site='s',upstream_request_id='m12',target_resource='pump-1',expected_revision=0,payload={'a':1},deployment=dep); "
+            "sid=norm['slot'].slot_id(); sec=b'k'*32; "
+            "tok=mint_root_capability(sec,subject='s',caveat=CapabilityCaveat(allowed_tools=('close',),bound_payee='pump-1',bound_idempotency_key=sid,single_use=True,policy_version='v9/1',audience=ENROLLED_EFFECT_AUDIENCE,expires_at=time.time()+60)); "
+            "c.reserve(tenant='t',site='s',upstream_request_id='m12',target_resource='pump-1',expected_revision=0,payload={'a':1},evidence_refs=['e'],deployment=dep,token=tok,root_secret=sec,receiver_observation=r.begin_observation('orders_v1','pump-1')); "
+            "w=EffectRecoveryWorker(c,worker_id='w'); "
+            "assert w.recover_pre_dispatch_reservation(slot_id=sid, now=time.time()+60)['ok'] is True; "
+            "with h.registry.transaction(True) as db:\n"
+            "    res=c.prepare_retry_in_tx(db,slot_id=sid,expected_probe_generation=1,new_generation=2); "
+            "assert not res['ok']"
+        ),
+    ),
+    (
+        "probe_ignores_next_probe_at_deadline",
+        "autonomy/effect_recovery.py",
+        "if respect_next_probe_at and float(rec[\"next_probe_at\"] or 0.0) > ts:",
+        "if False:",
+        (
+            "import tempfile, time; from pathlib import Path; "
+            "from aetheris_microbrains.autonomy.deliveries import Host; "
+            "from aetheris_microbrains.autonomy.effect_coordinator import EffectCoordinator; "
+            "from aetheris_microbrains.autonomy.effect_recovery import EffectRecoveryWorker; "
+            "from aetheris_microbrains.autonomy.robot_evidence import Orders; "
+            "from aetheris_microbrains.core.capability_tokens import ENROLLED_EFFECT_AUDIENCE, CapabilityCaveat, mint_root_capability; "
+            "from aetheris_microbrains.core.causal_effect_kernel import DeploymentDescriptor; "
+            "td=tempfile.mkdtemp(); h=Host(Path(td)); r=Orders(h,'m','pump-1','orders_v1'); c=EffectCoordinator(h); "
+            "dep=DeploymentDescriptor('p','b','m','c','k','v9/1'); "
+            "norm=c.normalize_request(tenant='t',site='s',upstream_request_id='m13',target_resource='pump-1',expected_revision=0,payload={'a':1},deployment=dep); "
+            "sid=norm['slot'].slot_id(); sec=b'k'*32; t0=time.time(); "
+            "tok=mint_root_capability(sec,subject='s',caveat=CapabilityCaveat(allowed_tools=('close',),bound_payee='pump-1',bound_idempotency_key=sid,single_use=True,policy_version='v9/1',audience=ENROLLED_EFFECT_AUDIENCE,expires_at=t0+60)); "
+            "c.reserve(tenant='t',site='s',upstream_request_id='m13',target_resource='pump-1',expected_revision=0,payload={'a':1},evidence_refs=['e'],deployment=dep,token=tok,root_secret=sec,receiver_observation=r.begin_observation('orders_v1','pump-1'),now=t0); "
+            "with h.registry.transaction(True) as db: db.execute('UPDATE effect_recovery SET owner_lease=NULL,lease_expires_at=0,next_probe_at=? WHERE slot_id=?',(t0+30,sid))\n"
+            "res=EffectRecoveryWorker(c,worker_id='w').acquire_recovery_lease_and_bump_fence(slot_id=sid,now=t0+1,respect_next_probe_at=True); "
+            "assert not res['ok'] and res.get('action') == 'not_due'"
+        ),
+    ),
+    (
+        "publish_unpinned_reservation_export",
+        "autonomy/effect_publication.py",
+        "WHERE c.state='committed' AND e.export_ready=1 ",
+        "WHERE 1=1 ",
+        (
+            "import tempfile, time; from pathlib import Path; "
+            "from aetheris_microbrains.autonomy.deliveries import Host; "
+            "from aetheris_microbrains.autonomy.effect_coordinator import EffectCoordinator; "
+            "from aetheris_microbrains.autonomy.effect_publication import EffectPublicationWorker; "
+            "from aetheris_microbrains.autonomy.robot_evidence import Orders; "
+            "from aetheris_microbrains.core.capability_tokens import ENROLLED_EFFECT_AUDIENCE, CapabilityCaveat, mint_root_capability; "
+            "from aetheris_microbrains.core.causal_effect_kernel import DeploymentDescriptor; "
+            "td=tempfile.mkdtemp(); h=Host(Path(td)); r=Orders(h,'m','pump-1','orders_v1'); c=EffectCoordinator(h); "
+            "dep=DeploymentDescriptor('p','b','m','c','k','v9/1'); "
+            "norm=c.normalize_request(tenant='t',site='s',upstream_request_id='m14',target_resource='pump-1',expected_revision=0,payload={'a':1},deployment=dep); "
+            "sid=norm['slot'].slot_id(); sec=b'k'*32; "
+            "tok=mint_root_capability(sec,subject='s',caveat=CapabilityCaveat(allowed_tools=('close',),bound_payee='pump-1',bound_idempotency_key=sid,single_use=True,policy_version='v9/1',audience=ENROLLED_EFFECT_AUDIENCE,expires_at=time.time()+60)); "
+            "c.reserve(tenant='t',site='s',upstream_request_id='m14',target_resource='pump-1',expected_revision=0,payload={'a':1},evidence_refs=['e'],deployment=dep,token=tok,root_secret=sec,receiver_observation=r.begin_observation('orders_v1','pump-1')); "
+            "assert EffectPublicationWorker(h,owner_incarnation='p1').select_due_exports(now=time.time()+10) == []"
+        ),
+    ),
+    (
+        "double_credit_without_slot_uniqueness",
+        "autonomy/effect_service.py",
+        "INSERT OR IGNORE INTO effect_credits(",
+        "INSERT OR REPLACE INTO effect_credits(",
+        (
+            "import tempfile, time; from pathlib import Path; "
+            "from aetheris_microbrains.autonomy.deliveries import Host; "
+            "from aetheris_microbrains.autonomy.effect_coordinator import EffectCoordinator; "
+            "from aetheris_microbrains.autonomy.effect_service import AssignmentFinalizer; "
+            "from aetheris_microbrains.autonomy.robot_evidence import Orders; "
+            "from aetheris_microbrains.core.capability_tokens import ENROLLED_EFFECT_AUDIENCE, CapabilityCaveat, mint_root_capability; "
+            "from aetheris_microbrains.core.causal_effect_kernel import DeploymentDescriptor; "
+            "td=tempfile.mkdtemp(); h=Host(Path(td)); r=Orders(h,'m','pump-1','orders_v1'); c=EffectCoordinator(h); "
+            "dep=DeploymentDescriptor('p','b','m','c','k','v9/1'); "
+            "norm=c.normalize_request(tenant='t',site='s',upstream_request_id='m15',target_resource='pump-1',expected_revision=0,payload={'a':1},deployment=dep); "
+            "sid=norm['slot'].slot_id(); sec=b'k'*32; t0=time.time(); "
+            "tok=mint_root_capability(sec,subject='s',caveat=CapabilityCaveat(allowed_tools=('close',),bound_payee='pump-1',bound_idempotency_key=sid,single_use=True,policy_version='v9/1',audience=ENROLLED_EFFECT_AUDIENCE,expires_at=t0+60)); "
+            "res=c.reserve(tenant='t',site='s',upstream_request_id='m15',target_resource='pump-1',expected_revision=0,payload={'a':1},evidence_refs=['e'],deployment=dep,token=tok,root_secret=sec,receiver_observation=r.begin_observation('orders_v1','pump-1'),now=t0); "
+            "with h.registry.transaction(True) as db:\n"
+            "    db.execute(\"UPDATE effect_exports SET publication_state='PUBLISHED',verdict_outcome='verified',artifact_digest='d1' WHERE slot_id=?\",(sid,))\n"
+            "    c.record_assignment_in_tx(db,assignment_id='a1',slot_id=sid,originating_execution_id=res['execution_id'],profile_pin={},required_claims=[],deadline_at=t0+60,now=t0)\n"
+            "    c.record_assignment_in_tx(db,assignment_id='a2',slot_id=sid,originating_execution_id=res['execution_id'],profile_pin={},required_claims=[],deadline_at=t0+60,now=t0)\n"
+            "f=AssignmentFinalizer(h); "
+            "assert f.finalize_one('a1',now=t0)['earned_new_completion'] is True; "
+            "assert f.finalize_one('a2',now=t0)['earned_new_completion'] is False"
+        ),
+    ),
 )
 
 

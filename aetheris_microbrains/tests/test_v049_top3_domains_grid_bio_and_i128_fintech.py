@@ -46,7 +46,7 @@ from aetheris_microbrains.core.native_rt_bridge import (
 
 
 def test_v049_version_abi_and_18_tier1_domains():
-    assert __version__ == "0.55.0"
+    assert __version__ == "0.57.0"
     assert EXPECTED_RT_ABI_VERSION == 0x00360001
     tiers = load_and_verify_capability_tiers()
     assert tiers["ok"] is True

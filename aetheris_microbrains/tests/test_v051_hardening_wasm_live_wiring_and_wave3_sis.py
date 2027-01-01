@@ -201,7 +201,7 @@ def test_wave3_sis_h2_lng_seismic_fab_quench_and_mk_parity() -> None:
 
 
 def test_v051_tiers_probes_trust_os_kani_and_zero_dark_symbols() -> None:
-    assert __version__ == "0.55.0"
+    assert __version__ == "0.57.0"
     tiers = load_and_verify_capability_tiers()
     assert tiers["ok"] is True and tiers["spec_core_parity_ok"] is True
     assert tiers["tier_counts"]["tier_1_fault_and_service_verified"] == 76

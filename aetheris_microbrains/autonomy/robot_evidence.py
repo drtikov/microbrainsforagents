@@ -264,6 +264,43 @@ class Orders:
                         ),
                     )
 
+    @classmethod
+    def reopen_existing(
+        cls,
+        db_path,
+        key_path,
+        namespace="orders_v1",
+        *,
+        expected_receiver_id=None,
+    ):
+        """Reopen an EXISTING Orders v2 SQLite receiver strictly via `?mode=rw` (never creating an empty DB)."""
+        from pathlib import Path as _Path
+
+        dbp = _Path(db_path)
+        kp = _Path(key_path)
+        if not dbp.is_file():
+            raise FileNotFoundError(f"receiver database missing: {dbp}")
+        obj = cls.__new__(cls)
+        obj.path = dbp
+        obj.key_path = kp
+        obj.key = ""
+        obj.asset = ""
+        obj.namespace = str(namespace)
+        obj.host_readonly = False
+        with closing(sqlite3.connect(dbp.resolve().as_uri() + "?mode=rw", uri=True, timeout=5.0)) as db:
+            db.row_factory = sqlite3.Row
+            db.execute("PRAGMA busy_timeout=5000")
+            if not db.execute("SELECT 1 FROM sqlite_master WHERE name='receiver_meta'").fetchone():
+                raise RuntimeError("receiver_v2_schema_missing")
+            meta = db.execute("SELECT * FROM receiver_meta WHERE namespace=?", (obj.namespace,)).fetchone()
+            if meta is None:
+                raise RuntimeError(f"unknown receiver namespace: {obj.namespace}")
+            if expected_receiver_id is not None and str(meta["receiver_id"]) != str(expected_receiver_id):
+                raise RuntimeError(
+                    f"receiver_id_mismatch:{meta['receiver_id']}!={expected_receiver_id}"
+                )
+        return obj
+
     def _connect_rw(self):
         db = sqlite3.connect(self.path, timeout=5.0, isolation_level=None)
         db.row_factory = sqlite3.Row

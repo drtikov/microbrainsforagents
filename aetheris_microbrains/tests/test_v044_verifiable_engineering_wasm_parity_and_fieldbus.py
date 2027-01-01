@@ -59,7 +59,7 @@ REPO_ROOT = Path(__file__).resolve().parents[2]
 
 
 def test_v044_version_and_native_cabi_002c0001_parity():
-    assert mb.__version__ == "0.55.0"
+    assert mb.__version__ == "0.57.0"
     assert EXPECTED_RT_ABI_VERSION == 0x00360001
     parity = verify_native_python_differential_parity(repo_root=REPO_ROOT)
     assert parity["ok"] is True

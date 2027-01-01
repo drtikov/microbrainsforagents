@@ -62,7 +62,7 @@ REPO_ROOT = Path(__file__).resolve().parents[2]
 
 
 def test_v047_version_abi_and_native_parity() -> None:
-    assert mb.__version__ == "0.55.0"
+    assert mb.__version__ == "0.57.0"
     assert EXPECTED_RT_ABI_VERSION == 0x00360001
     bridge = get_native_rt_bridge()
     if bridge is not None:

@@ -213,6 +213,15 @@ def settle(host, c, rows, case, generation=0, reconcile_only=False, *, scope="pi
         ):
             return "isolated", "conflicting_receipt"
         if previous == "settled":
+            # v0.57.0: ensure committed export is published idempotently (never leave PENDING).
+            from .effect_coordinator import EffectCoordinator
+            coord = EffectCoordinator(host)
+            binding = coord.get_binding_by_legacy_mission(key)
+            if binding is not None:
+                from .effect_publication import EffectPublicationWorker
+                EffectPublicationWorker(host, owner_incarnation="mission-reconcile").publish_one(
+                    str(binding["slot_id"]), receiver_path=receiver.path
+                )
             return "verified", "receipt_reconciled"
         # Enrolled slots must settle through EffectCoordinator, never legacy Effects.transition
         from .effect_coordinator import EffectCoordinator
@@ -222,14 +231,19 @@ def settle(host, c, rows, case, generation=0, reconcile_only=False, *, scope="pi
             meta = receiver.get_receiver_meta(recv_ns)
             if meta is not None:
                 from .effect_recovery import EffectRecoveryWorker
-                rec_w = EffectRecoveryWorker(coord, worker_id="mission-reconcile")
+                rec_w = EffectRecoveryWorker(coord, worker_id="robot-mission")
                 rec_out = rec_w.reconcile_slot(
                     slot_id=str(binding["slot_id"]),
                     reconciling_execution_id=str(binding["originating_execution_id"]),
                     receiver=receiver,
                     trusted_receiver_pubkeys_hex=[str(meta["signer_pubkey_hex"])],
+                    respect_next_probe_at=False,
                 )
                 if rec_out.get("state") == "committed":
+                    from .effect_publication import EffectPublicationWorker
+                    EffectPublicationWorker(host, owner_incarnation="mission-reconcile").publish_one(
+                        str(binding["slot_id"]), receiver_path=receiver.path
+                    )
                     return "verified", "receipt_reconciled"
             return "pending", "receipt_pending"
         if store.transition(op, previous, "settled", dict(evidence=digest(receipt))):
@@ -237,6 +251,11 @@ def settle(host, c, rows, case, generation=0, reconcile_only=False, *, scope="pi
         return "pending", "receipt_pending"
 
     if reconcile_only:
+        from .effect_coordinator import EffectCoordinator
+        coord = EffectCoordinator(host)
+        binding = coord.get_binding_by_legacy_mission(key)
+        if binding is not None and binding.get("final_disposition") is None:
+            return "pending", "recovery_in_progress"
         return "isolated", "unresolved_prior_effect"
 
     # v0.56.0: Single authoritative EffectCoordinator path inside host.registry (delivery.sqlite WAL).
@@ -303,6 +322,23 @@ def settle(host, c, rows, case, generation=0, reconcile_only=False, *, scope="pi
         now=time.time(),
     )
     obs = receiver.begin_observation(recv_ns, str(asset), protected_scope=())
+    from .effect_routes import RouteCatalog
+    profile_pin = {
+        "allowed_resources": [str(asset)],
+        "policy_digest": digest([route.route_id, route.route_version]),
+        "environment_class": "cpu_replay",
+        "precommitted_na": ["physical_transition_observed"],
+    }
+    RouteCatalog(host).register_route(
+        route_id=route.route_id,
+        route_version=route.route_version,
+        receiver_namespace=recv_ns,
+        receiver_relpath="v9-orders.sqlite",
+        trusted_pubkey_hex=obs["signer_pubkey_hex"],
+        profile_pin=profile_pin,
+        profile_pin_digest=digest(profile_pin),
+        allow_auto_retry=False,
+    )
     res = coord.reserve(
         tenant=tenant,
         site=site,
@@ -319,6 +355,13 @@ def settle(host, c, rows, case, generation=0, reconcile_only=False, *, scope="pi
         legacy_grant_id=root,
         legacy_request=leg_req,
         worker_owner="robot-mission",
+        assignment={
+            "assignment_id": digest(["assignment/1", key, slot_id]),
+            "profile_pin": profile_pin,
+            "required_claims": ["order_persisted", "inspection_justified"],
+            "deadline_at": float(c["expiry"]),
+            "mission_stream_key": key,
+        },
         generation=max(1, int(generation) + 1),
     )
     if res.get("action") == "already_committed":
@@ -370,6 +413,7 @@ def settle(host, c, rows, case, generation=0, reconcile_only=False, *, scope="pi
             reconciling_execution_id=res["execution_id"],
             receiver=receiver,
             trusted_receiver_pubkeys_hex=[obs["signer_pubkey_hex"]],
+            respect_next_probe_at=False,
         )
 
     final_state = str(settle_out.get("state") or "")
@@ -383,51 +427,30 @@ def settle(host, c, rows, case, generation=0, reconcile_only=False, *, scope="pi
 
 
 def export_mission_effect_bundle_v3(host, mission_key, *, profile_pin=None):
-    """Collect and atomically persist an `effect-bundle/3` from raw committed SQLite rows."""
-    from ..core.effect_evaluator_cli import collect_and_build_effect_bundle_v3
-    from ..core.atomic import atomic_replace
-    import tempfile
+    """Collect and atomically persist a content-addressed `effect-bundle/3` via EffectPublicationWorker."""
+    from pathlib import Path
+    from .effect_coordinator import EffectCoordinator
+    from .effect_publication import EffectPublicationWorker
 
-    legacy_op = digest([mission_key, "result"])
+    coord = EffectCoordinator(host)
+    binding = coord.get_binding_by_legacy_mission(mission_key)
+    if binding is None:
+        return None
+    slot_id = str(binding["slot_id"])
+    pub = EffectPublicationWorker(host, owner_incarnation="mission-export")
+    res = pub.publish_one(slot_id, receiver_path=host.root / "v9-orders.sqlite")
+    if res.get("ok") and res.get("artifact_path"):
+        return json.loads(Path(res["artifact_path"]).read_text(encoding="utf-8"))
+    # Fallback read-only collection if already published or caller passed custom profile_pin
+    from ..core.effect_evaluator_cli import collect_and_build_effect_bundle_v3
     reg_path = host.root / "delivery.sqlite"
     recv_path = host.root / "v9-orders.sqlite"
-    if not reg_path.is_file() or not recv_path.is_file():
-        return None
-    bundle = collect_and_build_effect_bundle_v3(
+    return collect_and_build_effect_bundle_v3(
         registry_db=reg_path,
         receiver_db=recv_path,
-        legacy_operation=legacy_op,
+        slot_id=slot_id,
         profile_pin=profile_pin,
     )
-    if bundle is None:
-        return None
-    slot_id = str(bundle["identity"]["slot_id"])
-    target_path = host.root / f"effect_bundle_v3_{slot_id[:16]}.json"
-    raw = encode(bundle)
-    fd, tmp_name = tempfile.mkstemp(prefix=".eb3.", dir=str(host.root))
-    try:
-        with open(fd, "w", encoding="utf-8") as fh:
-            fh.write(raw)
-            fh.flush()
-        atomic_replace(tmp_name, target_path)
-    except Exception:
-        try:
-            import os
-            os.unlink(tmp_name)
-        except OSError:
-            pass
-        raise
-    if not getattr(host, "readonly", False):
-        from ..core.causal_effect_kernel import canonical_digest
-        b_digest = canonical_digest(bundle)
-        with host.registry.transaction(True) as db:
-            if db.execute("SELECT 1 FROM sqlite_master WHERE name='effect_exports'").fetchone():
-                db.execute(
-                    "UPDATE effect_exports SET artifact_path=?, artifact_digest=?, "
-                    "publication_state='PUBLISHED', updated_at=? WHERE slot_id=?",
-                    (str(target_path), b_digest, time.time(), slot_id),
-                )
-    return bundle
 
 
 def export_mission_pceb_v2(host, mission_key):

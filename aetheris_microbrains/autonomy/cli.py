@@ -31,6 +31,8 @@ def register(parser):
         "robot-trace-v9",
         "inventory-visit",
         "verify-inspection",
+        "effect-status",
+        "effect-service",
         "security-inventory",
         "security-study",
         "security-trace",
@@ -81,6 +83,11 @@ def register(parser):
         if name == "verify-inspection":
             p.add_argument("--bundle", type=Path, required=True)
             p.add_argument("--pin", required=True)
+        if name == "effect-status":
+            p.add_argument("--offline", action="store_true", required=True)
+        if name == "effect-service":
+            p.add_argument("--once", action="store_true")
+            p.add_argument("--max-items", type=int, default=32)
         if name in ("supervisor-v8", "security-inventory", "security-study"):
             from .security_inventory import PROFILES
 
@@ -234,6 +241,22 @@ def demo(fail=False):
 
 
 def run(args):
+    if args.operation == "effect-status":
+        from .deliveries import Host
+        from .effect_coordinator import inspect_effect_backlog
+
+        return inspect_effect_backlog(Host(readonly=True))
+    if args.operation == "effect-service":
+        from .deliveries import Host
+        from .effect_service import EffectService
+
+        svc = EffectService(Host())
+        if args.once:
+            return svc.tick(max_items=args.max_items)
+        while True:
+            rep = svc.tick(max_items=args.max_items)
+            print(json.dumps(rep), flush=True)
+            time.sleep(max(0.1, min(60.0, float(rep["next_due_in_s"]))))
     if args.operation == "verify-inspection":
         from .robot_evidence import verify_bundle
 

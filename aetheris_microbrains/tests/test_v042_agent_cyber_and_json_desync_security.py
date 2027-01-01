@@ -79,7 +79,7 @@ def _find_kernel_bin() -> Path | None:
 
 
 def test_phase1_native_abi_0x002a0001_and_parity():
-    assert __version__ == "0.55.0"
+    assert __version__ == "0.57.0"
     assert EXPECTED_RT_ABI_VERSION == 0x00360001
     bridge = get_native_rt_bridge()
     if bridge is None:

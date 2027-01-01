@@ -106,7 +106,7 @@ def test_wave4_maritime_water_bms_rf_exo_ui_and_native_parity() -> None:
 
 
 def test_v052_tiers_82pct_probes_trust_os_kani_and_zero_dark_symbols() -> None:
-    assert __version__ == "0.55.0"
+    assert __version__ == "0.57.0"
     tiers = load_and_verify_capability_tiers()
     assert tiers["ok"] is True and tiers["spec_core_parity_ok"] is True
     assert tiers["tier_counts"]["tier_1_fault_and_service_verified"] == 76

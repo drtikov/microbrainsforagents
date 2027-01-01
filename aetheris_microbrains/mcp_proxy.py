@@ -2745,9 +2745,34 @@ class MCPProxyGateway:
         trusted_receiver_pubkeys_hex: Sequence[str],
         deployment_factory: Optional[Callable[[Dict[str, Any]], Any]] = None,
         token_factory: Optional[Callable[[Dict[str, Any], str], Any]] = None,
+        allow_auto_retry: bool = False,
+        profile_pin: Optional[Mapping[str, Any]] = None,
     ) -> Dict[str, Any]:
-        """Enroll one MCP work-order tool under EffectCoordinator (single authority, v0.56.0)."""
+        """Enroll one MCP work-order tool under EffectCoordinator + declarative RouteCatalog (`v0.57.0`)."""
+        from .autonomy.effect_routes import RouteCatalog
+        from .autonomy.verification import digest as _v_digest
+
         key = (str(server_name or "").strip().lower(), str(tool_name or "").strip().lower())
+        eff_pin = dict(profile_pin) if profile_pin is not None else {
+            "allowed_resources": [],
+            "policy_digest": _v_digest([coordinator.route.route_id, coordinator.route.route_version]),
+            "environment_class": "mcp_enrolled",
+            "precommitted_na": ["physical_transition_observed"],
+        }
+        if trusted_receiver_pubkeys_hex and hasattr(coordinator, "host") and not getattr(coordinator.host, "readonly", False):
+            RouteCatalog(coordinator.host).register_route(
+                route_id=coordinator.route.route_id,
+                route_version=coordinator.route.route_version,
+                receiver_namespace=coordinator.route.receiver_namespace,
+                receiver_relpath="v9-orders.sqlite",
+                trusted_pubkey_hex=str(trusted_receiver_pubkeys_hex[0]),
+                profile_pin=eff_pin,
+                profile_pin_digest=_v_digest(eff_pin),
+                allow_auto_retry=bool(allow_auto_retry),
+                max_sends=coordinator.route.max_sends,
+                max_probes=coordinator.route.max_probes,
+                concurrency_limit=coordinator.route.concurrency_limit,
+            )
         self._enrolled_effect_routes[key] = {
             "coordinator": coordinator,
             "receiver": receiver,
@@ -2755,8 +2780,25 @@ class MCPProxyGateway:
             "trusted_receiver_pubkeys_hex": list(trusted_receiver_pubkeys_hex),
             "deployment_factory": deployment_factory,
             "token_factory": token_factory,
+            "allow_auto_retry": bool(allow_auto_retry),
+            "profile_pin": eff_pin,
         }
         return {"ok": True, "route_key": list(key), "route_id": coordinator.route.route_id}
+
+    def tick_enrolled_recovery(self, *, now: Optional[float] = None, max_items: int = 32) -> List[Dict[str, Any]]:
+        """Run one `EffectService.tick` pass across every enrolled host registry."""
+        from .autonomy.effect_service import EffectService
+
+        seen_hosts: set[str] = set()
+        reports: List[Dict[str, Any]] = []
+        for entry in self._enrolled_effect_routes.values():
+            h = entry["coordinator"].host
+            key = str(h.root)
+            if key in seen_hosts:
+                continue
+            seen_hosts.add(key)
+            reports.append(EffectService(h).tick(now=now, max_items=max_items))
+        return reports
 
     def _get_enrolled_effect_route(self, server_name: str, tool_name: str) -> Optional[Dict[str, Any]]:
         return self._enrolled_effect_routes.get(

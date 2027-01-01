@@ -92,12 +92,68 @@ def collect_and_build_effect_bundle_v3(
             rdb.execute("SELECT COUNT(*) FROM effect_attempts WHERE slot_id=?", (sid,)).fetchone()[0]
         )
         pinned_barrier = None
+        pinned_max_seq = None
         if rdb.execute("SELECT 1 FROM sqlite_master WHERE name='effect_exports'").fetchone():
             exp_row = rdb.execute(
-                "SELECT receiver_barrier_cursor FROM effect_exports WHERE slot_id=?", (sid,)
+                "SELECT receiver_barrier_cursor, outbox_max_seq FROM effect_exports WHERE slot_id=?", (sid,)
             ).fetchone()
-            if exp_row is not None and exp_row[0] is not None:
-                pinned_barrier = int(exp_row[0])
+            if exp_row is not None:
+                if exp_row[0] is not None:
+                    pinned_barrier = int(exp_row[0])
+                if exp_row[1] is not None and int(exp_row[1]) > 0:
+                    pinned_max_seq = int(exp_row[1])
+
+        if pinned_max_seq is not None:
+            ev_rows = [r for r in ev_rows if int(r["seq"]) <= pinned_max_seq]
+            events = [e for e in events if int(e["seq"]) <= pinned_max_seq]
+
+        # Deep grant & revocation coverage replay when legacy v8_grants / v8_log exist
+        has_v8_log = rdb.execute("SELECT 1 FROM sqlite_master WHERE name='v8_log'").fetchone() is not None
+        revocation_coverage_ok = bool(tok_consumed)
+        auth_status = KleeneVerdict.PASS if (tok_consumed and has_attempts >= 1) else KleeneVerdict.UNKNOWN
+        if has_v8_log and bind["legacy_operation"]:
+            log_rows = rdb.execute(
+                "SELECT body FROM v8_log ORDER BY seq ASC"
+            ).fetchall()
+            found_res = False
+            for lr in log_rows:
+                try:
+                    lbody = json.loads(lr["body"])
+                except ValueError:
+                    continue
+                if lbody.get("operation") == str(bind["legacy_operation"]) and lbody.get("kind") == "reserved":
+                    found_res = True
+                    gid = str(lbody.get("grant") or "")
+                    if gid:
+                        grow = rdb.execute("SELECT revoked FROM v8_grants WHERE id=?", (gid,)).fetchone()
+                        if grow is None:
+                            revocation_coverage_ok = False
+                            auth_status = KleeneVerdict.UNKNOWN
+                        elif int(grow[0] or 0) == 1:
+                            revocation_coverage_ok = True
+                            auth_status = KleeneVerdict.FAIL
+                    break
+            if not found_res and auth_status == KleeneVerdict.PASS:
+                # Enrolled non-mission MCP route without legacy v8_log entry uses registry token burn
+                revocation_coverage_ok = bool(tok_consumed)
+
+        # Deep mission_events observation check when stream exists
+        evidence_refs = json.loads(bind["evidence_refs_json"])
+        obs_supported = bool(evidence_refs) and has_attempts >= 1
+        if rdb.execute("SELECT 1 FROM sqlite_master WHERE name='mission_events'").fetchone():
+            # If an assignment links a mission stream, verify observation rows are still present!
+            if rdb.execute("SELECT 1 FROM sqlite_master WHERE name='effect_assignments'").fetchone():
+                ar = rdb.execute(
+                    "SELECT mission_stream_key FROM effect_assignments WHERE slot_id=? LIMIT 1", (sid,)
+                ).fetchone()
+                if ar is not None and ar[0]:
+                    obs_cnt = int(
+                        rdb.execute(
+                            "SELECT COUNT(*) FROM mission_events WHERE stream=?", (str(ar[0]),)
+                        ).fetchone()[0]
+                    )
+                    if obs_cnt == 0:
+                        obs_supported = None  # pruned/missing history -> UNKNOWN (never coerced to PASS)
 
     ns = str(bind["receiver_namespace"])
     baseline_cursor = int(bind["baseline_cursor"])
@@ -160,9 +216,9 @@ def collect_and_build_effect_bundle_v3(
         "prior_execution": False,
     }
     authority = {
-        "status": KleeneVerdict.PASS if (tok_consumed and has_attempts >= 1) else KleeneVerdict.UNKNOWN,
+        "status": auth_status,
         "token_consumed_in_registry": bool(tok_consumed),
-        "revocation_coverage_complete": bool(tok_consumed),
+        "revocation_coverage_complete": bool(revocation_coverage_ok),
     }
     lifecycle = {"events": events}
     receiver = {
@@ -175,9 +231,8 @@ def collect_and_build_effect_bundle_v3(
         "receipt": receipt,
         "changes": changes,
     }
-    evidence_refs = json.loads(bind["evidence_refs_json"])
     observations = {
-        "pre_dispatch_supported": bool(evidence_refs) and has_attempts >= 1,
+        "pre_dispatch_supported": obs_supported,
         "evidence_refs": evidence_refs,
         "physical_witness": None,
     }

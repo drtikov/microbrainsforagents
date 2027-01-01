@@ -34,28 +34,34 @@ class Journal:
     def append(self, key, head, kind, **data):
         return self.append_batch((key, head, kind, data))[0]
 
+    def append_batch_in_tx(self, db, *entries):
+        """Append related stream entries inside an existing transaction (zero nested connections)."""
+        if not db.in_transaction:
+            raise RuntimeError("append_batch_in_tx requires an active transaction")
+        heads = []
+        if self.guard:
+            self.guard(db)
+        for key, head, kind, data in entries:
+            event = dict(kind=kind, actor=self.actor, data=data)
+            row = db.execute(
+                "SELECT seq,head FROM mission_events WHERE stream=? ORDER BY seq DESC LIMIT 1",
+                (key,),
+            ).fetchone()
+            if (row["head"] if row else None) != head:
+                raise ValueError("stale mission generation")
+            seq = row["seq"] + 1 if row else 0
+            new = digest([key, seq, head, event])
+            db.execute(
+                "INSERT INTO mission_events VALUES(?,?,?,?)",
+                (key, seq, encode(event), new),
+            )
+            heads.append(new)
+        return heads
+
     def append_batch(self, *entries):
         """Commit related stream changes under one lease and one transaction."""
-        heads = []
         with self.host.registry.transaction(True) as db:
-            if self.guard:
-                self.guard(db)
-            for key, head, kind, data in entries:
-                event = dict(kind=kind, actor=self.actor, data=data)
-                row = db.execute(
-                    "SELECT seq,head FROM mission_events WHERE stream=? ORDER BY seq DESC LIMIT 1",
-                    (key,),
-                ).fetchone()
-                if (row["head"] if row else None) != head:
-                    raise ValueError("stale mission generation")
-                seq = row["seq"] + 1 if row else 0
-                new = digest([key, seq, head, event])
-                db.execute(
-                    "INSERT INTO mission_events VALUES(?,?,?,?)",
-                    (key, seq, encode(event), new),
-                )
-                heads.append(new)
-        return heads
+            return self.append_batch_in_tx(db, *entries)
 
     def publish(self, kind, **data):
         key = digest([kind, data])
