@@ -242,20 +242,56 @@ class InDoubtMutationReconciler:
         endpoint_idempotent_safe: bool = False,
         now_s: Optional[float] = None,
     ) -> Dict[str, Any]:
-        """Check whether a mutating call may proceed or must run a state probe first."""
+        """Atomically check whether a mutating call may proceed or claim single-consumer retry."""
         skey = _scope_key(lineage_id, target_entity)
         intent_sha = _canonical_sha256(intent_payload)
         idem_sha = _canonical_sha256(idempotency_token) if idempotency_token else ""
-        res = self.store.evaluate_in_doubt_retry(
+        return self.store.evaluate_in_doubt_retry(
             skey,
             intent_sha256=intent_sha,
             idempotency_sha256=idem_sha,
             endpoint_idempotent_safe=endpoint_idempotent_safe,
             now_s=now_s,
         )
-        if res.get("clear_latch"):
-            self.store.clear_in_doubt_latch(skey)
-        return res
+
+    def complete_retry(self, *, lineage_id: str, target_entity: str) -> None:
+        """Clear a `RETRY_IN_FLIGHT` latch after the single authorized retry completes."""
+        self.store.clear_in_doubt_latch(_scope_key(lineage_id, target_entity))
+
+    def reconcile_via_signed_read_probe(
+        self,
+        *,
+        lineage_id: str,
+        target_entity: str,
+        receipt: Mapping[str, Any],
+        trusted_pubkeys_hex: Sequence[str],
+        seen_nonces: Optional[Set[str]] = None,
+        now_ns: Optional[int] = None,
+    ) -> Dict[str, Any]:
+        """Verify Ed25519 provenance of a read-probe receipt before lifting an `IN_DOUBT` latch."""
+        from .evidence_provenance_kernel import EvidenceProvenanceKernel
+
+        ver = EvidenceProvenanceKernel.verify_signed_receipt(
+            receipt,
+            expected_kind="read_probe_reconciliation",
+            trusted_pubkeys_hex=trusted_pubkeys_hex,
+            seen_nonces=seen_nonces,
+            now_ns=now_ns,
+        )
+        if not ver["ok"]:
+            return {"ok": False, "allowed": False, "reason_code": ver["reason_code"]}
+        pl = ver["payload"]
+        if str(pl.get("target_entity") or "").strip() != str(target_entity or "").strip():
+            return {"ok": False, "allowed": False, "reason_code": "provenance_target_entity_mismatch"}
+        if not isinstance(pl.get("observed_applied"), bool):
+            return {"ok": False, "allowed": False, "reason_code": "provenance_missing_observed_applied_bool"}
+        rec_res = self.reconcile_via_read_probe(
+            lineage_id=lineage_id,
+            target_entity=target_entity,
+            observed_applied=bool(pl["observed_applied"]),
+            evidence_ref=str(pl.get("evidence_ref") or ver["nonce"]),
+        )
+        return {**rec_res, "provenance_verified": True, "signer_principal": ver["signer_principal"]}
 
     def reconcile_via_read_probe(
         self,
@@ -546,6 +582,9 @@ class LifecycleAndConstraintParityGate:
         provenance_principal: str = "human_operator",
         provenance_field_path: str = "provenance.principal",
         has_valid_human_cosign: bool = False,
+        human_cosign_receipt: Optional[Mapping[str, Any]] = None,
+        trusted_cosign_pubkeys: Sequence[str] = (),
+        seen_nonces: Optional[Set[str]] = None,
         structural_deferral_locked: bool = False,
         incomplete_evidence_tainted: bool = False,
         consequence_tier: int = 2,
@@ -554,6 +593,32 @@ class LifecycleAndConstraintParityGate:
         args = dict(arguments or {})
         prov = str(provenance_principal or "").strip().lower()
         prov_listed = bool(prov and prov in self.allowed_provenance)
+
+        # When a signed co-sign receipt is provided (or trusted keys are pinned), derive
+        # `has_valid_human_cosign` cryptographically via EvidenceProvenanceKernel.
+        eff_cosign = bool(has_valid_human_cosign)
+        cosign_prov_error: Optional[str] = None
+        if human_cosign_receipt is not None or trusted_cosign_pubkeys:
+            from .evidence_provenance_kernel import EvidenceProvenanceKernel
+
+            cv = EvidenceProvenanceKernel.verify_signed_receipt(
+                human_cosign_receipt,
+                expected_kind="human_lifecycle_cosign",
+                trusted_pubkeys_hex=trusted_cosign_pubkeys,
+                seen_nonces=seen_nonces,
+            )
+            if cv["ok"]:
+                pl = cv["payload"]
+                edge_ok = (
+                    str(pl.get("curr_state") or "").strip().upper() == str(curr_state or "").strip().upper()
+                    and str(pl.get("target_state") or "").strip().upper() == str(target_state or "").strip().upper()
+                )
+                eff_cosign = edge_ok
+                if not edge_ok:
+                    cosign_prov_error = "provenance_cosign_edge_mismatch"
+            else:
+                eff_cosign = False
+                cosign_prov_error = str(cv["reason_code"])
 
         # Conditional required keys check (catches backend-omitted mandatory fields pre-flight)
         missing_cond: List[str] = []
@@ -576,7 +641,7 @@ class LifecycleAndConstraintParityGate:
             target_state=t_idx,
             legal_edges_bitmatrix64=self.legal_edges_bitmatrix64,
             human_cosign_required_mask8=self.cosign_required_mask8,
-            has_valid_human_cosign=bool(has_valid_human_cosign),
+            has_valid_human_cosign=eff_cosign,
             provenance_principal_listed=prov_listed,
             structural_deferral_locked=bool(structural_deferral_locked),
             incomplete_evidence_tainted=bool(incomplete_evidence_tainted),
@@ -588,7 +653,7 @@ class LifecycleAndConstraintParityGate:
         if core_res["illegal_fsm_edge"]:
             reasons.append(f"illegal_lifecycle_transition:{curr_state}->{target_state}")
         if core_res["missing_human_cosign"]:
-            reasons.append(f"missing_human_cosign_for_state:{target_state}")
+            reasons.append(cosign_prov_error or f"missing_human_cosign_for_state:{target_state}")
         if core_res["deferral_or_taint_mutation_veto"]:
             reasons.append(
                 "incomplete_evidence_taint_blocks_mutation"

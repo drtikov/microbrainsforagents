@@ -65,6 +65,44 @@ MUTATIONS: Tuple[Tuple[str, str, str, str], ...] = (
             "assert v is not None and not v.allowed"
         ),
     ),
+    (
+        "indoubt_atomic_retry_double_claim",
+        "core/shared_security_state.py",
+        'if st == "RETRY_IN_FLIGHT":\n                    conn.execute("COMMIT")',
+        'if False:\n                    conn.execute("COMMIT")',
+        (
+            "import tempfile; from aetheris_microbrains.core.shared_security_state import SharedSecurityStateStore; "
+            "td = tempfile.mkdtemp(); s = SharedSecurityStateStore(td, profile='strict'); "
+            "s.latch_in_doubt_mutation('k1', target_entity='e1', tool_name='w', intent_sha256='a'); "
+            "s.reconcile_in_doubt_via_read_probe('k1', observed_applied=False); "
+            "assert s.evaluate_in_doubt_retry('k1')['allowed'] is True; "
+            "assert s.evaluate_in_doubt_retry('k1')['allowed'] is False"
+        ),
+    ),
+    (
+        "indoubt_strict_capacity_evicts_active",
+        "core/shared_security_state.py",
+        "if active_cnt >= self.max_rows:",
+        "if False:",
+        (
+            "import tempfile; from aetheris_microbrains.core.shared_security_state import SharedSecurityStateStore; "
+            "td = tempfile.mkdtemp(); s = SharedSecurityStateStore(td, max_rows=64, profile='strict'); "
+            "[s.latch_in_doubt_mutation(f'k{i}', target_entity=f'e{i}', tool_name='w', intent_sha256='a') for i in range(64)]; "
+            "r = s.latch_in_doubt_mutation('k_overflow', target_entity='e_ov', tool_name='w', intent_sha256='a'); "
+            "assert r['ok'] is False and r.get('capacity_exhausted') is True"
+        ),
+    ),
+    (
+        "kitting_capacity_silent_truncation",
+        "core/temporal_epoch_exposure_quarantine_and_eval_auditor.py",
+        "if len(task_ids) > 8 or len(inventory_rows) > 16:",
+        "if False:",
+        (
+            "from aetheris_microbrains.core.temporal_epoch_exposure_quarantine_and_eval_auditor import JointResourceContentionAndDisentanglementSupervisor; "
+            "r = JointResourceContentionAndDisentanglementSupervisor().evaluate_kitting(task_ids=[f't{i}' for i in range(9)], inventory_rows=[]); "
+            "assert r['allowed'] is False and r.get('capacity_limit_exceeded') is True"
+        ),
+    ),
 )
 
 

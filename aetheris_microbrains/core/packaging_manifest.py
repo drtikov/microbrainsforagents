@@ -314,6 +314,7 @@ CORE_SECURITY_MODULES: Tuple[str, ...] = (
     "core/exact_i128_treasury_onchain_and_pretrade_guard",
     "core/indoubt_mutation_lifecycle_and_deferral_firewall",
     "core/temporal_epoch_exposure_quarantine_and_eval_auditor",
+    "core/evidence_provenance_kernel",
 )
 
 LAB_RESEARCH_MODULES: Tuple[str, ...] = (

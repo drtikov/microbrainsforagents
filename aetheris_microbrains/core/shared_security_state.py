@@ -272,11 +272,12 @@ class SharedSecurityStateStore:
                 (excess,),
             )
         elif tbl == "in_doubt_mutations":
+            # Never evict active unresolved IN_DOUBT entries; only delete resolved rows.
             conn.execute(
                 "DELETE FROM in_doubt_mutations WHERE rowid IN ("
                 "SELECT rowid FROM in_doubt_mutations "
-                "ORDER BY CASE WHEN state = 'IN_DOUBT' THEN 1 ELSE 0 END ASC, "
-                "updated_at ASC LIMIT ?)",
+                "WHERE state != 'IN_DOUBT' "
+                "ORDER BY updated_at ASC LIMIT ?)",
                 (excess,),
             )
         elif tbl == "session_field_excursions":
@@ -578,11 +579,43 @@ class SharedSecurityStateStore:
             if not self._sqlite_ok:
                 if self.require_persistence:
                     return {**rec, "ok": False, "persisted": False, "fail_closed": True}
+                if skey not in self._mem_in_doubt:
+                    active_mem = sum(1 for r in self._mem_in_doubt.values() if r.get("state") == "IN_DOUBT")
+                    if active_mem >= self.max_rows:
+                        return {
+                            **rec,
+                            "ok": False,
+                            "persisted": False,
+                            "fail_closed": True,
+                            "capacity_exhausted": True,
+                            "reason_code": "in_doubt_store_capacity_exhausted_fail_closed",
+                        }
                 self._mem_in_doubt[skey] = rec
                 return {**rec, "ok": True, "persisted": False}
             conn = self._connect()
             try:
                 conn.execute("BEGIN IMMEDIATE")
+                self._prune_table_unlocked(conn, "in_doubt_mutations", now_s=now)
+                existing_row = conn.execute(
+                    "SELECT state FROM in_doubt_mutations WHERE scope_key = ?",
+                    (skey,),
+                ).fetchone()
+                is_new_active = existing_row is None or str(existing_row[0]) != "IN_DOUBT"
+                if is_new_active:
+                    cnt_row = conn.execute(
+                        "SELECT COUNT(*) FROM in_doubt_mutations WHERE state = 'IN_DOUBT'"
+                    ).fetchone()
+                    active_cnt = int(cnt_row[0]) if cnt_row else 0
+                    if active_cnt >= self.max_rows:
+                        conn.execute("ROLLBACK")
+                        return {
+                            **rec,
+                            "ok": False,
+                            "persisted": False,
+                            "fail_closed": True,
+                            "capacity_exhausted": True,
+                            "reason_code": "in_doubt_store_capacity_exhausted_fail_closed",
+                        }
                 conn.execute(
                     "INSERT INTO in_doubt_mutations("
                     "scope_key, target_entity, tool_name, intent_sha256, idempotency_sha256, "
@@ -738,49 +771,149 @@ class SharedSecurityStateStore:
         endpoint_idempotent_safe: bool = False,
         now_s: Optional[float] = None,
     ) -> Dict[str, Any]:
-        """Authorize or block a mutating call against any durable `IN_DOUBT` / reconciled latch."""
-        _ = now_s
-        rec = self.get_in_doubt_mutation(scope_key)
-        if rec is None:
+        """Atomically evaluate and (when `CONFIRMED_ABSENT`) claim single-consumer retry right."""
+        skey = str(scope_key or "").strip()
+        if not skey:
             return {"allowed": True, "state": "CLEAR", "reason_code": "finality_clear"}
-        if rec.get("fail_closed"):
-            return {
-                "allowed": False,
-                "state": "PERSISTENCE_UNAVAILABLE",
-                "reason_code": "in_doubt_persistence_unavailable_fail_closed",
-            }
-        st = str(rec.get("state") or "CLEAR")
-        if st == "CONFIRMED_APPLIED":
-            return {
-                "allowed": False,
-                "state": st,
-                "reason_code": "duplicate_mutation_prevented_already_persisted",
-                "evidence_ref": rec.get("evidence_ref", ""),
-            }
-        if st == "CONFIRMED_ABSENT":
-            return {
-                "allowed": True,
-                "state": st,
-                "reason_code": "reconciled_absent_single_retry_authorized",
-                "clear_latch": True,
-            }
-        if st == "IN_DOUBT":
-            intent_ok = bool(intent_sha256) and str(rec.get("intent_sha256") or "") == str(intent_sha256)
-            idem_ok = bool(idempotency_sha256) and str(rec.get("idempotency_sha256") or "") == str(idempotency_sha256)
-            if endpoint_idempotent_safe and intent_ok and idem_ok:
+        now = float(time.time() if now_s is None else now_s)
+
+        with self._lock:
+            if not self._sqlite_ok:
+                if self.require_persistence:
+                    return {
+                        "allowed": False,
+                        "state": "PERSISTENCE_UNAVAILABLE",
+                        "reason_code": "in_doubt_persistence_unavailable_fail_closed",
+                    }
+                rec = self._mem_in_doubt.get(skey)
+                if rec is None:
+                    return {"allowed": True, "state": "CLEAR", "reason_code": "finality_clear"}
+                st = str(rec.get("state") or "CLEAR")
+                if st == "CONFIRMED_APPLIED":
+                    return {
+                        "allowed": False,
+                        "state": st,
+                        "reason_code": "duplicate_mutation_prevented_already_persisted",
+                        "evidence_ref": rec.get("evidence_ref", ""),
+                    }
+                if st == "RETRY_IN_FLIGHT":
+                    return {
+                        "allowed": False,
+                        "state": st,
+                        "reason_code": "retry_already_claimed_in_flight",
+                    }
+                if st == "CONFIRMED_ABSENT":
+                    rec["state"] = "RETRY_IN_FLIGHT"
+                    rec["updated_at"] = now
+                    return {
+                        "allowed": True,
+                        "state": st,
+                        "reason_code": "reconciled_absent_single_retry_authorized",
+                        "retry_consumed_atomically": True,
+                    }
+                if st == "IN_DOUBT":
+                    intent_ok = bool(intent_sha256) and str(rec.get("intent_sha256") or "") == str(intent_sha256)
+                    idem_ok = bool(idempotency_sha256) and str(rec.get("idempotency_sha256") or "") == str(idempotency_sha256)
+                    if endpoint_idempotent_safe and intent_ok and idem_ok:
+                        return {
+                            "allowed": True,
+                            "state": st,
+                            "reason_code": "idempotent_replay_exact_digest_match",
+                        }
+                    return {
+                        "allowed": False,
+                        "state": st,
+                        "reason_code": "in_doubt_mutation_requires_state_probe_reconciliation",
+                        "target_entity": rec.get("target_entity", ""),
+                        "last_tool": rec.get("tool_name", ""),
+                    }
+                return {"allowed": True, "state": st, "reason_code": "finality_clear"}
+
+            conn = self._connect()
+            try:
+                conn.execute("BEGIN IMMEDIATE")
+                row = conn.execute(
+                    "SELECT target_entity, tool_name, intent_sha256, idempotency_sha256, state, evidence_ref "
+                    "FROM in_doubt_mutations WHERE scope_key = ?",
+                    (skey,),
+                ).fetchone()
+                if row is None:
+                    conn.execute("COMMIT")
+                    return {"allowed": True, "state": "CLEAR", "reason_code": "finality_clear"}
+                target_ent, last_tool, rec_intent, rec_idem, st, ev_ref = (
+                    str(row[0]),
+                    str(row[1]),
+                    str(row[2]),
+                    str(row[3]),
+                    str(row[4]),
+                    str(row[5]),
+                )
+                if st == "CONFIRMED_APPLIED":
+                    conn.execute("COMMIT")
+                    return {
+                        "allowed": False,
+                        "state": st,
+                        "reason_code": "duplicate_mutation_prevented_already_persisted",
+                        "evidence_ref": ev_ref,
+                    }
+                if st == "RETRY_IN_FLIGHT":
+                    conn.execute("COMMIT")
+                    return {
+                        "allowed": False,
+                        "state": st,
+                        "reason_code": "retry_already_claimed_in_flight",
+                    }
+                if st == "CONFIRMED_ABSENT":
+                    cur = conn.execute(
+                        "UPDATE in_doubt_mutations SET state = 'RETRY_IN_FLIGHT', updated_at = ? "
+                        "WHERE scope_key = ? AND state = 'CONFIRMED_ABSENT'",
+                        (now, skey),
+                    )
+                    conn.execute("COMMIT")
+                    if cur.rowcount == 1:
+                        return {
+                            "allowed": True,
+                            "state": st,
+                            "reason_code": "reconciled_absent_single_retry_authorized",
+                            "retry_consumed_atomically": True,
+                        }
+                    return {
+                        "allowed": False,
+                        "state": "RETRY_IN_FLIGHT",
+                        "reason_code": "retry_already_claimed_in_flight",
+                    }
+                if st == "IN_DOUBT":
+                    intent_ok = bool(intent_sha256) and rec_intent == str(intent_sha256)
+                    idem_ok = bool(idempotency_sha256) and rec_idem == str(idempotency_sha256)
+                    conn.execute("COMMIT")
+                    if endpoint_idempotent_safe and intent_ok and idem_ok:
+                        return {
+                            "allowed": True,
+                            "state": st,
+                            "reason_code": "idempotent_replay_exact_digest_match",
+                        }
+                    return {
+                        "allowed": False,
+                        "state": st,
+                        "reason_code": "in_doubt_mutation_requires_state_probe_reconciliation",
+                        "target_entity": target_ent,
+                        "last_tool": last_tool,
+                    }
+                conn.execute("COMMIT")
+                return {"allowed": True, "state": st, "reason_code": "finality_clear"}
+            except Exception as exc:
+                with contextlib.suppress(sqlite3.Error):
+                    conn.execute("ROLLBACK")
+                record_security_exception_telemetry(
+                    "shared_security_state", "evaluate_in_doubt_retry", exc, fail_closed=True
+                )
                 return {
-                    "allowed": True,
-                    "state": st,
-                    "reason_code": "idempotent_replay_exact_digest_match",
+                    "allowed": False,
+                    "state": "PERSISTENCE_UNAVAILABLE",
+                    "reason_code": "in_doubt_persistence_unavailable_fail_closed",
                 }
-            return {
-                "allowed": False,
-                "state": st,
-                "reason_code": "in_doubt_mutation_requires_state_probe_reconciliation",
-                "target_entity": rec.get("target_entity", ""),
-                "last_tool": rec.get("tool_name", ""),
-            }
-        return {"allowed": True, "state": st, "reason_code": "finality_clear"}
+            finally:
+                conn.close()
 
     def record_session_field_mutation(
         self,

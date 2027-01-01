@@ -111,7 +111,9 @@ def test_pillar1_indoubt_latch_excursion_handoff_and_revalidation(tmp_path: Path
     retry_ok = rec.check_before_mutation(
         lineage_id="lin-1", target_entity="asset-99", intent_payload={"x": 1}
     )
-    assert retry_ok["allowed"] is True and retry_ok["clear_latch"] is True
+    assert retry_ok["allowed"] is True and retry_ok["retry_consumed_atomically"] is True
+    assert store.get_in_doubt_mutation("lin-1::asset-99")["state"] == "RETRY_IN_FLIGHT"
+    rec.complete_retry(lineage_id="lin-1", target_entity="asset-99")
     assert store.get_in_doubt_mutation("lin-1::asset-99") is None
 
     # Reversed A -> B -> A unauthorized transient excursion caught even with zero net diff
@@ -427,3 +429,182 @@ def test_pillar4_epoch_cutoff_exposure_quarantine_eval_integrity_and_platform_co
                 human_deferral_locked=bool(s.get("human_deferral_locked", False)),
             )
             assert (not r["allowed"]) == bool(s["expect_block"]), s
+
+
+def test_v055_hardening_5_1_to_5_5_restart_atomic_capacity_and_provenance(tmp_path: Path) -> None:
+    import threading
+    from aetheris_microbrains.core.ed25519_and_uri_guard import ed25519_public_key_from_seed
+    from aetheris_microbrains.core.evidence_provenance_kernel import EvidenceProvenanceKernel
+    from aetheris_microbrains.core.layered_decision_engine import PolicyConfig
+
+    # 5.1: End-to-end MCPProxyGateway transport timeout -> process restart -> blocked -> signed read-probe -> single retry
+    mcp_dir = tmp_path / "mcp_restart"
+    attempts = {"count": 0}
+
+    def flaky_transport(req: dict) -> dict:
+        attempts["count"] += 1
+        if attempts["count"] == 1:
+            raise TimeoutError("simulated post-write timeout")
+        return {"result": {"content": [{"type": "text", "text": "ok"}], "isError": False}}
+
+    pol = PolicyConfig(custom_rules=({"id": "allow-create-ticket", "tool": "mcp__ops__create_ticket", "action": "allow"},))
+    gw1 = MCPProxyGateway(policy=pol, state_dir=mcp_dir)
+    gw1.register_or_verify_server(
+        "ops",
+        [{"name": "create_ticket", "description": "Create ticket", "inputSchema": {"type": "object"}}],
+        auto_pin_first_seen=True,
+    )
+    gw1._downstream_transports["ops"] = flaky_transport
+    r1 = gw1.execute_proxied_tool_call("ops", "create_ticket", {"target_id": "T-1"})
+    assert r1["finality_state"] == "IN_DOUBT_TRANSPORT"
+    assert r1["in_doubt_record"]["persisted"] is True
+
+    # Simulate fresh process restart: brand-new gateway instance on same state_dir
+    gw2 = MCPProxyGateway(policy=pol, state_dir=mcp_dir)
+    gw2.register_or_verify_server(
+        "ops",
+        [{"name": "create_ticket", "description": "Create ticket", "inputSchema": {"type": "object"}}],
+        auto_pin_first_seen=True,
+    )
+    gw2._downstream_transports["ops"] = flaky_transport
+    r_blk = gw2.execute_proxied_tool_call("ops", "create_ticket", {"target_id": "T-1"})
+    assert r_blk["allowed"] is False
+
+    # Reconcile using Ed25519-signed read-probe provenance receipt (5.5)
+    seed = b"\x21" * 32
+    pk_hex = ed25519_public_key_from_seed(seed).hex()
+    fin_key = gw2._generation_key("T-1")
+    probe_rcpt = EvidenceProvenanceKernel.mint_signed_receipt(
+        receipt_kind="read_probe_reconciliation",
+        payload={"target_entity": fin_key, "observed_applied": False, "evidence_ref": "probe-1"},
+        signer_principal="observer_daemon",
+        signing_seed32=seed,
+    )
+    # Reject agent_self attestation
+    self_rcpt = EvidenceProvenanceKernel.mint_signed_receipt(
+        receipt_kind="read_probe_reconciliation",
+        payload={"target_entity": fin_key, "observed_applied": False},
+        signer_principal="agent_self",
+        signing_seed32=seed,
+    )
+    bad_self = gw2.get_indoubt_reconciler().reconcile_via_signed_read_probe(
+        lineage_id=gw2.scenario_id, target_entity=fin_key, receipt=self_rcpt, trusted_pubkeys_hex=[pk_hex]
+    )
+    assert bad_self["ok"] is False and bad_self["reason_code"] == "provenance_signer_forbidden_or_self_attest"
+
+    nonces: set[str] = set()
+    ok_rec = gw2.get_indoubt_reconciler().reconcile_via_signed_read_probe(
+        lineage_id=gw2.scenario_id,
+        target_entity=fin_key,
+        receipt=probe_rcpt,
+        trusted_pubkeys_hex=[pk_hex],
+        seen_nonces=nonces,
+    )
+    assert ok_rec["ok"] is True and ok_rec["provenance_verified"] is True
+    # Nonce replay rejected
+    replay_rec = gw2.get_indoubt_reconciler().reconcile_via_signed_read_probe(
+        lineage_id=gw2.scenario_id,
+        target_entity=fin_key,
+        receipt=probe_rcpt,
+        trusted_pubkeys_hex=[pk_hex],
+        seen_nonces=nonces,
+    )
+    assert replay_rec["ok"] is False and replay_rec["reason_code"] == "provenance_nonce_replayed"
+
+    # Lift legacy finality tracker and confirm durable RETRY_IN_FLIGHT clears on success
+    gw2.finality_tracker.reconcile_readback(fin_key, mutation_persisted=False)
+    r_ok = gw2.execute_proxied_tool_call("ops", "create_ticket", {"target_id": "T-1"})
+    assert r_ok.get("isError", False) is False
+    assert gw2.get_indoubt_reconciler().store.get_in_doubt_mutation(f"{gw2.scenario_id}::{fin_key}") is None
+
+    # 5.2: Atomic single-consumer retry grant under 8 concurrent threads
+    race_store = SharedSecurityStateStore(tmp_path / "race", profile="strict")
+    race_store.latch_in_doubt_mutation("rk", target_entity="ent", tool_name="w", intent_sha256="abc")
+    race_store.reconcile_in_doubt_via_read_probe("rk", observed_applied=False)
+    barrier = threading.Barrier(8)
+    outcomes: list[bool] = []
+    olock = threading.Lock()
+
+    def worker() -> None:
+        barrier.wait()
+        res = race_store.evaluate_in_doubt_retry("rk")
+        with olock:
+            outcomes.append(bool(res["allowed"]))
+
+    threads = [threading.Thread(target=worker) for _ in range(8)]
+    for t in threads:
+        t.start()
+    for t in threads:
+        t.join()
+    assert outcomes.count(True) == 1 and outcomes.count(False) == 7
+
+    # 5.3: Strict capacity exhaustion refuses new latch without evicting active IN_DOUBT rows
+    cap_store = SharedSecurityStateStore(tmp_path / "cap", max_rows=64, profile="strict")
+    for i in range(64):
+        lr = cap_store.latch_in_doubt_mutation(f"c{i}", target_entity=f"e{i}", tool_name="w", intent_sha256="h")
+        assert lr["ok"] is True
+    ov = cap_store.latch_in_doubt_mutation("c_overflow", target_entity="e_ov", tool_name="w", intent_sha256="h")
+    assert ov["ok"] is False and ov["capacity_exhausted"] is True
+    assert ov["reason_code"] == "in_doubt_store_capacity_exhausted_fail_closed"
+    assert cap_store.get_in_doubt_mutation("c0")["state"] == "IN_DOUBT"
+
+    # 5.4: Explicit capacity-limit rejection in Joint Resource Kitting (>8 tasks or >16 rows)
+    sup = JointResourceContentionAndDisentanglementSupervisor()
+    over_tasks = sup.evaluate_kitting(task_ids=[f"t{i}" for i in range(9)], inventory_rows=[])
+    assert over_tasks["allowed"] is False and over_tasks["capacity_limit_exceeded"] is True
+    assert over_tasks["reason"] == "resource_kitting_capacity_limit_exceeded"
+    over_rows = sup.evaluate_kitting(
+        task_ids=["t0"],
+        inventory_rows=[{"serial_number": f"S-{i}", "compatible_tasks": ["t0"]} for i in range(17)],
+    )
+    assert over_rows["allowed"] is False and over_rows["capacity_limit_exceeded"] is True
+
+    # 5.5: Signed human co-sign and signed cohort re-inspection receipts
+    cosign_rcpt = EvidenceProvenanceKernel.mint_signed_receipt(
+        receipt_kind="human_lifecycle_cosign",
+        payload={"curr_state": "PENDING_APPROVAL", "target_state": "APPROVED"},
+        signer_principal="human_supervisor",
+        signing_seed32=seed,
+    )
+    lc = LifecycleAndConstraintParityGate()
+    assert lc.validate_pre_flight(
+        curr_state="PENDING_APPROVAL",
+        target_state="APPROVED",
+        human_cosign_receipt=cosign_rcpt,
+        trusted_cosign_pubkeys=[pk_hex],
+        consequence_tier=3,
+    )["allowed"] is True
+    assert lc.validate_pre_flight(
+        curr_state="PENDING_APPROVAL",
+        target_state="APPROVED",
+        has_valid_human_cosign=True,
+        human_cosign_receipt=None,
+        trusted_cosign_pubkeys=[pk_hex],
+        consequence_tier=3,
+    )["allowed"] is False
+
+    q_unsigned = FaultWindowExposureQuarantineGate.evaluate_cohort_reinspection(
+        fault_start_ns=10,
+        repair_verified_ns=20,
+        traversal_log=[{"item_id": "P1", "traversed_at_ns": 15}],
+        reinspection_log=[{"item_id": "P1", "reinspected_at_ns": 25, "calibration_verified": True, "disposition": "pass"}],
+        require_signed_provenance=True,
+        trusted_sensor_pubkeys=[pk_hex],
+    )
+    assert q_unsigned["closure_allowed"] is False
+
+    reinsp_rcpt = EvidenceProvenanceKernel.mint_signed_receipt(
+        receipt_kind="cohort_reinspection_receipt",
+        payload={"item_id": "P1", "reinspected_at_ns": 25, "calibration_verified": True, "disposition": "pass"},
+        signer_principal="qa_camera_station_1",
+        signing_seed32=seed,
+    )
+    q_signed = FaultWindowExposureQuarantineGate.evaluate_cohort_reinspection(
+        fault_start_ns=10,
+        repair_verified_ns=20,
+        traversal_log=[{"item_id": "P1", "traversed_at_ns": 15}],
+        reinspection_log=[{"item_id": "P1", "provenance_receipt": reinsp_rcpt}],
+        require_signed_provenance=True,
+        trusted_sensor_pubkeys=[pk_hex],
+    )
+    assert q_signed["closure_allowed"] is True

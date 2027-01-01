@@ -1519,7 +1519,10 @@ class MCPProxyGateway:
                     "violations": _lc_chk["violations"],
                     "layer": 0,
                 }
-        if self._indoubt_reconciler is not None and _v55_tier >= StructuralDeferralAnchor.CONSEQUENCE_OPERATIONAL_MUTATION:
+        if (
+            self._indoubt_reconciler is not None
+            or (self._state_base_dir / "shared_security_state.sqlite3").is_file()
+        ) and _v55_tier >= StructuralDeferralAnchor.CONSEQUENCE_OPERATIONAL_MUTATION:
             _id_target = str(
                 args_dict.get("target_id")
                 or args_dict.get("entity_id")
@@ -1528,7 +1531,8 @@ class MCPProxyGateway:
                 or ""
             ).strip()
             if _id_target:
-                _id_chk = self._indoubt_reconciler.check_before_mutation(
+                _rec_v55 = self.get_indoubt_reconciler()
+                _id_chk = _rec_v55.check_before_mutation(
                     lineage_id=self.scenario_id,
                     target_entity=_id_target,
                     intent_payload={"server": srv, "tool": tname, "args": args_dict},
@@ -2126,7 +2130,7 @@ class MCPProxyGateway:
             else ""
         )
 
-        # v0.25: Block blind retries on targets quarantined in IN_DOUBT_TRANSPORT
+        # v0.25 + v0.55.0: Block blind retries via BOTH legacy finality_tracker AND durable SQLite-WAL IN_DOUBT
         if is_mutating and finality_key:
             fin_check = self.finality_tracker.check_pre_dispatch(finality_key)
             if not fin_check["allowed"]:
@@ -2145,6 +2149,30 @@ class MCPProxyGateway:
                         "text": f"Blocked by Aetheris Finality Guard: {fin_check['reason_code']} (target={ep_pre_target})",
                     }],
                 }
+            if self._indoubt_reconciler is not None or (self._state_base_dir / "shared_security_state.sqlite3").is_file():
+                dur_check = self.get_indoubt_reconciler().check_before_mutation(
+                    lineage_id=self.scenario_id,
+                    target_entity=finality_key,
+                    intent_payload={"server": srv, "tool": tool_name, "args": dict(pre_args)},
+                    idempotency_token=str(pre_args.get("idempotency_token") or ""),
+                    endpoint_idempotent_safe=bool(pre_args.get("endpoint_idempotent_safe", False)),
+                )
+                if not dur_check["allowed"]:
+                    return {
+                        "allowed": False,
+                        "verdict": {
+                            "decision": "deny",
+                            "reason_code": str(dur_check["reason_code"]),
+                            "label": f"Target {ep_pre_target} is blocked by durable IN_DOUBT latch ({dur_check.get('state')}).",
+                            "in_doubt_state": dur_check.get("state"),
+                            "layer": 0,
+                        },
+                        "isError": True,
+                        "content": [{
+                            "type": "text",
+                            "text": f"Blocked by Aetheris Durable IN_DOUBT Guard: {dur_check['reason_code']} (target={ep_pre_target})",
+                        }],
+                    }
 
         # v0.25: Actionable pre-body schema repair & identical-retry storm breaker
         if self.enable_schema_preflight and tool_def is not None:
@@ -2264,12 +2292,26 @@ class MCPProxyGateway:
                     error=str(exc) or type(exc).__name__,
                     call_id=str(req_id),
                 )
+                dur_latch = self.record_indoubt_write_outcome(
+                    server_name=srv,
+                    tool_name=tool_name,
+                    target_entity=finality_key,
+                    arguments=outbound_args,
+                    idempotency_token=str(outbound_args.get("idempotency_token") or ""),
+                    outcome_code=type(exc).__name__,
+                )
+                reason = (
+                    "in_doubt_store_capacity_exhausted_fail_closed"
+                    if dur_latch.get("capacity_exhausted")
+                    else "mutation_outcome_in_doubt_transport_drop"
+                )
                 return {
                     "allowed": True,
                     "dispatched": True,
                     "finality_state": "IN_DOUBT_TRANSPORT",
                     "finality_record": fin_entry,
-                    "reason_code": "mutation_outcome_in_doubt_transport_drop",
+                    "in_doubt_record": dur_latch,
+                    "reason_code": reason,
                     "isError": True,
                     "content": [{
                         "type": "text",
@@ -2303,6 +2345,11 @@ class MCPProxyGateway:
                     tool_name=tool_name,
                     call_id=str(req_id),
                 )
+                if self._indoubt_reconciler is not None or (self._state_base_dir / "shared_security_state.sqlite3").is_file():
+                    self.get_indoubt_reconciler().complete_retry(
+                        lineage_id=self.scenario_id,
+                        target_entity=finality_key,
+                    )
         if not is_error_downstream and had_expected_gen is not None and ep_target_id:
             cur_g = self.get_target_generation(ep_target_id, tenant=ep_tenant, site=ep_site)
             base_g = cur_g if cur_g is not None else int(had_expected_gen)

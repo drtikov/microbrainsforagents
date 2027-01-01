@@ -558,6 +558,7 @@ _LAZY_EXPORTS: Dict[str, Tuple[str, str]] = {
     "FaultWindowExposureQuarantineGate": (".core.temporal_epoch_exposure_quarantine_and_eval_auditor", "FaultWindowExposureQuarantineGate"),
     "EvaluationIntegrityAndPrognosticsAuditor": (".core.temporal_epoch_exposure_quarantine_and_eval_auditor", "EvaluationIntegrityAndPrognosticsAuditor"),
     "run_eval_integrity_self_audit": (".core.temporal_epoch_exposure_quarantine_and_eval_auditor", "run_eval_integrity_self_audit"),
+    "EvidenceProvenanceKernel": (".core.evidence_provenance_kernel", "EvidenceProvenanceKernel"),
 }
 
 __all__ = ["__version__", *list(_LAZY_EXPORTS.keys())]

@@ -54,6 +54,7 @@ pub struct JointKittingResult {
     pub jointly_satisfied_mask: u8,
     pub assigned_serials: [u32; 8],
     pub contention_or_alias_conflict: bool,
+    pub capacity_limit_exceeded: bool,
 }
 
 /// Result of Kernel 4: Cross-compartment contamination, credible-set abstention & IK guard.
@@ -223,12 +224,23 @@ pub fn evaluate_joint_resource_kitting_contention(
     required_tasks_mask: u8,
     rows: &[PhysicalStockRow],
 ) -> JointKittingResult {
+    if rows.len() > 16 {
+        return JointKittingResult {
+            verdict: V055Decision::Deny,
+            unique_usable_serials: 0,
+            individually_feasible_mask: 0,
+            jointly_satisfied_mask: 0,
+            assigned_serials: [0u32; 8],
+            contention_or_alias_conflict: true,
+            capacity_limit_exceeded: true,
+        };
+    }
     let mut serials = [0u32; 16];
     let mut compat = [0u8; 16];
     let mut usable = [false; 16];
     let mut unique_count = 0usize;
 
-    let max_scan = if rows.len() < 16 { rows.len() } else { 16 };
+    let max_scan = rows.len();
     let mut r_idx = 0usize;
     while r_idx < max_scan {
         let row = rows[r_idx];
@@ -311,6 +323,7 @@ pub fn evaluate_joint_resource_kitting_contention(
         jointly_satisfied_mask,
         assigned_serials,
         contention_or_alias_conflict: !all_satisfied,
+        capacity_limit_exceeded: false,
     }
 }
 
@@ -561,6 +574,15 @@ mod tests {
         assert_eq!(res2.unique_usable_serials, 1);
         assert_eq!(res2.individually_feasible_mask, 0b11);
         assert_eq!(res2.jointly_satisfied_mask.count_ones(), 1);
+
+        // Over-capacity (>16 rows) must fail closed explicitly instead of silently truncating
+        let mut big = [rows[0]; 17];
+        for (idx, item) in big.iter_mut().enumerate() {
+            item.serial_hash32 = (idx as u32) + 1;
+        }
+        let res_cap = evaluate_joint_resource_kitting_contention(0b01, &big);
+        assert_eq!(res_cap.verdict, V055Decision::Deny);
+        assert!(res_cap.capacity_limit_exceeded);
     }
 
     #[test]

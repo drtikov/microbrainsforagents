@@ -45,6 +45,8 @@ jobs:
         run: python scripts/sync_docs_counts.py
       - name: Enforce counterfactual behavioral wiring gate
         run: python -S scripts/behavioral_wiring_gate.py
+      - name: Enforce Python security TCB mutation-testing gate
+        run: python scripts/check_decision_engine_mutations.py
       - name: Verify inspection effects and generated pilot claims without extras
         run: python -S scripts/inspection_assurance.py --output metrics.json
       - name: Require every inspection control and provider interoperability test

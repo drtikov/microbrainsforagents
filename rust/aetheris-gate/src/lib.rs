@@ -6432,7 +6432,28 @@ pub unsafe extern "C" fn aetheris_rt_verify_joint_resource_kitting_contention(
     use aetheris_rt_core::indoubt_contention_identifiability_and_silence_tcb::{
         evaluate_joint_resource_kitting_contention, PhysicalStockRow,
     };
-    let n = row_count.min(16);
+    if row_count > 16 {
+        if !out_unique_usable.is_null() {
+            // SAFETY: Caller guarantees writable `u8`.
+            unsafe { *out_unique_usable = 0 };
+        }
+        if !out_indiv_feasible_mask.is_null() {
+            // SAFETY: Caller guarantees writable `u8`.
+            unsafe { *out_indiv_feasible_mask = 0 };
+        }
+        if !out_joint_satisfied_mask.is_null() {
+            // SAFETY: Caller guarantees writable `u8`.
+            unsafe { *out_joint_satisfied_mask = 0 };
+        }
+        if !out_assigned_serials8.is_null() {
+            for i in 0..8 {
+                // SAFETY: Caller guarantees writable buffer of 8 `u32` values.
+                unsafe { *out_assigned_serials8.add(i) = 0 };
+            }
+        }
+        return 3u8; // CapacityLimitExceeded (explicit fail-closed)
+    }
+    let n = row_count;
     let mut rows = [PhysicalStockRow {
         serial_hash32: 0,
         compat_task_mask: 0,
@@ -6621,7 +6642,19 @@ fn eval_indoubt_contention_and_identifiability_json(payload: &str) -> String {
             }; 16];
             let mut count = 0usize;
             if let Some(JsonValue::Array(arr)) = parsed.get("rows") {
-                for item in arr.iter().take(16) {
+                if arr.len() > 16 {
+                    return to_json_string(&obj(vec![
+                        ("ok", JsonValue::Bool(false)),
+                        ("verdict", JsonValue::Number(2.0)),
+                        ("capacity_limit_exceeded", JsonValue::Bool(true)),
+                        ("contention_or_alias_conflict", JsonValue::Bool(true)),
+                        (
+                            "error",
+                            JsonValue::Str("resource_kitting_capacity_limit_exceeded".to_string()),
+                        ),
+                    ]));
+                }
+                for item in arr.iter() {
                     if item.as_object().is_some() {
                         rows[count] = PhysicalStockRow {
                             serial_hash32: item

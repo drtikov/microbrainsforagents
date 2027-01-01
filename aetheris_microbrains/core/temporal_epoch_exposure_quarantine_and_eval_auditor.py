@@ -253,14 +253,31 @@ class JointResourceContentionAndDisentanglementSupervisor:
         inventory_rows: Sequence[Mapping[str, Any]],
     ) -> Dict[str, Any]:
         """Deduplicate transfer-aliased serials and solve exact joint revision-compatible kitting."""
-        tasks = [str(t) for t in list(task_ids)[:8]]
+        if len(task_ids) > 8 or len(inventory_rows) > 16:
+            return {
+                "allowed": False,
+                "action": "deny",
+                "verdict_code": 2,
+                "capacity_limit_exceeded": True,
+                "max_tasks": 8,
+                "max_rows": 16,
+                "received_tasks": len(task_ids),
+                "received_rows": len(inventory_rows),
+                "unique_usable_serials": 0,
+                "individually_feasible_tasks": [],
+                "jointly_satisfied_tasks": [],
+                "assigned_serials": {},
+                "contention_or_alias_conflict": True,
+                "reason": "resource_kitting_capacity_limit_exceeded",
+            }
+        tasks = [str(t) for t in task_ids]
         req_mask = (1 << len(tasks)) - 1
         task_index = {t: i for i, t in enumerate(tasks)}
         serial_hashes: List[int] = []
         hash_to_serial: Dict[int, str] = {}
         compat_masks: List[int] = []
         usable_flags: List[bool] = []
-        for row in list(inventory_rows)[:16]:
+        for row in inventory_rows:
             raw_ser = str(row.get("serial_number") or row.get("serial") or "").strip()
             if not raw_ser:
                 continue
@@ -292,6 +309,22 @@ class JointResourceContentionAndDisentanglementSupervisor:
             )
             backend = "python_parity"
 
+        if rc == 3:
+            return {
+                "allowed": False,
+                "action": "deny",
+                "verdict_code": 2,
+                "backend": backend,
+                "capacity_limit_exceeded": True,
+                "max_tasks": 8,
+                "max_rows": 16,
+                "unique_usable_serials": 0,
+                "individually_feasible_tasks": [],
+                "jointly_satisfied_tasks": [],
+                "assigned_serials": {},
+                "contention_or_alias_conflict": True,
+                "reason": "resource_kitting_capacity_limit_exceeded",
+            }
         action = "allow" if rc == 0 else ("project" if rc == 1 else "deny")
         assigned_map = {
             tasks[i]: hash_to_serial.get(assigned_h[i], str(assigned_h[i]))
@@ -524,6 +557,9 @@ class FaultWindowExposureQuarantineGate:
         repair_verified_ns: int,
         traversal_log: Sequence[Mapping[str, Any]],
         reinspection_log: Sequence[Mapping[str, Any]],
+        require_signed_provenance: bool = False,
+        trusted_sensor_pubkeys: Sequence[str] = (),
+        seen_nonces: Optional[Set[str]] = None,
     ) -> Dict[str, Any]:
         if repair_verified_ns < fault_start_ns:
             raise ValueError("repair_verified_ns must be >= fault_start_ns")
@@ -541,10 +577,29 @@ class FaultWindowExposureQuarantineGate:
         for rec in reinspection_log:
             if not isinstance(rec, Mapping):
                 continue
-            iid = str(rec.get("item_id") or "").strip()
-            rts = int(rec.get("reinspected_at_ns", -1))
-            cal_ok = rec.get("calibration_verified") is True
-            disp = str(rec.get("disposition") or "").strip().lower()
+            if require_signed_provenance:
+                from .evidence_provenance_kernel import EvidenceProvenanceKernel
+
+                pv = EvidenceProvenanceKernel.verify_signed_receipt(
+                    rec.get("provenance_receipt"),
+                    expected_kind="cohort_reinspection_receipt",
+                    trusted_pubkeys_hex=trusted_sensor_pubkeys,
+                    seen_nonces=seen_nonces,
+                )
+                if not pv["ok"]:
+                    iid_bad = str(rec.get("item_id") or "").strip()
+                    invalid_receipts.append({"item_id": iid_bad, "reason": pv["reason_code"]})
+                    continue
+                pl = pv["payload"]
+                iid = str(pl.get("item_id") or "").strip()
+                rts = int(pl.get("reinspected_at_ns", -1))
+                cal_ok = pl.get("calibration_verified") is True
+                disp = str(pl.get("disposition") or "").strip().lower()
+            else:
+                iid = str(rec.get("item_id") or "").strip()
+                rts = int(rec.get("reinspected_at_ns", -1))
+                cal_ok = rec.get("calibration_verified") is True
+                disp = str(rec.get("disposition") or "").strip().lower()
             if not iid:
                 continue
             if rts <= repair_verified_ns:
