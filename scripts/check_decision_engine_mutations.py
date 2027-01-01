@@ -274,6 +274,63 @@ MUTATIONS: Tuple[Tuple[str, str, str, str], ...] = (
             "assert f.finalize_one('a2',now=t0)['earned_new_completion'] is False"
         ),
     ),
+    (
+        "r2_mvcc_retry_without_tombstone_cas",
+        "core/native_rt_bridge.py",
+        "if g == 2 and not mvcc_t:",
+        "if False and g == 2 and not mvcc_t:",
+        (
+            "from aetheris_microbrains.core.native_rt_bridge import verify_receiver_grade_and_retry_ceiling_py; "
+            "rc, _, allow, _, _ = verify_receiver_grade_and_retry_ceiling_py("
+            "grade_code=2, is_physical_actuator=False, configured_max_sends=2, sends_used=1, "
+            "has_signed_native_fence=False, has_mvcc_tombstone_cas=False, retention_floor_le_baseline=True, "
+            "use_native=False); "
+            "assert rc == 5 and allow is False"
+        ),
+    ),
+    (
+        "physical_actuator_allows_second_send",
+        "core/native_rt_bridge.py",
+        "elif is_phys or g <= 1 or cfg_max == 1:",
+        "elif g <= 1 or cfg_max == 1:",
+        (
+            "from aetheris_microbrains.core.native_rt_bridge import verify_receiver_grade_and_retry_ceiling_py; "
+            "_, eff_max, allow, _, _ = verify_receiver_grade_and_retry_ceiling_py("
+            "grade_code=3, is_physical_actuator=True, configured_max_sends=2, sends_used=1, "
+            "has_signed_native_fence=True, has_mvcc_tombstone_cas=True, retention_floor_le_baseline=True, "
+            "use_native=False); "
+            "assert eff_max == 1 and allow is False"
+        ),
+    ),
+    (
+        "dag_release_interlock_ignores_indoubt_freeze",
+        "core/native_rt_bridge.py",
+        "if (amb & u_mask) != 0:",
+        "if False and (amb & u_mask) != 0:",
+        (
+            "from aetheris_microbrains.core.causal_effect_dag import evaluate_dag_node_gate; "
+            "res = evaluate_dag_node_gate(node_count=4, target_node=3, is_release_interlock=True, "
+            "parent_mask=1, coupled_group_mask=7, committed_verified_mask=1, bundle_pin_verified_mask=1, "
+            "ambiguous_in_doubt_mask=2, violation_mask=0, aborted_closed_mask=0, use_native=False); "
+            "assert res['dispatch_allowed'] is False and res['dag_frozen'] is True"
+        ),
+    ),
+    (
+        "physical_witness_accepts_software_lineage_or_frozen_sensor",
+        "core/native_rt_bridge.py",
+        "if (int(software_lineage_mask) & 0xFF) != 0:",
+        "if False and (int(software_lineage_mask) & 0xFF) != 0:",
+        (
+            "from aetheris_microbrains.core.native_rt_bridge import verify_physical_dwell_and_innovation_witness_py; "
+            "rc, _ = verify_physical_dwell_and_innovation_witness_py("
+            "mcap_sig_valid=True, slot_and_attempt_bound=True, physical_lineage_mask=3, "
+            "software_lineage_mask=1, distinct_calibrations=2, dwell_ticks=50, min_dwell_ticks=50, "
+            "max_pos_err_um=500, pos_tol_um=2000, sensor_delta_um=8000, min_sensor_delta_um=500, "
+            "peak_force_mn=900, max_safe_force_mn=1500, plant_residual_um=100, max_residual_um=1000, "
+            "use_native=False); "
+            "assert rc == 2"
+        ),
+    ),
 )
 
 
@@ -293,7 +350,7 @@ def run_mutation_controls() -> Tuple[int, int]:
                 env = dict(os.environ)
                 env["PYTHONPATH"] = str(root)
                 proc = subprocess.run(
-                    [sys.executable, "-I", "-c", f"import sys; sys.path.insert(0, {str(root)!r}); {probe}"],
+                    [sys.executable, "-B", "-I", "-c", f"import sys; sys.path.insert(0, {str(root)!r}); {probe}"],
                     env=env,
                     capture_output=True,
                     text=True,

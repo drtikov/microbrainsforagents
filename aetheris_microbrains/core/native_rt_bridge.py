@@ -18,7 +18,7 @@ from typing import Any, Dict, Optional, Sequence, Tuple
 
 from .rust_shim import find_aetheris_gate_cdylib
 
-EXPECTED_RT_ABI_VERSION = 0x00360001
+EXPECTED_RT_ABI_VERSION = 0x003A0001
 
 
 def _i128_to_parts(val: int) -> Tuple[int, int]:
@@ -3623,6 +3623,137 @@ class NativeRTCoreBridge:
         )
         return (rc, int(out_flags.value))
 
+    def verify_receiver_grade_retry(
+        self,
+        *,
+        grade_code: int,
+        is_physical_actuator: bool,
+        configured_max_sends: int,
+        sends_used: int,
+        has_signed_native_fence: bool,
+        has_mvcc_tombstone_cas: bool,
+        retention_floor_le_baseline: bool,
+    ) -> Tuple[int, int, bool, bool, int]:
+        self.call_count += 1
+        self.last_symbol = "aetheris_rt_verify_receiver_grade_retry"
+        out_max = ctypes.c_uint8(0)
+        out_retry = ctypes.c_uint8(0)
+        out_cov = ctypes.c_uint8(0)
+        out_flags = ctypes.c_uint32(0)
+        rc = int(
+            self._lib.aetheris_rt_verify_receiver_grade_retry(
+                ctypes.c_uint8(int(grade_code) & 0xFF),
+                ctypes.c_uint8(1 if is_physical_actuator else 0),
+                ctypes.c_uint8(int(configured_max_sends) & 0xFF),
+                ctypes.c_uint8(int(sends_used) & 0xFF),
+                ctypes.c_uint8(1 if has_signed_native_fence else 0),
+                ctypes.c_uint8(1 if has_mvcc_tombstone_cas else 0),
+                ctypes.c_uint8(1 if retention_floor_le_baseline else 0),
+                ctypes.byref(out_max),
+                ctypes.byref(out_retry),
+                ctypes.byref(out_cov),
+                ctypes.byref(out_flags),
+            )
+        )
+        return (rc, int(out_max.value), bool(out_retry.value != 0), bool(out_cov.value != 0), int(out_flags.value))
+
+    def verify_causal_dag_gate(
+        self,
+        *,
+        node_count: int,
+        target_node: int,
+        is_release_interlock: bool,
+        parent_mask: int,
+        coupled_group_mask: int,
+        committed_verified_mask: int,
+        bundle_pin_verified_mask: int,
+        ambiguous_in_doubt_mask: int,
+        violation_mask: int,
+        aborted_closed_mask: int,
+    ) -> Tuple[int, bool, bool, int]:
+        self.call_count += 1
+        self.last_symbol = "aetheris_rt_verify_causal_dag_gate"
+        out_disp = ctypes.c_uint8(0)
+        out_frz = ctypes.c_uint8(0)
+        out_flags = ctypes.c_uint32(0)
+        rc = int(
+            self._lib.aetheris_rt_verify_causal_dag_gate(
+                ctypes.c_uint8(int(node_count) & 0xFF),
+                ctypes.c_uint8(int(target_node) & 0xFF),
+                ctypes.c_uint8(1 if is_release_interlock else 0),
+                ctypes.c_uint16(int(parent_mask) & 0xFFFF),
+                ctypes.c_uint16(int(coupled_group_mask) & 0xFFFF),
+                ctypes.c_uint16(int(committed_verified_mask) & 0xFFFF),
+                ctypes.c_uint16(int(bundle_pin_verified_mask) & 0xFFFF),
+                ctypes.c_uint16(int(ambiguous_in_doubt_mask) & 0xFFFF),
+                ctypes.c_uint16(int(violation_mask) & 0xFFFF),
+                ctypes.c_uint16(int(aborted_closed_mask) & 0xFFFF),
+                ctypes.byref(out_disp),
+                ctypes.byref(out_frz),
+                ctypes.byref(out_flags),
+            )
+        )
+        return (rc, bool(out_disp.value != 0), bool(out_frz.value != 0), int(out_flags.value))
+
+    def verify_lock_rank_order(self, ranks32: Sequence[bytes]) -> int:
+        self.call_count += 1
+        self.last_symbol = "aetheris_rt_verify_lock_rank_order"
+        n = len(ranks32)
+        if n == 0 or n > 16:
+            return 1
+        buf = bytearray(n * 32)
+        for i, item in enumerate(ranks32):
+            b = bytes(item)
+            if len(b) != 32:
+                return 1
+            buf[i * 32 : (i + 1) * 32] = b
+        arr = (ctypes.c_uint8 * len(buf)).from_buffer_copy(buf)
+        return int(self._lib.aetheris_rt_verify_lock_rank_order(arr, ctypes.c_size_t(n)))
+
+    def verify_physical_dwell_witness(
+        self,
+        *,
+        mcap_sig_valid: bool,
+        slot_and_attempt_bound: bool,
+        physical_lineage_mask: int,
+        software_lineage_mask: int,
+        distinct_calibrations: int,
+        dwell_ticks: int,
+        min_dwell_ticks: int,
+        max_pos_err_um: int,
+        pos_tol_um: int,
+        sensor_delta_um: int,
+        min_sensor_delta_um: int,
+        peak_force_mn: int,
+        max_safe_force_mn: int,
+        plant_residual_um: int,
+        max_residual_um: int,
+    ) -> Tuple[int, int]:
+        self.call_count += 1
+        self.last_symbol = "aetheris_rt_verify_physical_dwell_witness"
+        out_flags = ctypes.c_uint32(0)
+        rc = int(
+            self._lib.aetheris_rt_verify_physical_dwell_witness(
+                ctypes.c_uint8(1 if mcap_sig_valid else 0),
+                ctypes.c_uint8(1 if slot_and_attempt_bound else 0),
+                ctypes.c_uint8(int(physical_lineage_mask) & 0xFF),
+                ctypes.c_uint8(int(software_lineage_mask) & 0xFF),
+                ctypes.c_uint8(int(distinct_calibrations) & 0xFF),
+                ctypes.c_uint32(max(0, int(dwell_ticks)) & 0xFFFFFFFF),
+                ctypes.c_uint32(max(0, int(min_dwell_ticks)) & 0xFFFFFFFF),
+                ctypes.c_int64(int(max_pos_err_um)),
+                ctypes.c_int64(int(pos_tol_um)),
+                ctypes.c_int64(int(sensor_delta_um)),
+                ctypes.c_int64(int(min_sensor_delta_um)),
+                ctypes.c_int64(int(peak_force_mn)),
+                ctypes.c_int64(int(max_safe_force_mn)),
+                ctypes.c_int64(int(plant_residual_um)),
+                ctypes.c_int64(int(max_residual_um)),
+                ctypes.byref(out_flags),
+            )
+        )
+        return (rc, int(out_flags.value))
+
 
 def _bind_symbols(lib: ctypes.CDLL) -> Optional[int]:
     if not hasattr(lib, "aetheris_rt_abi_version"):
@@ -3698,6 +3829,10 @@ def _bind_symbols(lib: ctypes.CDLL) -> Optional[int]:
         "aetheris_rt_verify_joint_resource_kitting_contention",
         "aetheris_rt_verify_compartment_identifiability_and_ik",
         "aetheris_rt_verify_event_silence_and_reconnect_refresh",
+        "aetheris_rt_verify_receiver_grade_retry",
+        "aetheris_rt_verify_causal_dag_gate",
+        "aetheris_rt_verify_lock_rank_order",
+        "aetheris_rt_verify_physical_dwell_witness",
     )
     for sym in required:
         if not hasattr(lib, sym):
@@ -4281,6 +4416,30 @@ def _bind_symbols(lib: ctypes.CDLL) -> Optional[int]:
         ctypes.c_uint8, u8_p,
     ]
     lib.aetheris_rt_verify_event_silence_and_reconnect_refresh.restype = ctypes.c_uint8
+    u32_p = ctypes.POINTER(ctypes.c_uint32)
+    lib.aetheris_rt_verify_receiver_grade_retry.argtypes = [
+        ctypes.c_uint8, ctypes.c_uint8, ctypes.c_uint8, ctypes.c_uint8,
+        ctypes.c_uint8, ctypes.c_uint8, ctypes.c_uint8,
+        u8_p, u8_p, u8_p, u32_p,
+    ]
+    lib.aetheris_rt_verify_receiver_grade_retry.restype = ctypes.c_uint8
+    lib.aetheris_rt_verify_causal_dag_gate.argtypes = [
+        ctypes.c_uint8, ctypes.c_uint8, ctypes.c_uint8,
+        ctypes.c_uint16, ctypes.c_uint16, ctypes.c_uint16, ctypes.c_uint16,
+        ctypes.c_uint16, ctypes.c_uint16, ctypes.c_uint16,
+        u8_p, u8_p, u32_p,
+    ]
+    lib.aetheris_rt_verify_causal_dag_gate.restype = ctypes.c_uint8
+    lib.aetheris_rt_verify_lock_rank_order.argtypes = [u8_p, ctypes.c_size_t]
+    lib.aetheris_rt_verify_lock_rank_order.restype = ctypes.c_uint8
+    lib.aetheris_rt_verify_physical_dwell_witness.argtypes = [
+        ctypes.c_uint8, ctypes.c_uint8, ctypes.c_uint8, ctypes.c_uint8, ctypes.c_uint8,
+        ctypes.c_uint32, ctypes.c_uint32,
+        ctypes.c_int64, ctypes.c_int64, ctypes.c_int64, ctypes.c_int64,
+        ctypes.c_int64, ctypes.c_int64, ctypes.c_int64, ctypes.c_int64,
+        u32_p,
+    ]
+    lib.aetheris_rt_verify_physical_dwell_witness.restype = ctypes.c_uint8
     return ver
 
 
@@ -4935,6 +5094,24 @@ def verify_native_python_differential_parity(repo_root: Optional[Path] = None) -
             consecutive_normal_post_reconnect=1, min_hysteresis_clear_samples=2,
             claim_episode_cleared_or_running=True,
         )[0] == 2
+        and bridge.verify_receiver_grade_retry(
+            grade_code=2, is_physical_actuator=False, configured_max_sends=2, sends_used=1,
+            has_signed_native_fence=False, has_mvcc_tombstone_cas=True, retention_floor_le_baseline=True,
+        )[:4] == (0, 2, True, True)
+        and bridge.verify_causal_dag_gate(
+            node_count=4, target_node=3, is_release_interlock=True,
+            parent_mask=0b0001, coupled_group_mask=0b0111, committed_verified_mask=0b0001,
+            bundle_pin_verified_mask=0b0001, ambiguous_in_doubt_mask=0b0010,
+            violation_mask=0, aborted_closed_mask=0,
+        )[:3] == (3, False, True)
+        and bridge.verify_lock_rank_order([b"\x01" * 32, b"\x02" * 32]) == 0
+        and bridge.verify_physical_dwell_witness(
+            mcap_sig_valid=True, slot_and_attempt_bound=True,
+            physical_lineage_mask=0b11, software_lineage_mask=0, distinct_calibrations=2,
+            dwell_ticks=50, min_dwell_ticks=50, max_pos_err_um=500, pos_tol_um=2000,
+            sensor_delta_um=8000, min_sensor_delta_um=500, peak_force_mn=900,
+            max_safe_force_mn=1500, plant_residual_um=100, max_residual_um=1000,
+        ) == (0, 0)
     )
     return {
         "native_available": True,
@@ -4943,3 +5120,241 @@ def verify_native_python_differential_parity(repo_root: Optional[Path] = None) -
         "abi_version": bridge.abi_version,
         "artifact_sha256": bridge.artifact_sha256,
     }
+
+
+def verify_receiver_grade_and_retry_ceiling_py(
+    *,
+    grade_code: int,
+    is_physical_actuator: bool,
+    configured_max_sends: int,
+    sends_used: int,
+    has_signed_native_fence: bool,
+    has_mvcc_tombstone_cas: bool,
+    retention_floor_le_baseline: bool,
+    use_native: bool = True,
+) -> Tuple[int, int, bool, bool, int]:
+    """Bit-exact Python/Rust dispatcher for v0.58.0 receiver capability grade & retry ceiling."""
+    if use_native:
+        bridge = get_native_rt_bridge()
+        if bridge is not None:
+            return bridge.verify_receiver_grade_retry(
+                grade_code=grade_code,
+                is_physical_actuator=is_physical_actuator,
+                configured_max_sends=configured_max_sends,
+                sends_used=sends_used,
+                has_signed_native_fence=has_signed_native_fence,
+                has_mvcc_tombstone_cas=has_mvcc_tombstone_cas,
+                retention_floor_le_baseline=retention_floor_le_baseline,
+            )
+    g_raw = int(grade_code) & 0xFF
+    g = g_raw if g_raw in (1, 2, 3) else 0
+    is_phys = bool(is_physical_actuator)
+    cfg_max = int(configured_max_sends) & 0xFF
+    used = int(sends_used) & 0xFF
+    nat_f = bool(has_signed_native_fence)
+    mvcc_t = bool(has_mvcc_tombstone_cas)
+    ret_ok = bool(retention_floor_le_baseline)
+
+    flags = 0
+    if is_phys:
+        flags |= 1 << 0
+    if g <= 1:
+        flags |= 1 << 1
+    if mvcc_t:
+        flags |= 1 << 3
+    if nat_f:
+        flags |= 1 << 4
+    if not ret_ok:
+        flags |= 1 << 5
+
+    complete_cov = (g in (2, 3)) and ret_ok
+    if complete_cov:
+        flags |= 1 << 2
+
+    if cfg_max == 0:
+        eff_max = 0
+    elif is_phys or g <= 1 or cfg_max == 1:
+        eff_max = 1
+    else:
+        eff_max = 2
+
+    if used == 0 and cfg_max >= 1:
+        return (0, eff_max, False, complete_cov, flags)
+    if is_phys:
+        return (1, eff_max, False, complete_cov, flags)
+    if g <= 1:
+        return (2, eff_max, False, complete_cov, flags)
+    if used >= eff_max:
+        return (3, eff_max, False, complete_cov, flags)
+    if not ret_ok:
+        return (4, eff_max, False, complete_cov, flags)
+    if g == 2 and not mvcc_t:
+        return (5, eff_max, False, complete_cov, flags)
+    if g == 3 and not nat_f:
+        return (6, eff_max, False, complete_cov, flags)
+    return (0, eff_max, True, complete_cov, flags)
+
+
+def verify_causal_dag_predecessor_and_freeze_gate_py(
+    *,
+    node_count: int,
+    target_node: int,
+    is_release_interlock: bool,
+    parent_mask: int,
+    coupled_group_mask: int,
+    committed_verified_mask: int,
+    bundle_pin_verified_mask: int,
+    ambiguous_in_doubt_mask: int,
+    violation_mask: int,
+    aborted_closed_mask: int,
+    use_native: bool = True,
+) -> Tuple[int, bool, bool, int]:
+    """Bit-exact Python/Rust dispatcher for v0.58.0 16-node CausalEffectDAG predecessor & freeze gate."""
+    if use_native:
+        bridge = get_native_rt_bridge()
+        if bridge is not None:
+            return bridge.verify_causal_dag_gate(
+                node_count=node_count,
+                target_node=target_node,
+                is_release_interlock=is_release_interlock,
+                parent_mask=parent_mask,
+                coupled_group_mask=coupled_group_mask,
+                committed_verified_mask=committed_verified_mask,
+                bundle_pin_verified_mask=bundle_pin_verified_mask,
+                ambiguous_in_doubt_mask=ambiguous_in_doubt_mask,
+                violation_mask=violation_mask,
+                aborted_closed_mask=aborted_closed_mask,
+            )
+    nc = int(node_count) & 0xFF
+    tn = int(target_node) & 0xFF
+    is_rel = bool(is_release_interlock)
+    pm = int(parent_mask) & 0xFFFF
+    cm = int(coupled_group_mask) & 0xFFFF
+    comm = int(committed_verified_mask) & 0xFFFF
+    pinm = int(bundle_pin_verified_mask) & 0xFFFF
+    amb = int(ambiguous_in_doubt_mask) & 0xFFFF
+    viol = int(violation_mask) & 0xFFFF
+    abrt = int(aborted_closed_mask) & 0xFFFF
+
+    flags = (1 << 3) if is_rel else 0
+    if nc == 0 or nc > 16 or tn >= nc:
+        return (1, False, False, flags | (1 << 0))
+    u_mask = 0xFFFF if nc == 16 else ((1 << nc) - 1)
+    if (pm & (~u_mask & 0xFFFF)) != 0 or (pm & (1 << tn)) != 0:
+        return (1, False, False, flags | (1 << 0))
+    if (viol & u_mask) != 0:
+        return (2, False, True, flags | (1 << 1))
+    if (amb & u_mask) != 0:
+        return (3, False, True, flags | (1 << 2))
+    if is_rel:
+        settled = comm | abrt
+        in_scope = cm & u_mask
+        group_settled = (settled & in_scope) == in_scope
+        parents_pinned = (pm & comm & pinm) == pm
+        if not group_settled or not parents_pinned:
+            if not parents_pinned:
+                flags |= 1 << 4
+            return (4, False, False, flags)
+        return (0, True, False, flags)
+    if (pm & abrt) != 0:
+        return (5, False, False, flags | (1 << 5))
+    if (pm & comm) != pm:
+        return (6, False, False, flags)
+    if (pm & pinm) != pm:
+        return (7, False, False, flags | (1 << 4))
+    return (0, True, False, flags)
+
+
+def verify_canonical_lock_rank_order_py(
+    ranks32: Sequence[bytes],
+    *,
+    use_native: bool = True,
+) -> int:
+    """Bit-exact Python/Rust dispatcher for v0.58.0 strict ascending 32-byte lock rank order."""
+    if use_native:
+        bridge = get_native_rt_bridge()
+        if bridge is not None:
+            return bridge.verify_lock_rank_order(ranks32)
+    n = len(ranks32)
+    if n == 0 or n > 16:
+        return 1
+    for i in range(n):
+        if len(bytes(ranks32[i])) != 32:
+            return 1
+    for i in range(n - 1):
+        a = bytes(ranks32[i])
+        b = bytes(ranks32[i + 1])
+        if a == b:
+            return 2
+        if a > b:
+            return 3
+    return 0
+
+
+def verify_physical_dwell_and_innovation_witness_py(
+    *,
+    mcap_sig_valid: bool,
+    slot_and_attempt_bound: bool,
+    physical_lineage_mask: int,
+    software_lineage_mask: int,
+    distinct_calibrations: int,
+    dwell_ticks: int,
+    min_dwell_ticks: int,
+    max_pos_err_um: int,
+    pos_tol_um: int,
+    sensor_delta_um: int,
+    min_sensor_delta_um: int,
+    peak_force_mn: int,
+    max_safe_force_mn: int,
+    plant_residual_um: int,
+    max_residual_um: int,
+    use_native: bool = True,
+) -> Tuple[int, int]:
+    """Bit-exact Python/Rust dispatcher for v0.58.0 physical dwell & plant-innovation witness."""
+    if use_native:
+        bridge = get_native_rt_bridge()
+        if bridge is not None:
+            return bridge.verify_physical_dwell_witness(
+                mcap_sig_valid=mcap_sig_valid,
+                slot_and_attempt_bound=slot_and_attempt_bound,
+                physical_lineage_mask=physical_lineage_mask,
+                software_lineage_mask=software_lineage_mask,
+                distinct_calibrations=distinct_calibrations,
+                dwell_ticks=dwell_ticks,
+                min_dwell_ticks=min_dwell_ticks,
+                max_pos_err_um=max_pos_err_um,
+                pos_tol_um=pos_tol_um,
+                sensor_delta_um=sensor_delta_um,
+                min_sensor_delta_um=min_sensor_delta_um,
+                peak_force_mn=peak_force_mn,
+                max_safe_force_mn=max_safe_force_mn,
+                plant_residual_um=plant_residual_um,
+                max_residual_um=max_residual_um,
+            )
+    if not mcap_sig_valid or not slot_and_attempt_bound:
+        return (1, 1 << 0)
+    if (int(software_lineage_mask) & 0xFF) != 0:
+        return (2, 1 << 1)
+    if (bin(int(physical_lineage_mask) & 0xFF).count("1") < 2) or (int(distinct_calibrations) & 0xFF) < 2:
+        return (3, 1 << 2)
+    dt = max(0, int(dwell_ticks)) & 0xFFFFFFFF
+    mdt = max(0, int(min_dwell_ticks)) & 0xFFFFFFFF
+    if mdt == 0 or dt < mdt:
+        return (4, 1 << 3)
+    pe = int(max_pos_err_um)
+    pt = int(pos_tol_um)
+    if pt < 0 or pe < 0 or pe > pt:
+        return (5, 1 << 4)
+    sd = int(sensor_delta_um)
+    msd = int(min_sensor_delta_um)
+    if msd <= 0 or sd < msd:
+        return (6, 1 << 5)
+    pf = int(peak_force_mn)
+    mpf = int(max_safe_force_mn)
+    if mpf <= 0 or pf < 0 or pf > mpf:
+        return (7, 1 << 6)
+    pr = int(plant_residual_um)
+    mr = int(max_residual_um)
+    if mr < 0 or pr < 0 or pr > mr:
+        return (8, 1 << 7)
+    return (0, 0)

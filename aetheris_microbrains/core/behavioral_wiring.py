@@ -2446,6 +2446,143 @@ def _probe_temporal_policy_epoch_exposure_quarantine_and_eval_integrity() -> Dic
     }
 
 
+def _probe_r2_mvcc_fence_tombstone_blocks_delayed_zombie_put() -> Dict[str, Any]:
+    from .native_rt_bridge import verify_receiver_grade_and_retry_ceiling_py
+
+    deny_no_tomb = verify_receiver_grade_and_retry_ceiling_py(
+        grade_code=2, is_physical_actuator=False, configured_max_sends=2, sends_used=1,
+        has_signed_native_fence=False, has_mvcc_tombstone_cas=False, retention_floor_le_baseline=True,
+    )
+    allow_tomb = verify_receiver_grade_and_retry_ceiling_py(
+        grade_code=2, is_physical_actuator=False, configured_max_sends=2, sends_used=1,
+        has_signed_native_fence=False, has_mvcc_tombstone_cas=True, retention_floor_le_baseline=True,
+    )
+    return {
+        "probe": "r2_mvcc_fence_tombstone_blocks_delayed_zombie_put",
+        "ok": bool(deny_no_tomb[0] == 5 and (not deny_no_tomb[2]) and allow_tomb[0] == 0 and allow_tomb[2]),
+    }
+
+
+def _probe_r0_r1_and_physical_clamp_max_sends_and_kleene_unknown() -> Dict[str, Any]:
+    from .native_rt_bridge import verify_receiver_grade_and_retry_ceiling_py
+
+    r1 = verify_receiver_grade_and_retry_ceiling_py(
+        grade_code=1, is_physical_actuator=False, configured_max_sends=2, sends_used=1,
+        has_signed_native_fence=True, has_mvcc_tombstone_cas=True, retention_floor_le_baseline=True,
+    )
+    phys = verify_receiver_grade_and_retry_ceiling_py(
+        grade_code=3, is_physical_actuator=True, configured_max_sends=2, sends_used=1,
+        has_signed_native_fence=True, has_mvcc_tombstone_cas=True, retention_floor_le_baseline=True,
+    )
+    return {
+        "probe": "r0_r1_and_physical_clamp_max_sends_and_kleene_unknown",
+        "ok": bool(r1[1] == 1 and (not r1[2]) and (not r1[3]) and phys[0] == 1 and phys[1] == 1 and (not phys[2])),
+    }
+
+
+def _probe_causal_dag_parent_bundle_pin_and_indoubt_freeze() -> Dict[str, Any]:
+    from .causal_effect_dag import evaluate_dag_node_gate
+
+    no_pin = evaluate_dag_node_gate(
+        node_count=3, target_node=1, is_release_interlock=False,
+        parent_mask=1, coupled_group_mask=7, committed_verified_mask=1,
+        bundle_pin_verified_mask=0, ambiguous_in_doubt_mask=0, violation_mask=0, aborted_closed_mask=0,
+    )
+    ok_pin = evaluate_dag_node_gate(
+        node_count=3, target_node=1, is_release_interlock=False,
+        parent_mask=1, coupled_group_mask=7, committed_verified_mask=1,
+        bundle_pin_verified_mask=1, ambiguous_in_doubt_mask=0, violation_mask=0, aborted_closed_mask=0,
+    )
+    return {
+        "probe": "causal_dag_parent_bundle_pin_and_indoubt_freeze",
+        "ok": bool((not no_pin["dispatch_allowed"]) and no_pin["verdict_code"] == 7 and ok_pin["dispatch_allowed"]),
+    }
+
+
+def _probe_release_interlock_vetoed_under_coupled_ambiguity() -> Dict[str, Any]:
+    from .causal_effect_dag import evaluate_dag_node_gate
+
+    frz = evaluate_dag_node_gate(
+        node_count=4, target_node=3, is_release_interlock=True,
+        parent_mask=1, coupled_group_mask=7, committed_verified_mask=1,
+        bundle_pin_verified_mask=1, ambiguous_in_doubt_mask=2, violation_mask=0, aborted_closed_mask=0,
+    )
+    settled = evaluate_dag_node_gate(
+        node_count=4, target_node=3, is_release_interlock=True,
+        parent_mask=1, coupled_group_mask=7, committed_verified_mask=7,
+        bundle_pin_verified_mask=7, ambiguous_in_doubt_mask=0, violation_mask=0, aborted_closed_mask=0,
+    )
+    return {
+        "probe": "release_interlock_vetoed_under_coupled_ambiguity",
+        "ok": bool((not frz["dispatch_allowed"]) and frz["dag_frozen"] and settled["dispatch_allowed"]),
+    }
+
+
+def _probe_physical_witness_v2_catches_controller_lie_and_software_lineage() -> Dict[str, Any]:
+    import secrets
+    from .physical_transition_witness import build_physical_witness_v2, verify_physical_witness_v2
+
+    seed = secrets.token_bytes(32)
+    base_lin = [
+        {"sensor_lineage_id": "optical_fixture_cam", "modality": "pose", "calibration_digest": "c1", "sample_count": 50, "satisfied": True},
+        {"sensor_lineage_id": "wrist_gmo_observer", "modality": "wrench", "calibration_digest": "c2", "sample_count": 50, "satisfied": True},
+    ]
+    w_ok = build_physical_witness_v2(
+        slot_id="s1", attempt_id="a1", target_resource="sock1",
+        actuation_start_tick=0, dwell_end_tick=50, dwell_ticks=50, min_dwell_ticks=50,
+        max_pos_err_um=400, pos_tol_um=2000, sensor_delta_um=8000, min_sensor_delta_um=500,
+        peak_force_mn=800, max_safe_force_mn=1500, plant_residual_um=100, max_residual_um=1000,
+        lineages=base_lin, mcap_summary_digest="d1", signing_seed32=seed,
+    )
+    w_lie = build_physical_witness_v2(
+        slot_id="s1", attempt_id="a1", target_resource="sock1",
+        actuation_start_tick=0, dwell_end_tick=50, dwell_ticks=50, min_dwell_ticks=50,
+        max_pos_err_um=12000, pos_tol_um=2000, sensor_delta_um=8000, min_sensor_delta_um=500,
+        peak_force_mn=800, max_safe_force_mn=1500, plant_residual_um=100, max_residual_um=1000,
+        lineages=base_lin, mcap_summary_digest="d2", signing_seed32=seed,
+    )
+    w_sw = build_physical_witness_v2(
+        slot_id="s1", attempt_id="a1", target_resource="sock1",
+        actuation_start_tick=0, dwell_end_tick=50, dwell_ticks=50, min_dwell_ticks=50,
+        max_pos_err_um=400, pos_tol_um=2000, sensor_delta_um=8000, min_sensor_delta_um=500,
+        peak_force_mn=800, max_safe_force_mn=1500, plant_residual_um=100, max_residual_um=1000,
+        lineages=[base_lin[0], {"sensor_lineage_id": "orders_db", "modality": "sql", "calibration_digest": "c3", "sample_count": 1, "satisfied": True}],
+        mcap_summary_digest="d3", signing_seed32=seed,
+    )
+    v_ok, _ = verify_physical_witness_v2(w_ok, expected_slot_id="s1", expected_target_resource="sock1")
+    v_lie, _ = verify_physical_witness_v2(w_lie, expected_slot_id="s1", expected_target_resource="sock1")
+    v_sw, _ = verify_physical_witness_v2(w_sw, expected_slot_id="s1", expected_target_resource="sock1")
+    return {
+        "probe": "physical_witness_v2_catches_controller_lie_and_software_lineage",
+        "ok": bool(v_ok == "pass" and v_lie == "fail" and v_sw == "fail"),
+    }
+
+
+def _probe_cross_boundary_rust_cabi_0x003a0001_parity() -> Dict[str, Any]:
+    from .native_rt_bridge import (
+        EXPECTED_RT_ABI_VERSION,
+        verify_canonical_lock_rank_order_py,
+        verify_receiver_grade_and_retry_ceiling_py,
+    )
+
+    py_r = verify_receiver_grade_and_retry_ceiling_py(
+        grade_code=2, is_physical_actuator=False, configured_max_sends=2, sends_used=1,
+        has_signed_native_fence=False, has_mvcc_tombstone_cas=True, retention_floor_le_baseline=True,
+        use_native=False,
+    )
+    nat_r = verify_receiver_grade_and_retry_ceiling_py(
+        grade_code=2, is_physical_actuator=False, configured_max_sends=2, sends_used=1,
+        has_signed_native_fence=False, has_mvcc_tombstone_cas=True, retention_floor_le_baseline=True,
+        use_native=True,
+    )
+    lk_ok = verify_canonical_lock_rank_order_py([b"\x01" * 32, b"\x02" * 32], use_native=True) == 0
+    lk_bad = verify_canonical_lock_rank_order_py([b"\x02" * 32, b"\x01" * 32], use_native=True) == 3
+    return {
+        "probe": "cross_boundary_rust_cabi_0x003a0001_parity",
+        "ok": bool(EXPECTED_RT_ABI_VERSION == 0x003A0001 and py_r == nat_r and lk_ok and lk_bad),
+    }
+
+
 def run_behavioral_wiring_probes() -> Dict[str, Any]:
     """Run all counterfactual behavioral wiring probes and return structured report."""
     results: List[Dict[str, Any]] = [
@@ -2557,6 +2694,12 @@ def run_behavioral_wiring_probes() -> Dict[str, Any]:
         _probe_cross_compartment_contamination_and_credible_set_abstention(),
         _probe_event_driven_heartbeat_silence_and_post_reconnect_hysteresis(),
         _probe_temporal_policy_epoch_exposure_quarantine_and_eval_integrity(),
+        _probe_r2_mvcc_fence_tombstone_blocks_delayed_zombie_put(),
+        _probe_r0_r1_and_physical_clamp_max_sends_and_kleene_unknown(),
+        _probe_causal_dag_parent_bundle_pin_and_indoubt_freeze(),
+        _probe_release_interlock_vetoed_under_coupled_ambiguity(),
+        _probe_physical_witness_v2_catches_controller_lie_and_software_lineage(),
+        _probe_cross_boundary_rust_cabi_0x003a0001_parity(),
     ]
     return {
         "schema": "behavioral-wiring/1",

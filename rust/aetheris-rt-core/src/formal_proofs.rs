@@ -6089,6 +6089,184 @@ mod kani_proofs {
         kani::cover!(res.premature_clearance_blocked, "goal_152_1");
         kani::cover!(res.episode_confirmed_cleared, "goal_152_2");
     }
+
+    #[kani::proof]
+    fn proof_receiver_grade_r0_r1_and_physical_clamp_max_sends_to_one() {
+        use crate::cross_boundary_finality_and_saga_tcb::verify_receiver_grade_and_retry_ceiling;
+
+        let grade_raw: u8 = kani::any();
+        let is_phys: bool = kani::any();
+        let cfg_max_raw: u8 = kani::any();
+        let cfg_max = 1u8 + (cfg_max_raw % 4u8);
+        let sends_used_raw: u8 = kani::any();
+        let sends_used = 1u8 + (sends_used_raw % 3u8);
+        let native_fence: bool = kani::any();
+        let mvcc_tomb: bool = kani::any();
+        let ret_ok: bool = kani::any();
+
+        let res = verify_receiver_grade_and_retry_ceiling(
+            grade_raw, is_phys, cfg_max, sends_used, native_fence, mvcc_tomb, ret_ok,
+        );
+        if is_phys || grade_raw <= 1 || grade_raw > 3 {
+            assert_eq!(res.effective_max_sends, 1);
+            assert!(!res.allow_retry_dispatch);
+        }
+        if is_phys {
+            assert_eq!(res.verdict, 1);
+        } else if grade_raw <= 1 || grade_raw > 3 {
+            assert_eq!(res.verdict, 2);
+            assert!(!res.complete_coverage);
+        }
+        kani::cover!(res.effective_max_sends == 1 && !res.allow_retry_dispatch, "goal_153_1");
+        kani::cover!(res.allow_retry_dispatch, "goal_153_2");
+    }
+
+    #[kani::proof]
+    fn proof_r2_mvcc_retry_requires_tombstone_cas_and_retention_coverage() {
+        use crate::cross_boundary_finality_and_saga_tcb::verify_receiver_grade_and_retry_ceiling;
+
+        let sends_used_raw: u8 = kani::any();
+        let sends_used = 1u8 + (sends_used_raw % 2u8);
+        let mvcc_tomb: bool = kani::any();
+        let ret_ok: bool = kani::any();
+
+        let res = verify_receiver_grade_and_retry_ceiling(
+            2, false, 2, sends_used, false, mvcc_tomb, ret_ok,
+        );
+        if res.allow_retry_dispatch {
+            assert_eq!(sends_used, 1);
+            assert!(mvcc_tomb);
+            assert!(ret_ok);
+            assert!(res.complete_coverage);
+        }
+        kani::cover!(res.verdict == 5, "goal_154_1");
+        kani::cover!(res.allow_retry_dispatch, "goal_154_2");
+    }
+
+    #[kani::proof]
+    fn proof_causal_dag_predecessor_requires_verified_bundle_pins_and_freezes_on_ambiguity() {
+        use crate::cross_boundary_finality_and_saga_tcb::verify_causal_dag_predecessor_and_freeze_gate;
+
+        let parent_mask_raw: u16 = kani::any();
+        let parent_mask = parent_mask_raw & 0b0111u16;
+        let committed_mask: u16 = kani::any();
+        let pin_mask: u16 = kani::any();
+        let ambig_mask: u16 = kani::any();
+        let viol_mask: u16 = kani::any();
+
+        let res = verify_causal_dag_predecessor_and_freeze_gate(
+            4, 3, false, parent_mask, 0b0111, committed_mask, pin_mask, ambig_mask, viol_mask, 0,
+        );
+        if res.dispatch_allowed {
+            assert_eq!((viol_mask & 0b1111), 0);
+            assert_eq!((ambig_mask & 0b1111), 0);
+            assert_eq!(parent_mask & committed_mask, parent_mask);
+            assert_eq!(parent_mask & pin_mask, parent_mask);
+        }
+        if (ambig_mask & 0b1111) != 0 || (viol_mask & 0b1111) != 0 {
+            assert!(res.dag_frozen);
+            assert!(!res.dispatch_allowed);
+        }
+        kani::cover!(res.dag_frozen, "goal_155_1");
+        kani::cover!(res.dispatch_allowed, "goal_155_2");
+    }
+
+    #[kani::proof]
+    fn proof_release_interlock_never_dispatches_under_coupled_indoubt_or_violation() {
+        use crate::cross_boundary_finality_and_saga_tcb::verify_causal_dag_predecessor_and_freeze_gate;
+
+        let coupled_raw: u16 = kani::any();
+        let coupled = coupled_raw & 0b0111u16;
+        let committed: u16 = kani::any();
+        let pinned: u16 = kani::any();
+        let ambig: u16 = kani::any();
+        let viol: u16 = kani::any();
+        let aborted: u16 = kani::any();
+
+        let res = verify_causal_dag_predecessor_and_freeze_gate(
+            4, 3, true, 0b0001, coupled, committed, pinned, ambig, viol, aborted,
+        );
+        if (ambig & 0b1111) != 0 || (viol & 0b1111) != 0 {
+            assert!(!res.dispatch_allowed);
+            assert!(res.dag_frozen);
+        }
+        if res.dispatch_allowed {
+            let settled = committed | aborted;
+            assert_eq!(settled & coupled, coupled);
+            assert_eq!(0b0001 & committed & pinned, 0b0001);
+        }
+        kani::cover!(res.verdict == 3 || res.verdict == 2, "goal_156_1");
+        kani::cover!(res.dispatch_allowed, "goal_156_2");
+    }
+
+    #[kani::proof]
+    fn proof_canonical_lock_rank_order_rejects_duplicate_and_inversion() {
+        use crate::cross_boundary_finality_and_saga_tcb::verify_canonical_lock_rank_order;
+
+        let a0: u8 = kani::any();
+        let b0: u8 = kani::any();
+        let c0: u8 = kani::any();
+        let mut r0 = [0u8; 32];
+        let mut r1 = [0u8; 32];
+        let mut r2 = [0u8; 32];
+        r0[0] = a0;
+        r1[0] = b0;
+        r2[0] = c0;
+        let rc = verify_canonical_lock_rank_order(&[r0, r1, r2]);
+        if rc == 0 {
+            assert!(a0 < b0 && b0 < c0);
+        } else {
+            assert!(a0 >= b0 || b0 >= c0);
+        }
+        kani::cover!(rc == 0, "goal_157_1");
+        kani::cover!(rc != 0, "goal_157_2");
+    }
+
+    #[kani::proof]
+    fn proof_physical_dwell_witness_rejects_software_lineage_frozen_replay_and_controller_lie() {
+        use crate::cross_boundary_finality_and_saga_tcb::verify_physical_dwell_and_innovation_witness;
+
+        let sig_ok: bool = kani::any();
+        let bound_ok: bool = kani::any();
+        let phys_mask: u8 = kani::any();
+        let sw_mask: u8 = kani::any();
+        let cals: u8 = kani::any();
+        let dwell: u32 = kani::any();
+        let err_um_raw: u16 = kani::any();
+        let delta_um_raw: u16 = kani::any();
+        let force_mn_raw: u16 = kani::any();
+        let res_um_raw: u16 = kani::any();
+
+        let (v, _flags) = verify_physical_dwell_and_innovation_witness(
+            sig_ok,
+            bound_ok,
+            phys_mask,
+            sw_mask,
+            cals,
+            dwell,
+            50,
+            err_um_raw as i64,
+            2000,
+            delta_um_raw as i64,
+            500,
+            force_mn_raw as i64,
+            1500,
+            res_um_raw as i64,
+            1000,
+        );
+        if v == 0 {
+            assert!(sig_ok && bound_ok);
+            assert_eq!(sw_mask, 0);
+            assert!(phys_mask.count_ones() >= 2 && cals >= 2);
+            assert!(dwell >= 50);
+            assert!((err_um_raw as i64) <= 2000);
+            assert!((delta_um_raw as i64) >= 500);
+            assert!((force_mn_raw as i64) <= 1500);
+            assert!((res_um_raw as i64) <= 1000);
+        }
+        kani::cover!(v != 0, "goal_158_1");
+        kani::cover!(v == 0, "goal_158_2");
+    }
 }
 
 #[cfg(test)]

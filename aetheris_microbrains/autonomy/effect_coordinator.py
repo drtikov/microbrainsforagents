@@ -38,6 +38,7 @@ from .verification import digest
 
 SCHEMA_VERSION_V056 = 1
 SCHEMA_VERSION_V057 = 2
+SCHEMA_VERSION_V058 = 3
 
 FINAL_LOCK_RELEASE_DISPOSITIONS = frozenset(
     {"COMMITTED_VERIFIED", "CANCELLED_PRE_DISPATCH", "ABORTED_RETRIES_CLOSED"}
@@ -224,6 +225,81 @@ def _apply_v057_migration(db: Any) -> None:
     _ensure_column(db, "effect_observations", "signed_receipt_json", "TEXT")
 
 
+EFFECT_V058_TABLES_SQL: Tuple[str, ...] = (
+    (
+        "CREATE TABLE IF NOT EXISTS effect_remote_windows("
+        "slot_id TEXT PRIMARY KEY, "
+        "receiver_id TEXT NOT NULL, "
+        "receiver_epoch TEXT NOT NULL, "
+        "capability_grade TEXT NOT NULL, "
+        "baseline_cursor INTEGER NOT NULL, "
+        "barrier_cursor INTEGER NOT NULL, "
+        "retention_floor_cursor INTEGER NOT NULL, "
+        "complete_coverage INTEGER NOT NULL, "
+        "receipt_json TEXT, "
+        "changes_json TEXT NOT NULL, "
+        "signed_window_receipt_json TEXT, "
+        "trusted_pubkey_hex TEXT NOT NULL, "
+        "recorded_at REAL NOT NULL)"
+    ),
+    (
+        "CREATE TABLE IF NOT EXISTS effect_dags("
+        "dag_id TEXT PRIMARY KEY, "
+        "tenant TEXT NOT NULL, "
+        "site TEXT NOT NULL, "
+        "workflow_request_id TEXT NOT NULL, "
+        "spec_json TEXT NOT NULL, "
+        "spec_digest TEXT NOT NULL, "
+        "dag_state TEXT NOT NULL, "
+        "freeze_reason TEXT NOT NULL DEFAULT '', "
+        "created_at REAL NOT NULL, "
+        "updated_at REAL NOT NULL)"
+    ),
+    (
+        "CREATE TABLE IF NOT EXISTS effect_dag_nodes("
+        "dag_id TEXT NOT NULL, "
+        "node_idx INTEGER NOT NULL, "
+        "node_key TEXT NOT NULL, "
+        "slot_id TEXT UNIQUE, "
+        "node_role TEXT NOT NULL, "
+        "parent_mask INTEGER NOT NULL, "
+        "parent_bundle_pins_json TEXT NOT NULL DEFAULT '{}', "
+        "node_state TEXT NOT NULL, "
+        "PRIMARY KEY(dag_id, node_idx))"
+    ),
+    (
+        "CREATE TABLE IF NOT EXISTS effect_physical_witnesses("
+        "slot_id TEXT PRIMARY KEY, "
+        "attempt_id TEXT NOT NULL, "
+        "witness_json TEXT NOT NULL, "
+        "witness_digest TEXT NOT NULL, "
+        "mcap_summary_digest TEXT NOT NULL, "
+        "recorded_at REAL NOT NULL)"
+    ),
+)
+
+
+def _apply_v058_migration(db: Any) -> None:
+    for stmt in EFFECT_V058_TABLES_SQL:
+        db.execute(stmt)
+    _ensure_column(
+        db, "effect_routes_config", "receiver_grade", "TEXT NOT NULL DEFAULT 'R3_COOPERATING_FENCED_FEED'"
+    )
+    _ensure_column(
+        db, "effect_routes_config", "actuation_class", "TEXT NOT NULL DEFAULT 'DIGITAL_TRANSACTIONAL'"
+    )
+    _ensure_column(db, "effect_routes_config", "endpoint_url", "TEXT NOT NULL DEFAULT ''")
+
+    _ensure_column(
+        db, "effect_bindings", "receiver_grade", "TEXT NOT NULL DEFAULT 'R3_COOPERATING_FENCED_FEED'"
+    )
+    _ensure_column(
+        db, "effect_bindings", "actuation_class", "TEXT NOT NULL DEFAULT 'DIGITAL_TRANSACTIONAL'"
+    )
+    _ensure_column(db, "effect_bindings", "expected_rev_token", "TEXT NOT NULL DEFAULT ''")
+    _ensure_column(db, "effect_bindings", "payload_json", "TEXT NOT NULL DEFAULT '{}'")
+
+
 def maybe_trigger_fault_barrier(point: str) -> None:
     """Opt-in deterministic crash-injection barrier controlled by `AETHERIS_EFFECT_FAULT_POINT`."""
     target = os.environ.get("AETHERIS_EFFECT_FAULT_POINT", "").strip()
@@ -356,6 +432,8 @@ class EffectRouteConfig:
     max_probes: int = 12
     concurrency_limit: int = 8
     audience: str = ENROLLED_EFFECT_AUDIENCE
+    receiver_grade: str = "R3_COOPERATING_FENCED_FEED"
+    actuation_class: str = "DIGITAL_TRANSACTIONAL"
 
 
 class EffectCoordinator:
@@ -385,6 +463,12 @@ class EffectCoordinator:
                 db.execute(
                     "INSERT OR IGNORE INTO effect_schema_migrations(version, applied_at) VALUES(?,?)",
                     (SCHEMA_VERSION_V057, time.time()),
+                )
+            _apply_v058_migration(db)
+            if cur_v < SCHEMA_VERSION_V058:
+                db.execute(
+                    "INSERT OR IGNORE INTO effect_schema_migrations(version, applied_at) VALUES(?,?)",
+                    (SCHEMA_VERSION_V058, time.time()),
                 )
 
     def normalize_request(
@@ -748,13 +832,17 @@ class EffectCoordinator:
                 )
 
             if existing_bind is None:
+                eff_grade = str(receiver_observation.get("capability_grade") or self.route.receiver_grade)
+                eff_act = str(self.route.actuation_class)
+                eff_rev_tok = str(receiver_observation.get("expected_rev_token") or "")
                 db.execute(
                     "INSERT INTO effect_bindings("
                     "binding_key, slot_id, intent_id, tenant, site, upstream_request_id, logical_step, "
                     "receiver_namespace, target_resource, expected_revision, payload_sha256, evidence_refs_json, "
                     "legacy_operation, route_id, route_version, profile_digest, originating_execution_id, "
-                    "receiver_id, receiver_epoch, baseline_cursor, protected_scope_json, final_disposition, created_at"
-                    ") VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,NULL,?)",
+                    "receiver_id, receiver_epoch, baseline_cursor, protected_scope_json, final_disposition, created_at, "
+                    "receiver_grade, actuation_class, expected_rev_token, payload_json"
+                    ") VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,NULL,?,?,?,?,?)",
                     (
                         binding_key, slot_id, intent.intent_id(), str(tenant), str(site),
                         str(upstream_request_id), self.route.logical_step, self.route.receiver_namespace,
@@ -768,6 +856,10 @@ class EffectCoordinator:
                         int(receiver_observation.get("baseline_cursor") or 0),
                         canonical_encode(sorted({str(target_resource), *(str(x) for x in protected_scope)})),
                         ts,
+                        eff_grade,
+                        eff_act,
+                        eff_rev_tok,
+                        canonical_encode(norm["payload"]),
                     ),
                 )
             db.execute(
@@ -777,6 +869,23 @@ class EffectCoordinator:
                 (rkey, slot_id, int(attempt.lease_generation), ts),
             )
             ttl = float(initial_dispatch_ttl_s)
+            from ..core.native_rt_bridge import verify_receiver_grade_and_retry_ceiling_py
+            _g_map = {
+                "R0_OPAQUE_UNVERIFIED": 0,
+                "R1_READBACK_NO_FEED": 1,
+                "R2_MVCC_CAS_CHANGE_FEED": 2,
+                "R3_COOPERATING_FENCED_FEED": 3,
+            }
+            _eff_grade = str(receiver_observation.get("capability_grade") or self.route.receiver_grade)
+            _, eff_max_sends, _, _, _ = verify_receiver_grade_and_retry_ceiling_py(
+                grade_code=_g_map.get(_eff_grade, 0),
+                is_physical_actuator=(self.route.actuation_class == "PHYSICAL_ACTUATOR"),
+                configured_max_sends=int(self.route.max_sends),
+                sends_used=0,
+                has_signed_native_fence=(_eff_grade == "R3_COOPERATING_FENCED_FEED"),
+                has_mvcc_tombstone_cas=(_eff_grade in ("R2_MVCC_CAS_CHANGE_FEED", "R3_COOPERATING_FENCED_FEED")),
+                retention_floor_le_baseline=True,
+            )
             db.execute(
                 "INSERT OR IGNORE INTO effect_recovery("
                 "slot_id, owner_lease, lease_expires_at, pending_probe_generation, next_probe_at, "
@@ -785,7 +894,7 @@ class EffectCoordinator:
                 ") VALUES(?,?,?,?,?,0,?,0,?,0,0,'',?,?,1,?,'awaiting_claim')",
                 (
                     slot_id, str(worker_owner), ts + ttl, int(attempt.lease_generation),
-                    ts, self.route.max_sends, self.route.max_probes, ts, inc, ts + ttl,
+                    ts, int(eff_max_sends), self.route.max_probes, ts, inc, ts + ttl,
                 ),
             )
             db.execute(
@@ -1130,11 +1239,13 @@ class EffectCoordinator:
 __all__ = [
     "EFFECT_SCHEMA_SQL",
     "EFFECT_V057_TABLES_SQL",
+    "EFFECT_V058_TABLES_SQL",
     "EffectCoordinator",
     "EffectRouteConfig",
     "FINAL_LOCK_RELEASE_DISPOSITIONS",
     "SCHEMA_VERSION_V056",
     "SCHEMA_VERSION_V057",
+    "SCHEMA_VERSION_V058",
     "inspect_effect_backlog",
     "make_binding_key",
     "make_resource_lock_key",

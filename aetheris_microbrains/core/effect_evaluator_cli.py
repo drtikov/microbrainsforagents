@@ -37,15 +37,17 @@ def _open_ro(path: Path) -> sqlite3.Connection:
 def collect_and_build_effect_bundle_v3(
     *,
     registry_db: Path,
-    receiver_db: Path,
+    receiver_db: Optional[Path] = None,
     slot_id: Optional[str] = None,
     legacy_operation: Optional[str] = None,
     profile_pin: Optional[Mapping[str, Any]] = None,
     environment_class: str = "cpu_replay",
 ) -> Optional[Dict[str, Any]]:
-    """Collect raw committed evidence from registry + receiver read-only and build `effect-bundle/3`."""
-    if not registry_db.is_file() or not receiver_db.is_file():
+    """Collect raw committed evidence from registry + receiver (or signed remote window) read-only."""
+    if not registry_db.is_file():
         return None
+    phys_witness: Optional[Dict[str, Any]] = None
+    remote_win_row: Optional[Dict[str, Any]] = None
     with closing(_open_ro(registry_db)) as rdb:
         rdb.execute("BEGIN")
         if not rdb.execute("SELECT 1 FROM sqlite_master WHERE name='effect_bindings'").fetchone():
@@ -155,52 +157,118 @@ def collect_and_build_effect_bundle_v3(
                     if obs_cnt == 0:
                         obs_supported = None  # pruned/missing history -> UNKNOWN (never coerced to PASS)
 
+        if rdb.execute("SELECT 1 FROM sqlite_master WHERE name='effect_physical_witnesses'").fetchone():
+            pw_row = rdb.execute(
+                "SELECT witness_json FROM effect_physical_witnesses WHERE slot_id=?", (sid,)
+            ).fetchone()
+            if pw_row is not None and pw_row[0]:
+                phys_witness = json.loads(str(pw_row[0]))
+
+        if rdb.execute("SELECT 1 FROM sqlite_master WHERE name='effect_remote_windows'").fetchone():
+            rw_row = rdb.execute(
+                "SELECT * FROM effect_remote_windows WHERE slot_id=?", (sid,)
+            ).fetchone()
+            if rw_row is not None:
+                remote_win_row = dict(rw_row)
+
     ns = str(bind["receiver_namespace"])
     baseline_cursor = int(bind["baseline_cursor"])
     protected_scope = json.loads(bind["protected_scope_json"])
-    with closing(_open_ro(receiver_db)) as o_db:
-        o_db.execute("BEGIN")
-        if not o_db.execute("SELECT 1 FROM sqlite_master WHERE name='receiver_meta'").fetchone():
-            return None
-        meta = o_db.execute("SELECT * FROM receiver_meta WHERE namespace=?", (ns,)).fetchone()
-        if meta is None:
-            return None
-        floor_cursor = int(meta["retention_floor_cursor"])
-        max_row = o_db.execute(
-            "SELECT COALESCE(MAX(cursor_seq), 0) FROM order_changes_v2 WHERE namespace=?",
-            (ns,),
-        ).fetchone()
-        max_cursor = int(max_row[0] if max_row else 0)
-        barrier_cursor = (
-            pinned_barrier
-            if (pinned_barrier is not None and baseline_cursor <= pinned_barrier <= max_cursor)
-            else max_cursor
+    if remote_win_row is not None:
+        from .evidence_provenance_kernel import EvidenceProvenanceKernel
+
+        changes = json.loads(str(remote_win_row.get("changes_json") or "[]"))
+        receipt = (
+            json.loads(str(remote_win_row["receipt_json"]))
+            if remote_win_row.get("receipt_json")
+            else None
         )
-        rcpt_row = o_db.execute(
-            "SELECT * FROM order_receipts WHERE namespace=? AND slot_id=?",
-            (ns, sid),
-        ).fetchone()
-        receipt = dict(rcpt_row) if rcpt_row is not None else None
-        changes = [
-            dict(r)
-            for r in o_db.execute(
-                "SELECT cursor_seq, namespace, resource_key, verb, old_revision, new_revision, "
-                "old_payload_sha256, new_payload_sha256, slot_id, generation, receipt_nonce, attributed "
-                "FROM order_changes_v2 WHERE namespace=? AND cursor_seq>? AND cursor_seq<=? "
-                "ORDER BY cursor_seq ASC",
-                (ns, baseline_cursor, barrier_cursor),
-            ).fetchall()
-        ]
-        complete_cov = (
-            str(meta["receiver_epoch"]) == str(bind["receiver_epoch"])
+        floor_cursor = int(remote_win_row["retention_floor_cursor"])
+        barrier_cursor = int(remote_win_row["barrier_cursor"])
+        sig_win_raw = remote_win_row.get("signed_window_receipt_json")
+        sig_ok = False
+        if sig_win_raw:
+            sig_win = json.loads(str(sig_win_raw))
+            pinned_pk = str(remote_win_row.get("trusted_pubkey_hex") or "").strip().lower()
+            if isinstance(profile_pin, Mapping) and profile_pin.get("trusted_receiver_pubkey_hex"):
+                pinned_pk = str(profile_pin["trusted_receiver_pubkey_hex"]).strip().lower()
+            ver = EvidenceProvenanceKernel.verify_signed_receipt(
+                sig_win,
+                expected_kind="remote_change_window_v1",
+                trusted_pubkeys_hex=[pinned_pk] if pinned_pk else [],
+            )
+            sig_ok = bool(
+                ver.get("ok")
+                and str((ver.get("payload") or {}).get("changes_digest") or "") == canonical_digest(changes)
+                and str((ver.get("payload") or {}).get("receiver_epoch") or "") == str(bind["receiver_epoch"])
+            )
+        grade_ok = str(remote_win_row.get("capability_grade") or "") in (
+            "R2_MVCC_CAS_CHANGE_FEED",
+            "R3_COOPERATING_FENCED_FEED",
+        )
+        complete_cov = bool(
+            int(remote_win_row.get("complete_coverage") or 0) == 1
+            and grade_ok
+            and sig_ok
+            and str(remote_win_row.get("receiver_epoch") or "") == str(bind["receiver_epoch"])
             and floor_cursor <= baseline_cursor <= barrier_cursor
         )
+        meta = {
+            "receiver_id": str(remote_win_row["receiver_id"]),
+            "receiver_epoch": str(remote_win_row["receiver_epoch"]),
+        }
+    else:
+        if receiver_db is None or not receiver_db.is_file():
+            return None
+        with closing(_open_ro(receiver_db)) as o_db:
+            o_db.execute("BEGIN")
+            if not o_db.execute("SELECT 1 FROM sqlite_master WHERE name='receiver_meta'").fetchone():
+                return None
+            meta_row = o_db.execute("SELECT * FROM receiver_meta WHERE namespace=?", (ns,)).fetchone()
+            if meta_row is None:
+                return None
+            meta = dict(meta_row)
+            floor_cursor = int(meta["retention_floor_cursor"])
+            max_row = o_db.execute(
+                "SELECT COALESCE(MAX(cursor_seq), 0) FROM order_changes_v2 WHERE namespace=?",
+                (ns,),
+            ).fetchone()
+            max_cursor = int(max_row[0] if max_row else 0)
+            barrier_cursor = (
+                pinned_barrier
+                if (pinned_barrier is not None and baseline_cursor <= pinned_barrier <= max_cursor)
+                else max_cursor
+            )
+            rcpt_row = o_db.execute(
+                "SELECT * FROM order_receipts WHERE namespace=? AND slot_id=?",
+                (ns, sid),
+            ).fetchone()
+            receipt = dict(rcpt_row) if rcpt_row is not None else None
+            changes = [
+                dict(r)
+                for r in o_db.execute(
+                    "SELECT cursor_seq, namespace, resource_key, verb, old_revision, new_revision, "
+                    "old_payload_sha256, new_payload_sha256, slot_id, generation, receipt_nonce, attributed "
+                    "FROM order_changes_v2 WHERE namespace=? AND cursor_seq>? AND cursor_seq<=? "
+                    "ORDER BY cursor_seq ASC",
+                    (ns, baseline_cursor, barrier_cursor),
+                ).fetchall()
+            ]
+            complete_cov = (
+                str(meta["receiver_epoch"]) == str(bind["receiver_epoch"])
+                and floor_cursor <= baseline_cursor <= barrier_cursor
+            )
 
     claimed = eff is not None and str(eff["state"]) == "committed"
+    eff_env = str(
+        profile_pin.get("environment_class")
+        if (isinstance(profile_pin, Mapping) and profile_pin.get("environment_class"))
+        else environment_class
+    )
     assignment = {
         "allowed_resources": list(protected_scope),
         "policy_digest": str(bind["profile_digest"]),
-        "environment_class": str(environment_class),
+        "environment_class": eff_env,
     }
     identity = {
         "binding_key": str(bind["binding_key"]),
@@ -234,7 +302,7 @@ def collect_and_build_effect_bundle_v3(
     observations = {
         "pre_dispatch_supported": obs_supported,
         "evidence_refs": evidence_refs,
-        "physical_witness": None,
+        "physical_witness": phys_witness,
     }
     return build_effect_bundle_v3(
         assignment=assignment,
@@ -261,6 +329,7 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
     parser.add_argument("--slot-id", default=None)
     parser.add_argument("--legacy-operation", default=None)
     parser.add_argument("--bundle", type=Path, default=None, help="Verify an existing bundle JSON file")
+    parser.add_argument("--dag-bundle", type=Path, default=None, help="Verify an existing effect-dag-bundle/1 JSON file")
     parser.add_argument("--pin", default=None, help="Expected canonical SHA-256 digest of bundle")
     parser.add_argument("--profile-pin", type=Path, default=None, help="External assignment profile pin JSON")
     parser.add_argument("--require-claim", action="append", default=[])
@@ -276,12 +345,29 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
     if args.profile_pin is not None:
         profile_pin = json.loads(args.profile_pin.read_text(encoding="utf-8"))
 
+    if args.dag_bundle is not None:
+        from .causal_effect_dag import verify_effect_dag_bundle_v1
+
+        dag_obj = json.loads(args.dag_bundle.read_text(encoding="utf-8"))
+        pin = str(args.pin or canonical_digest({k: v for k, v in dag_obj.items() if k != "result"}))
+        report = verify_effect_dag_bundle_v1(dag_obj, pin)
+        report["pin"] = pin
+        print(json.dumps(report, sort_keys=True))
+        outcome = report.get("outcome")
+        if outcome == BundleOutcome.VERIFIED:
+            return 0
+        if outcome == BundleOutcome.ISOLATED_VIOLATION:
+            return 2
+        if outcome == BundleOutcome.UNRESOLVED_EVIDENCE:
+            return 3
+        return 4
+
     if args.bundle is not None:
         bundle = json.loads(args.bundle.read_text(encoding="utf-8"))
         pin = str(args.pin or "")
     else:
-        if args.registry is None or args.receiver is None:
-            print(json.dumps({"ok": False, "outcome": BundleOutcome.INVALID_BUNDLE, "reasons": ["missing_db_paths"]}))
+        if args.registry is None:
+            print(json.dumps({"ok": False, "outcome": BundleOutcome.INVALID_BUNDLE, "reasons": ["missing_registry_path"]}))
             return 4
         bundle = collect_and_build_effect_bundle_v3(
             registry_db=args.registry,

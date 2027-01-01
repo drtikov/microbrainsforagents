@@ -485,6 +485,64 @@ uint8_t aetheris_rt_verify_event_silence_and_reconnect_refresh(
     uint8_t *out_flags
 );
 
+/** Evaluate v0.58.0 receiver capability grade (R0-R3), physical single-send ceiling & retry preconditions. */
+uint8_t aetheris_rt_verify_receiver_grade_retry(
+    uint8_t grade_code,
+    uint8_t is_physical_actuator,
+    uint8_t configured_max_sends,
+    uint8_t sends_used,
+    uint8_t has_signed_native_fence,
+    uint8_t has_mvcc_tombstone_cas,
+    uint8_t retention_floor_le_baseline,
+    uint8_t *out_effective_max_sends,
+    uint8_t *out_allow_retry,
+    uint8_t *out_complete_coverage,
+    uint32_t *out_flags
+);
+
+/** Evaluate v0.58.0 bounded 16-node u16 bitmask CausalEffectDAG predecessor-pin & freeze gate. */
+uint8_t aetheris_rt_verify_causal_dag_gate(
+    uint8_t node_count,
+    uint8_t target_node,
+    uint8_t is_release_interlock,
+    uint16_t parent_mask,
+    uint16_t coupled_group_mask,
+    uint16_t committed_verified_mask,
+    uint16_t bundle_pin_verified_mask,
+    uint16_t ambiguous_in_doubt_mask,
+    uint16_t violation_mask,
+    uint16_t aborted_closed_mask,
+    uint8_t *out_dispatch_allowed,
+    uint8_t *out_dag_frozen,
+    uint32_t *out_flags
+);
+
+/** Verify v0.58.0 strict ascending lexicographic order of 1..=16 32-byte lock rank digests. */
+uint8_t aetheris_rt_verify_lock_rank_order(
+    const uint8_t *ranks32_ptr,
+    size_t count
+);
+
+/** Evaluate v0.58.0 fixed-point physical dwell, anti-freeze delta, plant residual & multi-lineage witness. */
+uint8_t aetheris_rt_verify_physical_dwell_witness(
+    uint8_t mcap_sig_valid,
+    uint8_t slot_and_attempt_bound,
+    uint8_t physical_lineage_mask,
+    uint8_t software_lineage_mask,
+    uint8_t distinct_calibrations,
+    uint32_t dwell_ticks,
+    uint32_t min_dwell_ticks,
+    int64_t max_pos_err_um,
+    int64_t pos_tol_um,
+    int64_t sensor_delta_um,
+    int64_t min_sensor_delta_um,
+    int64_t peak_force_mn,
+    int64_t max_safe_force_mn,
+    int64_t plant_residual_um,
+    int64_t max_residual_um,
+    uint32_t *out_flags
+);
+
 #ifdef __cplusplus
 }
 #endif

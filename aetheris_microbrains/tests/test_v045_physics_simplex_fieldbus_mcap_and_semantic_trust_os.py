@@ -65,11 +65,11 @@ REPO_ROOT = Path(__file__).resolve().parents[2]
 
 
 def test_v045_version_and_cabi_002d0001_parity():
-    assert mb.__version__ == "0.57.0"
-    assert EXPECTED_RT_ABI_VERSION == 0x00360001
+    assert mb.__version__ == "0.58.0"
+    assert EXPECTED_RT_ABI_VERSION == 0x003A0001
     bridge = get_native_rt_bridge()
     if bridge is not None:
-        assert bridge.abi_version == 0x00360001
+        assert bridge.abi_version == 0x003A0001
         before = bridge.call_count
         parity = verify_native_python_differential_parity()
         assert parity["ok"] is True

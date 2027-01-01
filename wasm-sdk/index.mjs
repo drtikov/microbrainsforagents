@@ -93,6 +93,7 @@ export async function loadAetherisWasm(wasmPath = undefined) {
   const wasmEvalWave4InfrastructureAndTelecom = exports.aetheris_wasm_eval_wave4_infrastructure_and_telecom ?? null;
   const wasmEvalWave5CompleteTier1Closure = exports.aetheris_wasm_eval_wave5_complete_tier1_closure ?? null;
   const wasmEvalIndoubtContentionAndIdentifiability = exports.aetheris_wasm_eval_indoubt_contention_and_identifiability ?? null;
+  const wasmEvalCrossBoundarySagaAndPhysicalFinality = exports.aetheris_wasm_eval_cross_boundary_saga_and_physical_finality ?? null;
 
   /**
    * Allocate and copy a UTF-8 string into WASM linear memory.
@@ -557,6 +558,14 @@ export async function loadAetherisWasm(wasmPath = undefined) {
     );
   }
 
+  function evalCrossBoundarySagaAndPhysicalFinality(payload) {
+    return _callJsonExport(
+      wasmEvalCrossBoundarySagaAndPhysicalFinality,
+      "aetheris_wasm_eval_cross_boundary_saga_and_physical_finality",
+      payload,
+    );
+  }
+
   return {
     evalPretool,
     evalPretoolWithBundle,
@@ -575,6 +584,7 @@ export async function loadAetherisWasm(wasmPath = undefined) {
     evalWave4InfrastructureAndTelecom,
     evalWave5CompleteTier1Closure,
     evalIndoubtContentionAndIdentifiability,
+    evalCrossBoundarySagaAndPhysicalFinality,
     scrub,
     filterTeleopCbf,
     watchdogScale,

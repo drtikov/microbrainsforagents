@@ -158,6 +158,11 @@ export interface AetherisWasmGate {
    * cross-compartment identifiability, and event-driven silence / reconnect kernels.
    */
   evalIndoubtContentionAndIdentifiability(payload: string | Record<string, unknown>): Record<string, unknown>;
+  /**
+   * Evaluate `v0.58.0` receiver capability grades (`R0`–`R3`), MVCC Fence-Tombstone retry gating,
+   * bounded 16-node `CausalEffectDAG` ambiguity freeze, canonical lock order, and physical dwell witness.
+   */
+  evalCrossBoundarySagaAndPhysicalFinality(payload: string | Record<string, unknown>): Record<string, unknown>;
 }
 
 /**

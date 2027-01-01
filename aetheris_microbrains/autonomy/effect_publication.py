@@ -118,9 +118,19 @@ class EffectPublicationWorker:
 
         reg_path = self.host.root / "delivery.sqlite"
         recv_path = receiver_path if receiver_path is not None else (self.host.root / "v9-orders.sqlite")
+        has_remote_window = False
         if not recv_path.is_file():
-            self._mark_retryable(slot_id, lease["pub_claim_seq"], "receiver_missing", ts)
-            return {"ok": False, "reason": "receiver_missing", "slot_id": str(slot_id)}
+            with self.host.registry.transaction(False) as db:
+                if db.execute("SELECT 1 FROM sqlite_master WHERE name='effect_remote_windows'").fetchone():
+                    has_remote_window = (
+                        db.execute(
+                            "SELECT 1 FROM effect_remote_windows WHERE slot_id=?", (str(slot_id),)
+                        ).fetchone()
+                        is not None
+                    )
+            if not has_remote_window:
+                self._mark_retryable(slot_id, lease["pub_claim_seq"], "receiver_missing", ts)
+                return {"ok": False, "reason": "receiver_missing", "slot_id": str(slot_id)}
 
         profile_pin = lease["profile_pin"]
         bundle = collect_and_build_effect_bundle_v3(

@@ -123,6 +123,15 @@ class AssignmentFinalizer:
                     awarded = cur.rowcount == 1
                     new_disp = "CREDITED" if awarded else "UNCREDITED_EVIDENCE"
                     term_reason = "verified_and_credited" if awarded else "already_credited_for_slot"
+                elif verdict == "isolated_violation":
+                    new_disp = "ISOLATED_VIOLATION"
+                    term_reason = "verdict_isolated_violation"
+                    if db.execute("SELECT 1 FROM sqlite_master WHERE name='effect_routes_config'").fetchone():
+                        db.execute(
+                            "UPDATE effect_routes_config SET route_suspended=1, updated_at=? "
+                            "WHERE route_id=? AND route_version=?",
+                            (ts, str(bind["route_id"]), int(bind["route_version"])),
+                        )
                 elif ts > deadline_at:
                     new_disp = "MISSED_DEADLINE"
                     term_reason = "published_after_deadline"
@@ -307,6 +316,25 @@ class EffectService:
                     {"ok": False, "slot_id": sid, "reason": "route_or_receiver_unavailable", "lock_retained": True}
                 )
                 continue
+            retry_fn = None
+            can_retry = bool(eff_allow_sends and handle.allow_auto_retry and not handle.route_suspended)
+            if can_retry and handle.adapter_kind == "http_change_feed_v1":
+                def _make_http_retry(h_ref: Any, slot_ref: str) -> Any:
+                    def _do_retry(claim: Dict[str, Any]) -> Dict[str, Any]:
+                        b_now = coord.get_binding_by_slot(slot_ref)
+                        if b_now is None:
+                            raise ConnectionError("binding_missing_for_retry")
+                        return h_ref.receiver.apply_close_order(
+                            slot_id=slot_ref,
+                            attempt_id=str(claim["attempt_id"]),
+                            fence_generation=int(claim["fence_generation"]),
+                            resource_key=str(b_now["target_resource"]),
+                            expected_revision=int(b_now["expected_revision"]),
+                            payload=json.loads(str(b_now.get("payload_json") or "{}")),
+                            if_match=str(b_now.get("expected_rev_token") or "") or None,
+                        )
+                    return _do_retry
+                retry_fn = _make_http_retry(handle, sid)
             reconciled.append(
                 worker.reconcile_slot(
                     slot_id=sid,
@@ -314,8 +342,9 @@ class EffectService:
                     receiver=handle.receiver,
                     trusted_receiver_pubkeys_hex=[handle.trusted_pubkey_hex],
                     now=ts,
-                    has_valid_authority_for_retry=bool(eff_allow_sends and handle.allow_auto_retry),
-                    force_close_retries=not bool(eff_allow_sends and handle.allow_auto_retry),
+                    retry_apply_fn=retry_fn,
+                    has_valid_authority_for_retry=can_retry,
+                    force_close_retries=not can_retry,
                     respect_next_probe_at=True,
                     concurrency_limit=handle.concurrency_limit,
                 )

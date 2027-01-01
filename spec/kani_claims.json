@@ -1519,6 +1519,66 @@
         "goal_152_1",
         "goal_152_2"
       ]
+    },
+    {
+      "harness": "formal_proofs::kani_proofs::proof_receiver_grade_r0_r1_and_physical_clamp_max_sends_to_one",
+      "lane": "fast",
+      "scope": "Symbolic receiver capability grades (R0-R3), physical actuator flag, configured send budget, and sends used prove R0/R1/unknown grades and physical actuators always clamp effective_max_sends to 1 and deny unattended retry dispatch.",
+      "excluded": "Network-layer packet loss timing and remote server process crashes",
+      "required_covers": [
+        "goal_153_1",
+        "goal_153_2"
+      ]
+    },
+    {
+      "harness": "formal_proofs::kani_proofs::proof_r2_mvcc_retry_requires_tombstone_cas_and_retention_coverage",
+      "lane": "nightly",
+      "scope": "Symbolic R2 MVCC send counts, tombstone CAS proof flag, and retention floor coverage prove Attempt 2 is admitted only after atomic MVCC fence-tombstone CAS with complete change-feed retention.",
+      "excluded": "Remote HTTP server internal lock scheduling beyond linearizable If-Match semantics",
+      "required_covers": [
+        "goal_154_1",
+        "goal_154_2"
+      ]
+    },
+    {
+      "harness": "formal_proofs::kani_proofs::proof_causal_dag_predecessor_requires_verified_bundle_pins_and_freezes_on_ambiguity",
+      "lane": "fast",
+      "scope": "Symbolic 16-node DAG parent, commit, bundle-pin, ambiguity, and violation bitmasks prove child dispatch requires all parent commits plus verified effect-bundle/3 pins and freezes immediately under any ambiguity or violation.",
+      "excluded": "DAG topologies larger than 16 nodes",
+      "required_covers": [
+        "goal_155_1",
+        "goal_155_2"
+      ]
+    },
+    {
+      "harness": "formal_proofs::kani_proofs::proof_release_interlock_never_dispatches_under_coupled_indoubt_or_violation",
+      "lane": "nightly",
+      "scope": "Symbolic coupled safety-group, commit, abort, ambiguity, and violation masks prove RELEASE_INTERLOCK teardown nodes never dispatch while any coupled node is in-doubt or violated and require authoritative finality across the coupled group.",
+      "excluded": "Physical energy dissipation timing after interlock release",
+      "required_covers": [
+        "goal_156_1",
+        "goal_156_2"
+      ]
+    },
+    {
+      "harness": "formal_proofs::kani_proofs::proof_canonical_lock_rank_order_rejects_duplicate_and_inversion",
+      "lane": "nightly",
+      "scope": "Symbolic 32-byte lock rank digests prove verify_canonical_lock_rank_order accepts only strictly ascending lexicographic lock acquisition sequences, eliminating duplicates and ordering inversions.",
+      "excluded": "Lock acquisition ordering outside the bounded 16-lock batch",
+      "required_covers": [
+        "goal_157_1",
+        "goal_157_2"
+      ]
+    },
+    {
+      "harness": "formal_proofs::kani_proofs::proof_physical_dwell_witness_rejects_software_lineage_frozen_replay_and_controller_lie",
+      "lane": "nightly",
+      "scope": "Symbolic physical witness signature, binding, sensor lineage masks, calibration counts, dwell ticks, position error, anti-freeze delta, contact force, and plant residual prove PASS requires independent physical lineages, live delta, dwell continuity, and bounded residuals.",
+      "excluded": "Continuous-time rigid-body contact dynamics outside recorded discrete samples",
+      "required_covers": [
+        "goal_158_1",
+        "goal_158_2"
+      ]
     }
   ]
 }

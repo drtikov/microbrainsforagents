@@ -11,6 +11,7 @@ pub mod cemcs_killchain_and_nonrigid_robotics_tcb;
 pub mod chunk_tail_arbiter;
 pub mod contact_and_passivity;
 pub mod cooperative_robotics_and_cua_tcb;
+pub mod cross_boundary_finality_and_saga_tcb;
 pub mod dds_wire_firewall;
 pub mod episode_hysteresis;
 pub mod epistemic_science;

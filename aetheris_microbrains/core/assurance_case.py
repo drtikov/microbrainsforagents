@@ -643,6 +643,55 @@ def verify_trust_os_compositional_assurance(*, sign_bundle: bool = True) -> Dict
     _ea38 = run_eval_integrity_self_audit()
     s38_ok = bool((not _q38["closure_allowed"]) and _ea38["ok"])
 
+    # Stage 39: v0.58.0 R2 MVCC Fence-Tombstone & graded HTTP finality ceiling
+    from .native_rt_bridge import (
+        verify_canonical_lock_rank_order_py,
+        verify_receiver_grade_and_retry_ceiling_py,
+    )
+    from .causal_effect_dag import evaluate_dag_node_gate
+    from .physical_transition_witness import build_physical_witness_v2, verify_physical_witness_v2
+    import secrets as _secrets39
+
+    _r2_deny = verify_receiver_grade_and_retry_ceiling_py(
+        grade_code=2, is_physical_actuator=False, configured_max_sends=2, sends_used=1,
+        has_signed_native_fence=False, has_mvcc_tombstone_cas=False, retention_floor_le_baseline=True,
+    )
+    _r2_ok = verify_receiver_grade_and_retry_ceiling_py(
+        grade_code=2, is_physical_actuator=False, configured_max_sends=2, sends_used=1,
+        has_signed_native_fence=False, has_mvcc_tombstone_cas=True, retention_floor_le_baseline=True,
+    )
+    s39_ok = bool(_r2_deny[0] == 5 and (not _r2_deny[2]) and _r2_ok[0] == 0 and _r2_ok[2] and _r2_ok[3])
+
+    # Stage 40: v0.58.0 Non-compensating CausalEffectDAG & canonical lock rank TCB
+    _dag_frz = evaluate_dag_node_gate(
+        node_count=4, target_node=3, is_release_interlock=True,
+        parent_mask=1, coupled_group_mask=7, committed_verified_mask=1,
+        bundle_pin_verified_mask=1, ambiguous_in_doubt_mask=2, violation_mask=0, aborted_closed_mask=0,
+    )
+    _lk_ok = verify_canonical_lock_rank_order_py([b"\x01" * 32, b"\x02" * 32]) == 0
+    _lk_bad = verify_canonical_lock_rank_order_py([b"\x02" * 32, b"\x01" * 32]) == 3
+    s40_ok = bool((not _dag_frz["dispatch_allowed"]) and _dag_frz["dag_frozen"] and _lk_ok and _lk_bad)
+
+    # Stage 41: v0.58.0 Embodied physical-witness/2 & single-stroke PHYSICAL_ACTUATOR ceiling
+    _p_cap = verify_receiver_grade_and_retry_ceiling_py(
+        grade_code=3, is_physical_actuator=True, configured_max_sends=2, sends_used=1,
+        has_signed_native_fence=True, has_mvcc_tombstone_cas=True, retention_floor_le_baseline=True,
+    )
+    _pw_seed = _secrets39.token_bytes(32)
+    _pw_lie = build_physical_witness_v2(
+        slot_id="s41", attempt_id="a41", target_resource="sock41",
+        actuation_start_tick=0, dwell_end_tick=50, dwell_ticks=50, min_dwell_ticks=50,
+        max_pos_err_um=14000, pos_tol_um=2000, sensor_delta_um=8000, min_sensor_delta_um=500,
+        peak_force_mn=800, max_safe_force_mn=1500, plant_residual_um=100, max_residual_um=1000,
+        lineages=[
+            {"sensor_lineage_id": "optical_fixture_cam", "modality": "pose", "calibration_digest": "c1", "sample_count": 50, "satisfied": True},
+            {"sensor_lineage_id": "wrist_gmo_observer", "modality": "wrench", "calibration_digest": "c2", "sample_count": 50, "satisfied": True},
+        ],
+        mcap_summary_digest="d41", signing_seed32=_pw_seed,
+    )
+    _pw_v, _ = verify_physical_witness_v2(_pw_lie, expected_slot_id="s41", expected_target_resource="sock41")
+    s41_ok = bool(_p_cap[0] == 1 and _p_cap[1] == 1 and (not _p_cap[2]) and _pw_v == "fail")
+
     stages = {
         "1_strict_json_rfc8259": s1_ok,
         "2_fail_closed_policy_equivalence": s2_ok,
@@ -682,6 +731,9 @@ def verify_trust_os_compositional_assurance(*, sign_bundle: bool = True) -> Dict
         "36_indoubt_write_latch_excursion_and_paraphrase_deferral": s36_ok,
         "37_combinatorial_kitting_compartment_identifiability_and_silence_tcb": s37_ok,
         "38_temporal_epoch_exposure_quarantine_and_eval_integrity": s38_ok,
+        "39_r2_mvcc_fence_tombstone_and_graded_http_finality": s39_ok,
+        "40_non_compensating_causal_effect_dag_and_lock_rank_tcb": s40_ok,
+        "41_embodied_physical_witness_v2_and_single_stroke_ceiling": s41_ok,
     }
 
     report = {

@@ -446,5 +446,67 @@ describe("@aetheris/gate-wasm SDK", { skip: WASM_MISSING_SKIP }, () => {
     });
     assert.equal(v55Silence.ok, false);
     assert.equal(v55Silence.premature_clearance_blocked, true);
+
+    const v58R2 = gate.evalCrossBoundarySagaAndPhysicalFinality({
+      mode: "receiver_grade",
+      grade_code: 2,
+      is_physical_actuator: false,
+      configured_max_sends: 2,
+      sends_used: 1,
+      has_mvcc_tombstone_cas: true,
+      retention_floor_le_baseline: true,
+    });
+    assert.equal(v58R2.ok, true);
+    assert.equal(v58R2.allow_retry_dispatch, true);
+    assert.equal(v58R2.complete_coverage, true);
+
+    const v58PhysCap = gate.evalCrossBoundarySagaAndPhysicalFinality({
+      mode: "receiver_grade",
+      grade_code: 3,
+      is_physical_actuator: true,
+      configured_max_sends: 2,
+      sends_used: 1,
+      has_signed_native_fence: true,
+      has_mvcc_tombstone_cas: true,
+      retention_floor_le_baseline: true,
+    });
+    assert.equal(v58PhysCap.ok, false);
+    assert.equal(v58PhysCap.effective_max_sends, 1);
+
+    const v58DagFreeze = gate.evalCrossBoundarySagaAndPhysicalFinality({
+      mode: "causal_dag",
+      node_count: 4,
+      target_node: 3,
+      is_release_interlock: true,
+      parent_mask: 1,
+      coupled_group_mask: 7,
+      committed_verified_mask: 1,
+      bundle_pin_verified_mask: 1,
+      ambiguous_in_doubt_mask: 2,
+      violation_mask: 0,
+      aborted_closed_mask: 0,
+    });
+    assert.equal(v58DagFreeze.ok, false);
+    assert.equal(v58DagFreeze.dag_frozen, true);
+
+    const v58Pw = gate.evalCrossBoundarySagaAndPhysicalFinality({
+      mode: "physical_witness",
+      mcap_sig_valid: true,
+      slot_and_attempt_bound: true,
+      physical_lineage_mask: 3,
+      software_lineage_mask: 0,
+      distinct_calibrations: 2,
+      dwell_ticks: 50,
+      min_dwell_ticks: 50,
+      max_pos_err_um: 500,
+      pos_tol_um: 2000,
+      sensor_delta_um: 8000,
+      min_sensor_delta_um: 500,
+      peak_force_mn: 900,
+      max_safe_force_mn: 1500,
+      plant_residual_um: 100,
+      max_residual_um: 1000,
+    });
+    assert.equal(v58Pw.ok, true);
   });
 });

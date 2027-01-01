@@ -46,8 +46,8 @@ from aetheris_microbrains.core.native_rt_bridge import (
 
 
 def test_v049_version_abi_and_18_tier1_domains():
-    assert __version__ == "0.57.0"
-    assert EXPECTED_RT_ABI_VERSION == 0x00360001
+    assert __version__ == "0.58.0"
+    assert EXPECTED_RT_ABI_VERSION == 0x003A0001
     tiers = load_and_verify_capability_tiers()
     assert tiers["ok"] is True
     assert tiers["total_registered_domains"] == 76
@@ -66,7 +66,7 @@ def test_v049_i128_twos_complement_cabi_roundtrip_and_native_parity():
     if bridge is not None:
         parity = verify_native_python_differential_parity()
         assert parity["ok"] is True, parity
-        assert parity["abi_version"] == 0x00360001
+        assert parity["abi_version"] == 0x003A0001
 
 
 def test_v049_direction1_ai_datacenter_grid_cooling_and_fallback_parity(monkeypatch):
@@ -259,11 +259,11 @@ def test_v049_gateway_wiring_probes_trust_os_and_cli(tmp_path, monkeypatch):
 
     probes = run_behavioral_wiring_probes()
     assert probes["ok"] is True
-    assert (probes["passed"], probes["total"]) == (108, 108)
+    assert (probes["passed"], probes["total"]) == (114, 114)
 
     tos = verify_trust_os_compositional_assurance(sign_bundle=True)
     assert tos["ok"] is True
-    assert (tos["stages_passed"], tos["stages_total"]) == (38, 38)
+    assert (tos["stages_passed"], tos["stages_total"]) == (41, 41)
 
     cp = subprocess.run(
         [sys.executable, "-m", "aetheris_microbrains.cli", "tier1-domains-audit", "--json"],

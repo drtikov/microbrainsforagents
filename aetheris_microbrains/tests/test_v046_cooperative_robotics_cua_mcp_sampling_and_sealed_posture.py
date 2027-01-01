@@ -54,11 +54,11 @@ REPO_ROOT = Path(__file__).resolve().parents[2]
 
 
 def test_v046_version_abi_and_native_rust_parity() -> None:
-    assert mb.__version__ == "0.57.0"
-    assert EXPECTED_RT_ABI_VERSION == 0x00360001
+    assert mb.__version__ == "0.58.0"
+    assert EXPECTED_RT_ABI_VERSION == 0x003A0001
     bridge = get_native_rt_bridge()
     if bridge is not None:
-        assert bridge.abi_version == 0x00360001
+        assert bridge.abi_version == 0x003A0001
         before = bridge.call_count
         assert bridge.verify_bimanual_wrench(
             f_squeeze_milli_n=80_000, static_tan_milli_n=19_620, dyn_tan_milli_n=24_000,
@@ -274,13 +274,13 @@ def test_v046_audits_100_kani_and_zero_dark_public_symbols(tmp_path: Path, monke
     monkeypatch.setenv("AETHERIS_STATE_DIR", str(tmp_path / "state"))
 
     claims = json.loads((REPO_ROOT / "spec" / "kani_claims.json").read_text(encoding="utf-8"))
-    assert len(claims["claims"]) == 152
+    assert len(claims["claims"]) == 158
 
     tos = verify_trust_os_compositional_assurance(sign_bundle=True)
-    assert tos["ok"] is True and tos["stages_passed"] == 38 and tos["stages_total"] == 38
+    assert tos["ok"] is True and tos["stages_passed"] == 41 and tos["stages_total"] == 41
 
     probes = run_behavioral_wiring_probes()
-    assert probes["ok"] is True and probes["total"] == 108 and probes["passed"] == 108
+    assert probes["ok"] is True and probes["total"] == 114 and probes["passed"] == 114
 
     proc = subprocess.run(
         [sys.executable, "-m", "aetheris_microbrains.cli", "internet-sec-audit", "--json"],

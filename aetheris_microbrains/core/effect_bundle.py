@@ -739,6 +739,8 @@ def _evaluate_v3_claims(
                 reasons.append(f"protected_neighbor_write:{ch_res}")
                 break
             if ch_slot == slot_id:
+                if str(ch.get("change_kind") or "") == "MVCC_FENCE_TOMBSTONE":
+                    continue
                 slot_inserts_or_updates.append(ch)
 
         if order_verdict == KleeneVerdict.PASS:
@@ -792,6 +794,21 @@ def _evaluate_v3_claims(
     phys_witness = observations.get("physical_witness")
     if "physical_transition_observed" in allowed_na:
         phys_verdict = KleeneVerdict.NOT_APPLICABLE
+    elif isinstance(phys_witness, Mapping) and phys_witness.get("schema") == "physical-witness/2":
+        from .physical_transition_witness import verify_physical_witness_v2
+
+        trusted_phys = (
+            tuple(profile_pin.get("trusted_physical_pubkeys_hex") or ())
+            if isinstance(profile_pin, Mapping)
+            else ()
+        )
+        phys_verdict, pw_reasons = verify_physical_witness_v2(
+            phys_witness,
+            expected_slot_id=slot_id,
+            expected_target_resource=target,
+            trusted_pubkeys_hex=trusted_phys,
+        )
+        reasons.extend(pw_reasons)
     else:
         phys_verdict, pw_reasons = evaluate_physical_effect_witness(
             phys_witness,

@@ -32,6 +32,7 @@ def register(parser):
         "inventory-visit",
         "verify-inspection",
         "effect-status",
+        "dag-status",
         "effect-service",
         "security-inventory",
         "security-study",
@@ -85,6 +86,9 @@ def register(parser):
             p.add_argument("--pin", required=True)
         if name == "effect-status":
             p.add_argument("--offline", action="store_true", required=True)
+        if name == "dag-status":
+            p.add_argument("--offline", action="store_true", required=True)
+            p.add_argument("--dag-id", default=None)
         if name == "effect-service":
             p.add_argument("--once", action="store_true")
             p.add_argument("--max-items", type=int, default=32)
@@ -246,6 +250,11 @@ def run(args):
         from .effect_coordinator import inspect_effect_backlog
 
         return inspect_effect_backlog(Host(readonly=True))
+    if args.operation == "dag-status":
+        from .deliveries import Host
+        from .effect_dag_coordinator import inspect_dag_status
+
+        return inspect_dag_status(Host(readonly=True), dag_id=args.dag_id)
     if args.operation == "effect-service":
         from .deliveries import Host
         from .effect_service import EffectService

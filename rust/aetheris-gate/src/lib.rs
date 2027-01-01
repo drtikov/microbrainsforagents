@@ -1273,10 +1273,10 @@ pub extern "C" fn aetheris_rt_cbf_watchdog_scale(age_ms: f64, ttl_ms: f64, ramp_
     rt_cbf::watchdog_authority_scale(age_ms, ttl_ms, ramp_ms)
 }
 
-/// Returns the packed v0.55.0 real-time C-ABI version (`0x00360001`).
+/// Returns the packed v0.58.0 real-time C-ABI version (`0x003A0001`).
 #[no_mangle]
 pub extern "C" fn aetheris_rt_abi_version() -> u32 {
-    0x0036_0001
+    0x003A_0001
 }
 
 /// Evaluates the C2 quintic minimum-jerk blend kernel `(alpha, dalpha, ddalpha)` on `s in [0, 1]`.
@@ -6829,6 +6829,301 @@ pub unsafe extern "C" fn aetheris_wasm_eval_indoubt_contention_and_identifiabili
     write_output_buf(&res, out_len)
 }
 
+/// Evaluate v0.58.0 receiver capability grade (`R0`–`R3`), physical single-send ceiling, and retry preconditions.
+///
+/// # Safety
+/// All non-null output pointers must point to valid, aligned, writable storage.
+#[no_mangle]
+#[allow(clippy::too_many_arguments)]
+pub unsafe extern "C" fn aetheris_rt_verify_receiver_grade_retry(
+    grade_code: u8,
+    is_physical_actuator: u8,
+    configured_max_sends: u8,
+    sends_used: u8,
+    has_signed_native_fence: u8,
+    has_mvcc_tombstone_cas: u8,
+    retention_floor_le_baseline: u8,
+    out_effective_max_sends: *mut u8,
+    out_allow_retry: *mut u8,
+    out_complete_coverage: *mut u8,
+    out_flags: *mut u32,
+) -> u8 {
+    let ev = aetheris_rt_core::cross_boundary_finality_and_saga_tcb::verify_receiver_grade_and_retry_ceiling(
+        grade_code,
+        is_physical_actuator != 0,
+        configured_max_sends,
+        sends_used,
+        has_signed_native_fence != 0,
+        has_mvcc_tombstone_cas != 0,
+        retention_floor_le_baseline != 0,
+    );
+    // SAFETY: Caller guarantees any non-null output pointer is aligned and writable.
+    unsafe {
+        if !out_effective_max_sends.is_null() {
+            *out_effective_max_sends = ev.effective_max_sends;
+        }
+        if !out_allow_retry.is_null() {
+            *out_allow_retry = u8::from(ev.allow_retry_dispatch);
+        }
+        if !out_complete_coverage.is_null() {
+            *out_complete_coverage = u8::from(ev.complete_coverage);
+        }
+        if !out_flags.is_null() {
+            *out_flags = ev.flags;
+        }
+    }
+    ev.verdict
+}
+
+/// Evaluate v0.58.0 bounded 16-node `u16` bitmask `CausalEffectDAG` predecessor-pin & freeze gate.
+///
+/// # Safety
+/// All non-null output pointers must point to valid, aligned, writable storage.
+#[no_mangle]
+#[allow(clippy::too_many_arguments)]
+pub unsafe extern "C" fn aetheris_rt_verify_causal_dag_gate(
+    node_count: u8,
+    target_node: u8,
+    is_release_interlock: u8,
+    parent_mask: u16,
+    coupled_group_mask: u16,
+    committed_verified_mask: u16,
+    bundle_pin_verified_mask: u16,
+    ambiguous_in_doubt_mask: u16,
+    violation_mask: u16,
+    aborted_closed_mask: u16,
+    out_dispatch_allowed: *mut u8,
+    out_dag_frozen: *mut u8,
+    out_flags: *mut u32,
+) -> u8 {
+    let ev = aetheris_rt_core::cross_boundary_finality_and_saga_tcb::verify_causal_dag_predecessor_and_freeze_gate(
+        node_count,
+        target_node,
+        is_release_interlock != 0,
+        parent_mask,
+        coupled_group_mask,
+        committed_verified_mask,
+        bundle_pin_verified_mask,
+        ambiguous_in_doubt_mask,
+        violation_mask,
+        aborted_closed_mask,
+    );
+    // SAFETY: Caller guarantees any non-null output pointer is aligned and writable.
+    unsafe {
+        if !out_dispatch_allowed.is_null() {
+            *out_dispatch_allowed = u8::from(ev.dispatch_allowed);
+        }
+        if !out_dag_frozen.is_null() {
+            *out_dag_frozen = u8::from(ev.dag_frozen);
+        }
+        if !out_flags.is_null() {
+            *out_flags = ev.flags;
+        }
+    }
+    ev.verdict
+}
+
+/// Verify v0.58.0 strict ascending lexicographic order of `1..=16` 32-byte lock rank digests.
+///
+/// # Safety
+/// When `count > 0` and `count <= 16`, `ranks32_ptr` must be valid for reading `count * 32` bytes.
+#[no_mangle]
+pub unsafe extern "C" fn aetheris_rt_verify_lock_rank_order(
+    ranks32_ptr: *const u8,
+    count: usize,
+) -> u8 {
+    if count == 0 || count > aetheris_rt_core::cross_boundary_finality_and_saga_tcb::MAX_CANONICAL_LOCKS {
+        return 1;
+    }
+    if ranks32_ptr.is_null() {
+        return 1;
+    }
+    let mut ranks = [[0u8; 32]; aetheris_rt_core::cross_boundary_finality_and_saga_tcb::MAX_CANONICAL_LOCKS];
+    // SAFETY: Non-null and bounded `1 <= count <= 16` verified above.
+    let raw = unsafe { core::slice::from_raw_parts(ranks32_ptr, count * 32) };
+    for i in 0..count {
+        ranks[i].copy_from_slice(&raw[i * 32..(i + 1) * 32]);
+    }
+    aetheris_rt_core::cross_boundary_finality_and_saga_tcb::verify_canonical_lock_rank_order(&ranks[..count])
+}
+
+/// Evaluate v0.58.0 fixed-point physical dwell, anti-freeze delta, plant residual & multi-lineage witness.
+///
+/// # Safety
+/// `out_flags`, if non-null, must point to valid, aligned, writable storage.
+#[no_mangle]
+#[allow(clippy::too_many_arguments)]
+pub unsafe extern "C" fn aetheris_rt_verify_physical_dwell_witness(
+    mcap_sig_valid: u8,
+    slot_and_attempt_bound: u8,
+    physical_lineage_mask: u8,
+    software_lineage_mask: u8,
+    distinct_calibrations: u8,
+    dwell_ticks: u32,
+    min_dwell_ticks: u32,
+    max_pos_err_um: i64,
+    pos_tol_um: i64,
+    sensor_delta_um: i64,
+    min_sensor_delta_um: i64,
+    peak_force_mn: i64,
+    max_safe_force_mn: i64,
+    plant_residual_um: i64,
+    max_residual_um: i64,
+    out_flags: *mut u32,
+) -> u8 {
+    let (verdict, flags) = aetheris_rt_core::cross_boundary_finality_and_saga_tcb::verify_physical_dwell_and_innovation_witness(
+        mcap_sig_valid != 0,
+        slot_and_attempt_bound != 0,
+        physical_lineage_mask,
+        software_lineage_mask,
+        distinct_calibrations,
+        dwell_ticks,
+        min_dwell_ticks,
+        max_pos_err_um,
+        pos_tol_um,
+        sensor_delta_um,
+        min_sensor_delta_um,
+        peak_force_mn,
+        max_safe_force_mn,
+        plant_residual_um,
+        max_residual_um,
+    );
+    if !out_flags.is_null() {
+        // SAFETY: Non-null output pointer checked above; caller guarantees aligned writable u32.
+        unsafe {
+            *out_flags = flags;
+        }
+    }
+    verdict
+}
+
+fn eval_cross_boundary_saga_and_physical_finality_json(payload: &str) -> String {
+    let parsed = match parse_json(payload) {
+        Ok(v) if v.as_object().is_some() => v,
+        _ => {
+            return to_json_string(&obj(vec![
+                ("ok", JsonValue::Bool(false)),
+                ("error", JsonValue::Str("invalid_json".to_string())),
+            ]));
+        }
+    };
+    let mode = parsed
+        .get("mode")
+        .and_then(|v| v.as_str())
+        .unwrap_or("receiver_grade");
+    match mode {
+        "receiver_grade" => {
+            let ev = aetheris_rt_core::cross_boundary_finality_and_saga_tcb::verify_receiver_grade_and_retry_ceiling(
+                parsed.get("grade_code").and_then(|v| v.as_i64()).unwrap_or(0).clamp(0, 255) as u8,
+                parsed.get("is_physical_actuator").and_then(|v| v.as_bool()).unwrap_or(false),
+                parsed.get("configured_max_sends").and_then(|v| v.as_i64()).unwrap_or(1).clamp(0, 255) as u8,
+                parsed.get("sends_used").and_then(|v| v.as_i64()).unwrap_or(0).clamp(0, 255) as u8,
+                parsed.get("has_signed_native_fence").and_then(|v| v.as_bool()).unwrap_or(false),
+                parsed.get("has_mvcc_tombstone_cas").and_then(|v| v.as_bool()).unwrap_or(false),
+                parsed.get("retention_floor_le_baseline").and_then(|v| v.as_bool()).unwrap_or(false),
+            );
+            to_json_string(&obj(vec![
+                ("ok", JsonValue::Bool(ev.verdict == 0)),
+                ("verdict", JsonValue::Number(ev.verdict as f64)),
+                ("effective_max_sends", JsonValue::Number(ev.effective_max_sends as f64)),
+                ("allow_retry_dispatch", JsonValue::Bool(ev.allow_retry_dispatch)),
+                ("complete_coverage", JsonValue::Bool(ev.complete_coverage)),
+                ("flags", JsonValue::Number(ev.flags as f64)),
+            ]))
+        }
+        "causal_dag" => {
+            let ev = aetheris_rt_core::cross_boundary_finality_and_saga_tcb::verify_causal_dag_predecessor_and_freeze_gate(
+                parsed.get("node_count").and_then(|v| v.as_i64()).unwrap_or(0).clamp(0, 255) as u8,
+                parsed.get("target_node").and_then(|v| v.as_i64()).unwrap_or(0).clamp(0, 255) as u8,
+                parsed.get("is_release_interlock").and_then(|v| v.as_bool()).unwrap_or(false),
+                parsed.get("parent_mask").and_then(|v| v.as_i64()).unwrap_or(0).clamp(0, 65535) as u16,
+                parsed.get("coupled_group_mask").and_then(|v| v.as_i64()).unwrap_or(0).clamp(0, 65535) as u16,
+                parsed.get("committed_verified_mask").and_then(|v| v.as_i64()).unwrap_or(0).clamp(0, 65535) as u16,
+                parsed.get("bundle_pin_verified_mask").and_then(|v| v.as_i64()).unwrap_or(0).clamp(0, 65535) as u16,
+                parsed.get("ambiguous_in_doubt_mask").and_then(|v| v.as_i64()).unwrap_or(0).clamp(0, 65535) as u16,
+                parsed.get("violation_mask").and_then(|v| v.as_i64()).unwrap_or(0).clamp(0, 65535) as u16,
+                parsed.get("aborted_closed_mask").and_then(|v| v.as_i64()).unwrap_or(0).clamp(0, 65535) as u16,
+            );
+            to_json_string(&obj(vec![
+                ("ok", JsonValue::Bool(ev.verdict == 0)),
+                ("verdict", JsonValue::Number(ev.verdict as f64)),
+                ("dispatch_allowed", JsonValue::Bool(ev.dispatch_allowed)),
+                ("dag_frozen", JsonValue::Bool(ev.dag_frozen)),
+                ("flags", JsonValue::Number(ev.flags as f64)),
+            ]))
+        }
+        "lock_rank" => {
+            let mut ranks = [[0u8; 32]; aetheris_rt_core::cross_boundary_finality_and_saga_tcb::MAX_CANONICAL_LOCKS];
+            let mut count = 0usize;
+            if let Some(JsonValue::Array(arr)) = parsed.get("ranks") {
+                for item in arr.iter().take(aetheris_rt_core::cross_boundary_finality_and_saga_tcb::MAX_CANONICAL_LOCKS) {
+                    if let Some(s) = item.as_str() {
+                        if let Some(b) = decode_hex_bytes(s).filter(|v| v.len() == 32) {
+                            ranks[count].copy_from_slice(&b);
+                            count += 1;
+                        } else {
+                            return to_json_string(&obj(vec![
+                                ("ok", JsonValue::Bool(false)),
+                                ("verdict", JsonValue::Number(1.0)),
+                                ("error", JsonValue::Str("invalid_rank_hex".to_string())),
+                            ]));
+                        }
+                    }
+                }
+            }
+            let rc = aetheris_rt_core::cross_boundary_finality_and_saga_tcb::verify_canonical_lock_rank_order(&ranks[..count]);
+            to_json_string(&obj(vec![
+                ("ok", JsonValue::Bool(rc == 0)),
+                ("verdict", JsonValue::Number(rc as f64)),
+            ]))
+        }
+        "physical_witness" => {
+            let (v, flags) = aetheris_rt_core::cross_boundary_finality_and_saga_tcb::verify_physical_dwell_and_innovation_witness(
+                parsed.get("mcap_sig_valid").and_then(|v| v.as_bool()).unwrap_or(false),
+                parsed.get("slot_and_attempt_bound").and_then(|v| v.as_bool()).unwrap_or(false),
+                parsed.get("physical_lineage_mask").and_then(|v| v.as_i64()).unwrap_or(0).clamp(0, 255) as u8,
+                parsed.get("software_lineage_mask").and_then(|v| v.as_i64()).unwrap_or(0).clamp(0, 255) as u8,
+                parsed.get("distinct_calibrations").and_then(|v| v.as_i64()).unwrap_or(0).clamp(0, 255) as u8,
+                parsed.get("dwell_ticks").and_then(|v| v.as_i64()).unwrap_or(0).max(0) as u32,
+                parsed.get("min_dwell_ticks").and_then(|v| v.as_i64()).unwrap_or(50).max(0) as u32,
+                parsed.get("max_pos_err_um").and_then(|v| v.as_i64()).unwrap_or(0),
+                parsed.get("pos_tol_um").and_then(|v| v.as_i64()).unwrap_or(2000),
+                parsed.get("sensor_delta_um").and_then(|v| v.as_i64()).unwrap_or(0),
+                parsed.get("min_sensor_delta_um").and_then(|v| v.as_i64()).unwrap_or(500),
+                parsed.get("peak_force_mn").and_then(|v| v.as_i64()).unwrap_or(0),
+                parsed.get("max_safe_force_mn").and_then(|v| v.as_i64()).unwrap_or(1500),
+                parsed.get("plant_residual_um").and_then(|v| v.as_i64()).unwrap_or(0),
+                parsed.get("max_residual_um").and_then(|v| v.as_i64()).unwrap_or(1000),
+            );
+            to_json_string(&obj(vec![
+                ("ok", JsonValue::Bool(v == 0)),
+                ("verdict", JsonValue::Number(v as f64)),
+                ("flags", JsonValue::Number(flags as f64)),
+            ]))
+        }
+        _ => to_json_string(&obj(vec![
+            ("ok", JsonValue::Bool(false)),
+            ("error", JsonValue::Str("unknown_mode".to_string())),
+        ])),
+    }
+}
+
+/// WASM/C-ABI `#![no_std]` `v0.58.0` cross-boundary finality, causal DAG & physical witness evaluator.
+///
+/// # Safety
+/// `payload_ptr` must be null or valid for reading `payload_len` bytes; `out_len` must be null or writable.
+#[no_mangle]
+pub unsafe extern "C" fn aetheris_wasm_eval_cross_boundary_saga_and_physical_finality(
+    payload_ptr: *const u8,
+    payload_len: usize,
+    out_len: *mut usize,
+) -> *mut u8 {
+    // SAFETY: Caller guarantees `payload_ptr` is null or readable for `payload_len` bytes.
+    let payload = unsafe { read_utf8_cow(payload_ptr, payload_len) };
+    let res = eval_cross_boundary_saga_and_physical_finality_json(&payload);
+    write_output_buf(&res, out_len)
+}
+
 fn eval_wave4_infrastructure_and_telecom_json(payload: &str) -> String {
     let parsed = match parse_json(payload) {
         Ok(v) if v.as_object().is_some() => v,
@@ -8680,7 +8975,7 @@ mod tests {
             Some("cua_hotkey_or_pastejacking_escape_blocked")
         );
 
-        assert_eq!(aetheris_rt_abi_version(), 0x0036_0001);
+        assert_eq!(aetheris_rt_abi_version(), 0x003A_0001);
     }
 
     #[test]
@@ -8944,5 +9239,54 @@ mod tests {
             r#"{"mode":"resource_kitting","required_tasks_mask":3,"rows":[{"serial_hash32":200,"compat_task_mask":3},{"serial_hash32":200,"compat_task_mask":3}]}"#,
         );
         assert!(j_kit.contains(r#""contention_or_alias_conflict":true"#));
+    }
+
+    #[test]
+    fn v058_cross_boundary_saga_and_physical_finality_cabi_and_wasm_exports() {
+        let mut eff_max = 0u8;
+        let mut allow_retry = 0u8;
+        let mut comp_cov = 0u8;
+        let mut flags = 0u32;
+        // SAFETY: valid local writable pointers.
+        let rc_r2 = unsafe {
+            aetheris_rt_verify_receiver_grade_retry(
+                2, 0, 2, 1, 0, 1, 1, &mut eff_max, &mut allow_retry, &mut comp_cov, &mut flags,
+            )
+        };
+        assert_eq!(rc_r2, 0);
+        assert_eq!(eff_max, 2);
+        assert_eq!(allow_retry, 1);
+        assert_eq!(comp_cov, 1);
+
+        let mut disp = 0u8;
+        let mut frz = 0u8;
+        // SAFETY: valid local writable pointers.
+        let rc_dag = unsafe {
+            aetheris_rt_verify_causal_dag_gate(
+                4, 3, 1, 0b0001, 0b0111, 0b0001, 0b0001, 0b0010, 0, 0, &mut disp, &mut frz, &mut flags,
+            )
+        };
+        assert_eq!(rc_dag, 3);
+        assert_eq!(disp, 0);
+        assert_eq!(frz, 1);
+
+        let mut ranks = [0u8; 64];
+        ranks[0] = 1;
+        ranks[32] = 2;
+        // SAFETY: valid stack buffer of 2 * 32 bytes.
+        assert_eq!(unsafe { aetheris_rt_verify_lock_rank_order(ranks.as_ptr(), 2) }, 0);
+
+        // SAFETY: valid local writable pointer.
+        let rc_pw = unsafe {
+            aetheris_rt_verify_physical_dwell_witness(
+                1, 1, 0b11, 0, 2, 50, 50, 400, 2000, 8000, 500, 900, 1500, 100, 1000, &mut flags,
+            )
+        };
+        assert_eq!(rc_pw, 0);
+
+        let j_r2 = eval_cross_boundary_saga_and_physical_finality_json(
+            r#"{"mode":"receiver_grade","grade_code":2,"is_physical_actuator":false,"configured_max_sends":2,"sends_used":1,"has_mvcc_tombstone_cas":true,"retention_floor_le_baseline":true}"#,
+        );
+        assert!(j_r2.contains(r#""allow_retry_dispatch":true"#));
     }
 }

@@ -316,6 +316,8 @@ CORE_SECURITY_MODULES: Tuple[str, ...] = (
     "core/temporal_epoch_exposure_quarantine_and_eval_auditor",
     "core/evidence_provenance_kernel",
     "core/effect_evaluator_cli",
+    "core/causal_effect_dag",
+    "core/physical_transition_witness",
 )
 
 LAB_RESEARCH_MODULES: Tuple[str, ...] = (

@@ -5,7 +5,7 @@
 - Pillar 2: Entity lifecycle 64-bit FSM, closed provenance enum field attribution, truncated-read
   INCOMPLETE_READ_EVIDENCE taint, docstring-independent deferral lock, >=2-server bare tool alias
   refusal in MCPProxyGateway, and timed offline capability preflight.
-- Pillar 3: #![no_std] Rust C-ABI 0x00360001 parity for combinatorial serial-alias-deduplicated
+- Pillar 3: #![no_std] Rust C-ABI 0x003A0001 parity for combinatorial serial-alias-deduplicated
   bipartite resource kitting, cross-compartment contamination veto, overlapping credible-set
   non-identifiability abstention, IK non-convergence guard & heartbeat-verified silence /
   post-reconnect hysteresis clearance.
@@ -224,10 +224,10 @@ def test_pillar2_fsm_deferral_alias_collision_preflight_and_mcp_hook(tmp_path: P
     assert hv["decision"] == "deny" and hv["reason_code"] == "structural_deferral_lock_blocks_mutation"
 
 
-def test_pillar3_native_cabi_0x00360001_contention_identifiability_and_silence() -> None:
+def test_pillar3_native_cabi_0x003A0001_contention_identifiability_and_silence() -> None:
     bridge = get_native_rt_bridge()
     if bridge is not None:
-        assert bridge.abi_version == EXPECTED_RT_ABI_VERSION == 0x00360001
+        assert bridge.abi_version == EXPECTED_RT_ABI_VERSION == 0x003A0001
 
     p_res = verify_indoubt_and_lifecycle_parity(
         latch_active=True,
@@ -381,13 +381,13 @@ def test_pillar4_epoch_cutoff_exposure_quarantine_eval_integrity_and_platform_co
     assert proc.returncode == 0, proc.stdout + proc.stderr
     assert json.loads(proc.stdout)["ok"] is True
 
-    assert __version__ == "0.57.0"
+    assert __version__ == "0.58.0"
     probes = run_behavioral_wiring_probes()
-    assert probes["ok"] is True and (probes["passed"], probes["total"]) == (108, 108)
+    assert probes["ok"] is True and (probes["passed"], probes["total"]) == (114, 114)
     tos = verify_trust_os_compositional_assurance(sign_bundle=False)
-    assert tos["ok"] is True and (tos["stages_passed"], tos["stages_total"]) == (38, 38)
+    assert tos["ok"] is True and (tos["stages_passed"], tos["stages_total"]) == (41, 41)
     kani = json.loads((REPO_ROOT / "spec" / "kani_claims.json").read_text(encoding="utf-8"))
-    assert len(kani["claims"]) == 152
+    assert len(kani["claims"]) == 158
 
     # Verify the 8 new v0.55.0 differential fuzz corpus seeds
     corpus = json.loads((Path(__file__).resolve().parent / "fuzz_corpus" / "differential_seeds.json").read_text(encoding="utf-8"))
