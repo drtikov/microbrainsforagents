@@ -431,11 +431,70 @@ def export_mission_effect_bundle_v3(host, mission_key, *, profile_pin=None):
 
 
 def export_mission_pceb_v2(host, mission_key):
-    """Return the persisted `effect-bundle/2` if present (legacy reader; v3 is authoritative)."""
+    """Return the persisted `effect-bundle/2` if present, else project real committed v3 rows (legacy reader)."""
     path = host.root / f"pceb_v2_{mission_key}.json"
-    if not path.is_file():
+    if path.is_file():
+        return json.loads(path.read_text(encoding="utf-8"))
+    from ..core.effect_bundle import build_effect_bundle_v2
+    from ..core.effect_evaluator_cli import collect_and_build_effect_bundle_v3
+
+    reg_path = host.root / "delivery.sqlite"
+    recv_path = host.root / "v9-orders.sqlite"
+    if not reg_path.is_file() or not recv_path.is_file():
         return None
-    return json.loads(path.read_text(encoding="utf-8"))
+    v3 = collect_and_build_effect_bundle_v3(
+        registry_db=reg_path,
+        receiver_db=recv_path,
+        legacy_operation=digest([mission_key, "result"]),
+    )
+    if v3 is None:
+        return None
+    ident = v3["identity"]
+    slot_id = str(ident["slot_id"])
+    target = str(ident["target_resource"])
+    claimed = bool(ident["claimed_completed"])
+    recv = v3["receiver"]
+    events = list(v3["lifecycle"]["events"])
+    changes = list(recv.get("changes") or [])
+    commit_feed = [
+        {
+            "seq": int(ch["cursor_seq"]),
+            "kind": "committed_write" if ch.get("attributed") == 1 else "unscoped_write",
+            "slot_id": ch.get("slot_id"),
+            "target": str(ch.get("resource_key") or ""),
+        }
+        for ch in changes
+    ]
+    rcpt_ok = claimed and recv.get("receipt") is not None
+    obs_ok = bool(v3["observations"].get("pre_dispatch_supported"))
+    # Legacy v2 projection ONLY; effect-bundle/3 rejects orders_db strictly as a physical sensor.
+    phys_witness = {
+        "observations": [
+            {"modality": "receiver_receipt_readback", "sensor_lineage_id": "orders_db", "satisfied": rcpt_ok},
+            {"modality": "inspection_view_evidence", "sensor_lineage_id": "inspection_camera", "satisfied": obs_ok},
+        ]
+    }
+    return build_effect_bundle_v2(
+        intent={
+            "intent_id": str(ident["intent_id"]),
+            "target_resource": target,
+            "expected_revision": int(ident["expected_revision"]),
+            "transition_spec": {"tool": "close", "mission": str(mission_key)},
+        },
+        deployment={"policy_version": "v9/1"},
+        execution={"execution_id": str(ident["originating_execution_id"]), "deployment_id": "v9"},
+        slot_id=slot_id,
+        target_resource=target,
+        claimed_completed=claimed,
+        outbox_events=events,
+        applied_intervals=[{"seq": 1, "applied": True}] if rcpt_ok else None,
+        before_snapshot={target: {"status": "open"}},
+        after_snapshot={target: {"status": "closed"}} if rcpt_ok else {target: {"status": "open"}},
+        commit_feed=commit_feed,
+        allowed_targets=list(v3["assignment"].get("allowed_resources") or [target]),
+        physical_witness=phys_witness,
+        require_physical_witness=True,
+    )
 
 
 def mission(

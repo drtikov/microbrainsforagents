@@ -87,9 +87,10 @@ BumpProbeFence ==
     /\ slotState' = "IN_DOUBT"
     /\ UNCHANGED <<gen, sendsUsed, lockHeld, recvFence, recvCommitted, recvOrigGen, creditCount, inFlight, probeProvedAbsent>>
 
-\* Atomic fence_and_probe at receiver using pendingProbeGen.
+\* Atomic fence_and_probe at receiver using bumped pendingProbeGen (> gen).
 FenceAndProbe ==
     /\ slotState = "IN_DOUBT"
+    /\ pendingProbeGen > gen
     /\ pendingProbeGen >= recvFence
     /\ recvFence' = pendingProbeGen
     /\ IF recvCommitted = 1
