@@ -105,9 +105,10 @@ FenceAndProbe ==
             /\ UNCHANGED <<lockHeld, creditCount>>
     /\ UNCHANGED <<pendingProbeGen, sendsUsed, recvCommitted, recvOrigGen, inFlight>>
 
-\* Bounded Attempt 2 only after ABORTED_PROVEN, sends < MaxSends, and strictly higher generation.
+\* Bounded Attempt 2 only after ABORTED_PROVEN with lock still held, sends < MaxSends, and strictly higher generation.
 PrepareRetry ==
     /\ slotState = "ABORTED_PROVEN"
+    /\ lockHeld = TRUE
     /\ probeProvedAbsent = TRUE
     /\ sendsUsed < MaxSends
     /\ gen + 1 <= MaxGen
