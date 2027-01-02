@@ -23,8 +23,8 @@ MUTATIONS: Tuple[Tuple[str, str, str, str], ...] = (
     (
         "capability_enforcer_malformed_allow",
         "core/capability_enforcer.py",
-        '"decision": "deny",',
-        '"decision": "allow",',
+        '"reason": "malformed_capability_token",\n            "decision": "deny",',
+        '"reason": "malformed_capability_token",\n            "decision": "allow",',
         (
             "from aetheris_microbrains.core.capability_enforcer import enforce_capability_for_hook; "
             "r = enforce_capability_for_hook({'capability_token': '{corrupt'}, root_secret=b'k'*32, tool_name='read_file'); "

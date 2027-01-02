@@ -190,7 +190,13 @@ EFFECT_V057_TABLES_SQL: Tuple[str, ...] = (
 )
 
 
-_ALLOWED_MIGRATION_TABLES: frozenset[str] = frozenset({"effect_recovery", "effect_exports"})
+_ALLOWED_MIGRATION_TABLES: frozenset[str] = frozenset({
+    "effect_recovery",
+    "effect_exports",
+    "effect_observations",
+    "effect_routes_config",
+    "effect_bindings",
+})
 _ALLOWED_MIGRATION_COLUMNS: frozenset[str] = frozenset({
     "owner_incarnation",
     "claim_seq",
@@ -202,6 +208,15 @@ _ALLOWED_MIGRATION_COLUMNS: frozenset[str] = frozenset({
     "pub_lease_expires_at",
     "next_attempt_at",
     "attempt_count",
+    "frozen_input_digest",
+    "verdict_outcome",
+    "last_error",
+    "signed_receipt_json",
+    "receiver_grade",
+    "actuation_class",
+    "endpoint_url",
+    "expected_rev_token",
+    "payload_json",
 })
 
 
