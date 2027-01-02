@@ -599,5 +599,45 @@ describe("@aetheris/gate-wasm SDK", { skip: WASM_MISSING_SKIP }, () => {
     assert.equal(v60E128.permitted, true);
     assert.equal(v60E128.regen_clamped, true);
     assert.equal(v60E128.torque_scale_q16, 32768);
+
+    const v61Tail = gate.evalCanonicalCommandAndVectorTcb({
+      mode: "two_segment_bernstein5",
+      active_p_urad: [0, 0, 0, 0, 0, 0],
+      tail_p_urad: [0, 0, 4000000, 0, 0, 0],
+      tau_ff_m_nm: [0, 0, 0, 0, 0, 0],
+      kp_m_nm_rad: [10000, 20000, 40000, 80000],
+      kd_m_nms_rad: [1000, 2000, 3000, 4000],
+      live_q_urad: 0,
+      live_dq_urad_s: 0,
+      q_min_urad: -1000000,
+      q_max_urad: 1000000,
+      active_duration_ms: 50,
+      tail_duration_ms: 200,
+    });
+    assert.equal(v61Tail.allowed, false);
+    assert.equal(v61Tail.verdict, 4);
+
+    const v61Vec = gate.evalCanonicalCommandAndVectorTcb({
+      mode: "vector_space",
+      lhs_tag: 123,
+      rhs_tag: 123,
+      lhs_dim: 128,
+      rhs_dim: 128,
+      lhs_rev: 1,
+      rhs_rev: 1,
+      algebra_kind_code: 3,
+      op_code: 50,
+      authority_class_code: 0,
+      require_control_authority: true,
+    });
+    assert.equal(v61Vec.allowed, false);
+    assert.equal(v61Vec.verdict, 5);
+
+    const v61Hdc = gate.evalCanonicalCommandAndVectorTcb({
+      mode: "hdc_hamming",
+      lhs_words: [0x0f0f0f0f],
+      rhs_words: [0x00000000],
+    });
+    assert.equal(v61Hdc.hamming_distance, 16);
   });
 });

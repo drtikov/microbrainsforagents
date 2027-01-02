@@ -1703,6 +1703,86 @@
         "goal_170_1",
         "goal_170_2"
       ]
+    },
+    {
+      "harness": "formal_proofs::kani_proofs::proof_two_segment_tail_interior_control_escape_always_rejected",
+      "lane": "fast",
+      "scope": "Symbolic interior braking-tail control point proves any tail_p[1..4] excursion outside [q_min, q_max] is unconditionally rejected with verdict 4 even when active_p and tail_p[4..5] are valid.",
+      "excluded": "Higher-order (>=6) polynomial spline families",
+      "required_covers": [
+        "goal_171_1",
+        "goal_171_2"
+      ]
+    },
+    {
+      "harness": "formal_proofs::kani_proofs::proof_two_segment_active_to_tail_c0_and_duration_scaled_c1_join",
+      "lane": "fast",
+      "scope": "Symbolic active terminal and tail onset/terminal control points prove allowed two-segment channels satisfy exact C0 join active_p[5]==tail_p[0] and zero terminal velocity tail_p[4]==tail_p[5].",
+      "excluded": "Sub-millisecond motor current loop ripple",
+      "required_covers": [
+        "goal_172_1",
+        "goal_172_2"
+      ]
+    },
+    {
+      "harness": "formal_proofs::kani_proofs::proof_interval_subdivision_bounds_off_midpoint_torque_and_regen_peaks",
+      "lane": "nightly",
+      "scope": "Symbolic interior torque knots with zero midpoint prove 1-step De Casteljau midpoint subdivision bounds off-midpoint motoring and regenerative peaks.",
+      "excluded": "Switching inverter PWM harmonic losses",
+      "required_covers": [
+        "goal_173_1",
+        "goal_173_2"
+      ]
+    },
+    {
+      "harness": "formal_proofs::kani_proofs::proof_one_pass_scale_recheck_never_publishes_unconverged_command",
+      "lane": "nightly",
+      "scope": "Symbolic two-pass bus admission booleans prove any command whose post-derate recheck fails or still requests derating is unconditionally rejected.",
+      "excluded": "Multi-pass (>2) iterative QP solvers",
+      "required_covers": [
+        "goal_174_1",
+        "goal_174_2"
+      ]
+    },
+    {
+      "harness": "formal_proofs::kani_proofs::proof_mid_segment_revocation_never_jumps_to_future_tail_endpoint",
+      "lane": "fast",
+      "scope": "Symbolic measured position and velocity prove local C1 emergency braking stays within joint limits and bounds per-tick displacement without jumping to future tail endpoints.",
+      "excluded": "Unmodeled gear backlash elasticity",
+      "required_covers": [
+        "goal_175_1",
+        "goal_175_2"
+      ]
+    },
+    {
+      "harness": "formal_proofs::kani_proofs::proof_batch_128dof_matches_scalar_channel_decisions",
+      "lane": "nightly",
+      "scope": "Symbolic tail control excursion proves single-call CanonicalJointCmdV4 batch admission matches scalar two-segment channel certification.",
+      "excluded": "Bus inductance dynamics beyond lump power/voltage limits",
+      "required_covers": [
+        "goal_176_1",
+        "goal_176_2"
+      ]
+    },
+    {
+      "harness": "formal_proofs::kani_proofs::proof_vector_space_descriptor_blocks_cross_space_and_advisory_authority",
+      "lane": "fast",
+      "scope": "Symbolic vector-space tag, dimension, revision, algebra kind, operator code, and authority class prove cross-space mismatches and advisory-to-control escalations are unconditionally denied.",
+      "excluded": "Cryptographic SHA-256 tag collisions",
+      "required_covers": [
+        "goal_177_1",
+        "goal_177_2"
+      ]
+    },
+    {
+      "harness": "formal_proofs::kani_proofs::proof_packed_hdc_popcount_symmetric_and_zero_iff_identical",
+      "lane": "nightly",
+      "scope": "Symbolic 320-word packed hypervector slice proves XOR+POPCNT Hamming distance is symmetric and equals zero iff compared words are identical.",
+      "excluded": "External GPU OpenCL driver compilation outside SWAR fallback",
+      "required_covers": [
+        "goal_178_1",
+        "goal_178_2"
+      ]
     }
   ]
 }

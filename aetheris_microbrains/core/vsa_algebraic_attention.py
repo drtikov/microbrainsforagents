@@ -70,21 +70,27 @@ class VSAAlgebraicAttentionEngine:
         value: np.ndarray,
         label: Optional[str] = None,
         decay: float = 1.0,
+        strict_dimension: bool = True,
     ):
         """
         Stores key-value pair in superposition:
         Store <- decay * Store + (Key (*) Value)
-        Also records clean value prototype in `self.value_codebook` for associative cleanup.
+        Rejects dimension mismatches and non-finite inputs when `strict_dimension=True`.
         """
-        k = self._pad_or_truncate(key)
-        v = self._pad_or_truncate(value)
+        k = self._pad_or_truncate(key, strict_dimension=strict_dimension)
+        v = self._pad_or_truncate(value, strict_dimension=strict_dimension)
         bound = self.circular_convolution(k, v)
         self.binding_store = float(decay) * self.binding_store + bound
         item_label = label or f"val_{self.stored_count}"
         self.value_codebook[item_label] = v.copy()
         self.stored_count += 1
 
-    def query_attention(self, query_key: np.ndarray, target_prototype: Optional[np.ndarray] = None) -> AlgebraicBindingResult:
+    def query_attention(
+        self,
+        query_key: np.ndarray,
+        target_prototype: Optional[np.ndarray] = None,
+        strict_dimension: bool = True,
+    ) -> AlgebraicBindingResult:
         """
         Replaces softmax attention query:
         Value_est = Unbind(Store, Query)
@@ -92,7 +98,7 @@ class VSAAlgebraicAttentionEngine:
         import time
         t0 = time.perf_counter()
 
-        q = self._pad_or_truncate(query_key)
+        q = self._pad_or_truncate(query_key, strict_dimension=strict_dimension)
         noise_reg = 1e-3 if self.stored_count <= 1 else float(max(0.5, self.stored_count - 1))
         unbound = self.circular_correlation(self.binding_store, q, reg=noise_reg)
         norm_u = np.linalg.norm(unbound)
@@ -103,7 +109,7 @@ class VSAAlgebraicAttentionEngine:
 
         sim = 1.0
         if target_prototype is not None:
-            tp = self._pad_or_truncate(target_prototype)
+            tp = self._pad_or_truncate(target_prototype, strict_dimension=strict_dimension)
             norm_tp = np.linalg.norm(tp)
             if norm_tp > 1e-12:
                 tp /= norm_tp
@@ -121,12 +127,13 @@ class VSAAlgebraicAttentionEngine:
         self,
         query_key: np.ndarray,
         target_prototype: Optional[np.ndarray] = None,
+        strict_dimension: bool = True,
     ) -> Dict[str, Any]:
         """
         Queries superposed VSA attention store and projects the noisy unbound vector onto
         the clean associative `self.value_codebook`.
         """
-        res = self.query_attention(query_key, target_prototype=target_prototype)
+        res = self.query_attention(query_key, target_prototype=target_prototype, strict_dimension=strict_dimension)
         unbound = res.retrieved_value
         norm_u = float(np.linalg.norm(unbound))
         unbound_unit = (unbound / norm_u) if norm_u > 1e-12 else unbound
@@ -150,8 +157,14 @@ class VSAAlgebraicAttentionEngine:
             "cleaned_value": cleaned.tolist(),
         }
 
-    def _pad_or_truncate(self, vec: np.ndarray) -> np.ndarray:
-        v = np.asarray(vec, dtype=np.float64).flatten()
+    def _pad_or_truncate(self, vec: np.ndarray, *, strict_dimension: bool = True) -> np.ndarray:
+        v = np.asarray(vec, dtype=np.float64)
+        if v.ndim != 1:
+            raise ValueError(f"expected 1-D vector, got shape {v.shape}")
+        if not bool(np.all(np.isfinite(v))):
+            raise ValueError("vector contains non-finite values")
+        if strict_dimension and int(v.size) != self.dimension:
+            raise ValueError(f"vector dimension {v.size} does not match engine dimension {self.dimension}")
         out = np.zeros(self.dimension, dtype=np.float64)
         length = min(len(v), self.dimension)
         out[:length] = v[:length]

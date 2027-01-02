@@ -48,25 +48,25 @@ REPO_ROOT = Path(__file__).resolve().parents[2]
 
 
 def test_v060_version_abi_kani_and_gates():
-    assert mb.__version__ == "0.60.0"
-    assert EXPECTED_RT_ABI_VERSION == 0x003C0001
+    assert mb.__version__ == "0.61.0"
+    assert EXPECTED_RT_ABI_VERSION == 0x003D0001
     bridge = get_native_rt_bridge()
     if bridge is not None:
-        assert bridge.abi_version == EXPECTED_RT_ABI_VERSION == 0x003C0001
+        assert bridge.abi_version == EXPECTED_RT_ABI_VERSION == 0x003D0001
 
     claims = json.loads((REPO_ROOT / "spec" / "kani_claims.json").read_text(encoding="utf-8"))["claims"]
-    assert len(claims) == 170
-    assert sum(1 for c in claims if c.get("lane") == "fast") == 22
+    assert len(claims) == 178
+    assert sum(1 for c in claims if c.get("lane") == "fast") == 26
 
     tos = verify_trust_os_compositional_assurance()
     assert tos["ok"] is True
-    assert tos["stages_passed"] == 45
-    assert tos["stages_total"] == 45
+    assert tos["stages_passed"] == 47
+    assert tos["stages_total"] == 47
 
     probes = run_behavioral_wiring_probes()
     assert probes["ok"] is True
-    assert probes["total"] == 122
-    assert probes["passed"] == 122
+    assert probes["total"] == 126
+    assert probes["passed"] == 126
 
 
 def test_v060_semantic_video_bottleneck_firewall_all_fault_classes():
@@ -202,7 +202,7 @@ def test_v060_10kd_bernstein_token_continuous_bounds_and_apfx_v3_stall_tail():
     dt_ms = (time.perf_counter_ns() - t0) / 1e6
     assert adm["admitted"] is True
     assert adm["token_dim"] == 10_000
-    assert adm["vla_token_witness"]["schema"] == "vla-token-witness/1"
+    assert adm["vla_token_witness"]["schema"] == "vla-token-witness/2"
     # Fast deterministic gate budget check
     assert dt_ms < 50.0
 
@@ -311,7 +311,7 @@ def test_v060_128dof_electric_bus_regen_ovp_tendon_and_registry_profiles(tmp_pat
     )
     assert exp["outcome"] == "verified_physical"
     jline = (tmp_path / f"{exp['status']['run_id']}.jsonl").read_text(encoding="utf-8")
-    assert "vla-token-witness/1" in jline
+    assert "vla-token-witness/2" in jline
 
 
 def test_v060_groot_policy_proxy_token_mode():

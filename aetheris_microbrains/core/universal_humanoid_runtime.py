@@ -1006,7 +1006,10 @@ class UniversalHumanoidRuntime:
         arbiter: Optional[Any] = None,
         bus_supervisor: Optional[Any] = None,
         apfx_v3_slot: Optional[Any] = None,
+        apfx_v4_slot: Optional[Any] = None,
         now_ns: Optional[int] = None,
+        stream_id: str = "default",
+        frame_seq: Optional[int] = None,
         coords_per_actuator: int = 100,
         bus_voltage_v: float = 48.0,
         allowed_joint_mask_u128: int = (1 << 128) - 1,
@@ -1014,107 +1017,107 @@ class UniversalHumanoidRuntime:
         gmo_residual_nm: float = 0.0,
         use_native: bool = True,
     ) -> Dict[str, Any]:
-        """Execute one governed `20 Hz` (`50 ms`) `10,000-D` world-action token cycle."""
-        from .dexterous_thermal_and_fleet_cbf_supervisor import ElectricHumanoid128ActuatorBusSupervisor
-        from .high_dim_action_token_arbiter import ActionToken10kLayout, BernsteinActionTokenArbiter
-        from .semantic_video_bottleneck_guard import SemanticVideoBottleneckShield
+        """Execute one governed `20 Hz` (`50 ms`) `10,000-D` / `3,200-D` action-token cycle via `ControlSession`."""
+        from .action_token_session import ControlSession
 
         eff_now_ns = time.monotonic_ns() if now_ns is None else int(now_ns)
-        auth_q16 = 65_536
-        sem_rep: Optional[Dict[str, Any]] = None
-        if bottleneck_frame is not None:
-            shield = bottleneck_shield or SemanticVideoBottleneckShield()
-            sem_rep = shield.evaluate(
-                bottleneck_frame,
-                now_ns=eff_now_ns,
-                joint_velocities_rad_s=live_dq,
-                proprioceptive_collision=proprioceptive_collision,
-                gmo_residual_nm=gmo_residual_nm,
+        n_act = min(128, self.profile.n_dof)
+        c_act = int(coords_per_actuator)
+
+        session: Optional[ControlSession] = getattr(self, "_action_token_session", None)
+        if session is None or session.n_actuators != n_act:
+            session = ControlSession(
+                profile=self.profile,
+                n_actuators=n_act,
+                coords_per_actuator=c_act,
+                bus_supervisor=bus_supervisor,
                 use_native=use_native,
             )
-            if not sem_rep["admit_to_transformer"]:
-                return {
-                    "allowed": False,
-                    "action": "safe_stop_tail",
-                    "reason": sem_rep["reason"],
-                    "semantic_bottleneck": sem_rep,
-                    "token_admission": None,
-                    "bus_report": None,
-                    "apfx_v3_seq": None,
-                    "vla_token_witness": None,
-                }
-            auth_q16 = int(sem_rep["authority_scale_q16"])
+            self._action_token_session = session
 
-        eff_arbiter = arbiter or BernsteinActionTokenArbiter(
-            layout=ActionToken10kLayout(
-                n_actuators=min(128, self.profile.n_dof),
-                coords_per_actuator=int(coords_per_actuator),
-            ),
-            q_min=self.profile.q_min[: min(128, self.profile.n_dof)],
-            q_max=self.profile.q_max[: min(128, self.profile.n_dof)],
-            dq_max=self.profile.dq_max[: min(128, self.profile.n_dof)],
-        )
-        adm = eff_arbiter.admit_token(
-            raw_token,
+        # Use caller-supplied arbiter/bus/slots without replacing session's persistent shield!
+        if arbiter is not None:
+            session.arbiter = arbiter
+        if bus_supervisor is not None:
+            session.bus_supervisor = bus_supervisor
+
+        ticket, sem_rep = session.observe(
+            bottleneck_frame=bottleneck_frame,
             live_q=live_q,
             live_dq=live_dq,
-            authority_scale_q16=auth_q16,
-            semantic_digest=str(sem_rep["semantic_digest"]) if sem_rep else "",
-            cam_frame_set_hash=str(sem_rep["frame_set_sha256"]) if sem_rep else "",
+            now_ns=eff_now_ns,
+            stream_id=stream_id,
+            frame_seq=frame_seq,
+            proprioceptive_collision=proprioceptive_collision,
+            gmo_residual_nm=gmo_residual_nm,
+            bottleneck_shield=bottleneck_shield,
+            apfx_v4_slot=apfx_v4_slot,
             use_native=use_native,
         )
-        if not adm["admitted"]:
+        if ticket is None:
             return {
                 "allowed": False,
                 "action": "safe_stop_tail",
-                "reason": adm["reason"],
+                "reason": str((sem_rep or {}).get("reason", "semantic_bottleneck_rejected")),
+                "authority_scale_q16": 0,
                 "semantic_bottleneck": sem_rep,
-                "token_admission": adm,
+                "token_admission": None,
                 "bus_report": None,
                 "apfx_v3_seq": None,
+                "apfx_v4_seq": None,
+                "stop_generation": session.stop_generation,
+                "approved_command": None,
                 "vla_token_witness": None,
             }
 
-        mid_sample = eff_arbiter.evaluate_1khz(eff_arbiter.layout.token_duration_ms * 500_000)
-        eff_bus = bus_supervisor or ElectricHumanoid128ActuatorBusSupervisor()
-        bus_rep = eff_bus.evaluate_whole_body_step(
-            tau_cmd=mid_sample["tau_ff"],
-            dq=mid_sample["dq_des"],
-            allowed_joint_mask_u128=allowed_joint_mask_u128,
+        receipt = session.certify_and_publish(
+            raw_token,
+            ticket=ticket,
+            now_ns=eff_now_ns,
+            coords_per_actuator=c_act,
             bus_voltage_v=bus_voltage_v,
+            allowed_joint_mask_u128=allowed_joint_mask_u128,
+            bus_supervisor=bus_supervisor,
+            apfx_v4_slot=apfx_v4_slot,
+            apfx_v3_slot=apfx_v3_slot,
             use_native=use_native,
         )
-        apfx_seq = None
-        if bus_rep["ok"] and apfx_v3_slot is not None:
-            apfx_seq = apfx_v3_slot.write_spline_token(
-                adm["channels"],
-                t_issued_ns=eff_now_ns,
-                authority_q16=auth_q16,
-            )
-        witness = dict(adm["vla_token_witness"])
-        witness["regen_clamped"] = bool(bus_rep["regen_clamped"])
-        witness["bottleneck_verdict"] = int(sem_rep["verdict"]) if sem_rep else 0
+        witness = receipt.vla_token_witness
+        bus_rep = receipt.approved_command.bus_report if receipt.approved_command is not None else None
         if self.flight_recorder is not None:
             self.flight_recorder.record(
                 tick=self._tick,
                 timestamp_ns=eff_now_ns,
                 state={"robot_id": self.profile.robot_id, "mode": "world_action_token_10k"},
-                u_nominal={"token_dim": witness["token_dim"]},
-                u_filtered={"tau_safe_len": len(bus_rep["tau_safe"]), "regen_clamped": bus_rep["regen_clamped"]},
-                min_barrier_slack=0.0 if bus_rep["ok"] else -1.0,
+                u_nominal={"token_dim": witness.get("token_dim", n_act * c_act)},
+                u_filtered={
+                    "tau_safe_len": len(bus_rep["tau_safe"]) if bus_rep else 0,
+                    "regen_clamped": bool(bus_rep["regen_clamped"]) if bus_rep else False,
+                    "adjustment_applied": bool(witness.get("adjustment_applied", False)),
+                },
+                min_barrier_slack=0.0 if receipt.allowed else -1.0,
                 aci_q_hat=0.0,
-                token_id=witness["raw_action_token_sha256"][:16],
-                status="token10k:allow" if bus_rep["ok"] else "token10k:bus_deny",
+                token_id=str(witness.get("raw_action_token_sha256", ""))[:16],
+                status="token10k:allow" if receipt.allowed else "token10k:deny",
             )
         return {
-            "allowed": bool(bus_rep["ok"]),
-            "action": "allow" if bus_rep["ok"] else "safe_stop_tail",
-            "reason": "world_action_token_10k_certified" if bus_rep["ok"] else "electric_128dof_bus_denied",
-            "authority_scale_q16": auth_q16,
+            "allowed": bool(receipt.allowed),
+            "action": "allow" if receipt.allowed else "safe_stop_tail",
+            "reason": receipt.reason,
+            "authority_scale_q16": ticket.authority_scale_q16,
             "semantic_bottleneck": sem_rep,
-            "token_admission": {k: v for k, v in adm.items() if k != "channels"},
+            "token_admission": {
+                "admitted": receipt.allowed,
+                "verdict": 0 if receipt.allowed else int(witness.get("verdict", 1)),
+                "reason": receipt.reason,
+                "token_dim": witness.get("token_dim", n_act * c_act),
+                "n_actuators": n_act,
+            },
             "bus_report": bus_rep,
-            "apfx_v3_seq": apfx_seq,
+            "apfx_v3_seq": receipt.committed_seq_v3,
+            "apfx_v4_seq": receipt.committed_seq_v4,
+            "stop_generation": receipt.stop_generation,
+            "approved_command": receipt.approved_command,
             "vla_token_witness": witness,
         }
 

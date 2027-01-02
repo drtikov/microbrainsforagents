@@ -13,13 +13,25 @@ import time
 from typing import Any, Dict, List, Optional, Union
 import numpy as np
 
+from .vector_space_contract import VectorSpaceDescriptor
+
 class HyperdimensionalVSAEngine:
     """Performs holographic composition and algebraic binding of symbolic tool vectors."""
 
     _instance: Optional[HyperdimensionalVSAEngine] = None
 
     def __init__(self, hd_dim: int = 128):
-        self.hd_dim = hd_dim
+        self.hd_dim = int(hd_dim)
+        self.space_descriptor = VectorSpaceDescriptor(
+            space_id=f"aetheris.hrr_{self.hd_dim}",
+            revision=2,
+            dimension=self.hd_dim,
+            algebra_kind="HRR_CIRCULAR_REAL",
+            dtype="float32",
+            metric="cosine",
+            normalization="unit_l2",
+            authority_class="advisory_only",
+        )
         self.symbol_memory: Dict[str, np.ndarray] = {}
 
     @classmethod
@@ -79,33 +91,41 @@ class HyperdimensionalVSAEngine:
         return total / (norm if norm > 1e-9 else 1.0)
 
     def compose_tool_pipeline(self, tool_names: List[str], role_tags: List[str]) -> Dict[str, Any]:
-        """Composes a multi-step tool pipeline into a single holographic hypervector."""
+        """Composes an order-sensitive multi-step tool pipeline into one holographic hypervector."""
+        if not tool_names or not role_tags or len(tool_names) != len(role_tags):
+            raise ValueError("tool_names and role_tags must be non-empty and have equal length")
         t0 = time.perf_counter()
         bound_pairs = []
-        for t, r in zip(tool_names, role_tags):
+        step_keys = []
+        for step_idx, (t, r) in enumerate(zip(tool_names, role_tags)):
             v_t = self.get_or_create_symbol(t)
             v_r = self.get_or_create_symbol(r)
-            bound = self.bind_symbols(v_t, v_r)
+            v_pos_role = np.roll(v_r, shift=(step_idx * 7) % self.hd_dim)
+            bound = self.bind_symbols(v_t, v_pos_role)
             bound_pairs.append(bound)
+            step_keys.append((step_idx, t, r, v_pos_role))
 
         holographic_representation = self.bundle_symbols(bound_pairs)
 
-        # Unbind each role tag before checking tool resonance
-        resonances = {}
-        for t, r in zip(tool_names, role_tags):
+        step_resonances: List[Dict[str, Any]] = []
+        resonances: Dict[str, float] = {}
+        for step_idx, t, r, v_pos_role in step_keys:
             vt = self.get_or_create_symbol(t)
-            vr = self.get_or_create_symbol(r)
-            unbound = self.unbind_symbols(holographic_representation, vr)
-            cos = float(np.dot(unbound, vt))
-            resonances[t] = round(cos, 4)
+            unbound = self.unbind_symbols(holographic_representation, v_pos_role)
+            cos = round(float(np.dot(unbound, vt)), 4)
+            step_resonances.append({"step": step_idx, "tool": t, "role": r, "resonance": cos})
+            resonances[t] = max(resonances.get(t, -1.0), cos)
 
         return {
             "status": "composed_success",
-            "tools_bundled": tool_names,
-            "roles_bound": role_tags,
+            "tools_bundled": list(tool_names),
+            "roles_bound": list(role_tags),
             "hd_dim": self.hd_dim,
+            "space_digest": self.space_descriptor.descriptor_digest(),
             "holographic_vector": holographic_representation.tolist(),
+            "step_resonances": step_resonances,
             "constituent_resonances": resonances,
+            "authority": False,
             "composition_latency_us": round((time.perf_counter() - t0) * 1e6, 2),
         }
 
@@ -120,23 +140,22 @@ class HyperdimensionalVSAEngine:
         top_k_factors: int = 1,
     ) -> Dict[str, Any]:
         """
-        2025-2026 SOTA Resonator Network Factorization with Explaining-Away:
-        Decodes up to `top_k_factors` bound factor pairs (tool x role) from a superposed
-        composite hypervector without combinatorial search, subtracting each converged
-        constituent ("explaining away") before isolating subsequent factors.
+        Resonator Network Factorization with Explaining-Away, strict dimension validation,
+        and runner-up `ambiguity_gap` reporting (zero silent padding or truncation).
         """
         t0 = time.perf_counter()
         if not candidate_tools or not candidate_roles:
-            return {"status": "skipped_empty_codebook"}
+            return {"status": "skipped_empty_codebook", "authority": False}
 
-        s = np.asarray(composite_vec, dtype=np.float32).flatten()
-        if len(s) < self.hd_dim:
-            s = np.pad(s, (0, self.hd_dim - len(s)))
-        else:
-            s = s[: self.hd_dim]
+        s = np.asarray(composite_vec, dtype=np.float32)
+        if s.ndim != 1 or int(s.size) != self.hd_dim:
+            raise ValueError(f"composite_vec dimension {s.shape} does not match hd_dim={self.hd_dim}")
+        if not bool(np.all(np.isfinite(s))):
+            raise ValueError("composite_vec contains non-finite values")
         s_norm = float(np.linalg.norm(s))
-        if s_norm > 1e-9:
-            s = s / s_norm
+        if s_norm <= 1e-9:
+            raise ValueError("composite_vec has zero norm")
+        s = s / s_norm
 
         t_mat = np.stack([self.get_or_create_symbol(t) for t in candidate_tools], axis=0)
         r_mat = np.stack([self.get_or_create_symbol(r) for r in candidate_roles], axis=0)
@@ -179,18 +198,24 @@ class HyperdimensionalVSAEngine:
                     break
                 t_hat, r_hat = t_next, r_next
 
+            sorted_t = np.sort(sims_t)[::-1]
+            sorted_r = np.sort(sims_r)[::-1]
             best_t_idx = int(np.argmax(sims_t))
             best_r_idx = int(np.argmax(sims_r))
+            gap_t = float(sorted_t[0] - sorted_t[1]) if len(sorted_t) > 1 else float(sorted_t[0])
+            gap_r = float(sorted_r[0] - sorted_r[1]) if len(sorted_r) > 1 else float(sorted_r[0])
             decoded_factors.append({
                 "tool": candidate_tools[best_t_idx],
                 "role": candidate_roles[best_r_idx],
                 "tool_resonance": round(float(sims_t[best_t_idx]), 4),
                 "role_resonance": round(float(sims_r[best_r_idx]), 4),
+                "tool_ambiguity_gap": round(gap_t, 4),
+                "role_ambiguity_gap": round(gap_r, 4),
+                "ambiguous": bool(gap_t < 0.05 or gap_r < 0.05),
                 "iterations": iters,
                 "converged": converged,
             })
 
-            # Explain away converged bound factor pair from composite residual
             if factor_idx + 1 < n_factors:
                 bound_est = self.bind_symbols(t_mat[best_t_idx], r_mat[best_r_idx])
                 proj = float(np.dot(s_residual, bound_est))
@@ -206,9 +231,13 @@ class HyperdimensionalVSAEngine:
             "best_role": primary["role"],
             "tool_resonance": primary["tool_resonance"],
             "role_resonance": primary["role_resonance"],
+            "tool_ambiguity_gap": primary["tool_ambiguity_gap"],
+            "role_ambiguity_gap": primary["role_ambiguity_gap"],
+            "ambiguous": primary["ambiguous"],
             "iterations_used": primary["iterations"],
             "converged": primary["converged"],
             "decoded_factors": decoded_factors,
+            "authority": False,
             "latency_us": round((time.perf_counter() - t0) * 1e6, 2),
         }
 

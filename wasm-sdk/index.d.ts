@@ -177,6 +177,11 @@ export interface AetherisWasmGate {
    * and `128-DoF` (`u128`) electric humanoid bidirectional bus / regen-OVP / tendon TCB.
    */
   evalWorldActionTokenAnd128Dof(payload: string | Record<string, unknown>): Record<string, unknown>;
+  /**
+   * Evaluate `v0.61.0` whole-channel two-segment Bernstein bounds, vector-space compatibility firewall,
+   * and `10,240-bit` (`320 x u32`) packed-HDC Hamming distance.
+   */
+  evalCanonicalCommandAndVectorTcb(payload: string | Record<string, unknown>): Record<string, unknown>;
 }
 
 /**

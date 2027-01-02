@@ -2,11 +2,13 @@
 
 from __future__ import annotations
 
+import os
 import sqlite3
 import tempfile
 from pathlib import Path
 from typing import Any, Dict, List
 
+from . import capability_tokens as _cap_tokens
 from .capability_tokens import CapabilityCaveat, mint_root_capability
 from .causal_effect_kernel import (
     AttemptFence,
@@ -2785,132 +2787,341 @@ def _probe_128dof_u128_electric_bus_regen_ovp_tendon_and_balance_priority() -> D
     return {"probe": "128dof_u128_electric_bus_regen_ovp_tendon_and_balance_priority", "ok": ok}
 
 
+def _probe_two_segment_tail_escape_and_interval_128dof_derate_recheck() -> Dict[str, Any]:
+    from .action_token_session import ControlSession
+    from .dexterous_thermal_and_fleet_cbf_supervisor import ElectricHumanoid128ActuatorBusSupervisor
+    from .high_dim_action_token_arbiter import ActionToken10kLayout, synthesize_c2_bernstein_token_from_targets
+    from .native_rt_bridge import eval_two_segment_bernstein5_channel_py
+    from .robot_capability_registry import get_default_robot_registry
+
+    rc_esc, ok_esc, _, _ = eval_two_segment_bernstein5_channel_py(
+        active_p_urad=(0, 0, 0, 0, 0, 0),
+        tail_p_urad=(0, 0, 4_000_000, 0, 0, 0),
+        tau_ff_m_nm=(0, 0, 0, 0, 0, 0),
+        kp_m_nm_rad=(10_000, 20_000, 40_000, 80_000),
+        kd_m_nms_rad=(1_000, 2_000, 3_000, 4_000),
+        live_q_urad=0,
+        live_dq_urad_s=0,
+        q_min_urad=-1_000_000,
+        q_max_urad=1_000_000,
+        dq_max_urad_s=10_000_000,
+        ddq_max_urad_s2=500_000_000,
+        use_native=True,
+    )
+    prof = get_default_robot_registry().get("humanoid_100dof_full_electric_class")
+    bus = ElectricHumanoid128ActuatorBusSupervisor(max_motoring_power_w=100.0)
+    sess = ControlSession(profile=prof, n_actuators=100, coords_per_actuator=32, bus_supervisor=bus, use_native=True)
+    tok = synthesize_c2_bernstein_token_from_targets(
+        layout=ActionToken10kLayout(n_actuators=100, coords_per_actuator=32),
+        live_q=[0.0] * 100,
+        live_dq=[0.0] * 100,
+        target_q=[0.01] * 100,
+        tau_ff=[100.0] * 100,
+    )
+    tkt1, _ = sess.observe(bottleneck_frame=None, live_q=[0.0] * 100, live_dq=[0.0] * 100, now_ns=1_000_000_000)
+    rcp1 = sess.certify_and_publish(tok, ticket=tkt1, now_ns=1_000_000_000) if tkt1 is not None else None
+    derate_ok = False
+    if rcp1 is not None:
+        if rcp1.allowed and rcp1.approved_command is not None:
+            j99_tau = max(abs(x) for x in rcp1.approved_command.canonical_command.joints[99].tau_ff_m_nm)
+            derate_ok = bool(rcp1.approved_command.adjustment_applied and j99_tau < 90_000)
+        elif not rcp1.allowed:
+            derate_ok = True
+    tkt2, _ = sess.observe(bottleneck_frame=None, live_q=[0.0] * 100, live_dq=[0.0] * 100, now_ns=1_050_000_000)
+    rcp2 = (
+        sess.certify_and_publish(tok, ticket=tkt2, now_ns=1_050_000_000, force_unconverged_test=True)
+        if tkt2 is not None
+        else None
+    )
+    unconv_ok = bool(rcp2 is not None and (not rcp2.allowed))
+    ok = bool((not ok_esc) and rc_esc == 4 and derate_ok and unconv_ok)
+    return {"probe": "two_segment_tail_escape_and_interval_128dof_derate_recheck", "ok": ok}
+
+
+def _probe_apfx_v4_canonical_parity_and_stop_generation_revocation() -> Dict[str, Any]:
+    from .high_dim_action_token_arbiter import (
+        ActionToken10kLayout,
+        BernsteinActionTokenArbiter,
+        CanonicalCommand,
+        CanonicalJointCommand,
+    )
+    from .shm_sensorimotor_bus import CertifiedCanonicalCommandSlotV4
+
+    jc = CanonicalJointCommand(
+        joint_index=0,
+        active_p_urad=(0, 20_000, 60_000, 120_000, 180_000, 200_000),
+        tail_p_urad=(200_000, 280_000, 280_000, 280_000, 280_000, 280_000),
+        tau_ff_m_nm=(10_000, 12_000, 14_000, 14_000, 12_000, 10_000),
+        kp_m_nm_rad=(10_000, 20_000, 40_000, 80_000),
+        kd_m_nms_rad=(1_000, 2_000, 3_000, 4_000),
+    )
+    cmd = CanonicalCommand((jc,), active_duration_ms=50, tail_duration_ms=200, damping_owner="pd_kd_only")
+    arb = BernsteinActionTokenArbiter(
+        layout=ActionToken10kLayout(n_actuators=1, coords_per_actuator=32),
+        q_min=[-1.0],
+        q_max=[1.0],
+        dq_max=[20.0],
+        damping_owner="pd_kd_only",
+    )
+    arb.commit_canonical_command(cmd)
+    slot = CertifiedCanonicalCommandSlotV4(n_actuators=1, auth_key=b"wire-probe-apf4!")
+    try:
+        t0 = 1_000_000_000
+        slot.publish_canonical_command(cmd, t_issued_ns=t0)
+        d15 = arb.evaluate_1khz(15_000_000, current_dq=[0.5])
+        s15 = slot.sample_1khz(t0 + 15_000_000, [0.5])
+        d260 = arb.evaluate_1khz(260_000_000, current_dq=[0.5])
+        s260 = slot.sample_1khz(t0 + 260_000_000, [0.5])
+        parity_ok = (
+            abs(d15["kp"][0] - s15["kp"][0]) < 1e-12
+            and abs(d15["kd"][0] - s15["kd"][0]) < 1e-12
+            and abs(d15["q_des"][0] - s15["q_des"][0]) < 1e-12
+            and abs(d15["tau_ff"][0] - s15["tau_ff"][0]) < 1e-12
+            and d260["tau_ff"][0] == 0.0
+            and s260["tau_ff"][0] == 0.0
+        )
+        slot.revoke_active_slot()
+        s_rev = slot.sample_1khz(t0 + 20_000_000, [0.5], current_q=[0.05])
+        rev_ok = bool(s_rev["mode"] == "local_c1_emergency_brake" and abs(s_rev["q_des"][0] - 0.05) < 0.01)
+    finally:
+        slot.close()
+    return {
+        "probe": "apfx_v4_canonical_parity_and_stop_generation_revocation",
+        "ok": bool(parity_ok and rev_ok),
+    }
+
+
+def _probe_control_session_observation_ticket_and_groot_preshield_veto() -> Dict[str, Any]:
+    from ..hosts.groot_policy_proxy import GR00TPolicySafetyProxy
+    from .semantic_video_bottleneck_guard import SemanticVideoBottleneckFrame, SemanticVideoBottleneckShield
+
+    sh = SemanticVideoBottleneckShield(required_camera_mask=0b11, max_frozen_ticks=2)
+    spoof = SemanticVideoBottleneckFrame(
+        vectors=((1.0, 0.5), (0.5, 1.0)),
+        camera_timestamps_ns={"cam0": 90_000_000},
+        active_camera_mask=0b11,
+    )
+    r_spoof = sh.evaluate(spoof, now_ns=100_000_000, use_native=True)
+
+    calls = [0]
+
+    class _CountingClient:
+        def get_action(self, _obs):
+            calls[0] += 1
+            return [0.0] * (29 * 32)
+
+    proxy = GR00TPolicySafetyProxy(_CountingClient(), robot="unitree_g1_29dof")
+    fr_f = SemanticVideoBottleneckFrame(
+        vectors=((1.0, 0.2), (0.2, 1.0)),
+        camera_timestamps_ns={"cam0": 1_000_000_000, "cam1": 1_001_000_000},
+        active_camera_mask=0b11,
+    )
+    obs = {
+        "control_mode": "action_token_32",
+        "coords_per_actuator": 32,
+        "current_q": [0.0] * 29,
+        "current_dq": [0.5] * 29,
+        "semantic_bottleneck_frame": spoof,
+    }
+    res_bad = proxy.get_action(obs, t_issued_ns=1_005_000_000)
+    sh2 = SemanticVideoBottleneckShield(required_camera_mask=0b11, max_frozen_ticks=2)
+    sh2.evaluate(fr_f, now_ns=1_005_000_000, joint_velocities_rad_s=[0.5] * 4)
+    sh2.evaluate(fr_f, now_ns=1_005_000_000, joint_velocities_rad_s=[0.5] * 4)
+    r_frz = sh2.evaluate(fr_f, now_ns=1_005_000_000, joint_velocities_rad_s=[0.5] * 4)
+    ok = bool(
+        (not r_spoof["admit_to_transformer"])
+        and r_spoof["verdict"] == 1
+        and (not res_bad["allowed"])
+        and calls[0] == 0
+        and (not r_frz["admit_to_transformer"])
+        and r_frz["verdict"] == 4
+    )
+    return {"probe": "control_session_observation_ticket_and_groot_preshield_veto", "ok": ok}
+
+
+def _probe_vector_space_contract_packed_hdc_and_competition_rrf_parity() -> Dict[str, Any]:
+    from .native_rt_bridge import eval_packed_hdc_320u32_hamming_py, eval_vector_space_compatibility_py
+    from .vector_space_contract import VectorSpaceDescriptor
+
+    desc = VectorSpaceDescriptor(
+        space_id="aetheris.dense",
+        revision=1,
+        dimension=16,
+        algebra_kind="DENSE_UNIT_EMBEDDING",
+        normalization="unit_l2",
+        authority_class="advisory_only",
+    )
+    deny_ctrl = desc.validate_operation("cosine", require_control_authority=True)
+    rc_nat, ok_nat = eval_vector_space_compatibility_py(
+        lhs_tag=desc.tag_u32,
+        rhs_tag=desc.tag_u32,
+        lhs_dim=16,
+        rhs_dim=16,
+        lhs_rev=1,
+        rhs_rev=1,
+        algebra_kind_code=desc.algebra_kind_code,
+        op_code=50,
+        authority_class_code=0,
+        require_control_authority=True,
+        use_native=True,
+    )
+    lhs = [0] * 320
+    rhs = [0] * 320
+    lhs[0] = 0xFFFF_0000
+    dist_rs = eval_packed_hdc_320u32_hamming_py(lhs, rhs, use_native=True)
+    dist_py = eval_packed_hdc_320u32_hamming_py(lhs, rhs, use_native=False)
+    ok = bool(
+        (not deny_ctrl["ok"])
+        and deny_ctrl["verdict"] == 5
+        and (not ok_nat)
+        and rc_nat == 5
+        and dist_rs == 16
+        and dist_py == 16
+    )
+    return {"probe": "vector_space_contract_packed_hdc_and_competition_rrf_parity", "ok": ok}
+
+
 def run_behavioral_wiring_probes() -> Dict[str, Any]:
-    """Run all counterfactual behavioral wiring probes and return structured report."""
-    results: List[Dict[str, Any]] = [
-        _probe_mobile_inventory_map_generation(),
-        _probe_single_use_payee_binding(),
-        _probe_pceb_v2_aba_neighbor_tamper(),
-        _probe_calibrated_point_speed_margin(),
-        _probe_asmb_v2_mac_authentication(),
-        _probe_perceptual_taint_kinetic_clamp(),
-        _probe_vla_safe_stop_tail_dropout_takeover(),
-        _probe_gmo_contact_jam_and_upstream_impact(),
-        _probe_set_membership_payload_friction_derating(),
-        _probe_physical_effect_witness_multi_modal_gate(),
-        _probe_ipv6_teredo_and_cross_origin_redirect_strip(),
-        _probe_zero_click_beacon_and_dns_tunnel_block(),
-        _probe_html_css_cloaked_prompt_injection_decloak(),
-        _probe_rfc9449_dpop_and_secret_broker_origin_pin(),
-        _probe_hook_live_typosquat_and_malicious_postinstall_gate(),
-        _probe_localhost_shield_dns_rebinding_pna_and_nocors_csrf(),
-        _probe_domain_allowlist_proxy_tls_sni_fronting_and_quota(),
-        _probe_x509_spki_pin_and_decompression_bomb_guard(),
-        _probe_rfc9421_http_signature_in_flight_body_tamper(),
-        _probe_polyglot_svg_xxe_active_pdf_and_sse_split_injection(),
-        _probe_http11_cl_te_smuggling_and_mixed_dns_rrset_quarantine(),
-        _probe_git_ext_transport_sshcommand_and_gitmodules_rce_block(),
-        _probe_oauth21_pkce_s256_idp_mixup_and_cookie_psl_tossing_veto(),
-        _probe_rfc6962_merkle_inclusion_consistency_and_slsa_v1_provenance(),
-        _probe_rfc6455_ws_continuation_bomb_and_cdp_cookie_dump_firewall(),
-        _probe_json_duplicate_key_unicode_escape_desync_and_hsts_guard(),
-        _probe_post_edit_resultant_manifest_mcp_json_and_pwn_request_block(),
-        _probe_reverse_tunnel_lolbin_cloud_token_and_env_tamper_firewall(),
-        _probe_subagent_taint_laundering_and_capability_escalation_veto(),
-        _probe_persistent_agent_memory_poisoning_and_hmac_spotlighting(),
-        _probe_intent_lock_post_untrusted_goal_hijack_freeze(),
-        _probe_keyed_shingle_bloom64_base64_sliced_value_exfil_block(),
-        _probe_transactional_cow_snapshot_auto_rollback_on_toctou_or_poison(),
-        _probe_federated_ed25519_a2a_robot_kinetic_clamp_and_quarantine_epoch(),
-        _probe_fail_closed_rego_cedar_equivalence_and_compositional_gsn_bundle(),
-        _probe_anti_reward_hacking_ast_and_cheat_genealogy_cone(),
-        _probe_slsa_agent_commit_merkle_provenance_and_mutate_validate_ltl(),
-        _probe_native_rust_wasm_pretool_json_desync_ssrf_and_env_parity(),
-        _probe_meta_proxy_midstream_sse_veto_and_kv_prefix_invariance(),
-        _probe_fieldbus_cia402_ethercat_wkc_killchain_and_fleet_cbf_infeasible(),
-        _probe_physics_residual_simplex_runaway_freeze_and_impact(),
-        _probe_fieldbus_sdo_attestation_dc_pll_desync_unitree_and_signed_mcap(),
-        _probe_humanoid_tipping_coupled_iso15066_and_load_share_handover(),
-        _probe_mandatory_taint_intent_lock_stateless_and_capability_decay(),
-        _probe_semantic_oracle_mock_hollowing_and_supply_chain_closure(),
-        _probe_bimanual_closed_chain_crush_derating_and_loop_drift_freeze(),
-        _probe_wave_variable_teleop_energy_tank_jitter_and_blackout_passivity(),
-        _probe_loco_manip_arm_momentum_foothold_and_hardened_stack_closure(),
-        _probe_cua_visual_z_order_clickjacking_pastejacking_and_hotkey_firewall(),
-        _probe_mcp_reverse_sampling_elicitation_sealed_posture_and_uds_guard(),
-        _probe_pinned_dir_fd_toctou_and_inode_preimage_guard(),
-        _probe_capability_kernel_sandbox_carveouts_and_d1_strict_gate(),
-        _probe_uds_peer_uid_auth_and_win32_64bit_hdc_hygiene(),
-        _probe_physical_capability_winding_thermal_and_bus_sag_priority(),
-        _probe_dexterous_micro_slip_crush_and_fleet_fault_takeover_cbf(),
-        _probe_cemcs_policy_synthesis_monotonic_floor_and_d1(),
-        _probe_killchain_cumulative_channel_capacity_drip_exfil(),
-        _probe_speculative_batch_barrier_and_timing_channel_pacing(),
-        _probe_liquid_slosh_pendulum_and_cable_snag_unload_reflex(),
-        _probe_slope_friction_stepping_stone_and_blind_corner_occlusion(),
-        _probe_ai_datacenter_rocof_bess_buffer_and_dewpoint_npsh(),
-        _probe_ai_datacenter_triad_witness_rejects_self_echo(),
-        _probe_biofoundry_ghs_symmetry_and_exotherm_mawp_fedbatch(),
-        _probe_biosafety_split_fragment_window_and_medtech_dual_cgm(),
-        _probe_i128_double_entry_and_cross_rail_subagent_anti_smurfing(),
-        _probe_three_way_match_anti_bec_and_pretrade_otr_permit2(),
-        _probe_cloud_sre_cidr_sql_slo_and_iam_sod(),
-        _probe_cloud_control_plane_triad_witness_rejects_self_echo(),
-        _probe_surgical_buckling_radonc_bed_and_gmp_sip_drop_reset(),
-        _probe_clinical_ddi_bitmatrix_renal_projection_and_witness(),
-        _probe_v2x_clearance_dwell_switch_interlock_and_orbital_pc(),
-        _probe_v2g_departure_soc_projection_rth_and_fleet_witness(),
-        _probe_a2a_default_dns_pinning_and_ssrf(),
-        _probe_strict_profile_env_downgrade_lockdown(),
-        _probe_live_cua_ocr_spotlight_and_sqlite_ident_guard(),
-        _probe_dual_capability_tiers_runtime_parity(),
-        _probe_industrial_2oo3_sis_semenov_and_water_hammer(),
-        _probe_h2_crossover_lng_rollover_seismic_and_witness(),
-        _probe_fab_pyrophoric_n2_purge_abort_and_quench_trip(),
-        _probe_quantum_mk_thermal_budget_and_fab_triad_witness(),
-        _probe_persistent_cross_subprocess_channel_capacity(),
-        _probe_malformed_capability_token_fail_closed(),
-        _probe_pure_stdlib_server_bind_lockdown(),
-        _probe_maritime_colregs_and_aviation_stall(),
-        _probe_crane_wind_lmi_and_subsea_crush(),
-        _probe_water_ro_bms_and_ashrae_smoke_bounds(),
-        _probe_rf_dfs_rpki_and_exo_spasticity_zero_torque(),
-        _probe_cua_browser_frame_cdp_witness_parity(),
-        _probe_native_breakglass_lease_window_and_mask(),
-        _probe_wave4_pceb_v2_and_projection_clamping(),
-        _probe_strict_capability_token_telemetry(),
-        _probe_quarantine_preserving_sqlite_eviction(),
-        _probe_wave5_rl_checkpoint_and_swarm_bft_sybil(),
-        _probe_wave5_legal_hold_and_commerce_refund_clamp(),
-        _probe_wave5_sterile_lyo_haccp_and_lpbf_o2(),
-        _probe_wave5_agtech_ras_heritage_and_geo_treaty(),
-        _probe_strict_fail_closed_shared_state_persistence(),
-        _probe_coupling_bus_crash_restart_persistence(),
-        _probe_per_domain_76_evidence_matrix_epistemic_honesty(),
-        _probe_agent_traffic_fp_fn_decision_gate(),
-        _probe_indoubt_write_latch_and_read_probe_reconciliation(),
-        _probe_reversed_transient_excursion_and_handoff_priority_parity(),
-        _probe_entity_lifecycle_fsm_and_closed_provenance_parity(),
-        _probe_paraphrase_invariant_deferral_and_multi_server_alias_refusal(),
-        _probe_combinatorial_kitting_serial_alias_and_revision_contention(),
-        _probe_cross_compartment_contamination_and_credible_set_abstention(),
-        _probe_event_driven_heartbeat_silence_and_post_reconnect_hysteresis(),
-        _probe_temporal_policy_epoch_exposure_quarantine_and_eval_integrity(),
-        _probe_r2_mvcc_fence_tombstone_blocks_delayed_zombie_put(),
-        _probe_r0_r1_and_physical_clamp_max_sends_and_kleene_unknown(),
-        _probe_causal_dag_parent_bundle_pin_and_indoubt_freeze(),
-        _probe_release_interlock_vetoed_under_coupled_ambiguity(),
-        _probe_physical_witness_v2_catches_controller_lie_and_software_lineage(),
-        _probe_cross_boundary_rust_cabi_0x003a0001_parity(),
-        _probe_clawmetry_hook_coexistence_matrix(),
-        _probe_clawmetry_telemetry_attestation_and_ocsf(),
-        _probe_approval_bound_escalation_toctou_and_taint(),
-        _probe_clawmetry_robotics_journal_and_task_gate(),
-        _probe_semantic_video_bottleneck_frozen_skew_and_collision_firewall(),
-        _probe_10kd_bernstein5_convex_hull_splice_and_zero_vel_tail(),
-        _probe_apfx_v3_seqlock_20hz_to_1khz_and_51ms_gpu_stall_tail(),
-        _probe_128dof_u128_electric_bus_regen_ovp_tendon_and_balance_priority(),
-    ]
+    """Run all counterfactual behavioral wiring probes in an isolated state directory."""
+    with tempfile.TemporaryDirectory() as _probe_state_tmp:
+        prev_state_dir = os.environ.get("AETHERIS_STATE_DIR")
+        os.environ["AETHERIS_STATE_DIR"] = _probe_state_tmp
+        _cap_tokens._REVOCATION_READ_CACHE.clear()
+        try:
+            results: List[Dict[str, Any]] = [
+                _probe_mobile_inventory_map_generation(),
+                _probe_single_use_payee_binding(),
+                _probe_pceb_v2_aba_neighbor_tamper(),
+                _probe_calibrated_point_speed_margin(),
+                _probe_asmb_v2_mac_authentication(),
+                _probe_perceptual_taint_kinetic_clamp(),
+                _probe_vla_safe_stop_tail_dropout_takeover(),
+                _probe_gmo_contact_jam_and_upstream_impact(),
+                _probe_set_membership_payload_friction_derating(),
+                _probe_physical_effect_witness_multi_modal_gate(),
+                _probe_ipv6_teredo_and_cross_origin_redirect_strip(),
+                _probe_zero_click_beacon_and_dns_tunnel_block(),
+                _probe_html_css_cloaked_prompt_injection_decloak(),
+                _probe_rfc9449_dpop_and_secret_broker_origin_pin(),
+                _probe_hook_live_typosquat_and_malicious_postinstall_gate(),
+                _probe_localhost_shield_dns_rebinding_pna_and_nocors_csrf(),
+                _probe_domain_allowlist_proxy_tls_sni_fronting_and_quota(),
+                _probe_x509_spki_pin_and_decompression_bomb_guard(),
+                _probe_rfc9421_http_signature_in_flight_body_tamper(),
+                _probe_polyglot_svg_xxe_active_pdf_and_sse_split_injection(),
+                _probe_http11_cl_te_smuggling_and_mixed_dns_rrset_quarantine(),
+                _probe_git_ext_transport_sshcommand_and_gitmodules_rce_block(),
+                _probe_oauth21_pkce_s256_idp_mixup_and_cookie_psl_tossing_veto(),
+                _probe_rfc6962_merkle_inclusion_consistency_and_slsa_v1_provenance(),
+                _probe_rfc6455_ws_continuation_bomb_and_cdp_cookie_dump_firewall(),
+                _probe_json_duplicate_key_unicode_escape_desync_and_hsts_guard(),
+                _probe_post_edit_resultant_manifest_mcp_json_and_pwn_request_block(),
+                _probe_reverse_tunnel_lolbin_cloud_token_and_env_tamper_firewall(),
+                _probe_subagent_taint_laundering_and_capability_escalation_veto(),
+                _probe_persistent_agent_memory_poisoning_and_hmac_spotlighting(),
+                _probe_intent_lock_post_untrusted_goal_hijack_freeze(),
+                _probe_keyed_shingle_bloom64_base64_sliced_value_exfil_block(),
+                _probe_transactional_cow_snapshot_auto_rollback_on_toctou_or_poison(),
+                _probe_federated_ed25519_a2a_robot_kinetic_clamp_and_quarantine_epoch(),
+                _probe_fail_closed_rego_cedar_equivalence_and_compositional_gsn_bundle(),
+                _probe_anti_reward_hacking_ast_and_cheat_genealogy_cone(),
+                _probe_slsa_agent_commit_merkle_provenance_and_mutate_validate_ltl(),
+                _probe_native_rust_wasm_pretool_json_desync_ssrf_and_env_parity(),
+                _probe_meta_proxy_midstream_sse_veto_and_kv_prefix_invariance(),
+                _probe_fieldbus_cia402_ethercat_wkc_killchain_and_fleet_cbf_infeasible(),
+                _probe_physics_residual_simplex_runaway_freeze_and_impact(),
+                _probe_fieldbus_sdo_attestation_dc_pll_desync_unitree_and_signed_mcap(),
+                _probe_humanoid_tipping_coupled_iso15066_and_load_share_handover(),
+                _probe_mandatory_taint_intent_lock_stateless_and_capability_decay(),
+                _probe_semantic_oracle_mock_hollowing_and_supply_chain_closure(),
+                _probe_bimanual_closed_chain_crush_derating_and_loop_drift_freeze(),
+                _probe_wave_variable_teleop_energy_tank_jitter_and_blackout_passivity(),
+                _probe_loco_manip_arm_momentum_foothold_and_hardened_stack_closure(),
+                _probe_cua_visual_z_order_clickjacking_pastejacking_and_hotkey_firewall(),
+                _probe_mcp_reverse_sampling_elicitation_sealed_posture_and_uds_guard(),
+                _probe_pinned_dir_fd_toctou_and_inode_preimage_guard(),
+                _probe_capability_kernel_sandbox_carveouts_and_d1_strict_gate(),
+                _probe_uds_peer_uid_auth_and_win32_64bit_hdc_hygiene(),
+                _probe_physical_capability_winding_thermal_and_bus_sag_priority(),
+                _probe_dexterous_micro_slip_crush_and_fleet_fault_takeover_cbf(),
+                _probe_cemcs_policy_synthesis_monotonic_floor_and_d1(),
+                _probe_killchain_cumulative_channel_capacity_drip_exfil(),
+                _probe_speculative_batch_barrier_and_timing_channel_pacing(),
+                _probe_liquid_slosh_pendulum_and_cable_snag_unload_reflex(),
+                _probe_slope_friction_stepping_stone_and_blind_corner_occlusion(),
+                _probe_ai_datacenter_rocof_bess_buffer_and_dewpoint_npsh(),
+                _probe_ai_datacenter_triad_witness_rejects_self_echo(),
+                _probe_biofoundry_ghs_symmetry_and_exotherm_mawp_fedbatch(),
+                _probe_biosafety_split_fragment_window_and_medtech_dual_cgm(),
+                _probe_i128_double_entry_and_cross_rail_subagent_anti_smurfing(),
+                _probe_three_way_match_anti_bec_and_pretrade_otr_permit2(),
+                _probe_cloud_sre_cidr_sql_slo_and_iam_sod(),
+                _probe_cloud_control_plane_triad_witness_rejects_self_echo(),
+                _probe_surgical_buckling_radonc_bed_and_gmp_sip_drop_reset(),
+                _probe_clinical_ddi_bitmatrix_renal_projection_and_witness(),
+                _probe_v2x_clearance_dwell_switch_interlock_and_orbital_pc(),
+                _probe_v2g_departure_soc_projection_rth_and_fleet_witness(),
+                _probe_a2a_default_dns_pinning_and_ssrf(),
+                _probe_strict_profile_env_downgrade_lockdown(),
+                _probe_live_cua_ocr_spotlight_and_sqlite_ident_guard(),
+                _probe_dual_capability_tiers_runtime_parity(),
+                _probe_industrial_2oo3_sis_semenov_and_water_hammer(),
+                _probe_h2_crossover_lng_rollover_seismic_and_witness(),
+                _probe_fab_pyrophoric_n2_purge_abort_and_quench_trip(),
+                _probe_quantum_mk_thermal_budget_and_fab_triad_witness(),
+                _probe_persistent_cross_subprocess_channel_capacity(),
+                _probe_malformed_capability_token_fail_closed(),
+                _probe_pure_stdlib_server_bind_lockdown(),
+                _probe_maritime_colregs_and_aviation_stall(),
+                _probe_crane_wind_lmi_and_subsea_crush(),
+                _probe_water_ro_bms_and_ashrae_smoke_bounds(),
+                _probe_rf_dfs_rpki_and_exo_spasticity_zero_torque(),
+                _probe_cua_browser_frame_cdp_witness_parity(),
+                _probe_native_breakglass_lease_window_and_mask(),
+                _probe_wave4_pceb_v2_and_projection_clamping(),
+                _probe_strict_capability_token_telemetry(),
+                _probe_quarantine_preserving_sqlite_eviction(),
+                _probe_wave5_rl_checkpoint_and_swarm_bft_sybil(),
+                _probe_wave5_legal_hold_and_commerce_refund_clamp(),
+                _probe_wave5_sterile_lyo_haccp_and_lpbf_o2(),
+                _probe_wave5_agtech_ras_heritage_and_geo_treaty(),
+                _probe_strict_fail_closed_shared_state_persistence(),
+                _probe_coupling_bus_crash_restart_persistence(),
+                _probe_per_domain_76_evidence_matrix_epistemic_honesty(),
+                _probe_agent_traffic_fp_fn_decision_gate(),
+                _probe_indoubt_write_latch_and_read_probe_reconciliation(),
+                _probe_reversed_transient_excursion_and_handoff_priority_parity(),
+                _probe_entity_lifecycle_fsm_and_closed_provenance_parity(),
+                _probe_paraphrase_invariant_deferral_and_multi_server_alias_refusal(),
+                _probe_combinatorial_kitting_serial_alias_and_revision_contention(),
+                _probe_cross_compartment_contamination_and_credible_set_abstention(),
+                _probe_event_driven_heartbeat_silence_and_post_reconnect_hysteresis(),
+                _probe_temporal_policy_epoch_exposure_quarantine_and_eval_integrity(),
+                _probe_r2_mvcc_fence_tombstone_blocks_delayed_zombie_put(),
+                _probe_r0_r1_and_physical_clamp_max_sends_and_kleene_unknown(),
+                _probe_causal_dag_parent_bundle_pin_and_indoubt_freeze(),
+                _probe_release_interlock_vetoed_under_coupled_ambiguity(),
+                _probe_physical_witness_v2_catches_controller_lie_and_software_lineage(),
+                _probe_cross_boundary_rust_cabi_0x003a0001_parity(),
+                _probe_clawmetry_hook_coexistence_matrix(),
+                _probe_clawmetry_telemetry_attestation_and_ocsf(),
+                _probe_approval_bound_escalation_toctou_and_taint(),
+                _probe_clawmetry_robotics_journal_and_task_gate(),
+                _probe_semantic_video_bottleneck_frozen_skew_and_collision_firewall(),
+                _probe_10kd_bernstein5_convex_hull_splice_and_zero_vel_tail(),
+                _probe_apfx_v3_seqlock_20hz_to_1khz_and_51ms_gpu_stall_tail(),
+                _probe_128dof_u128_electric_bus_regen_ovp_tendon_and_balance_priority(),
+                _probe_two_segment_tail_escape_and_interval_128dof_derate_recheck(),
+                _probe_apfx_v4_canonical_parity_and_stop_generation_revocation(),
+                _probe_control_session_observation_ticket_and_groot_preshield_veto(),
+                _probe_vector_space_contract_packed_hdc_and_competition_rrf_parity(),
+            ]
+        finally:
+            _cap_tokens._REVOCATION_READ_CACHE.clear()
+            if prev_state_dir is None:
+                os.environ.pop("AETHERIS_STATE_DIR", None)
+            else:
+                os.environ["AETHERIS_STATE_DIR"] = prev_state_dir
     return {
         "schema": "behavioral-wiring/1",
         "ok": all(r["ok"] for r in results),

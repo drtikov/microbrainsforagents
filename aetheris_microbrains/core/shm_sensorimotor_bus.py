@@ -1158,6 +1158,365 @@ class CertifiedSplineTokenSlot:
     def __enter__(self) -> "CertifiedSplineTokenSlot":
         return self
 
+    def __exit__(self, *_exc: object) -> None:
+        self.close()
+
+
+_APFX_V4_MAGIC = b"APF4"
+_APFX_V4_VERSION = 4
+_APFX_V4_PER_ACT_I64 = 26
+_APFX_V4_SEQ_AND_STOP_STRUCT = struct.Struct("<QQ")
+_APFX_V4_HDR_STRUCT = struct.Struct("<4sHHIQQQQIIQ32s32s16s")
+
+
+class CertifiedCanonicalCommandSlotV4:
+    """Lossless `APFX v4` Seqlock + `stop_generation` revocation latch for `CanonicalCommand`.
+
+    Carries all 26 exact `int64` control fields per actuator (`active_p[6]`, `tail_p[6]`,
+    `tau_ff[6]`, `kp[4]`, `kd[4]`, `208 B/actuator`, `20,800 B` @ `100` actuators),
+    `profile_digest32`, `joint_order_digest32`, `expiry_mono_ns`, `damping_owner`,
+    monotonic `stop_generation` revocation latch, and 128-bit HMAC-SHA256.
+    """
+
+    def __init__(
+        self,
+        *,
+        n_actuators: int = 100,
+        active_dt_ns: int = 50_000_000,
+        tail_dt_ns: int = 200_000_000,
+        auth_key: Optional[bytes] = None,
+        bus_epoch: int = 1,
+        generation: int = 1,
+        profile_digest32: bytes = b"\x00" * 32,
+        joint_order_digest32: bytes = b"\x00" * 32,
+        fallback_kd_m_nms_rad: int = 2_000,
+        shm_name: Optional[str] = None,
+        create: bool = True,
+        unlink_on_exit: Optional[bool] = None,
+    ) -> None:
+        if int(n_actuators) < 1 or int(n_actuators) > 128:
+            raise ValueError(f"n_actuators must be in [1, 128], got {n_actuators}")
+        self.n_actuators = int(n_actuators)
+        self.active_dt_ns = max(1_000_000, int(active_dt_ns))
+        self.tail_dt_ns = max(1_000_000, int(tail_dt_ns))
+        self.bus_epoch = int(bus_epoch) & 0xFFFF_FFFF_FFFF_FFFF
+        self.generation = int(generation) & 0xFFFF
+        self.profile_digest32 = bytes(profile_digest32).ljust(32, b"\x00")[:32]
+        self.joint_order_digest32 = bytes(joint_order_digest32).ljust(32, b"\x00")[:32]
+        self.fallback_kd_m_nms_rad = max(0, int(fallback_kd_m_nms_rad))
+        self._auth_key = bytes(auth_key) if auth_key is not None else None
+        self._payload_struct = struct.Struct(f"<{self.n_actuators * _APFX_V4_PER_ACT_I64}q")
+        total_bytes = _APFX_V4_SEQ_AND_STOP_STRUCT.size + _APFX_V4_HDR_STRUCT.size + self._payload_struct.size
+        self._total_bytes = total_bytes
+        self._create = bool(create)
+        self._unlink_on_exit = self._create if unlink_on_exit is None else bool(unlink_on_exit)
+        self._shm = SharedMemory(name=shm_name, create=self._create, size=total_bytes)
+        self.name = self._shm.name
+        self._closed = False
+        self._unlinked = False
+        # Reader-side monotonic verified snapshot cache (survives overlapping odd writes cleanly).
+        self._reader_last_seq: int = 0
+        self._reader_last_stop_gen: int = 0
+        self._reader_cached_snap: Optional[Dict[str, Any]] = None
+        if self._create:
+            self._shm.buf[:total_bytes] = b"\x00" * total_bytes
+
+    def _compute_tag16(
+        self,
+        *,
+        seq: int,
+        stop_gen_at_issue: int,
+        t_issued_ns: int,
+        expiry_ns: int,
+        active_dt_ns: int,
+        tail_dt_ns: int,
+        authority_q16: int,
+        damping_owner_code: int,
+        kd_fb_m: int,
+        payload_bytes: bytes,
+    ) -> bytes:
+        if self._auth_key is None:
+            return b"\x00" * 16
+        p_digest = hashlib.sha256(payload_bytes).digest()
+        meta = struct.pack(
+            "<4sHHIQQQQQIIQ",
+            _APFX_V4_MAGIC,
+            _APFX_V4_VERSION,
+            self.generation,
+            self.n_actuators,
+            self.bus_epoch,
+            int(seq),
+            int(stop_gen_at_issue),
+            int(t_issued_ns),
+            int(expiry_ns),
+            int(active_dt_ns),
+            int(tail_dt_ns),
+            (int(authority_q16) & 0xFFFF_FFFF) | ((int(damping_owner_code) & 0xFF) << 32) | ((int(kd_fb_m) & 0xFFFFFF) << 40),
+        ) + self.profile_digest32 + self.joint_order_digest32 + p_digest
+        return hmac.new(self._auth_key, meta, hashlib.sha256).digest()[:16]
+
+    def publish_canonical_command(
+        self,
+        canonical_cmd: Any,
+        *,
+        t_issued_ns: int,
+        expiry_ns: Optional[int] = None,
+    ) -> int:
+        if self._closed:
+            raise RuntimeError("CertifiedCanonicalCommandSlotV4 is closed")
+        joints = canonical_cmd.joints
+        if len(joints) != self.n_actuators:
+            raise ValueError(f"expected {self.n_actuators} joints, got {len(joints)}")
+        t_ns = int(t_issued_ns)
+        if t_ns < 0:
+            raise ValueError("t_issued_ns must be >= 0")
+        a_dt = int(canonical_cmd.active_duration_ms) * 1_000_000
+        t_dt = int(canonical_cmd.tail_duration_ms) * 1_000_000
+        exp_ns = int(expiry_ns) if expiry_ns is not None else (t_ns + a_dt + t_dt)
+        auth_q16 = int(canonical_cmd.authority_scale_q16) & 0xFFFF_FFFF
+        owner_code = 1 if str(getattr(canonical_cmd, "damping_owner", "pd_kd_only")) == "feedforward_damping" else 0
+        payload_bytes = b"".join(jc.pack_26q() for jc in joints)
+        if len(payload_bytes) != self._payload_struct.size:
+            raise ValueError("canonical payload byte length mismatch")
+
+        buf = self._shm.buf
+        cur_seq, cur_stop_gen = _APFX_V4_SEQ_AND_STOP_STRUCT.unpack_from(buf, 0)
+        odd_seq = (cur_seq + 1) | 1
+        even_seq = odd_seq + 1
+        tag16 = self._compute_tag16(
+            seq=even_seq,
+            stop_gen_at_issue=cur_stop_gen,
+            t_issued_ns=t_ns,
+            expiry_ns=exp_ns,
+            active_dt_ns=a_dt,
+            tail_dt_ns=t_dt,
+            authority_q16=auth_q16,
+            damping_owner_code=owner_code,
+            kd_fb_m=self.fallback_kd_m_nms_rad,
+            payload_bytes=payload_bytes,
+        )
+        packed_meta = (
+            (auth_q16 & 0xFFFF_FFFF)
+            | ((owner_code & 0xFF) << 32)
+            | ((self.fallback_kd_m_nms_rad & 0xFFFFFF) << 40)
+        )
+        _APFX_V4_SEQ_AND_STOP_STRUCT.pack_into(buf, 0, odd_seq, cur_stop_gen)
+        self._hdr_into(
+            buf,
+            _APFX_V4_MAGIC,
+            _APFX_V4_VERSION,
+            self.n_actuators,
+            self.generation,
+            self.bus_epoch,
+            int(cur_stop_gen),
+            t_ns,
+            exp_ns,
+            a_dt,
+            t_dt,
+            packed_meta,
+            self.profile_digest32,
+            self.joint_order_digest32,
+            tag16,
+        )
+        p_off = _APFX_V4_SEQ_AND_STOP_STRUCT.size + _APFX_V4_HDR_STRUCT.size
+        buf[p_off : p_off + len(payload_bytes)] = payload_bytes
+        _APFX_V4_SEQ_AND_STOP_STRUCT.pack_into(buf, 0, even_seq, cur_stop_gen)
+        return even_seq
+
+    @staticmethod
+    def _hdr_into(
+        buf: Any,
+        magic: bytes,
+        ver: int,
+        n_act: int,
+        gen: int,
+        epoch: int,
+        stop_gen_at_issue: int,
+        t_ns: int,
+        exp_ns: int,
+        a_dt: int,
+        t_dt: int,
+        packed_meta: int,
+        prof_d: bytes,
+        j_d: bytes,
+        tag16: bytes,
+    ) -> None:
+        # Layout: <4sHHIQQQQQIIQ32s32s16s
+        _APFX_V4_HDR_STRUCT.pack_into(
+            buf,
+            _APFX_V4_SEQ_AND_STOP_STRUCT.size,
+            magic,
+            ver,
+            gen,
+            n_act,
+            epoch,
+            stop_gen_at_issue,
+            t_ns,
+            exp_ns,
+            a_dt,
+            t_dt,
+            packed_meta,
+            prof_d,
+            j_d,
+            tag16,
+        )
+
+    def revoke_active_slot(self) -> int:
+        """Atomically increment `stop_generation` so readers revoke active authority immediately."""
+        if self._closed:
+            raise RuntimeError("CertifiedCanonicalCommandSlotV4 is closed")
+        buf = self._shm.buf
+        cur_seq, cur_stop_gen = _APFX_V4_SEQ_AND_STOP_STRUCT.unpack_from(buf, 0)
+        new_stop_gen = cur_stop_gen + 1
+        _APFX_V4_SEQ_AND_STOP_STRUCT.pack_into(buf, 0, cur_seq, new_stop_gen)
+        return int(new_stop_gen)
+
+    @property
+    def stop_generation(self) -> int:
+        if self._closed:
+            return self._reader_last_stop_gen
+        _, cur_stop_gen = _APFX_V4_SEQ_AND_STOP_STRUCT.unpack_from(self._shm.buf, 0)
+        return int(cur_stop_gen)
+
+    def read_canonical_command(self, *, max_retries: int = 8) -> Optional[Dict[str, Any]]:
+        from .high_dim_action_token_arbiter import CanonicalJointCommand
+
+        if self._closed:
+            raise RuntimeError("CertifiedCanonicalCommandSlotV4 is closed")
+        buf = self._shm.buf
+        p_off = _APFX_V4_SEQ_AND_STOP_STRUCT.size + _APFX_V4_HDR_STRUCT.size
+        p_len = self._payload_struct.size
+        for _ in range(max(1, int(max_retries))):
+            s1, sg1 = _APFX_V4_SEQ_AND_STOP_STRUCT.unpack_from(buf, 0)
+            if s1 == 0 or (s1 & 1):
+                continue
+            hdr = _APFX_V4_HDR_STRUCT.unpack_from(buf, _APFX_V4_SEQ_AND_STOP_STRUCT.size)
+            payload_bytes = bytes(buf[p_off : p_off + p_len])
+            s2, sg2 = _APFX_V4_SEQ_AND_STOP_STRUCT.unpack_from(buf, 0)
+            if s1 != s2:
+                continue
+            magic, ver, gen, n_act, epoch, sg_issue, t_ns, exp_ns, a_dt, t_dt, packed_meta, prof_d, j_d, tag16 = hdr
+            if magic != _APFX_V4_MAGIC or ver != _APFX_V4_VERSION or n_act != self.n_actuators:
+                return None
+            if epoch != self.bus_epoch or gen != self.generation:
+                return None
+            if prof_d != self.profile_digest32 or j_d != self.joint_order_digest32:
+                return None
+            auth_q16 = packed_meta & 0xFFFF_FFFF
+            owner_code = (packed_meta >> 32) & 0xFF
+            kd_fb_m = (packed_meta >> 40) & 0xFFFFFF
+            if self._auth_key is not None:
+                exp = self._compute_tag16(
+                    seq=s2,
+                    stop_gen_at_issue=sg_issue,
+                    t_issued_ns=t_ns,
+                    expiry_ns=exp_ns,
+                    active_dt_ns=a_dt,
+                    tail_dt_ns=t_dt,
+                    authority_q16=auth_q16,
+                    damping_owner_code=owner_code,
+                    kd_fb_m=kd_fb_m,
+                    payload_bytes=payload_bytes,
+                )
+                if not hmac.compare_digest(exp, tag16):
+                    return None
+            # Reject monotonic rollback to older sequence.
+            if s2 < self._reader_last_seq:
+                return self._reader_cached_snap
+            vals = self._payload_struct.unpack(payload_bytes)
+            joints = []
+            for j in range(n_act):
+                b = j * _APFX_V4_PER_ACT_I64
+                joints.append(
+                    CanonicalJointCommand(
+                        joint_index=j,
+                        active_p_urad=vals[b : b + 6],  # type: ignore[arg-type]
+                        tail_p_urad=vals[b + 6 : b + 12],  # type: ignore[arg-type]
+                        tau_ff_m_nm=vals[b + 12 : b + 18],  # type: ignore[arg-type]
+                        kp_m_nm_rad=vals[b + 18 : b + 22],  # type: ignore[arg-type]
+                        kd_m_nms_rad=vals[b + 22 : b + 26],  # type: ignore[arg-type]
+                    )
+                )
+            live_sg = max(sg1, sg2)
+            revoked = live_sg > sg_issue
+            snap = {
+                "seq": int(s2),
+                "stop_generation": int(live_sg),
+                "stop_generation_at_issue": int(sg_issue),
+                "revoked": bool(revoked),
+                "n_actuators": int(n_act),
+                "t_issued_ns": int(t_ns),
+                "expiry_ns": int(exp_ns),
+                "active_dt_ns": int(a_dt),
+                "tail_dt_ns": int(t_dt),
+                "authority_q16": int(auth_q16),
+                "damping_owner": "feedforward_damping" if owner_code == 1 else "pd_kd_only",
+                "fallback_kd_m_nms_rad": int(kd_fb_m),
+                "joints": tuple(joints),
+                "wire_sha256": hashlib.sha256(payload_bytes).hexdigest(),
+            }
+            self._reader_last_seq = int(s2)
+            self._reader_last_stop_gen = int(live_sg)
+            self._reader_cached_snap = snap
+            return snap
+        return self._reader_cached_snap
+
+    def sample_1khz(
+        self,
+        now_ns: int,
+        current_dq: Sequence[float],
+        *,
+        current_q: Optional[Sequence[float]] = None,
+        q_min: Optional[Sequence[float]] = None,
+        q_max: Optional[Sequence[float]] = None,
+    ) -> Dict[str, Any]:
+        from .high_dim_action_token_arbiter import sample_canonical_command_1khz
+
+        snap = self.read_canonical_command()
+        if snap is None:
+            kd_fb = float(self.fallback_kd_m_nms_rad) / 1000.0
+            return {
+                "mode": "balanced_zero_vel_hold",
+                "phase": "balanced_zero_vel_hold",
+                "reason": "stale_or_unauthenticated_apfx_v4",
+                "q_des": [0.0] * self.n_actuators,
+                "dq_des": [0.0] * self.n_actuators,
+                "tau_ff": [0.0] * self.n_actuators,
+                "kp": [0.0] * self.n_actuators,
+                "kd": [kd_fb] * self.n_actuators,
+            }
+        # Refresh live stop_generation even if cached snapshot was reused during odd write.
+        live_revoked = bool(snap["revoked"]) or (self.stop_generation > snap["stop_generation_at_issue"])
+        return sample_canonical_command_1khz(
+            snap["joints"],
+            elapsed_ns=int(now_ns) - int(snap["t_issued_ns"]),
+            active_dt_ns=int(snap["active_dt_ns"]),
+            tail_dt_ns=int(snap["tail_dt_ns"]),
+            authority_q16=int(snap["authority_q16"]),
+            fallback_kd_m_nms_rad=int(snap["fallback_kd_m_nms_rad"]),
+            damping_owner=str(snap["damping_owner"]),
+            revoked=live_revoked,
+            current_q=current_q,
+            current_dq=current_dq,
+            q_min=q_min,
+            q_max=q_max,
+        )
+
+    def close(self, *, unlink: Optional[bool] = None) -> None:
+        if not self._closed:
+            self._shm.close()
+            self._closed = True
+        should_unlink = self._unlink_on_exit if unlink is None else bool(unlink)
+        if should_unlink and not self._unlinked:
+            try:
+                self._shm.unlink()
+            except FileNotFoundError:
+                pass
+            self._unlinked = True
+
+    def __enter__(self) -> "CertifiedCanonicalCommandSlotV4":
+        return self
+
     def __exit__(self, exc_type: Any, exc: Any, tb: Any) -> None:
         self.close()
 
@@ -1165,6 +1524,7 @@ class CertifiedSplineTokenSlot:
 __all__ = [
     "ASUP_FRAME_BYTES",
     "ASUP_MAGIC",
+    "CertifiedCanonicalCommandSlotV4",
     "CertifiedPrefixSlot",
     "CertifiedSplineTokenSlot",
     "SharedMemorySensorimotorBus",

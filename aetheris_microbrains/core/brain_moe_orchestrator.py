@@ -14,13 +14,24 @@ to dispatch incoming tasks to the optimal specialist neuro-brain.
 
 from __future__ import annotations
 
+from dataclasses import dataclass
 import hashlib
 import json
 import logging
-from typing import Any, Dict, List, Optional
+from typing import Any, Dict, List, Optional, Tuple
 import numpy as np
 
 from .brain_nursery import AutonomousBrainNursery
+
+
+@dataclass(frozen=True)
+class PackedHDCRouterSnapshot:
+    """Immutable single-snapshot packed `10,240-bit` (`320 x u32`) HDC codebook for warm routing."""
+
+    revision_key: Tuple[Tuple[str, int, int], ...]
+    expert_names: Tuple[str, ...]
+    clean_domains: Tuple[str, ...]
+    memory_bank_u32: np.ndarray
 
 logger = logging.getLogger(__name__)
 
@@ -38,6 +49,7 @@ class MicroMoEOrchestrator:
         self.expert_names: List[str] = []
         self.expert_load_counts: Dict[str, int] = {}
         self.expert_bias: Dict[str, float] = {}
+        self._hdc_snapshot: Optional[PackedHDCRouterSnapshot] = None
         self._sync_experts()
 
     @classmethod
@@ -181,38 +193,55 @@ class MicroMoEOrchestrator:
     def route_query_hdc(self, query_tokens: List[str], top_k: int = 1) -> Dict[str, Any]:
         """
         Hyperdimensional Computing (VSA) 10,240-Bit Associative Memory Router.
-        Encodes each expert's domain + vocabulary tokens into a 10,240-bit bundled
-        hypervector (`320 x uint32`) and dispatches hardware bitwise XOR + popcount
-        Hamming similarity search on the GT 710 OpenCL GPU.
+        Uses a single atomic nursery snapshot cached in `PackedHDCRouterSnapshot`
+        (`320 x uint32`) with deterministic tie-breaking and `authority=False`.
         """
         from .opencl_microbrain_accelerator import OpenCLMicroBrainAccelerator
 
-        self._sync_experts()
-        if not self.expert_names:
-            return {"success": False, "error": "No grown neuro-brains available in nursery"}
+        brains = sorted(self.nursery.list_grown_brains(), key=lambda b: str(b["name"]))
+        if not brains:
+            return {"success": False, "error": "No grown neuro-brains available in nursery", "authority": False}
 
-        accel = OpenCLMicroBrainAccelerator.get_instance()
-        brains = self.nursery.list_grown_brains()
-
-        # Build 10,240-bit bundled hypervectors for each expert brain
-        expert_hvs = [
-            accel.encode_text_hypervector(self._get_expert_signature_tokens(b["name"]))
+        rev_key = tuple(
+            (str(b["name"]), int(b.get("steps", 0)), int(b.get("vocab_size", 0)))
             for b in brains
-        ]
+        )
+        accel = OpenCLMicroBrainAccelerator.get_instance()
+        snap = self._hdc_snapshot
+        cache_hit = False
+        if snap is not None and snap.revision_key == rev_key:
+            cache_hit = True
+        else:
+            names = tuple(str(b["name"]) for b in brains)
+            clean_doms = tuple(n.replace("neuro_", "") for n in names)
+            expert_hvs = [
+                accel.encode_text_hypervector(self._get_expert_signature_tokens(n))
+                for n in names
+            ]
+            bank = np.stack(expert_hvs, axis=0).astype(np.uint32)
+            snap = PackedHDCRouterSnapshot(
+                revision_key=rev_key,
+                expert_names=names,
+                clean_domains=clean_doms,
+                memory_bank_u32=bank,
+            )
+            self._hdc_snapshot = snap
 
-        memory_bank = np.stack(expert_hvs, axis=0).astype(np.uint32)
         query_hv = accel.encode_text_hypervector(query_tokens)
-
-        sims, backend = accel.hdc_search(query_hv, memory_bank)
-        k = min(top_k, len(self.expert_names))
-        top_indices = np.argsort(sims)[-k:][::-1]
+        sims, backend = accel.hdc_search(query_hv, snap.memory_bank_u32)
+        ranked_indices = sorted(
+            range(len(snap.expert_names)),
+            key=lambda i: (-float(sims[i]), snap.expert_names[i]),
+        )
+        k = min(max(1, int(top_k)), len(snap.expert_names))
+        top_indices = ranked_indices[:k]
 
         dispatched_results = []
         for exp_idx in top_indices:
-            exp_name = self.expert_names[int(exp_idx)]
-            clean_domain = exp_name.replace("neuro_", "")
+            exp_name = snap.expert_names[exp_idx]
+            clean_domain = snap.clean_domains[exp_idx]
             res = self.nursery.infer(clean_domain, query_tokens)
-            sim_val = float(sims[int(exp_idx)])
+            sim_val = float(sims[exp_idx])
             ham_dist = int(round((1.0 - sim_val) * accel.HDC_BITS))
             dispatched_results.append({
                 "expert_name": exp_name,
@@ -229,7 +258,9 @@ class MicroMoEOrchestrator:
             "hamming_distance": best["hamming_distance"],
             "primary_prediction": best["inference"].get("predicted_token"),
             "all_dispatches": dispatched_results,
-            "active_experts_count": len(self.expert_names),
+            "active_experts_count": len(snap.expert_names),
+            "cache_hit": cache_hit,
+            "authority": False,
             "backend": backend,
             "device": accel.device_name if backend == "OpenCL_GPU" else "CPU",
         }

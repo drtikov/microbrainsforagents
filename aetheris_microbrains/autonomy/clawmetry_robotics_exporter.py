@@ -347,11 +347,18 @@ def export_workcell_effect_to_clawmetry_journal(
     if isinstance(vla_token_witness, dict):
         cmd_payload["vla_token_witness"] = {
             "schema": vla_token_witness.get("schema"),
+            "decision": vla_token_witness.get("decision"),
             "token_dim": vla_token_witness.get("token_dim"),
             "n_actuators": vla_token_witness.get("n_actuators"),
             "authority_scale_q16": vla_token_witness.get("authority_scale_q16"),
             "bottleneck_verdict": vla_token_witness.get("bottleneck_verdict"),
             "regen_clamped": vla_token_witness.get("regen_clamped"),
+            "adjustment_applied": vla_token_witness.get("adjustment_applied"),
+            "committed_seq": vla_token_witness.get("committed_seq"),
+            "stop_generation": vla_token_witness.get("stop_generation"),
+            "observation_ticket_id": vla_token_witness.get("observation_ticket_id"),
+            "proposal_sha256": vla_token_witness.get("proposal_sha256", vla_token_witness.get("raw_action_token_sha256")),
+            "canonical_command_sha256": vla_token_witness.get("canonical_command_sha256"),
             "raw_action_token_sha256": vla_token_witness.get("raw_action_token_sha256"),
         }
     exp.emit("command.witnessed", cmd_payload)

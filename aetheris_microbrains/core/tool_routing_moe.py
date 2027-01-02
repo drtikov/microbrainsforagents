@@ -74,11 +74,15 @@ class ToolSchemaIndex:
         k1: float = 1.5,
         b: float = 0.75,
         k_rrf: int = 60,
+        embedding_descriptor: Optional[Any] = None,
+        tool_server_ids: Optional[Dict[str, str]] = None,
     ):
         self.k1 = float(k1)
         self.b = float(b)
         self.k_rrf = int(k_rrf)
         self.embed_fn = embed_fn
+        self.embedding_descriptor = embedding_descriptor
+        self.tool_server_ids: Dict[str, str] = dict(tool_server_ids or {})
         self.tool_schemas: List[Dict[str, Any]] = list(tool_schemas)
         self.tools: List[str] = []
         self.doc_texts: List[str] = []
@@ -87,6 +91,11 @@ class ToolSchemaIndex:
         self.doc_freqs: Dict[str, int] = {}
         self.trigram_vectors: List[Dict[str, float]] = []
         self.dense_vectors: Optional[List[np.ndarray]] = None
+        self.dense_matrix: Optional[np.ndarray] = None
+        self.dense_dim: int = 0
+        self.dense_fallback_count: int = 0
+        self._abstention_score_floor: float = 0.08
+        self._abstention_margin_floor: float = 0.015
 
         self._build_index()
 
@@ -153,11 +162,37 @@ class ToolSchemaIndex:
         self.avgdl = (sum(self.doc_lengths) / max(1, N)) if N > 0 else 1.0
 
         if self.embed_fn is not None and callable(self.embed_fn):
-            self.dense_vectors = []
+            vecs: List[np.ndarray] = []
+            valid_dense = True
+            expected_dim = int(self.embedding_descriptor.dimension) if self.embedding_descriptor is not None else 0
             for dt in self.doc_texts:
-                vec = np.asarray(self.embed_fn(dt), dtype=np.float32)
-                vec = vec / (np.linalg.norm(vec) + 1e-12)
-                self.dense_vectors.append(vec)
+                try:
+                    raw_v = np.asarray(self.embed_fn(dt), dtype=np.float32)
+                except Exception:
+                    valid_dense = False
+                    break
+                if raw_v.ndim != 1 or raw_v.size == 0 or not bool(np.all(np.isfinite(raw_v))):
+                    valid_dense = False
+                    break
+                if expected_dim == 0:
+                    expected_dim = int(raw_v.size)
+                elif int(raw_v.size) != expected_dim:
+                    valid_dense = False
+                    break
+                norm = float(np.linalg.norm(raw_v))
+                if not math.isfinite(norm) or norm <= 1e-12:
+                    valid_dense = False
+                    break
+                vecs.append(raw_v / norm)
+            if valid_dense and vecs:
+                self.dense_vectors = vecs
+                self.dense_matrix = np.stack(vecs, axis=0).astype(np.float32)
+                self.dense_dim = expected_dim
+            else:
+                self.dense_vectors = None
+                self.dense_matrix = None
+                self.dense_dim = 0
+                self.dense_fallback_count += 1
 
     def get_namespace_clusters(self) -> Dict[str, List[str]]:
         clusters: Dict[str, List[str]] = {}
@@ -206,11 +241,35 @@ class ToolSchemaIndex:
         return scores
 
     def _score_dense(self, query_text: str) -> Optional[List[float]]:
-        if self.dense_vectors is None or not self.embed_fn:
+        if self.dense_matrix is None or not self.embed_fn:
             return None
-        q_vec = np.asarray(self.embed_fn(query_text), dtype=np.float32)
-        q_vec = q_vec / (np.linalg.norm(q_vec) + 1e-12)
-        return [float(np.dot(q_vec, d_vec)) for d_vec in self.dense_vectors]
+        try:
+            q_vec = np.asarray(self.embed_fn(query_text), dtype=np.float32)
+        except Exception:
+            self.dense_fallback_count += 1
+            return None
+        if q_vec.ndim != 1 or int(q_vec.size) != self.dense_dim or not bool(np.all(np.isfinite(q_vec))):
+            self.dense_fallback_count += 1
+            return None
+        norm = float(np.linalg.norm(q_vec))
+        if not math.isfinite(norm) or norm <= 1e-12:
+            self.dense_fallback_count += 1
+            return None
+        q_vec = q_vec / norm
+        return [float(x) for x in (self.dense_matrix @ q_vec)]
+
+    def _accumulate_competition_rrf(self, scores: Sequence[float], rrf_scores: List[float], tol: float = 1e-12) -> None:
+        """Exact permutation-invariant competition ranking (`1, 1, 3`) on positive scores."""
+        n = len(scores)
+        pos_scores = [float(s) for s in scores if float(s) > tol]
+        if not pos_scores:
+            return
+        for i in range(n):
+            si = float(scores[i])
+            if si <= tol:
+                continue
+            rank = 1 + sum(1 for sj in pos_scores if sj > si + tol)
+            rrf_scores[i] += 1.0 / (self.k_rrf + rank)
 
     def _compute_component_scores(
         self, query_str: str
@@ -223,24 +282,16 @@ class ToolSchemaIndex:
         tri_scores = self._score_trigram(query_str)
         dense_scores = self._score_dense(query_str)
 
-        bm25_ranked = sorted(range(N), key=lambda i: -bm25_scores[i])
-        tri_ranked = sorted(range(N), key=lambda i: -tri_scores[i])
-
         rrf_scores = [0.0] * N
-        for rank_idx, doc_i in enumerate(bm25_ranked):
-            if bm25_scores[doc_i] > 0:
-                rrf_scores[doc_i] += 1.0 / (self.k_rrf + rank_idx + 1)
-        for rank_idx, doc_i in enumerate(tri_ranked):
-            if tri_scores[doc_i] > 0:
-                rrf_scores[doc_i] += 1.0 / (self.k_rrf + rank_idx + 1)
-
+        self._accumulate_competition_rrf(bm25_scores, rrf_scores)
+        self._accumulate_competition_rrf(tri_scores, rrf_scores)
         if dense_scores is not None:
-            dense_ranked = sorted(range(N), key=lambda i: -dense_scores[i])
-            for rank_idx, doc_i in enumerate(dense_ranked):
-                if dense_scores[doc_i] > 0:
-                    rrf_scores[doc_i] += 1.0 / (self.k_rrf + rank_idx + 1)
+            self._accumulate_competition_rrf(dense_scores, rrf_scores)
 
         return bm25_scores, tri_scores, dense_scores, rrf_scores
+
+    def _qualified_tie_key(self, name: str) -> Tuple[str, str]:
+        return (str(self.tool_server_ids.get(name, "")), str(name))
 
     def query(self, query_str: str, top_k: Optional[int] = None) -> List[Tuple[str, float]]:
         N = len(self.tools)
@@ -249,11 +300,89 @@ class ToolSchemaIndex:
         _, _, _, rrf_scores = self._compute_component_scores(query_str)
         ranked = sorted(
             ((self.tools[i], rrf_scores[i]) for i in range(N)),
-            key=lambda x: (-x[1], x[0]),
+            key=lambda x: (-round(x[1], 12), self._qualified_tie_key(x[0])),
         )
         if top_k is not None:
             ranked = ranked[: max(1, int(top_k))]
         return ranked
+
+    def calibrate_abstention(
+        self,
+        calibration_queries: Sequence[Tuple[str, Optional[str]]],
+        *,
+        alpha: float = 0.10,
+    ) -> Dict[str, float]:
+        """Split-conformal style score floor calibration on `(query, expected_tool_or_None)`."""
+        neg_scores: List[float] = []
+        for q, exp_tool in calibration_queries:
+            if exp_tool is None:
+                sc = self.score_tools(q)
+                neg_scores.append(max(sc.values()) if sc else 0.0)
+        if neg_scores:
+            neg_scores.sort()
+            k = min(len(neg_scores) - 1, max(0, int(math.ceil((1.0 - float(alpha)) * (len(neg_scores) + 1))) - 1))
+            self._abstention_score_floor = max(0.08, neg_scores[k] + 1e-4)
+        return {
+            "score_floor": round(self._abstention_score_floor, 6),
+            "margin_floor": round(self._abstention_margin_floor, 6),
+            "n_negatives": float(len(neg_scores)),
+        }
+
+    def recommend_tools(
+        self,
+        query_str: str,
+        *,
+        eligible_tools: Optional[Sequence[str]] = None,
+        top_k: int = 5,
+        min_score_floor: Optional[float] = None,
+        min_margin_floor: Optional[float] = None,
+    ) -> Dict[str, Any]:
+        """Hybrid eligible-tool recommender with deterministic ties and abstention (`authority=False`)."""
+        scores = self.score_tools(query_str)
+        if eligible_tools is not None:
+            allowed = {str(t) for t in eligible_tools}
+            scores = {k: v for k, v in scores.items() if k in allowed}
+        if not scores:
+            return {
+                "abstained": True,
+                "reason": "no_eligible_tools",
+                "recommendations": [],
+                "top1_score": 0.0,
+                "runner_up_margin": 0.0,
+                "authority": False,
+            }
+        ranked = sorted(scores.items(), key=lambda x: (-x[1], self._qualified_tie_key(x[0])))
+        top1_s = float(ranked[0][1])
+        top2_s = float(ranked[1][1]) if len(ranked) > 1 else 0.0
+        margin = round(top1_s - top2_s, 6)
+        s_floor = self._abstention_score_floor if min_score_floor is None else float(min_score_floor)
+        m_floor = self._abstention_margin_floor if min_margin_floor is None else float(min_margin_floor)
+        if top1_s < s_floor:
+            return {
+                "abstained": True,
+                "reason": "below_score_floor",
+                "recommendations": [],
+                "top1_score": round(top1_s, 6),
+                "runner_up_margin": margin,
+                "authority": False,
+            }
+        if len(ranked) > 1 and margin < m_floor:
+            return {
+                "abstained": True,
+                "reason": "ambiguous_runner_up_margin",
+                "recommendations": [{"tool": k, "score": v} for k, v in ranked[: max(1, int(top_k))]],
+                "top1_score": round(top1_s, 6),
+                "runner_up_margin": margin,
+                "authority": False,
+            }
+        return {
+            "abstained": False,
+            "reason": "ok",
+            "recommendations": [{"tool": k, "score": v} for k, v in ranked[: max(1, int(top_k))]],
+            "top1_score": round(top1_s, 6),
+            "runner_up_margin": margin,
+            "authority": False,
+        }
 
     def score_tools(self, query_str: str) -> Dict[str, float]:
         N = len(self.tools)

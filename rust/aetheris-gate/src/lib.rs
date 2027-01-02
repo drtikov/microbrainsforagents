@@ -1273,10 +1273,10 @@ pub extern "C" fn aetheris_rt_cbf_watchdog_scale(age_ms: f64, ttl_ms: f64, ramp_
     rt_cbf::watchdog_authority_scale(age_ms, ttl_ms, ramp_ms)
 }
 
-/// Returns the packed v0.60.0 real-time C-ABI version (`0x003C0001`).
+/// Returns the packed v0.61.0 real-time C-ABI version (`0x003D0001`).
 #[no_mangle]
 pub extern "C" fn aetheris_rt_abi_version() -> u32 {
-    0x003C_0001
+    0x003D_0001
 }
 
 /// Evaluates the C2 quintic minimum-jerk blend kernel `(alpha, dalpha, ddalpha)` on `s in [0, 1]`.
@@ -7708,6 +7708,444 @@ pub unsafe extern "C" fn aetheris_wasm_eval_world_action_token_and_128dof(
     write_output_buf(&res, out_len)
 }
 
+/// C-ABI `v0.61.0` whole-channel two-segment degree-5 Bernstein certification.
+///
+/// # Safety
+/// Non-null input pointers must point to valid fixed-size arrays (`6` for splines/tau, `4` for gains).
+#[no_mangle]
+#[allow(clippy::too_many_arguments)]
+pub unsafe extern "C" fn aetheris_eval_two_segment_bernstein5_channel(
+    active_p_ptr: *const i64,
+    tail_p_ptr: *const i64,
+    tau_ff_ptr: *const i64,
+    kp_ptr: *const u64,
+    kd_ptr: *const u64,
+    live_q_urad: i64,
+    live_dq_urad_s: i64,
+    q_min_urad: i64,
+    q_max_urad: i64,
+    dq_max_urad_s: i64,
+    ddq_max_urad_s2: i64,
+    tau_max_m_nm: i64,
+    kp_max_m_nm_rad: u64,
+    kd_max_m_nms_rad: u64,
+    c0_splice_tol_urad: i64,
+    c1_splice_tol_urad_s: i64,
+    join_c1_tol_urad_s: i64,
+    active_duration_ms: u32,
+    tail_duration_ms: u32,
+    authority_scale_q16: u32,
+    require_c2_join: u8,
+    out_allowed: *mut u8,
+    out_max_dq_urad_s: *mut u64,
+    out_flags: *mut u32,
+) -> u8 {
+    if active_p_ptr.is_null()
+        || tail_p_ptr.is_null()
+        || tau_ff_ptr.is_null()
+        || kp_ptr.is_null()
+        || kd_ptr.is_null()
+    {
+        // SAFETY: Caller guarantees non-null out pointers are valid and writable.
+        unsafe {
+            if !out_allowed.is_null() {
+                *out_allowed = 0;
+            }
+            if !out_max_dq_urad_s.is_null() {
+                *out_max_dq_urad_s = 0;
+            }
+            if !out_flags.is_null() {
+                *out_flags = 1 << 0;
+            }
+        }
+        return 255;
+    }
+    // SAFETY: Caller guarantees array lengths per C-ABI contract.
+    let (ap, tp, tf, kp, kd) = unsafe {
+        (
+            core::slice::from_raw_parts(active_p_ptr, 6),
+            core::slice::from_raw_parts(tail_p_ptr, 6),
+            core::slice::from_raw_parts(tau_ff_ptr, 6),
+            core::slice::from_raw_parts(kp_ptr, 4),
+            core::slice::from_raw_parts(kd_ptr, 4),
+        )
+    };
+    let ap_arr = [ap[0], ap[1], ap[2], ap[3], ap[4], ap[5]];
+    let tp_arr = [tp[0], tp[1], tp[2], tp[3], tp[4], tp[5]];
+    let tf_arr = [tf[0], tf[1], tf[2], tf[3], tf[4], tf[5]];
+    let kp_arr = [kp[0], kp[1], kp[2], kp[3]];
+    let kd_arr = [kd[0], kd[1], kd[2], kd[3]];
+    let ev = aetheris_rt_core::canonical_command_and_vector_tcb::eval_two_segment_bernstein5_channel(
+        &ap_arr,
+        &tp_arr,
+        &tf_arr,
+        &kp_arr,
+        &kd_arr,
+        live_q_urad,
+        live_dq_urad_s,
+        q_min_urad,
+        q_max_urad,
+        dq_max_urad_s,
+        ddq_max_urad_s2,
+        tau_max_m_nm,
+        kp_max_m_nm_rad,
+        kd_max_m_nms_rad,
+        c0_splice_tol_urad,
+        c1_splice_tol_urad_s,
+        join_c1_tol_urad_s,
+        active_duration_ms,
+        tail_duration_ms,
+        authority_scale_q16,
+        require_c2_join != 0,
+    );
+    // SAFETY: Caller guarantees non-null out pointers are valid and writable.
+    unsafe {
+        if !out_allowed.is_null() {
+            *out_allowed = u8::from(ev.allowed);
+        }
+        if !out_max_dq_urad_s.is_null() {
+            *out_max_dq_urad_s = ev.max_abs_hodograph_dq_urad_s;
+        }
+        if !out_flags.is_null() {
+            *out_flags = ev.flags;
+        }
+    }
+    ev.verdict
+}
+
+/// C-ABI `v0.61.0` single-call `1..=128` actuator canonical two-segment & interval-bus batch verifier.
+///
+/// # Safety
+/// `joints_ptr` must be valid for reading `n_joints` `CanonicalJointCmdV4` structs; non-null output pointers must be writable.
+#[no_mangle]
+#[allow(clippy::too_many_arguments)]
+pub unsafe extern "C" fn aetheris_eval_canonical_128dof_batch(
+    joints_ptr: *const aetheris_rt_core::canonical_command_and_vector_tcb::CanonicalJointCmdV4,
+    n_joints: usize,
+    allowed_mask_lo: u64,
+    allowed_mask_hi: u64,
+    c0_splice_tol_urad: i64,
+    c1_splice_tol_urad_s: i64,
+    join_c1_tol_urad_s: i64,
+    active_duration_ms: u32,
+    tail_duration_ms: u32,
+    authority_scale_q16: u32,
+    tracking_err_bound_urad: u64,
+    vel_err_bound_urad_s: u64,
+    tendon_min_pretension_mn: i64,
+    tendon_max_snap_mn: i64,
+    stiffness_energy_req_mj: u64,
+    tank_available_mj: u64,
+    max_motoring_power_mw: u64,
+    max_regen_absorb_mw: u64,
+    bus_voltage_mv: u32,
+    bus_uvlo_crit_mv: u32,
+    bus_ovp_regen_crit_mv: u32,
+    out_permitted: *mut u8,
+    out_needs_derate: *mut u8,
+    out_failed_joint_index: *mut u8,
+    out_tier_scales_q16_3: *mut u32,
+    out_stiffness_scale_q16: *mut u32,
+    out_peak_motoring_mw: *mut u64,
+    out_peak_regen_mw: *mut u64,
+    out_regen_clamped: *mut u8,
+    out_flags: *mut u32,
+) -> u8 {
+    if joints_ptr.is_null() || n_joints == 0 || n_joints > 128 {
+        // SAFETY: Caller guarantees non-null out pointers are valid and writable.
+        unsafe {
+            if !out_permitted.is_null() {
+                *out_permitted = 0;
+            }
+            if !out_needs_derate.is_null() {
+                *out_needs_derate = 0;
+            }
+            if !out_failed_joint_index.is_null() {
+                *out_failed_joint_index = 255;
+            }
+            if !out_flags.is_null() {
+                *out_flags = 1 << 10;
+            }
+        }
+        return 10;
+    }
+    // SAFETY: Caller guarantees `joints_ptr` is readable for `n_joints` entries.
+    let joints = unsafe { core::slice::from_raw_parts(joints_ptr, n_joints) };
+    let ev = aetheris_rt_core::canonical_command_and_vector_tcb::eval_canonical_128dof_batch(
+        joints,
+        allowed_mask_lo,
+        allowed_mask_hi,
+        c0_splice_tol_urad,
+        c1_splice_tol_urad_s,
+        join_c1_tol_urad_s,
+        active_duration_ms,
+        tail_duration_ms,
+        authority_scale_q16,
+        tracking_err_bound_urad,
+        vel_err_bound_urad_s,
+        tendon_min_pretension_mn,
+        tendon_max_snap_mn,
+        stiffness_energy_req_mj,
+        tank_available_mj,
+        max_motoring_power_mw,
+        max_regen_absorb_mw,
+        bus_voltage_mv,
+        bus_uvlo_crit_mv,
+        bus_ovp_regen_crit_mv,
+    );
+    // SAFETY: Caller guarantees non-null out pointers are valid and writable.
+    unsafe {
+        if !out_permitted.is_null() {
+            *out_permitted = u8::from(ev.permitted);
+        }
+        if !out_needs_derate.is_null() {
+            *out_needs_derate = u8::from(ev.needs_derate);
+        }
+        if !out_failed_joint_index.is_null() {
+            *out_failed_joint_index = ev.failed_joint_index;
+        }
+        if !out_tier_scales_q16_3.is_null() {
+            let s = core::slice::from_raw_parts_mut(out_tier_scales_q16_3, 3);
+            s[0] = ev.tier_torque_scale_q16[0];
+            s[1] = ev.tier_torque_scale_q16[1];
+            s[2] = ev.tier_torque_scale_q16[2];
+        }
+        if !out_stiffness_scale_q16.is_null() {
+            *out_stiffness_scale_q16 = ev.stiffness_scale_q16;
+        }
+        if !out_peak_motoring_mw.is_null() {
+            *out_peak_motoring_mw = ev.peak_motoring_mw;
+        }
+        if !out_peak_regen_mw.is_null() {
+            *out_peak_regen_mw = ev.peak_regen_mw;
+        }
+        if !out_regen_clamped.is_null() {
+            *out_regen_clamped = u8::from(ev.regen_clamped);
+        }
+        if !out_flags.is_null() {
+            *out_flags = ev.flags;
+        }
+    }
+    ev.verdict
+}
+
+/// C-ABI `v0.61.0` local `C1` emergency brake step from measured state.
+///
+/// # Safety
+/// Non-null output pointers must be valid and writable.
+#[no_mangle]
+pub unsafe extern "C" fn aetheris_eval_local_c1_emergency_brake_step(
+    q_meas_urad: i64,
+    dq_meas_urad_s: i64,
+    q_min_urad: i64,
+    q_max_urad: i64,
+    a_brake_max_urad_s2: i64,
+    dt_us: u32,
+    out_q_next_urad: *mut i64,
+    out_dq_next_urad_s: *mut i64,
+) {
+    let (qn, dqn) = aetheris_rt_core::canonical_command_and_vector_tcb::eval_local_c1_emergency_brake_step(
+        q_meas_urad,
+        dq_meas_urad_s,
+        q_min_urad,
+        q_max_urad,
+        a_brake_max_urad_s2,
+        dt_us,
+    );
+    // SAFETY: Caller guarantees non-null out pointers are valid and writable.
+    unsafe {
+        if !out_q_next_urad.is_null() {
+            *out_q_next_urad = qn;
+        }
+        if !out_dq_next_urad_s.is_null() {
+            *out_dq_next_urad_s = dqn;
+        }
+    }
+}
+
+/// C-ABI `v0.61.0` Tier-0 vector-space compatibility & authority firewall.
+///
+/// # Safety
+/// Non-null output pointer must be valid and writable.
+#[no_mangle]
+#[allow(clippy::too_many_arguments)]
+pub unsafe extern "C" fn aetheris_eval_vector_space_compatibility(
+    lhs_tag: u32,
+    rhs_tag: u32,
+    lhs_dim: u32,
+    rhs_dim: u32,
+    lhs_rev: u32,
+    rhs_rev: u32,
+    algebra_kind_code: u8,
+    op_code: u8,
+    authority_class_code: u8,
+    require_control_authority: u8,
+    out_allowed: *mut u8,
+) -> u8 {
+    let (v, ok) = aetheris_rt_core::canonical_command_and_vector_tcb::eval_vector_space_compatibility(
+        lhs_tag,
+        rhs_tag,
+        lhs_dim,
+        rhs_dim,
+        lhs_rev,
+        rhs_rev,
+        algebra_kind_code,
+        op_code,
+        authority_class_code,
+        require_control_authority != 0,
+    );
+    // SAFETY: Caller guarantees non-null out pointer is valid and writable.
+    unsafe {
+        if !out_allowed.is_null() {
+            *out_allowed = u8::from(ok);
+        }
+    }
+    v
+}
+
+/// C-ABI `v0.61.0` exact `10,240-bit` (`320 x u32`) XOR + `POPCNT` Hamming distance.
+///
+/// # Safety
+/// Non-null pointers must each reference `320` readable `u32` words.
+#[no_mangle]
+pub unsafe extern "C" fn aetheris_eval_packed_hdc_320u32_hamming(
+    lhs_ptr: *const u32,
+    rhs_ptr: *const u32,
+) -> u32 {
+    if lhs_ptr.is_null() || rhs_ptr.is_null() {
+        return 10_241;
+    }
+    // SAFETY: Caller guarantees 320 readable `u32` words per pointer.
+    let lhs_arr: &[u32; 320] = unsafe { &*(lhs_ptr as *const [u32; 320]) };
+    let rhs_arr: &[u32; 320] = unsafe { &*(rhs_ptr as *const [u32; 320]) };
+    aetheris_rt_core::canonical_command_and_vector_tcb::eval_packed_hdc_320u32_hamming(lhs_arr, rhs_arr)
+}
+
+fn eval_canonical_command_and_vector_tcb_json(payload: &str) -> String {
+    let parsed = match parse_json(payload) {
+        Ok(v) if v.as_object().is_some() => v,
+        _ => {
+            return to_json_string(&obj(vec![
+                ("ok", JsonValue::Bool(false)),
+                ("error", JsonValue::Str("invalid_json".to_string())),
+            ]));
+        }
+    };
+    let mode = parsed
+        .get("mode")
+        .and_then(|v| v.as_str())
+        .unwrap_or("vector_space");
+    match mode {
+        "vector_space" => {
+            let (v, ok) = aetheris_rt_core::canonical_command_and_vector_tcb::eval_vector_space_compatibility(
+                parsed.get("lhs_tag").and_then(|v| v.as_i64()).unwrap_or(0).max(0) as u32,
+                parsed.get("rhs_tag").and_then(|v| v.as_i64()).unwrap_or(0).max(0) as u32,
+                parsed.get("lhs_dim").and_then(|v| v.as_i64()).unwrap_or(0).max(0) as u32,
+                parsed.get("rhs_dim").and_then(|v| v.as_i64()).unwrap_or(0).max(0) as u32,
+                parsed.get("lhs_rev").and_then(|v| v.as_i64()).unwrap_or(1).max(0) as u32,
+                parsed.get("rhs_rev").and_then(|v| v.as_i64()).unwrap_or(1).max(0) as u32,
+                parsed.get("algebra_kind_code").and_then(|v| v.as_i64()).unwrap_or(0).clamp(0, 255) as u8,
+                parsed.get("op_code").and_then(|v| v.as_i64()).unwrap_or(0).clamp(0, 255) as u8,
+                parsed.get("authority_class_code").and_then(|v| v.as_i64()).unwrap_or(0).clamp(0, 255) as u8,
+                parsed.get("require_control_authority").and_then(|v| v.as_bool()).unwrap_or(false),
+            );
+            to_json_string(&obj(vec![
+                ("ok", JsonValue::Bool(ok)),
+                ("verdict", JsonValue::Number(v as f64)),
+                ("allowed", JsonValue::Bool(ok)),
+            ]))
+        }
+        "two_segment_bernstein5" => {
+            let mut ap = [0i64; 6];
+            let mut tp = [0i64; 6];
+            let mut tf = [0i64; 6];
+            let mut kp = [0u64; 4];
+            let mut kd = [0u64; 4];
+            if let Some(JsonValue::Array(arr)) = parsed.get("active_p_urad") {
+                for (i, x) in arr.iter().take(6).enumerate() { ap[i] = x.as_i64().unwrap_or(0); }
+            }
+            if let Some(JsonValue::Array(arr)) = parsed.get("tail_p_urad") {
+                for (i, x) in arr.iter().take(6).enumerate() { tp[i] = x.as_i64().unwrap_or(0); }
+            }
+            if let Some(JsonValue::Array(arr)) = parsed.get("tau_ff_m_nm") {
+                for (i, x) in arr.iter().take(6).enumerate() { tf[i] = x.as_i64().unwrap_or(0); }
+            }
+            if let Some(JsonValue::Array(arr)) = parsed.get("kp_m_nm_rad") {
+                for (i, x) in arr.iter().take(4).enumerate() { kp[i] = x.as_i64().unwrap_or(0).max(0) as u64; }
+            }
+            if let Some(JsonValue::Array(arr)) = parsed.get("kd_m_nms_rad") {
+                for (i, x) in arr.iter().take(4).enumerate() { kd[i] = x.as_i64().unwrap_or(0).max(0) as u64; }
+            }
+            let ev = aetheris_rt_core::canonical_command_and_vector_tcb::eval_two_segment_bernstein5_channel(
+                &ap,
+                &tp,
+                &tf,
+                &kp,
+                &kd,
+                parsed.get("live_q_urad").and_then(|v| v.as_i64()).unwrap_or(ap[0]),
+                parsed.get("live_dq_urad_s").and_then(|v| v.as_i64()).unwrap_or(0),
+                parsed.get("q_min_urad").and_then(|v| v.as_i64()).unwrap_or(-3_141_593),
+                parsed.get("q_max_urad").and_then(|v| v.as_i64()).unwrap_or(3_141_593),
+                parsed.get("dq_max_urad_s").and_then(|v| v.as_i64()).unwrap_or(10_000_000),
+                parsed.get("ddq_max_urad_s2").and_then(|v| v.as_i64()).unwrap_or(500_000_000),
+                parsed.get("tau_max_m_nm").and_then(|v| v.as_i64()).unwrap_or(200_000),
+                parsed.get("kp_max_m_nm_rad").and_then(|v| v.as_i64()).unwrap_or(200_000).max(0) as u64,
+                parsed.get("kd_max_m_nms_rad").and_then(|v| v.as_i64()).unwrap_or(20_000).max(0) as u64,
+                parsed.get("c0_splice_tol_urad").and_then(|v| v.as_i64()).unwrap_or(20_000),
+                parsed.get("c1_splice_tol_urad_s").and_then(|v| v.as_i64()).unwrap_or(500_000),
+                parsed.get("join_c1_tol_urad_s").and_then(|v| v.as_i64()).unwrap_or(1_000),
+                parsed.get("active_duration_ms").and_then(|v| v.as_i64()).unwrap_or(50).max(0) as u32,
+                parsed.get("tail_duration_ms").and_then(|v| v.as_i64()).unwrap_or(200).max(0) as u32,
+                parsed.get("authority_scale_q16").and_then(|v| v.as_i64()).unwrap_or(65_536).max(0) as u32,
+                parsed.get("require_c2_join").and_then(|v| v.as_bool()).unwrap_or(false),
+            );
+            to_json_string(&obj(vec![
+                ("ok", JsonValue::Bool(ev.allowed)),
+                ("verdict", JsonValue::Number(ev.verdict as f64)),
+                ("allowed", JsonValue::Bool(ev.allowed)),
+                ("max_abs_hodograph_dq_urad_s", JsonValue::Number(ev.max_abs_hodograph_dq_urad_s as f64)),
+                ("flags", JsonValue::Number(ev.flags as f64)),
+            ]))
+        }
+        "hdc_hamming" => {
+            let mut lhs = [0u32; 320];
+            let mut rhs = [0u32; 320];
+            if let Some(JsonValue::Array(arr)) = parsed.get("lhs_words") {
+                for (i, x) in arr.iter().take(320).enumerate() { lhs[i] = x.as_i64().unwrap_or(0) as u32; }
+            }
+            if let Some(JsonValue::Array(arr)) = parsed.get("rhs_words") {
+                for (i, x) in arr.iter().take(320).enumerate() { rhs[i] = x.as_i64().unwrap_or(0) as u32; }
+            }
+            let dist = aetheris_rt_core::canonical_command_and_vector_tcb::eval_packed_hdc_320u32_hamming(&lhs, &rhs);
+            to_json_string(&obj(vec![
+                ("ok", JsonValue::Bool(true)),
+                ("hamming_distance", JsonValue::Number(dist as f64)),
+                ("similarity", JsonValue::Number(1.0 - (dist as f64) / 10_240.0)),
+            ]))
+        }
+        _ => to_json_string(&obj(vec![
+            ("ok", JsonValue::Bool(false)),
+            ("error", JsonValue::Str("unknown_mode".to_string())),
+        ])),
+    }
+}
+
+/// WASM/C-ABI `#![no_std]` `v0.61.0` canonical two-segment Bernstein, vector-space firewall & packed-HDC evaluator.
+///
+/// # Safety
+/// `payload_ptr` must be null or valid for reading `payload_len` bytes; `out_len` must be null or writable.
+#[no_mangle]
+pub unsafe extern "C" fn aetheris_wasm_eval_canonical_command_and_vector_tcb(
+    payload_ptr: *const u8,
+    payload_len: usize,
+    out_len: *mut usize,
+) -> *mut u8 {
+    // SAFETY: Caller guarantees `payload_ptr` is null or readable for `payload_len` bytes.
+    let payload = unsafe { read_utf8_cow(payload_ptr, payload_len) };
+    let res = eval_canonical_command_and_vector_tcb_json(&payload);
+    write_output_buf(&res, out_len)
+}
+
 fn eval_wave4_infrastructure_and_telecom_json(payload: &str) -> String {
     let parsed = match parse_json(payload) {
         Ok(v) if v.as_object().is_some() => v,
@@ -9559,7 +9997,7 @@ mod tests {
             Some("cua_hotkey_or_pastejacking_escape_blocked")
         );
 
-        assert_eq!(aetheris_rt_abi_version(), 0x003C_0001);
+        assert_eq!(aetheris_rt_abi_version(), 0x003D_0001);
     }
 
     #[test]

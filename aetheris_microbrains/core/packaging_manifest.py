@@ -323,6 +323,8 @@ CORE_SECURITY_MODULES: Tuple[str, ...] = (
     "core/approval_bound_escalation",
     "core/semantic_video_bottleneck_guard",
     "core/high_dim_action_token_arbiter",
+    "core/vector_space_contract",
+    "core/action_token_session",
 )
 
 LAB_RESEARCH_MODULES: Tuple[str, ...] = (

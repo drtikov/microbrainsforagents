@@ -165,18 +165,23 @@ class UniversalHumanoidAdapter:
     def step_payload(self, payload: Mapping[str, Any]) -> Dict[str, Any]:
         """Normalize a vendor/simulator payload and execute one governed safety step."""
         proto = str(payload.get("protocol") or "humanoid").strip().lower()
-        if proto in ("world_action_token_10k", "action_token_10k"):
+        if proto in ("world_action_token_10k", "action_token_10k", "action_token_32"):
+            default_coords = 32 if proto == "action_token_32" else 100
             res = self.runtime.step_world_action_token_10k(
                 raw_token=payload.get("action_token", ()),
                 live_q=payload.get("q", self.profile.nominal_q),
                 live_dq=payload.get("dq", [0.0] * self.profile.n_dof),
                 bottleneck_frame=payload.get("bottleneck_frame"),
-                coords_per_actuator=int(payload.get("coords_per_actuator", 100)),
+                coords_per_actuator=int(payload.get("coords_per_actuator", default_coords)),
                 bus_voltage_v=_finite_float(payload.get("bus_voltage_v", 48.0), 48.0),
                 allowed_joint_mask_u128=int(payload.get("allowed_joint_mask_u128", (1 << 128) - 1)),
                 proprioceptive_collision=bool(payload.get("proprioceptive_collision", False)),
                 gmo_residual_nm=_finite_float(payload.get("gmo_residual_nm", 0.0), 0.0),
                 now_ns=payload.get("now_ns"),
+                stream_id=str(payload.get("stream_id") or "default"),
+                frame_seq=payload.get("frame_seq"),
+                apfx_v3_slot=payload.get("apfx_v3_slot"),
+                apfx_v4_slot=payload.get("apfx_v4_slot"),
             )
             res["source_protocol"] = proto
             return res

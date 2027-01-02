@@ -7,6 +7,7 @@ extern crate std;
 
 pub mod authenticated_shm_bus;
 pub mod autonomous_swarm_guard;
+pub mod canonical_command_and_vector_tcb;
 pub mod cemcs_killchain_and_nonrigid_robotics_tcb;
 pub mod chunk_tail_arbiter;
 pub mod clawmetry_observability_and_approval_tcb;

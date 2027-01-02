@@ -70,13 +70,13 @@ REPO_ROOT = Path(__file__).resolve().parents[2]
 
 
 def test_v043_version_and_native_cabi_002b0001_parity():
-    assert mb.__version__ == "0.60.0"
-    assert EXPECTED_RT_ABI_VERSION == 0x003C0001
+    assert mb.__version__ == "0.61.0"
+    assert EXPECTED_RT_ABI_VERSION == 0x003D0001
     parity = verify_native_python_differential_parity(repo_root=REPO_ROOT)
     assert parity["ok"] is True
     bridge = get_native_rt_bridge(repo_root=REPO_ROOT)
     if bridge is not None:
-        assert bridge.abi_version == 0x003C0001
+        assert bridge.abi_version == 0x003D0001
         before = bridge.call_count
         assert bridge.verify_intent_lock_step(
             is_frozen=True,

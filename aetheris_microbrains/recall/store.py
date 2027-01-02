@@ -672,3 +672,172 @@ def advisory_failure_recall(
         "trusted": False,
         "max_tokens": tok_cap,
     }
+
+
+def _redact_diagnostic_text(text: str) -> str:
+    """Scrub secret tokens/credentials from diagnostic episode recall summaries."""
+    cleaned = str(text or "")
+    try:
+        from ..core.dlp_scrubber import scrub_text
+
+        res = scrub_text(cleaned)
+        if isinstance(res, dict) and "redacted_text" in res:
+            return str(res["redacted_text"])
+        if isinstance(res, tuple) and len(res) >= 1:
+            return str(res[0])
+    except Exception:
+        pass
+    import re as _re
+
+    cleaned = _re.sub(r"\b(?:ghp|gho|sk|pk|xoxb|AIza)[A-Za-z0-9_\-]{12,}\b", "[REDACTED_SECRET]", cleaned)
+    cleaned = _re.sub(r"(?i)(password|secret|api[_-]?key|token)\s*[:=]\s*[^\s,;]+", r"\1=[REDACTED]", cleaned)
+    return cleaned
+
+
+def _ensure_episode_vectors_table(db: sqlite3.Connection) -> None:
+    db.execute(
+        """
+        CREATE TABLE IF NOT EXISTS episode_vectors(
+            episode_id TEXT PRIMARY KEY,
+            space_id TEXT NOT NULL,
+            space_revision INTEGER NOT NULL,
+            dimension INTEGER NOT NULL,
+            producer_revision TEXT NOT NULL,
+            robot_profile_id TEXT NOT NULL,
+            outcome_tag TEXT NOT NULL,
+            summary_text TEXT NOT NULL,
+            vector_json TEXT NOT NULL,
+            created_ts REAL NOT NULL
+        )
+        """
+    )
+
+
+def index_diagnostic_episode_vector(
+    workspace_path,
+    *,
+    episode_id: str,
+    space_descriptor: dict,
+    summary_vector,
+    summary_text: str,
+    robot_profile_id: str = "",
+    outcome_tag: str = "",
+) -> dict:
+    """Opt-in workspace-scoped, DLP-scrubbed diagnostic episode vector store (`authority=False`)."""
+    from ..core.vector_space_contract import VectorSpaceDescriptor
+
+    desc = VectorSpaceDescriptor.from_mapping(space_descriptor)
+    ok_v, err_v = desc.validate_vector_1d(summary_vector, allow_zero_norm=False)
+    if not ok_v:
+        raise ValueError(f"invalid diagnostic episode vector: {err_v}")
+    vec_f = [float(x) for x in summary_vector]
+    norm = math.sqrt(sum(x * x for x in vec_f))
+    unit_v = [x / norm for x in vec_f]
+    redacted_text = _redact_diagnostic_text(summary_text)
+    _, path, identity = workspace(workspace_path)
+    path.parent.mkdir(parents=True, exist_ok=True)
+    with file_lock(path), connection(path, identity, True) as db:
+        _ensure_episode_vectors_table(db)
+        db.execute(
+            """
+            INSERT OR REPLACE INTO episode_vectors(
+                episode_id, space_id, space_revision, dimension, producer_revision,
+                robot_profile_id, outcome_tag, summary_text, vector_json, created_ts
+            ) VALUES(?,?,?,?,?,?,?,?,?,?)
+            """,
+            (
+                str(episode_id),
+                desc.space_id,
+                int(desc.revision),
+                int(desc.dimension),
+                desc.producer_revision,
+                str(robot_profile_id or ""),
+                str(outcome_tag or ""),
+                redacted_text,
+                json.dumps(unit_v, separators=(",", ":")),
+                float(time.time()),
+            ),
+        )
+    return {
+        "indexed": True,
+        "episode_id": str(episode_id),
+        "space_digest": desc.descriptor_digest(),
+        "redacted_summary": redacted_text,
+        "evidence_tier": "diagnostic_vector_recall",
+        "authority": False,
+    }
+
+
+def search_diagnostic_episode_vectors(
+    workspace_path,
+    *,
+    space_descriptor: dict,
+    query_vector,
+    robot_profile_id: str = "",
+    top_k: int = 5,
+) -> dict:
+    """Search redacted diagnostic episode vectors matching exact `VectorSpaceDescriptor` (`authority=False`)."""
+    from ..core.vector_space_contract import VectorSpaceDescriptor
+
+    desc = VectorSpaceDescriptor.from_mapping(space_descriptor)
+    ok_v, err_v = desc.validate_vector_1d(query_vector, allow_zero_norm=False)
+    if not ok_v:
+        raise ValueError(f"invalid query vector: {err_v}")
+    qf = [float(x) for x in query_vector]
+    qnorm = math.sqrt(sum(x * x for x in qf))
+    qu = [x / qnorm for x in qf]
+
+    _, path, identity = workspace(workspace_path)
+    if not path.is_file():
+        return {"hits": [], "count": 0, "evidence_tier": "diagnostic_vector_recall", "authority": False}
+
+    with connection(path, identity, False) as db:
+        has_tbl = db.execute(
+            "SELECT 1 FROM sqlite_master WHERE type='table' AND name='episode_vectors'"
+        ).fetchone()
+        if not has_tbl:
+            return {"hits": [], "count": 0, "evidence_tier": "diagnostic_vector_recall", "authority": False}
+        if robot_profile_id:
+            rows = db.execute(
+                """
+                SELECT episode_id, robot_profile_id, outcome_tag, summary_text, vector_json
+                FROM episode_vectors
+                WHERE space_id=? AND space_revision=? AND dimension=? AND producer_revision=? AND robot_profile_id=?
+                """,
+                (desc.space_id, int(desc.revision), int(desc.dimension), desc.producer_revision, str(robot_profile_id)),
+            ).fetchall()
+        else:
+            rows = db.execute(
+                """
+                SELECT episode_id, robot_profile_id, outcome_tag, summary_text, vector_json
+                FROM episode_vectors
+                WHERE space_id=? AND space_revision=? AND dimension=? AND producer_revision=?
+                """,
+                (desc.space_id, int(desc.revision), int(desc.dimension), desc.producer_revision),
+            ).fetchall()
+
+    scored = []
+    for row in rows:
+        vec = json.loads(row["vector_json"])
+        if len(vec) != desc.dimension:
+            continue
+        sim = sum(a * b for a, b in zip(qu, vec))
+        scored.append(
+            {
+                "episode_id": row["episode_id"],
+                "robot_profile_id": row["robot_profile_id"],
+                "outcome_tag": row["outcome_tag"],
+                "summary_text": row["summary_text"],
+                "similarity": round(float(sim), 6),
+                "evidence_tier": "diagnostic_vector_recall",
+                "authority": False,
+            }
+        )
+    scored.sort(key=lambda x: (-x["similarity"], x["episode_id"]))
+    hits = scored[: max(1, int(top_k))]
+    return {
+        "hits": hits,
+        "count": len(hits),
+        "evidence_tier": "diagnostic_vector_recall",
+        "authority": False,
+    }

@@ -33,7 +33,7 @@ int main() {
   for (unsigned i=0;i<22;++i)
     assert(std::abs(blend(i,20)-aetheris_rt_raised_cosine_blend(i,20))<1e-6);
   const auto alloc_before_cabi = allocations;
-  assert(aetheris_rt_abi_version() == 0x003C0001u);
+  assert(aetheris_rt_abi_version() == 0x003D0001u);
   std::uint8_t v60_perm = 0, v60_regen = 0;
   std::uint32_t v60_tq = 0, v60_st = 0, v60_flags = 0;
   assert(aetheris_eval_128dof_electric_bus_regen_and_tendon(

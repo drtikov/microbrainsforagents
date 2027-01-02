@@ -109,7 +109,7 @@ def test_5_3_domain_evidence_matrix_76_and_cli() -> None:
         assert entry["formal_and_sim_verified"] is True
         assert entry["operational_field_validation"] == "not_claimed"
         assert entry["supervisor_module"] and entry["rust_tcb_module"]
-        assert entry["component_version"] == "0.60.0"
+        assert entry["component_version"] == "0.61.0"
 
     proc = subprocess.run(
         [sys.executable, "-m", "aetheris_microbrains.cli", "domain-evidence-matrix", "--json"],
@@ -158,12 +158,12 @@ def test_persistent_differential_fuzz_corpus_and_fp_fn_benchmark() -> None:
 
 
 def test_v054_wheel_excludes_experimental_probes_100_and_trust_os_35() -> None:
-    assert __version__ == "0.60.0"
+    assert __version__ == "0.61.0"
     pyproject = (REPO_ROOT / "pyproject.toml").read_text(encoding="utf-8")
     assert "aetheris_microbrains.experimental*" in pyproject
 
     probes = run_behavioral_wiring_probes()
-    assert probes["ok"] is True and (probes["passed"], probes["total"]) == (122, 122)
+    assert probes["ok"] is True and (probes["passed"], probes["total"]) == (126, 126)
 
     tos = verify_trust_os_compositional_assurance(sign_bundle=False)
-    assert tos["ok"] is True and (tos["stages_passed"], tos["stages_total"]) == (45, 45)
+    assert tos["ok"] is True and (tos["stages_passed"], tos["stages_total"]) == (47, 47)

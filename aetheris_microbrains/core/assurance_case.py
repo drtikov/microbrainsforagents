@@ -848,6 +848,63 @@ def verify_trust_os_compositional_assurance(*, sign_bundle: bool = True) -> Dict
     stages["44_semantic_video_bottleneck_and_visuo_proprioceptive_firewall"] = s44_ok
     stages["45_10kd_bernstein_action_token_apfx_v3_and_128dof_regen_tcb"] = s45_ok
 
+    try:
+        from .action_token_session import ControlSession
+        from .high_dim_action_token_arbiter import ActionToken10kLayout, synthesize_c2_bernstein_token_from_targets
+        from .native_rt_bridge import eval_two_segment_bernstein5_channel_py
+        from .robot_capability_registry import get_default_robot_registry
+
+        _rc46, _ok46, _, _ = eval_two_segment_bernstein5_channel_py(
+            active_p_urad=(0, 0, 0, 0, 0, 0),
+            tail_p_urad=(0, 0, 4_000_000, 0, 0, 0),
+            tau_ff_m_nm=(0, 0, 0, 0, 0, 0),
+            kp_m_nm_rad=(10_000, 20_000, 40_000, 80_000),
+            kd_m_nms_rad=(1_000, 2_000, 3_000, 4_000),
+            live_q_urad=0,
+            live_dq_urad_s=0,
+            q_min_urad=-1_000_000,
+            q_max_urad=1_000_000,
+            dq_max_urad_s=10_000_000,
+            ddq_max_urad_s2=500_000_000,
+            use_native=True,
+        )
+        _prof46 = get_default_robot_registry().get("humanoid_100dof_full_electric_class")
+        _sess46 = ControlSession(profile=_prof46, n_actuators=100, coords_per_actuator=32)
+        _tok46 = synthesize_c2_bernstein_token_from_targets(
+            layout=ActionToken10kLayout(n_actuators=100, coords_per_actuator=32),
+            live_q=[0.0] * 100,
+            live_dq=[0.0] * 100,
+            target_q=[0.01] * 100,
+        )
+        _tkt46, _ = _sess46.observe(bottleneck_frame=None, live_q=[0.0] * 100, live_dq=[0.0] * 100, now_ns=1_000_000_000)
+        _rcp46 = _sess46.certify_and_publish(_tok46, ticket=_tkt46, now_ns=1_000_000_000) if _tkt46 else None
+        s46_ok = bool((not _ok46) and _rc46 == 4 and _rcp46 is not None and _rcp46.allowed)
+    except Exception:
+        s46_ok = False
+
+    try:
+        from .native_rt_bridge import eval_packed_hdc_320u32_hamming_py
+        from .vector_space_contract import VectorSpaceDescriptor
+
+        _vsd47 = VectorSpaceDescriptor(
+            space_id="aetheris.hrr_128",
+            revision=1,
+            dimension=128,
+            algebra_kind="HRR_CIRCULAR_REAL",
+            authority_class="advisory_only",
+        )
+        _v_deny = _vsd47.validate_operation("cosine", require_control_authority=True)
+        _lhs47 = [0] * 320
+        _rhs47 = [0] * 320
+        _lhs47[0] = 0x0F0F_0F0F
+        _dist47 = eval_packed_hdc_320u32_hamming_py(_lhs47, _rhs47, use_native=True)
+        s47_ok = bool((not _v_deny["ok"]) and _v_deny["verdict"] == 5 and _dist47 == 16)
+    except Exception:
+        s47_ok = False
+
+    stages["46_canonical_two_segment_apfx_v4_and_interval_128dof_bus_tcb"] = s46_ok
+    stages["47_vector_space_contract_and_packed_hdc_320u32_parity"] = s47_ok
+
     report = {
         "requirements": [
             {

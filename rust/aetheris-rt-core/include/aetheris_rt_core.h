@@ -57,7 +57,7 @@ int32_t aetheris_rt_motor_pd_step(
     int32_t *out_brownout_intervened
 );
 
-/** Returns the packed v0.44.0 C-ABI version (`0x002C0001u`). */
+/** Returns the packed v0.61.0 C-ABI version (`0x003D0001u`). */
 uint32_t aetheris_rt_abi_version(void);
 
 /** Evaluate quintic minimum-jerk blend kernel alpha(s), alpha'(s), alpha''(s) on s in [0, 1]. */
@@ -618,6 +618,127 @@ uint8_t aetheris_eval_128dof_electric_bus_regen_and_tendon(
     uint32_t *out_stiffness_scale_q16,
     uint8_t *out_regen_clamped,
     uint32_t *out_flags
+);
+
+/** Evaluate v0.61.0 whole-channel two-segment degree-5 Bernstein certification (active + tail + join + gains). */
+uint8_t aetheris_eval_two_segment_bernstein5_channel(
+    const int64_t *active_p_ptr,
+    const int64_t *tail_p_ptr,
+    const int64_t *tau_ff_ptr,
+    const uint64_t *kp_ptr,
+    const uint64_t *kd_ptr,
+    int64_t live_q_urad,
+    int64_t live_dq_urad_s,
+    int64_t q_min_urad,
+    int64_t q_max_urad,
+    int64_t dq_max_urad_s,
+    int64_t ddq_max_urad_s2,
+    int64_t tau_max_m_nm,
+    uint64_t kp_max_m_nm_rad,
+    uint64_t kd_max_m_nms_rad,
+    int64_t c0_splice_tol_urad,
+    int64_t c1_splice_tol_urad_s,
+    int64_t join_c1_tol_urad_s,
+    uint32_t active_duration_ms,
+    uint32_t tail_duration_ms,
+    uint32_t authority_scale_q16,
+    uint8_t require_c2_join,
+    uint8_t *out_allowed,
+    uint64_t *out_max_dq_urad_s,
+    uint32_t *out_flags
+);
+
+/** C-ABI canonical quantized joint command payload for v0.61.0 batch certification. */
+typedef struct AetherisCanonicalJointCmdV4 {
+    uint8_t joint_index;
+    uint8_t priority_tier;
+    uint8_t is_tendon_drive;
+    uint8_t require_c2_join;
+    uint32_t _pad;
+    int64_t active_p_urad[6];
+    int64_t tail_p_urad[6];
+    int64_t tau_ff_m_nm[6];
+    uint64_t kp_m_nm_rad[4];
+    uint64_t kd_m_nms_rad[4];
+    int64_t live_q_urad;
+    int64_t live_dq_urad_s;
+    int64_t q_min_urad;
+    int64_t q_max_urad;
+    int64_t dq_max_urad_s;
+    int64_t ddq_max_urad_s2;
+    int64_t tau_max_m_nm;
+    uint64_t kp_max_m_nm_rad;
+    uint64_t kd_max_m_nms_rad;
+    int64_t tendon_tension_mn;
+    uint64_t winding_r_mohm;
+    uint64_t kt_m_nm_per_a;
+} AetherisCanonicalJointCmdV4;
+
+/** Single-call v0.61.0 1..128 actuator canonical two-segment & interval-bus batch certification. */
+uint8_t aetheris_eval_canonical_128dof_batch(
+    const AetherisCanonicalJointCmdV4 *joints_ptr,
+    uintptr_t n_joints,
+    uint64_t allowed_mask_lo,
+    uint64_t allowed_mask_hi,
+    int64_t c0_splice_tol_urad,
+    int64_t c1_splice_tol_urad_s,
+    int64_t join_c1_tol_urad_s,
+    uint32_t active_duration_ms,
+    uint32_t tail_duration_ms,
+    uint32_t authority_scale_q16,
+    uint64_t tracking_err_bound_urad,
+    uint64_t vel_err_bound_urad_s,
+    int64_t tendon_min_pretension_mn,
+    int64_t tendon_max_snap_mn,
+    uint64_t stiffness_energy_req_mj,
+    uint64_t tank_available_mj,
+    uint64_t max_motoring_power_mw,
+    uint64_t max_regen_absorb_mw,
+    uint32_t bus_voltage_mv,
+    uint32_t bus_uvlo_crit_mv,
+    uint32_t bus_ovp_regen_crit_mv,
+    uint8_t *out_permitted,
+    uint8_t *out_needs_derate,
+    uint8_t *out_failed_joint_index,
+    uint32_t *out_tier_scales_q16_3,
+    uint32_t *out_stiffness_scale_q16,
+    uint64_t *out_peak_motoring_mw,
+    uint64_t *out_peak_regen_mw,
+    uint8_t *out_regen_clamped,
+    uint32_t *out_flags
+);
+
+/** Local C1 emergency brake step from measured state (v0.61.0 mid-segment revocation). */
+void aetheris_eval_local_c1_emergency_brake_step(
+    int64_t q_meas_urad,
+    int64_t dq_meas_urad_s,
+    int64_t q_min_urad,
+    int64_t q_max_urad,
+    int64_t a_brake_max_urad_s2,
+    uint32_t dt_us,
+    int64_t *out_q_next_urad,
+    int64_t *out_dq_next_urad_s
+);
+
+/** Tier-0 vector-space compatibility & authority firewall (v0.61.0). */
+uint8_t aetheris_eval_vector_space_compatibility(
+    uint32_t lhs_tag,
+    uint32_t rhs_tag,
+    uint32_t lhs_dim,
+    uint32_t rhs_dim,
+    uint32_t lhs_rev,
+    uint32_t rhs_rev,
+    uint8_t algebra_kind_code,
+    uint8_t op_code,
+    uint8_t authority_class_code,
+    uint8_t require_control_authority,
+    uint8_t *out_allowed
+);
+
+/** Exact 10,240-bit (320 x u32) XOR + POPCNT Hamming distance (v0.61.0). */
+uint32_t aetheris_eval_packed_hdc_320u32_hamming(
+    const uint32_t *lhs_ptr,
+    const uint32_t *rhs_ptr
 );
 
 #ifdef __cplusplus

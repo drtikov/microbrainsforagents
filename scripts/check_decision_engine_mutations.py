@@ -430,6 +430,97 @@ MUTATIONS: Tuple[Tuple[str, str, str, str], ...] = (
             "assert rc == 4 and permitted is False"
         ),
     ),
+    (
+        "two_segment_ignores_interior_tail_convex_hull",
+        "core/native_rt_bridge.py",
+        "if ap[i] < qlo or ap[i] > qhi or tp[i] < qlo or tp[i] > qhi:",
+        "if ap[i] < qlo or ap[i] > qhi:",
+        (
+            "from aetheris_microbrains.core.native_rt_bridge import eval_two_segment_bernstein5_channel_py; "
+            "rc, ok, _, _ = eval_two_segment_bernstein5_channel_py("
+            "active_p_urad=(0,0,0,0,0,0), tail_p_urad=(0,0,4_000_000,0,0,0), "
+            "live_q_urad=0, live_dq_urad_s=0, q_min_urad=-1_000_000, q_max_urad=1_000_000, "
+            "dq_max_urad_s=10_000_000, ddq_max_urad_s2=500_000_000, use_native=False); "
+            "assert rc == 4 and ok is False"
+        ),
+    ),
+    (
+        "control_session_publishes_unscaled_torque_after_bus_derate",
+        "core/action_token_session.py",
+        "final_cmd = canon_cmd.scale_once(",
+        "final_cmd = canon_cmd if True else canon_cmd.scale_once(",
+        (
+            "from aetheris_microbrains.core.action_token_session import ControlSession; "
+            "from aetheris_microbrains.core.high_dim_action_token_arbiter import ActionToken10kLayout, synthesize_c2_bernstein_token_from_targets; "
+            "from aetheris_microbrains.core.dexterous_thermal_and_fleet_cbf_supervisor import ElectricHumanoid128ActuatorBusSupervisor; "
+            "from aetheris_microbrains.core.robot_capability_registry import get_default_robot_registry; "
+            "p = get_default_robot_registry().get('humanoid_100dof_full_electric_class'); "
+            "bus = ElectricHumanoid128ActuatorBusSupervisor(max_motoring_power_w=100.0); "
+            "s = ControlSession(profile=p, n_actuators=1, coords_per_actuator=32, bus_supervisor=bus, use_native=False); "
+            "tok = synthesize_c2_bernstein_token_from_targets(layout=ActionToken10kLayout(n_actuators=1, coords_per_actuator=32), "
+            "live_q=[0.0], live_dq=[0.0], target_q=[0.01], tau_ff=[100.0]); "
+            "tkt, _ = s.observe(bottleneck_frame=None, live_q=[0.0], live_dq=[0.0], now_ns=1_000_000_000); "
+            "rcp = s.certify_and_publish(tok, ticket=tkt, now_ns=1_000_000_000, use_native=False); "
+            "assert rcp.allowed is True and max(abs(x) for x in rcp.approved_command.canonical_command.joints[0].tau_ff_m_nm) < 90_000"
+        ),
+    ),
+    (
+        "bottleneck_shield_allows_camera_mask_timestamp_spoof",
+        "core/semantic_video_bottleneck_guard.py",
+        "if claimed_req_bits > len(valid_ts):",
+        "if False and claimed_req_bits > len(valid_ts):",
+        (
+            "from aetheris_microbrains.core.semantic_video_bottleneck_guard import SemanticVideoBottleneckFrame, SemanticVideoBottleneckShield; "
+            "sh = SemanticVideoBottleneckShield(required_camera_mask=0b11); "
+            "fr = SemanticVideoBottleneckFrame(vectors=((1.0, 0.5), (0.5, 1.0)), camera_timestamps_ns={'cam0': 90_000_000}, active_camera_mask=0b11); "
+            "rep = sh.evaluate(fr, now_ns=100_000_000, use_native=False); "
+            "assert rep['admit_to_transformer'] is False and rep['verdict'] == 1"
+        ),
+    ),
+    (
+        "apfx_v4_ignores_stop_generation_revocation_latch",
+        "core/shm_sensorimotor_bus.py",
+        "revoked = live_sg > sg_issue",
+        "revoked = False",
+        (
+            "from aetheris_microbrains.core.shm_sensorimotor_bus import CertifiedCanonicalCommandSlotV4; "
+            "from aetheris_microbrains.core.high_dim_action_token_arbiter import CanonicalJointCommand, CanonicalCommand; "
+            "jc = CanonicalJointCommand(0, (0,0,0,0,0,0), (0,0,0,0,0,0), (0,0,0,0,0,0), (10000,10000,10000,10000), (1000,1000,1000,1000)); "
+            "cmd = CanonicalCommand((jc,), 50, 200); "
+            "slot = CertifiedCanonicalCommandSlotV4(n_actuators=1, auth_key=b'k'*16); "
+            "slot.publish_canonical_command(cmd, t_issued_ns=1_000_000_000); "
+            "slot.revoke_active_slot(); "
+            "snap = slot.read_canonical_command(); "
+            "slot.close(); "
+            "assert snap is not None and snap['revoked'] is True"
+        ),
+    ),
+    (
+        "two_segment_skips_active_to_tail_c1_join_check",
+        "core/native_rt_bridge.py",
+        "if abs(5_000 * (ap[5] - ap[4]) * d_tail - 5_000 * (tp[1] - tp[0]) * d_act) > jc1t * d_act * d_tail:",
+        "if False:",
+        (
+            "from aetheris_microbrains.core.native_rt_bridge import eval_two_segment_bernstein5_channel_py; "
+            "rc, ok, _, _ = eval_two_segment_bernstein5_channel_py("
+            "active_p_urad=(0,0,0,0,0,50_000), tail_p_urad=(50_000,50_000,50_000,50_000,50_000,50_000), "
+            "live_q_urad=0, live_dq_urad_s=0, q_min_urad=-1_000_000, q_max_urad=1_000_000, "
+            "dq_max_urad_s=10_000_000, ddq_max_urad_s2=500_000_000, use_native=False); "
+            "assert rc == 8 and ok is False"
+        ),
+    ),
+    (
+        "vector_space_contract_allows_advisory_vector_control_authority",
+        "core/vector_space_contract.py",
+        "if require_control_authority and self.authority_class != \"control_certified_candidate\":",
+        "if False:",
+        (
+            "from aetheris_microbrains.core.vector_space_contract import VectorSpaceDescriptor; "
+            "d = VectorSpaceDescriptor(space_id='emb', revision=1, dimension=8, algebra_kind='DENSE_UNIT_EMBEDDING', normalization='unit_l2'); "
+            "res = d.validate_operation('cosine', require_control_authority=True); "
+            "assert res['ok'] is False and res['verdict'] == 5"
+        ),
+    ),
 )
 
 

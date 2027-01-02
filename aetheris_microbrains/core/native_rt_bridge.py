@@ -18,7 +18,7 @@ from typing import Any, Dict, Optional, Sequence, Tuple
 
 from .rust_shim import find_aetheris_gate_cdylib
 
-EXPECTED_RT_ABI_VERSION = 0x003C0001
+EXPECTED_RT_ABI_VERSION = 0x003D0001
 
 
 def _i128_to_parts(val: int) -> Tuple[int, int]:
@@ -35,6 +35,53 @@ def _i128_from_parts(hi: int, lo: int) -> int:
 
 _LOCK = threading.Lock()
 _BRIDGE_CACHE: Dict[str, Optional["NativeRTCoreBridge"]] = {}
+_ACTIVE_DEFAULT_BRIDGE: Optional["NativeRTCoreBridge"] = None
+_ACTIVE_BRIDGE_INITIALIZED: bool = False
+_DISCOVERY_CALL_COUNT: int = 0
+
+
+def get_bridge_discovery_call_count() -> int:
+    """Return how many times filesystem cdylib discovery (`find_aetheris_gate_cdylib`) ran."""
+    return _DISCOVERY_CALL_COUNT
+
+
+def reset_native_rt_bridge_cache() -> None:
+    """Reset the in-memory native bridge discovery cache (used by tests/refresh)."""
+    global _ACTIVE_DEFAULT_BRIDGE, _ACTIVE_BRIDGE_INITIALIZED, _DISCOVERY_CALL_COUNT
+    with _LOCK:
+        _BRIDGE_CACHE.clear()
+        _ACTIVE_DEFAULT_BRIDGE = None
+        _ACTIVE_BRIDGE_INITIALIZED = False
+        _DISCOVERY_CALL_COUNT = 0
+
+
+class CanonicalJointCmdV4C(ctypes.Structure):
+    """Exact `#[repr(C)]` ctypes mirror of Rust `CanonicalJointCmdV4`."""
+
+    _fields_ = [
+        ("joint_index", ctypes.c_uint8),
+        ("priority_tier", ctypes.c_uint8),
+        ("is_tendon_drive", ctypes.c_uint8),
+        ("require_c2_join", ctypes.c_uint8),
+        ("_pad", ctypes.c_uint32),
+        ("active_p_urad", ctypes.c_int64 * 6),
+        ("tail_p_urad", ctypes.c_int64 * 6),
+        ("tau_ff_m_nm", ctypes.c_int64 * 6),
+        ("kp_m_nm_rad", ctypes.c_uint64 * 4),
+        ("kd_m_nms_rad", ctypes.c_uint64 * 4),
+        ("live_q_urad", ctypes.c_int64),
+        ("live_dq_urad_s", ctypes.c_int64),
+        ("q_min_urad", ctypes.c_int64),
+        ("q_max_urad", ctypes.c_int64),
+        ("dq_max_urad_s", ctypes.c_int64),
+        ("ddq_max_urad_s2", ctypes.c_int64),
+        ("tau_max_m_nm", ctypes.c_int64),
+        ("kp_max_m_nm_rad", ctypes.c_uint64),
+        ("kd_max_m_nms_rad", ctypes.c_uint64),
+        ("tendon_tension_mn", ctypes.c_int64),
+        ("winding_r_mohm", ctypes.c_uint64),
+        ("kt_m_nm_per_a", ctypes.c_uint64),
+    ]
 
 
 def _sha256_file(path: Path) -> str:
@@ -4248,6 +4295,222 @@ class NativeRTCoreBridge:
             int(out_flags.value),
         )
 
+    def eval_two_segment_bernstein5_channel(
+        self,
+        *,
+        active_p_urad: Sequence[int],
+        tail_p_urad: Sequence[int],
+        tau_ff_m_nm: Sequence[int],
+        kp_m_nm_rad: Sequence[int],
+        kd_m_nms_rad: Sequence[int],
+        live_q_urad: int,
+        live_dq_urad_s: int,
+        q_min_urad: int,
+        q_max_urad: int,
+        dq_max_urad_s: int,
+        ddq_max_urad_s2: int,
+        tau_max_m_nm: int,
+        kp_max_m_nm_rad: int,
+        kd_max_m_nms_rad: int,
+        c0_splice_tol_urad: int,
+        c1_splice_tol_urad_s: int,
+        join_c1_tol_urad_s: int,
+        active_duration_ms: int,
+        tail_duration_ms: int,
+        authority_scale_q16: int,
+        require_c2_join: bool = False,
+    ) -> Tuple[int, bool, int, int]:
+        self.call_count += 1
+        self.last_symbol = "aetheris_eval_two_segment_bernstein5_channel"
+        ap = (ctypes.c_int64 * 6)(*(int(x) for x in active_p_urad))
+        tp = (ctypes.c_int64 * 6)(*(int(x) for x in tail_p_urad))
+        tf = (ctypes.c_int64 * 6)(*(int(x) for x in tau_ff_m_nm))
+        kp = (ctypes.c_uint64 * 4)(*(max(0, int(x)) for x in kp_m_nm_rad))
+        kd = (ctypes.c_uint64 * 4)(*(max(0, int(x)) for x in kd_m_nms_rad))
+        out_allowed = ctypes.c_uint8(0)
+        out_max_dq = ctypes.c_uint64(0)
+        out_flags = ctypes.c_uint32(0)
+        rc = int(
+            self._lib.aetheris_eval_two_segment_bernstein5_channel(
+                ap, tp, tf, kp, kd,
+                ctypes.c_int64(int(live_q_urad)),
+                ctypes.c_int64(int(live_dq_urad_s)),
+                ctypes.c_int64(int(q_min_urad)),
+                ctypes.c_int64(int(q_max_urad)),
+                ctypes.c_int64(int(dq_max_urad_s)),
+                ctypes.c_int64(int(ddq_max_urad_s2)),
+                ctypes.c_int64(int(tau_max_m_nm)),
+                ctypes.c_uint64(max(0, int(kp_max_m_nm_rad))),
+                ctypes.c_uint64(max(0, int(kd_max_m_nms_rad))),
+                ctypes.c_int64(int(c0_splice_tol_urad)),
+                ctypes.c_int64(int(c1_splice_tol_urad_s)),
+                ctypes.c_int64(int(join_c1_tol_urad_s)),
+                ctypes.c_uint32(max(0, int(active_duration_ms)) & 0xFFFF_FFFF),
+                ctypes.c_uint32(max(0, int(tail_duration_ms)) & 0xFFFF_FFFF),
+                ctypes.c_uint32(max(0, int(authority_scale_q16)) & 0xFFFF_FFFF),
+                ctypes.c_uint8(1 if require_c2_join else 0),
+                ctypes.byref(out_allowed),
+                ctypes.byref(out_max_dq),
+                ctypes.byref(out_flags),
+            )
+        )
+        return (rc, bool(out_allowed.value != 0), int(out_max_dq.value), int(out_flags.value))
+
+    def eval_canonical_128dof_batch(
+        self,
+        *,
+        joints: Sequence[CanonicalJointCmdV4C],
+        allowed_mask_lo: int,
+        allowed_mask_hi: int,
+        c0_splice_tol_urad: int,
+        c1_splice_tol_urad_s: int,
+        join_c1_tol_urad_s: int,
+        active_duration_ms: int,
+        tail_duration_ms: int,
+        authority_scale_q16: int,
+        tracking_err_bound_urad: int,
+        vel_err_bound_urad_s: int,
+        tendon_min_pretension_mn: int,
+        tendon_max_snap_mn: int,
+        stiffness_energy_req_mj: int,
+        tank_available_mj: int,
+        max_motoring_power_mw: int,
+        max_regen_absorb_mw: int,
+        bus_voltage_mv: int,
+        bus_uvlo_crit_mv: int,
+        bus_ovp_regen_crit_mv: int,
+    ) -> Dict[str, Any]:
+        self.call_count += 1
+        self.last_symbol = "aetheris_eval_canonical_128dof_batch"
+        n = len(joints)
+        arr = (CanonicalJointCmdV4C * n)(*joints)
+        out_perm = ctypes.c_uint8(0)
+        out_derate = ctypes.c_uint8(0)
+        out_failed = ctypes.c_uint8(255)
+        out_tiers = (ctypes.c_uint32 * 3)(0, 0, 0)
+        out_stiff = ctypes.c_uint32(0)
+        out_pmot = ctypes.c_uint64(0)
+        out_preg = ctypes.c_uint64(0)
+        out_regen = ctypes.c_uint8(0)
+        out_flags = ctypes.c_uint32(0)
+        rc = int(
+            self._lib.aetheris_eval_canonical_128dof_batch(
+                arr,
+                ctypes.c_size_t(n),
+                ctypes.c_uint64(int(allowed_mask_lo) & 0xFFFF_FFFF_FFFF_FFFF),
+                ctypes.c_uint64(int(allowed_mask_hi) & 0xFFFF_FFFF_FFFF_FFFF),
+                ctypes.c_int64(int(c0_splice_tol_urad)),
+                ctypes.c_int64(int(c1_splice_tol_urad_s)),
+                ctypes.c_int64(int(join_c1_tol_urad_s)),
+                ctypes.c_uint32(max(0, int(active_duration_ms)) & 0xFFFF_FFFF),
+                ctypes.c_uint32(max(0, int(tail_duration_ms)) & 0xFFFF_FFFF),
+                ctypes.c_uint32(max(0, int(authority_scale_q16)) & 0xFFFF_FFFF),
+                ctypes.c_uint64(max(0, int(tracking_err_bound_urad))),
+                ctypes.c_uint64(max(0, int(vel_err_bound_urad_s))),
+                ctypes.c_int64(int(tendon_min_pretension_mn)),
+                ctypes.c_int64(int(tendon_max_snap_mn)),
+                ctypes.c_uint64(max(0, int(stiffness_energy_req_mj))),
+                ctypes.c_uint64(max(0, int(tank_available_mj))),
+                ctypes.c_uint64(max(0, int(max_motoring_power_mw))),
+                ctypes.c_uint64(max(0, int(max_regen_absorb_mw))),
+                ctypes.c_uint32(max(0, int(bus_voltage_mv))),
+                ctypes.c_uint32(max(0, int(bus_uvlo_crit_mv))),
+                ctypes.c_uint32(max(0, int(bus_ovp_regen_crit_mv))),
+                ctypes.byref(out_perm),
+                ctypes.byref(out_derate),
+                ctypes.byref(out_failed),
+                out_tiers,
+                ctypes.byref(out_stiff),
+                ctypes.byref(out_pmot),
+                ctypes.byref(out_preg),
+                ctypes.byref(out_regen),
+                ctypes.byref(out_flags),
+            )
+        )
+        return {
+            "verdict": rc,
+            "permitted": bool(out_perm.value != 0),
+            "needs_derate": bool(out_derate.value != 0),
+            "failed_joint_index": int(out_failed.value),
+            "tier_torque_scale_q16": (int(out_tiers[0]), int(out_tiers[1]), int(out_tiers[2])),
+            "stiffness_scale_q16": int(out_stiff.value),
+            "peak_motoring_mw": int(out_pmot.value),
+            "peak_regen_mw": int(out_preg.value),
+            "regen_clamped": bool(out_regen.value != 0),
+            "flags": int(out_flags.value),
+        }
+
+    def eval_local_c1_emergency_brake_step(
+        self,
+        *,
+        q_meas_urad: int,
+        dq_meas_urad_s: int,
+        q_min_urad: int,
+        q_max_urad: int,
+        a_brake_max_urad_s2: int,
+        dt_us: int,
+    ) -> Tuple[int, int]:
+        self.call_count += 1
+        self.last_symbol = "aetheris_eval_local_c1_emergency_brake_step"
+        out_q = ctypes.c_int64(0)
+        out_dq = ctypes.c_int64(0)
+        self._lib.aetheris_eval_local_c1_emergency_brake_step(
+            ctypes.c_int64(int(q_meas_urad)),
+            ctypes.c_int64(int(dq_meas_urad_s)),
+            ctypes.c_int64(int(q_min_urad)),
+            ctypes.c_int64(int(q_max_urad)),
+            ctypes.c_int64(int(a_brake_max_urad_s2)),
+            ctypes.c_uint32(max(0, int(dt_us)) & 0xFFFF_FFFF),
+            ctypes.byref(out_q),
+            ctypes.byref(out_dq),
+        )
+        return (int(out_q.value), int(out_dq.value))
+
+    def eval_vector_space_compatibility(
+        self,
+        *,
+        lhs_tag: int,
+        rhs_tag: int,
+        lhs_dim: int,
+        rhs_dim: int,
+        lhs_rev: int,
+        rhs_rev: int,
+        algebra_kind_code: int,
+        op_code: int,
+        authority_class_code: int,
+        require_control_authority: bool,
+    ) -> Tuple[int, bool]:
+        self.call_count += 1
+        self.last_symbol = "aetheris_eval_vector_space_compatibility"
+        out_ok = ctypes.c_uint8(0)
+        rc = int(
+            self._lib.aetheris_eval_vector_space_compatibility(
+                ctypes.c_uint32(int(lhs_tag) & 0xFFFF_FFFF),
+                ctypes.c_uint32(int(rhs_tag) & 0xFFFF_FFFF),
+                ctypes.c_uint32(int(lhs_dim) & 0xFFFF_FFFF),
+                ctypes.c_uint32(int(rhs_dim) & 0xFFFF_FFFF),
+                ctypes.c_uint32(int(lhs_rev) & 0xFFFF_FFFF),
+                ctypes.c_uint32(int(rhs_rev) & 0xFFFF_FFFF),
+                ctypes.c_uint8(int(algebra_kind_code) & 0xFF),
+                ctypes.c_uint8(int(op_code) & 0xFF),
+                ctypes.c_uint8(int(authority_class_code) & 0xFF),
+                ctypes.c_uint8(1 if require_control_authority else 0),
+                ctypes.byref(out_ok),
+            )
+        )
+        return (rc, bool(out_ok.value != 0))
+
+    def eval_packed_hdc_320u32_hamming(
+        self,
+        lhs_words: Sequence[int],
+        rhs_words: Sequence[int],
+    ) -> int:
+        self.call_count += 1
+        self.last_symbol = "aetheris_eval_packed_hdc_320u32_hamming"
+        lhs = (ctypes.c_uint32 * 320)(*(int(x) & 0xFFFF_FFFF for x in lhs_words))
+        rhs = (ctypes.c_uint32 * 320)(*(int(x) & 0xFFFF_FFFF for x in rhs_words))
+        return int(self._lib.aetheris_eval_packed_hdc_320u32_hamming(lhs, rhs))
+
 
 def _bind_symbols(lib: ctypes.CDLL) -> Optional[int]:
     if not hasattr(lib, "aetheris_rt_abi_version"):
@@ -4333,6 +4596,11 @@ def _bind_symbols(lib: ctypes.CDLL) -> Optional[int]:
         "aetheris_eval_semantic_video_bottleneck_shield",
         "aetheris_eval_bernstein5_spline_channel_bounds",
         "aetheris_eval_128dof_electric_bus_regen_and_tendon",
+        "aetheris_eval_two_segment_bernstein5_channel",
+        "aetheris_eval_canonical_128dof_batch",
+        "aetheris_eval_local_c1_emergency_brake_step",
+        "aetheris_eval_vector_space_compatibility",
+        "aetheris_eval_packed_hdc_320u32_hamming",
     )
     for sym in required:
         if not hasattr(lib, sym):
@@ -4991,36 +5259,102 @@ def _bind_symbols(lib: ctypes.CDLL) -> Optional[int]:
         u8_p, u32_p, u32_p, u8_p, u32_p,
     ]
     lib.aetheris_eval_128dof_electric_bus_regen_and_tendon.restype = ctypes.c_uint8
+    lib.aetheris_eval_two_segment_bernstein5_channel.argtypes = [
+        ctypes.POINTER(ctypes.c_int64), ctypes.POINTER(ctypes.c_int64), ctypes.POINTER(ctypes.c_int64),
+        ctypes.POINTER(ctypes.c_uint64), ctypes.POINTER(ctypes.c_uint64),
+        ctypes.c_int64, ctypes.c_int64, ctypes.c_int64, ctypes.c_int64,
+        ctypes.c_int64, ctypes.c_int64, ctypes.c_int64,
+        ctypes.c_uint64, ctypes.c_uint64,
+        ctypes.c_int64, ctypes.c_int64, ctypes.c_int64,
+        ctypes.c_uint32, ctypes.c_uint32, ctypes.c_uint32, ctypes.c_uint8,
+        u8_p, u64_p, u32_p,
+    ]
+    lib.aetheris_eval_two_segment_bernstein5_channel.restype = ctypes.c_uint8
+    lib.aetheris_eval_canonical_128dof_batch.argtypes = [
+        ctypes.POINTER(CanonicalJointCmdV4C), ctypes.c_size_t,
+        ctypes.c_uint64, ctypes.c_uint64,
+        ctypes.c_int64, ctypes.c_int64, ctypes.c_int64,
+        ctypes.c_uint32, ctypes.c_uint32, ctypes.c_uint32,
+        ctypes.c_uint64, ctypes.c_uint64,
+        ctypes.c_int64, ctypes.c_int64,
+        ctypes.c_uint64, ctypes.c_uint64, ctypes.c_uint64, ctypes.c_uint64,
+        ctypes.c_uint32, ctypes.c_uint32, ctypes.c_uint32,
+        u8_p, u8_p, u8_p, u32_p, u32_p, u64_p, u64_p, u8_p, u32_p,
+    ]
+    lib.aetheris_eval_canonical_128dof_batch.restype = ctypes.c_uint8
+    lib.aetheris_eval_local_c1_emergency_brake_step.argtypes = [
+        ctypes.c_int64, ctypes.c_int64, ctypes.c_int64, ctypes.c_int64,
+        ctypes.c_int64, ctypes.c_uint32,
+        ctypes.POINTER(ctypes.c_int64), ctypes.POINTER(ctypes.c_int64),
+    ]
+    lib.aetheris_eval_local_c1_emergency_brake_step.restype = None
+    lib.aetheris_eval_vector_space_compatibility.argtypes = [
+        ctypes.c_uint32, ctypes.c_uint32, ctypes.c_uint32, ctypes.c_uint32,
+        ctypes.c_uint32, ctypes.c_uint32, ctypes.c_uint8, ctypes.c_uint8,
+        ctypes.c_uint8, ctypes.c_uint8, u8_p,
+    ]
+    lib.aetheris_eval_vector_space_compatibility.restype = ctypes.c_uint8
+    lib.aetheris_eval_packed_hdc_320u32_hamming.argtypes = [u32_p, u32_p]
+    lib.aetheris_eval_packed_hdc_320u32_hamming.restype = ctypes.c_uint32
     return ver
 
 
-def get_native_rt_bridge(repo_root: Optional[Path] = None) -> Optional[NativeRTCoreBridge]:
-    """Return attested `NativeRTCoreBridge` if compiled v0.44.0 C-ABI library is available."""
+def get_native_rt_bridge(
+    repo_root: Optional[Path] = None,
+    *,
+    force_refresh: bool = False,
+) -> Optional[NativeRTCoreBridge]:
+    """Return attested `NativeRTCoreBridge` with O(1) warm handle cache (zero per-call `stat`)."""
+    global _ACTIVE_DEFAULT_BRIDGE, _ACTIVE_BRIDGE_INITIALIZED, _DISCOVERY_CALL_COUNT
     if os.getenv("AETHERIS_DISABLE_NATIVE_RT") == "1":
         return None
-    raw = find_aetheris_gate_cdylib(repo_root=repo_root)
-    if not raw:
-        return None
-    lib_path = Path(raw)
-    if not lib_path.is_file():
-        return None
-    stat = lib_path.stat()
-    cache_key = f"{lib_path}:{stat.st_mtime_ns}:{stat.st_size}"
+    if repo_root is None and not force_refresh and _ACTIVE_BRIDGE_INITIALIZED:
+        return _ACTIVE_DEFAULT_BRIDGE
     with _LOCK:
+        if repo_root is None and not force_refresh and _ACTIVE_BRIDGE_INITIALIZED:
+            return _ACTIVE_DEFAULT_BRIDGE
+        _DISCOVERY_CALL_COUNT += 1
+        raw = find_aetheris_gate_cdylib(repo_root=repo_root)
+        if not raw:
+            if repo_root is None:
+                _ACTIVE_DEFAULT_BRIDGE = None
+                _ACTIVE_BRIDGE_INITIALIZED = True
+            return None
+        lib_path = Path(raw)
+        if not lib_path.is_file():
+            if repo_root is None:
+                _ACTIVE_DEFAULT_BRIDGE = None
+                _ACTIVE_BRIDGE_INITIALIZED = True
+            return None
+        stat = lib_path.stat()
+        cache_key = f"{lib_path}:{stat.st_mtime_ns}:{stat.st_size}"
         if cache_key in _BRIDGE_CACHE:
-            return _BRIDGE_CACHE[cache_key]
+            bridge = _BRIDGE_CACHE[cache_key]
+            if repo_root is None:
+                _ACTIVE_DEFAULT_BRIDGE = bridge
+                _ACTIVE_BRIDGE_INITIALIZED = True
+            return bridge
         sha = _sha256_file(lib_path)
         try:
             cdll = ctypes.CDLL(str(lib_path))
             ver = _bind_symbols(cdll)
         except OSError:
             _BRIDGE_CACHE[cache_key] = None
+            if repo_root is None:
+                _ACTIVE_DEFAULT_BRIDGE = None
+                _ACTIVE_BRIDGE_INITIALIZED = True
             return None
         if ver is None:
             _BRIDGE_CACHE[cache_key] = None
+            if repo_root is None:
+                _ACTIVE_DEFAULT_BRIDGE = None
+                _ACTIVE_BRIDGE_INITIALIZED = True
             return None
         bridge = NativeRTCoreBridge(lib_path, cdll, sha, ver)
         _BRIDGE_CACHE[cache_key] = bridge
+        if repo_root is None:
+            _ACTIVE_DEFAULT_BRIDGE = bridge
+            _ACTIVE_BRIDGE_INITIALIZED = True
         return bridge
 
 
@@ -6372,3 +6706,511 @@ def eval_128dof_electric_bus_regen_and_tendon_py(
     else:
         verdict = 0
     return (verdict, True, torque_scale, stiff_q16, regen_clamped, flags)
+
+
+def _subdivide_bernstein5_midpoint_interval_py(p: Sequence[int]):
+    lo = [int(x) for x in p[:6]]
+    hi = [int(x) for x in p[:6]]
+    left_lo = [0] * 6
+    left_hi = [0] * 6
+    right_lo = [0] * 6
+    right_hi = [0] * 6
+    left_lo[0] = lo[0]
+    left_hi[0] = hi[0]
+    right_lo[5] = lo[5]
+    right_hi[5] = hi[5]
+    for level in range(1, 6):
+        count = 6 - level
+        for idx in range(count):
+            lo[idx] = (lo[idx] + lo[idx + 1]) >> 1
+            hi[idx] = (hi[idx] + hi[idx + 1] + 1) >> 1
+        left_lo[level] = lo[0]
+        left_hi[level] = hi[0]
+        right_lo[5 - level] = lo[count - 1]
+        right_hi[5 - level] = hi[count - 1]
+    return (left_lo, left_hi), (right_lo, right_hi)
+
+
+def _eval_segment_power_interval_mw_py(
+    p_urad: Sequence[int],
+    tau_m_nm: Sequence[int],
+    kp_max_m_nm_rad: int,
+    kd_max_m_nms_rad: int,
+    tracking_err_bound_urad: int,
+    vel_err_bound_urad_s: int,
+    winding_r_mohm: int,
+    kt_m_nm_per_a: int,
+    duration_ms: int,
+) -> Tuple[Tuple[int, int], Tuple[int, int], int]:
+    (pl_lo, pl_hi), (pr_lo, pr_hi) = _subdivide_bernstein5_midpoint_interval_py(p_urad)
+    (tl_lo, tl_hi), (tr_lo, tr_hi) = _subdivide_bernstein5_midpoint_interval_py(tau_m_nm)
+    dur = max(1, int(duration_ms))
+    kt = max(1, int(kt_m_nm_per_a))
+    kt_sq = kt * kt
+    r_mohm = max(0, int(winding_r_mohm))
+    fb_margin = (
+        max(0, int(kp_max_m_nm_rad)) * max(0, int(tracking_err_bound_urad))
+        + max(0, int(kd_max_m_nms_rad)) * max(0, int(vel_err_bound_urad_s))
+        + 999_999
+    ) // 1_000_000
+    peak_tau = 0
+
+    def _c_div_trunc(a: int, b: int) -> int:
+        if a >= 0:
+            return a // b
+        return -((-a) // b)
+
+    def _eval_half(pl, ph, tl, th):
+        nonlocal peak_tau
+        dq_lo = min(_c_div_trunc(10_000 * (pl[i + 1] - ph[i]), dur) for i in range(5))
+        dq_hi = max(_c_div_trunc(10_000 * (ph[i + 1] - pl[i] + dur - 1), dur) for i in range(5))
+        tau_lo = min(tl) - fb_margin
+        tau_hi = max(th) + fb_margin
+        max_abs_t = max(abs(tau_lo), abs(tau_hi))
+        min_abs_t = 0 if (tau_lo <= 0 <= tau_hi) else min(abs(tau_lo), abs(tau_hi))
+        if max_abs_t > peak_tau:
+            peak_tau = max_abs_t
+        corners = (tau_lo * dq_lo, tau_lo * dq_hi, tau_hi * dq_lo, tau_hi * dq_hi)
+        p_mech_min_mw = _c_div_trunc(min(corners), 1_000_000)
+        p_mech_max_mw = _c_div_trunc(max(corners) + 999_999, 1_000_000)
+        p_cu_max = ((max_abs_t * max_abs_t * r_mohm) + kt_sq - 1) // kt_sq if r_mohm > 0 else 0
+        p_cu_min = (min_abs_t * min_abs_t * r_mohm) // kt_sq if r_mohm > 0 else 0
+        upper = p_mech_max_mw + p_cu_max
+        lower = p_mech_min_mw + p_cu_min
+        return (upper if upper > 0 else 0, -lower if lower < 0 else 0)
+
+    return _eval_half(pl_lo, pl_hi, tl_lo, tl_hi), _eval_half(pr_lo, pr_hi, tr_lo, tr_hi), peak_tau
+
+
+def eval_two_segment_bernstein5_channel_py(
+    *,
+    active_p_urad: Sequence[int],
+    tail_p_urad: Sequence[int],
+    tau_ff_m_nm: Sequence[int] = (0, 0, 0, 0, 0, 0),
+    kp_m_nm_rad: Sequence[int] = (0, 0, 0, 0),
+    kd_m_nms_rad: Sequence[int] = (0, 0, 0, 0),
+    live_q_urad: int,
+    live_dq_urad_s: int,
+    q_min_urad: int,
+    q_max_urad: int,
+    dq_max_urad_s: int,
+    ddq_max_urad_s2: int,
+    tau_max_m_nm: int = 200_000,
+    kp_max_m_nm_rad: int = 200_000,
+    kd_max_m_nms_rad: int = 20_000,
+    c0_splice_tol_urad: int = 20_000,
+    c1_splice_tol_urad_s: int = 500_000,
+    join_c1_tol_urad_s: int = 1_000,
+    active_duration_ms: int = 50,
+    tail_duration_ms: int = 200,
+    authority_scale_q16: int = _Q16_ONE_V60,
+    require_c2_join: bool = False,
+    use_native: bool = True,
+    bridge: Optional[NativeRTCoreBridge] = None,
+) -> Tuple[int, bool, int, int]:
+    """Bit-exact Python/Rust dispatcher for v0.61.0 whole-channel two-segment Bernstein bounds."""
+    if len(active_p_urad) != 6 or len(tail_p_urad) != 6 or len(tau_ff_m_nm) != 6 or len(kp_m_nm_rad) != 4 or len(kd_m_nms_rad) != 4:
+        return (1, False, 0, 1 << 0)
+    if use_native:
+        eff_bridge = bridge if bridge is not None else get_native_rt_bridge()
+        if eff_bridge is not None:
+            return eff_bridge.eval_two_segment_bernstein5_channel(
+                active_p_urad=active_p_urad,
+                tail_p_urad=tail_p_urad,
+                tau_ff_m_nm=tau_ff_m_nm,
+                kp_m_nm_rad=kp_m_nm_rad,
+                kd_m_nms_rad=kd_m_nms_rad,
+                live_q_urad=live_q_urad,
+                live_dq_urad_s=live_dq_urad_s,
+                q_min_urad=q_min_urad,
+                q_max_urad=q_max_urad,
+                dq_max_urad_s=dq_max_urad_s,
+                ddq_max_urad_s2=ddq_max_urad_s2,
+                tau_max_m_nm=tau_max_m_nm,
+                kp_max_m_nm_rad=kp_max_m_nm_rad,
+                kd_max_m_nms_rad=kd_max_m_nms_rad,
+                c0_splice_tol_urad=c0_splice_tol_urad,
+                c1_splice_tol_urad_s=c1_splice_tol_urad_s,
+                join_c1_tol_urad_s=join_c1_tol_urad_s,
+                active_duration_ms=active_duration_ms,
+                tail_duration_ms=tail_duration_ms,
+                authority_scale_q16=authority_scale_q16,
+                require_c2_join=require_c2_join,
+            )
+    d_act = int(active_duration_ms)
+    d_tail = int(tail_duration_ms)
+    qlo, qhi = int(q_min_urad), int(q_max_urad)
+    dqm, ddqm = int(dq_max_urad_s), int(ddq_max_urad_s2)
+    tm = int(tau_max_m_nm)
+    c0t, c1t, jc1t = int(c0_splice_tol_urad), int(c1_splice_tol_urad_s), int(join_c1_tol_urad_s)
+    auth = int(authority_scale_q16)
+    if (
+        d_act <= 0 or d_act > 10_000 or d_tail <= 0 or d_tail > 10_000
+        or qlo > qhi or dqm <= 0 or ddqm <= 0 or tm <= 0
+        or c0t < 0 or c1t < 0 or jc1t < 0 or auth <= 0 or auth > _Q16_ONE_V60
+    ):
+        return (1, False, 0, 1 << 0)
+    ap = [int(x) for x in active_p_urad]
+    tp = [int(x) for x in tail_p_urad]
+    tf = [int(x) for x in tau_ff_m_nm]
+    kp = [int(x) for x in kp_m_nm_rad]
+    kd = [int(x) for x in kd_m_nms_rad]
+    flags = 0
+    if abs(ap[0] - int(live_q_urad)) > c0t:
+        flags |= 1 << 1
+    if abs(5_000 * (ap[1] - ap[0]) - int(live_dq_urad_s) * d_act) > c1t * d_act:
+        flags |= 1 << 2
+    for i in range(6):
+        if ap[i] < qlo or ap[i] > qhi or tp[i] < qlo or tp[i] > qhi:
+            flags |= 1 << 3
+    eff_dq_max = (dqm * auth) >> 16
+    max_dq_scaled = 0
+    max_dq_dur = d_act
+    for j in range(5):
+        num_a = 5_000 * abs(ap[j + 1] - ap[j])
+        if num_a > eff_dq_max * d_act:
+            flags |= 1 << 4
+        if num_a * max_dq_dur > max_dq_scaled * d_act:
+            max_dq_scaled, max_dq_dur = num_a, d_act
+        num_b = 5_000 * abs(tp[j + 1] - tp[j])
+        if num_b > eff_dq_max * d_tail:
+            flags |= 1 << 4
+        if num_b * max_dq_dur > max_dq_scaled * d_tail:
+            max_dq_scaled, max_dq_dur = num_b, d_tail
+    d_act_sq = d_act * d_act
+    d_tail_sq = d_tail * d_tail
+    for k in range(4):
+        if 20_000_000 * abs(ap[k + 2] - 2 * ap[k + 1] + ap[k]) > ddqm * d_act_sq:
+            flags |= 1 << 5
+        if 20_000_000 * abs(tp[k + 2] - 2 * tp[k + 1] + tp[k]) > ddqm * d_tail_sq:
+            flags |= 1 << 5
+    if tp[4] != tp[5] or (require_c2_join and tp[3] != tp[4]):
+        flags |= 1 << 6
+    if ap[5] != tp[0]:
+        flags |= 1 << 7
+    if abs(5_000 * (ap[5] - ap[4]) * d_tail - 5_000 * (tp[1] - tp[0]) * d_act) > jc1t * d_act * d_tail:
+        flags |= 1 << 7
+    if require_c2_join:
+        a_d2 = ap[5] - 2 * ap[4] + ap[3]
+        b_d2 = tp[2] - 2 * tp[1] + tp[0]
+        if abs(20_000_000 * a_d2 * d_tail_sq - 20_000_000 * b_d2 * d_act_sq) > 100_000 * d_act_sq * d_tail_sq:
+            flags |= 1 << 7
+    for m in range(6):
+        if abs(tf[m]) > tm:
+            flags |= 1 << 8
+    for g in range(4):
+        if kp[g] < 0 or kd[g] < 0 or kp[g] > int(kp_max_m_nm_rad) or kd[g] > int(kd_max_m_nms_rad):
+            flags |= 1 << 8
+    max_dq = max(0, max_dq_scaled // max_dq_dur) if max_dq_dur > 0 else 0
+    for bit in range(1, 9):
+        if flags & (1 << bit):
+            return (bit + 1, False, min(0xFFFF_FFFF_FFFF_FFFF, max_dq), flags)
+    return (0, True, min(0xFFFF_FFFF_FFFF_FFFF, max_dq), 0)
+
+
+def eval_canonical_128dof_batch_py(
+    *,
+    joints: Sequence[Dict[str, Any]],
+    allowed_mask_lo: int = (1 << 64) - 1,
+    allowed_mask_hi: int = (1 << 64) - 1,
+    c0_splice_tol_urad: int = 20_000,
+    c1_splice_tol_urad_s: int = 500_000,
+    join_c1_tol_urad_s: int = 1_000,
+    active_duration_ms: int = 50,
+    tail_duration_ms: int = 200,
+    authority_scale_q16: int = _Q16_ONE_V60,
+    tracking_err_bound_urad: int = 0,
+    vel_err_bound_urad_s: int = 0,
+    tendon_min_pretension_mn: int = 0,
+    tendon_max_snap_mn: int = 100_000,
+    stiffness_energy_req_mj: int = 0,
+    tank_available_mj: int = 1_000_000,
+    max_motoring_power_mw: int = 5_000_000,
+    max_regen_absorb_mw: int = 1_000_000,
+    bus_voltage_mv: int = 48_000,
+    bus_uvlo_crit_mv: int = 40_000,
+    bus_ovp_regen_crit_mv: int = 58_000,
+    use_native: bool = True,
+    bridge: Optional[NativeRTCoreBridge] = None,
+) -> Dict[str, Any]:
+    """Single-call Python/Rust dispatcher for v0.61.0 `1..=128` actuator batch verification."""
+    n = len(joints)
+    if n == 0 or n > 128 or tendon_min_pretension_mn < 0 or tendon_max_snap_mn <= tendon_min_pretension_mn or bus_uvlo_crit_mv >= bus_ovp_regen_crit_mv or max_motoring_power_mw == 0:
+        return {
+            "verdict": 10, "permitted": False, "needs_derate": False, "failed_joint_index": 255,
+            "tier_torque_scale_q16": (0, 0, 0), "stiffness_scale_q16": 0,
+            "peak_motoring_mw": 0, "peak_regen_mw": 0, "regen_clamped": False, "flags": 1 << 10,
+        }
+    if use_native:
+        eff_bridge = bridge if bridge is not None else get_native_rt_bridge()
+        if eff_bridge is not None:
+            c_joints = []
+            for j in joints:
+                c_joints.append(
+                    CanonicalJointCmdV4C(
+                        joint_index=int(j["joint_index"]) & 0xFF,
+                        priority_tier=int(j["priority_tier"]) & 0xFF,
+                        is_tendon_drive=1 if j.get("is_tendon_drive") else 0,
+                        require_c2_join=1 if j.get("require_c2_join") else 0,
+                        _pad=0,
+                        active_p_urad=(ctypes.c_int64 * 6)(*(int(x) for x in j["active_p_urad"])),
+                        tail_p_urad=(ctypes.c_int64 * 6)(*(int(x) for x in j["tail_p_urad"])),
+                        tau_ff_m_nm=(ctypes.c_int64 * 6)(*(int(x) for x in j["tau_ff_m_nm"])),
+                        kp_m_nm_rad=(ctypes.c_uint64 * 4)(*(max(0, int(x)) for x in j["kp_m_nm_rad"])),
+                        kd_m_nms_rad=(ctypes.c_uint64 * 4)(*(max(0, int(x)) for x in j["kd_m_nms_rad"])),
+                        live_q_urad=int(j["live_q_urad"]),
+                        live_dq_urad_s=int(j["live_dq_urad_s"]),
+                        q_min_urad=int(j["q_min_urad"]),
+                        q_max_urad=int(j["q_max_urad"]),
+                        dq_max_urad_s=int(j["dq_max_urad_s"]),
+                        ddq_max_urad_s2=int(j["ddq_max_urad_s2"]),
+                        tau_max_m_nm=int(j["tau_max_m_nm"]),
+                        kp_max_m_nm_rad=max(0, int(j["kp_max_m_nm_rad"])),
+                        kd_max_m_nms_rad=max(0, int(j["kd_max_m_nms_rad"])),
+                        tendon_tension_mn=int(j.get("tendon_tension_mn", 0)),
+                        winding_r_mohm=max(0, int(j.get("winding_r_mohm", 0))),
+                        kt_m_nm_per_a=max(1, int(j.get("kt_m_nm_per_a", 400))),
+                    )
+                )
+            return eff_bridge.eval_canonical_128dof_batch(
+                joints=c_joints,
+                allowed_mask_lo=allowed_mask_lo,
+                allowed_mask_hi=allowed_mask_hi,
+                c0_splice_tol_urad=c0_splice_tol_urad,
+                c1_splice_tol_urad_s=c1_splice_tol_urad_s,
+                join_c1_tol_urad_s=join_c1_tol_urad_s,
+                active_duration_ms=active_duration_ms,
+                tail_duration_ms=tail_duration_ms,
+                authority_scale_q16=authority_scale_q16,
+                tracking_err_bound_urad=tracking_err_bound_urad,
+                vel_err_bound_urad_s=vel_err_bound_urad_s,
+                tendon_min_pretension_mn=tendon_min_pretension_mn,
+                tendon_max_snap_mn=tendon_max_snap_mn,
+                stiffness_energy_req_mj=stiffness_energy_req_mj,
+                tank_available_mj=tank_available_mj,
+                max_motoring_power_mw=max_motoring_power_mw,
+                max_regen_absorb_mw=max_regen_absorb_mw,
+                bus_voltage_mv=bus_voltage_mv,
+                bus_uvlo_crit_mv=bus_uvlo_crit_mv,
+                bus_ovp_regen_crit_mv=bus_ovp_regen_crit_mv,
+            )
+    if bus_voltage_mv <= bus_uvlo_crit_mv or bus_voltage_mv >= bus_ovp_regen_crit_mv:
+        return {
+            "verdict": 13, "permitted": False, "needs_derate": False, "failed_joint_index": 255,
+            "tier_torque_scale_q16": (0, 0, 0), "stiffness_scale_q16": 0,
+            "peak_motoring_mw": 0, "peak_regen_mw": 0, "regen_clamped": bus_voltage_mv >= bus_ovp_regen_crit_mv, "flags": 1 << 13,
+        }
+    allowed_mask = (int(allowed_mask_lo) & 0xFFFF_FFFF_FFFF_FFFF) | ((int(allowed_mask_hi) & 0xFFFF_FFFF_FFFF_FFFF) << 64)
+    tier_mot_sub = [[0, 0, 0] for _ in range(4)]
+    regen_sub = [0, 0, 0, 0]
+    zero_tau = (0, 0, 0, 0, 0, 0)
+    for jc in joints:
+        ji = int(jc["joint_index"])
+        if ji < 0 or ji >= 128 or ((allowed_mask >> ji) & 1) == 0:
+            return {
+                "verdict": 11, "permitted": False, "needs_derate": False, "failed_joint_index": ji & 0xFF,
+                "tier_torque_scale_q16": (0, 0, 0), "stiffness_scale_q16": 0,
+                "peak_motoring_mw": 0, "peak_regen_mw": 0, "regen_clamped": False, "flags": 1 << 11,
+            }
+        if jc.get("is_tendon_drive"):
+            tt = int(jc.get("tendon_tension_mn", 0))
+            if tt < tendon_min_pretension_mn or tt > tendon_max_snap_mn:
+                return {
+                    "verdict": 12, "permitted": False, "needs_derate": False, "failed_joint_index": ji,
+                    "tier_torque_scale_q16": (0, 0, 0), "stiffness_scale_q16": 0,
+                    "peak_motoring_mw": 0, "peak_regen_mw": 0, "regen_clamped": False, "flags": 1 << 12,
+                }
+        rc, ok, _, cflags = eval_two_segment_bernstein5_channel_py(
+            active_p_urad=jc["active_p_urad"],
+            tail_p_urad=jc["tail_p_urad"],
+            tau_ff_m_nm=jc["tau_ff_m_nm"],
+            kp_m_nm_rad=jc["kp_m_nm_rad"],
+            kd_m_nms_rad=jc["kd_m_nms_rad"],
+            live_q_urad=jc["live_q_urad"],
+            live_dq_urad_s=jc["live_dq_urad_s"],
+            q_min_urad=jc["q_min_urad"],
+            q_max_urad=jc["q_max_urad"],
+            dq_max_urad_s=jc["dq_max_urad_s"],
+            ddq_max_urad_s2=jc["ddq_max_urad_s2"],
+            tau_max_m_nm=jc["tau_max_m_nm"],
+            kp_max_m_nm_rad=jc["kp_max_m_nm_rad"],
+            kd_max_m_nms_rad=jc["kd_max_m_nms_rad"],
+            c0_splice_tol_urad=c0_splice_tol_urad,
+            c1_splice_tol_urad_s=c1_splice_tol_urad_s,
+            join_c1_tol_urad_s=join_c1_tol_urad_s,
+            active_duration_ms=active_duration_ms,
+            tail_duration_ms=tail_duration_ms,
+            authority_scale_q16=authority_scale_q16,
+            require_c2_join=bool(jc.get("require_c2_join", False)),
+            use_native=False,
+        )
+        if not ok:
+            return {
+                "verdict": rc, "permitted": False, "needs_derate": False, "failed_joint_index": ji,
+                "tier_torque_scale_q16": (0, 0, 0), "stiffness_scale_q16": 0,
+                "peak_motoring_mw": 0, "peak_regen_mw": 0, "regen_clamped": False, "flags": cflags,
+            }
+        kp_peak = max(int(x) for x in jc["kp_m_nm_rad"])
+        kd_peak = max(int(x) for x in jc["kd_m_nms_rad"])
+        act_l, act_r, _ = _eval_segment_power_interval_mw_py(
+            jc["active_p_urad"], jc["tau_ff_m_nm"], kp_peak, kd_peak,
+            tracking_err_bound_urad, vel_err_bound_urad_s,
+            jc.get("winding_r_mohm", 0), jc.get("kt_m_nm_per_a", 400), active_duration_ms,
+        )
+        tail_l, tail_r, _ = _eval_segment_power_interval_mw_py(
+            jc["tail_p_urad"], zero_tau, kp_peak, kd_peak,
+            tracking_err_bound_urad, vel_err_bound_urad_s,
+            jc.get("winding_r_mohm", 0), jc.get("kt_m_nm_per_a", 400), tail_duration_ms,
+        )
+        tr = min(2, max(0, int(jc["priority_tier"])))
+        tier_mot_sub[0][tr] += act_l[0]
+        tier_mot_sub[1][tr] += act_r[0]
+        tier_mot_sub[2][tr] += tail_l[0]
+        tier_mot_sub[3][tr] += tail_r[0]
+        regen_sub[0] += act_l[1]
+        regen_sub[1] += act_r[1]
+        regen_sub[2] += tail_l[1]
+        regen_sub[3] += tail_r[1]
+    tier_scales = [_Q16_ONE_V60, _Q16_ONE_V60, _Q16_ONE_V60]
+    peak_mot = 0
+    peak_reg = 0
+    for s in range(4):
+        p0, p1, p2 = tier_mot_sub[s]
+        peak_mot = max(peak_mot, p0 + p1 + p2)
+        peak_reg = max(peak_reg, regen_sub[s])
+        sc0 = _ratio_q16_v60(max_motoring_power_mw, p0)
+        rem1 = max(0, max_motoring_power_mw - p0)
+        sc1 = _Q16_ONE_V60 if p1 == 0 else _ratio_q16_v60(rem1, p1)
+        rem2 = max(0, rem1 - p1)
+        sc2 = _Q16_ONE_V60 if p2 == 0 else _ratio_q16_v60(rem2, p2)
+        tier_scales[0] = min(tier_scales[0], sc0)
+        tier_scales[1] = min(tier_scales[1], sc1)
+        tier_scales[2] = min(tier_scales[2], sc2)
+    regen_clamped = False
+    if peak_reg > max_regen_absorb_mw:
+        regen_clamped = True
+        reg_sc = _ratio_q16_v60(max_regen_absorb_mw, peak_reg)
+        tier_scales = [min(x, reg_sc) for x in tier_scales]
+    stiff_scale = _ratio_q16_v60(tank_available_mj, stiffness_energy_req_mj) if stiffness_energy_req_mj > tank_available_mj else _Q16_ONE_V60
+    needs_derate = any(x < _Q16_ONE_V60 for x in tier_scales) or stiff_scale < _Q16_ONE_V60 or regen_clamped
+    if (
+        (tier_scales[0] == 0 and (tier_mot_sub[0][0] > 0 or tier_mot_sub[1][0] > 0))
+        or (tier_scales[1] == 0 and (tier_mot_sub[0][1] > 0 or tier_mot_sub[1][1] > 0))
+        or (tier_scales[2] == 0 and (tier_mot_sub[0][2] > 0 or tier_mot_sub[1][2] > 0))
+    ):
+        return {
+            "verdict": 14, "permitted": False, "needs_derate": True, "failed_joint_index": 255,
+            "tier_torque_scale_q16": tuple(tier_scales), "stiffness_scale_q16": stiff_scale,
+            "peak_motoring_mw": peak_mot, "peak_regen_mw": peak_reg, "regen_clamped": regen_clamped, "flags": 1 << 14,
+        }
+    return {
+        "verdict": 0, "permitted": True, "needs_derate": needs_derate, "failed_joint_index": 255,
+        "tier_torque_scale_q16": tuple(tier_scales), "stiffness_scale_q16": stiff_scale,
+        "peak_motoring_mw": peak_mot, "peak_regen_mw": peak_reg, "regen_clamped": regen_clamped, "flags": (1 << 15) if needs_derate else 0,
+    }
+
+
+def eval_local_c1_emergency_brake_step_py(
+    *,
+    q_meas_urad: int,
+    dq_meas_urad_s: int,
+    q_min_urad: int,
+    q_max_urad: int,
+    a_brake_max_urad_s2: int,
+    dt_us: int,
+    use_native: bool = True,
+    bridge: Optional[NativeRTCoreBridge] = None,
+) -> Tuple[int, int]:
+    """Bit-exact local `C1` emergency brake step from measured state."""
+    if use_native:
+        eff_bridge = bridge if bridge is not None else get_native_rt_bridge()
+        if eff_bridge is not None:
+            return eff_bridge.eval_local_c1_emergency_brake_step(
+                q_meas_urad=q_meas_urad,
+                dq_meas_urad_s=dq_meas_urad_s,
+                q_min_urad=q_min_urad,
+                q_max_urad=q_max_urad,
+                a_brake_max_urad_s2=a_brake_max_urad_s2,
+                dt_us=dt_us,
+            )
+    qlo, qhi = int(q_min_urad), int(q_max_urad)
+    qc = max(qlo, min(qhi, int(q_meas_urad)))
+    if a_brake_max_urad_s2 <= 0 or dt_us <= 0:
+        return (qc, 0)
+    dt = int(dt_us)
+    dv = (int(a_brake_max_urad_s2) * dt) // 1_000_000
+    dq = int(dq_meas_urad_s)
+    dq_next = max(0, dq - dv) if dq > 0 else (min(0, dq + dv) if dq < 0 else 0)
+    s = (dq + dq_next) * dt
+    disp = (s // 2_000_000) if s >= 0 else -((-s) // 2_000_000)
+    q_next = max(qlo, min(qhi, qc + disp))
+    if (q_next == qlo and dq_next < 0) or (q_next == qhi and dq_next > 0):
+        dq_next = 0
+    return (q_next, dq_next)
+
+
+def eval_vector_space_compatibility_py(
+    *,
+    lhs_tag: int,
+    rhs_tag: int,
+    lhs_dim: int,
+    rhs_dim: int,
+    lhs_rev: int,
+    rhs_rev: int,
+    algebra_kind_code: int,
+    op_code: int,
+    authority_class_code: int,
+    require_control_authority: bool,
+    use_native: bool = True,
+    bridge: Optional[NativeRTCoreBridge] = None,
+) -> Tuple[int, bool]:
+    """Bit-exact Python/Rust dispatcher for Tier-0 `VectorSpaceDescriptor` compatibility."""
+    if use_native:
+        eff_bridge = bridge if bridge is not None else get_native_rt_bridge()
+        if eff_bridge is not None:
+            return eff_bridge.eval_vector_space_compatibility(
+                lhs_tag=lhs_tag,
+                rhs_tag=rhs_tag,
+                lhs_dim=lhs_dim,
+                rhs_dim=rhs_dim,
+                lhs_rev=lhs_rev,
+                rhs_rev=rhs_rev,
+                algebra_kind_code=algebra_kind_code,
+                op_code=op_code,
+                authority_class_code=authority_class_code,
+                require_control_authority=require_control_authority,
+            )
+    from .vector_space_contract import validate_vector_space_compatibility_pure
+
+    return validate_vector_space_compatibility_pure(
+        lhs_tag=lhs_tag,
+        rhs_tag=rhs_tag,
+        lhs_dim=lhs_dim,
+        rhs_dim=rhs_dim,
+        lhs_rev=lhs_rev,
+        rhs_rev=rhs_rev,
+        algebra_kind_code=algebra_kind_code,
+        op_code=op_code,
+        authority_class_code=authority_class_code,
+        require_control_authority=require_control_authority,
+    )
+
+
+def eval_packed_hdc_320u32_hamming_py(
+    lhs_words: Sequence[int],
+    rhs_words: Sequence[int],
+    *,
+    use_native: bool = True,
+    bridge: Optional[NativeRTCoreBridge] = None,
+) -> int:
+    """Bit-exact Python/Rust dispatcher for `10,240-bit` (`320 x u32`) Hamming distance."""
+    if len(lhs_words) != 320 or len(rhs_words) != 320:
+        raise ValueError("lhs_words and rhs_words must each contain exactly 320 u32 words")
+    if use_native:
+        eff_bridge = bridge if bridge is not None else get_native_rt_bridge()
+        if eff_bridge is not None:
+            return eff_bridge.eval_packed_hdc_320u32_hamming(lhs_words, rhs_words)
+    dist = 0
+    for a, b in zip(lhs_words, rhs_words):
+        dist += ((int(a) ^ int(b)) & 0xFFFF_FFFF).bit_count()
+    return dist

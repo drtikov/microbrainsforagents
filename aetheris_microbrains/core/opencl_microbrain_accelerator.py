@@ -123,9 +123,13 @@ __kernel void cfc_liquid_ensemble_step(
 
 // 4. Hyperdimensional Computing (HDC / VSA) Bit-Packed Hamming Distance Search
 // 10,240-bit hypervectors = 320 x uint32 words per item.
-// NOTE: popcount() needs an OpenCL 2.0-capable compiler; NVIDIA Kepler drivers
-// accept it, but a strict OpenCL 1.2 device fails the whole-program build and
-// the accelerator then falls back to CPU for every op.
+// Uses portable OpenCL 1.2 SWAR popcount (no OpenCL 2.0 `popcount()` dependency).
+inline uint aetheris_popcount32(uint x) {
+    x = x - ((x >> 1) & 0x55555555u);
+    x = (x & 0x33333333u) + ((x >> 2) & 0x33333333u);
+    return (((x + (x >> 4)) & 0x0F0F0F0Fu) * 0x01010101u) >> 24;
+}
+
 __kernel void hdc_hamming_search(
     __global const uint *query_hv,
     __global const uint *codebook_hv,
@@ -139,7 +143,7 @@ __kernel void hdc_hamming_search(
     int base = item * n_words;
     uint diff_bits = 0;
     for (int w = 0; w < n_words; w++) {
-        diff_bits += popcount(query_hv[w] ^ codebook_hv[base + w]);
+        diff_bits += aetheris_popcount32(query_hv[w] ^ codebook_hv[base + w]);
     }
     float total_bits = (float)(n_words * 32);
     similarity_out[item] = 1.0f - ((float)diff_bits / total_bits);
@@ -1611,6 +1615,28 @@ class OpenCLMicroBrainAccelerator:
         bit_counts = np.unpackbits(xor_bytes, axis=1).sum(axis=1)
         sims = (1.0 - (bit_counts.astype(np.float32) / float(self.HDC_BITS))).astype(np.float32)
         return sims, "CPU"
+
+    def hdc_hamming_distances_u32(
+        self,
+        query_hv: np.ndarray,
+        codebook_hv: np.ndarray,
+        *,
+        use_native_rust: bool = False,
+    ) -> np.ndarray:
+        """Exact integer Hamming bit distances (`0..10240`) with optional `#![no_std]` Rust parity."""
+        q_arr = np.ascontiguousarray(query_hv, dtype=np.uint32).flatten()[: self.HDC_WORDS]
+        cb_arr = np.ascontiguousarray(codebook_hv, dtype=np.uint32).reshape(-1, self.HDC_WORDS)
+        if use_native_rust and self.HDC_WORDS == 320:
+            from .native_rt_bridge import eval_packed_hdc_320u32_hamming_py
+
+            q_list = [int(x) for x in q_arr.tolist()]
+            return np.array(
+                [eval_packed_hdc_320u32_hamming_py(q_list, [int(x) for x in row.tolist()]) for row in cb_arr],
+                dtype=np.uint32,
+            )
+        xor_words = np.bitwise_xor(cb_arr, q_arr[None, :])
+        xor_bytes = xor_words.view(np.uint8).reshape(cb_arr.shape[0], -1)
+        return np.unpackbits(xor_bytes, axis=1).sum(axis=1).astype(np.uint32)
 
     def register_resident_hdc_codebook(
         self,

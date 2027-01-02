@@ -17,7 +17,7 @@ import importlib
 from typing import Any, Dict, Tuple
 
 # Report the imported code's version even when an older installation is on sys.path.
-__version__ = "0.60.0"
+__version__ = "0.61.0"
 
 _LAZY_EXPORTS: Dict[str, Tuple[str, str]] = {
     # Hook
@@ -567,6 +567,15 @@ _LAZY_EXPORTS: Dict[str, Tuple[str, str]] = {
     "BernsteinActionTokenArbiter": (".core.high_dim_action_token_arbiter", "BernsteinActionTokenArbiter"),
     "CertifiedSplineTokenSlot": (".core.shm_sensorimotor_bus", "CertifiedSplineTokenSlot"),
     "ElectricHumanoid128ActuatorBusSupervisor": (".core.dexterous_thermal_and_fleet_cbf_supervisor", "ElectricHumanoid128ActuatorBusSupervisor"),
+    # v0.61 Unified Two-Track Vector Architecture, ControlSession, APFX v4 & VectorSpaceDescriptor
+    "VectorSpaceDescriptor": (".core.vector_space_contract", "VectorSpaceDescriptor"),
+    "CanonicalJointCommand": (".core.high_dim_action_token_arbiter", "CanonicalJointCommand"),
+    "CanonicalCommand": (".core.high_dim_action_token_arbiter", "CanonicalCommand"),
+    "CertifiedCanonicalCommandSlotV4": (".core.shm_sensorimotor_bus", "CertifiedCanonicalCommandSlotV4"),
+    "ControlSession": (".core.action_token_session", "ControlSession"),
+    "ObservationTicket": (".core.action_token_session", "ObservationTicket"),
+    "ApprovedCommand": (".core.action_token_session", "ApprovedCommand"),
+    "PublicationReceipt": (".core.action_token_session", "PublicationReceipt"),
 }
 
 __all__ = ["__version__", *list(_LAZY_EXPORTS.keys())]

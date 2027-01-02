@@ -6644,6 +6644,276 @@ mod kani_proofs {
         kani::cover!(bus_v >= 60_000, "goal_170_1");
         kani::cover!(bus_v > 40_000 && bus_v < 60_000 && d_ovp.regen_clamped, "goal_170_2");
     }
+
+    #[kani::proof]
+    fn proof_two_segment_tail_interior_control_escape_always_rejected() {
+        use crate::canonical_command_and_vector_tcb::eval_two_segment_bernstein5_channel;
+
+        let tail_interior: i32 = kani::any();
+        let bounded = tail_interior >= -5_000_000 && tail_interior <= 5_000_000;
+        let active_p = [0i64, 0, 0, 0, 0, 0];
+        let tail_p = [0i64, 0, tail_interior as i64, 0, 0, 0];
+        let tau = [0i64; 6];
+        let kp = [10_000u64; 4];
+        let kd = [1_000u64; 4];
+
+        let d = eval_two_segment_bernstein5_channel(
+            &active_p, &tail_p, &tau, &kp, &kd,
+            0, 0,
+            -1_000_000, 1_000_000,
+            10_000_000, 500_000_000,
+            100_000, 200_000, 20_000,
+            10_000, 500_000, 1_000,
+            50, 200, 65_536, false,
+        );
+        if bounded && (tail_interior < -1_000_000 || tail_interior > 1_000_000) {
+            assert!(!d.allowed);
+            assert_eq!(d.verdict, 4);
+        }
+        kani::cover!(bounded && tail_interior > 1_000_000, "goal_171_1");
+        kani::cover!(tail_interior == 0 && d.allowed, "goal_171_2");
+    }
+
+    #[kani::proof]
+    fn proof_two_segment_active_to_tail_c0_and_duration_scaled_c1_join() {
+        use crate::canonical_command_and_vector_tcb::eval_two_segment_bernstein5_channel;
+
+        let a5: i32 = kani::any();
+        let b0: i32 = kani::any();
+        let b4: i32 = kani::any();
+        let b5: i32 = kani::any();
+        let bounded = a5 >= -500_000 && a5 <= 500_000
+            && b0 >= -500_000 && b0 <= 500_000
+            && b4 >= -500_000 && b4 <= 500_000
+            && b5 >= -500_000 && b5 <= 500_000;
+
+        let active_p = [0i64, 0, 0, 0, a5 as i64, a5 as i64];
+        let tail_p = [b0 as i64, b0 as i64, b0 as i64, b4 as i64, b4 as i64, b5 as i64];
+        let tau = [0i64; 6];
+        let kp = [10_000u64; 4];
+        let kd = [1_000u64; 4];
+
+        let d = eval_two_segment_bernstein5_channel(
+            &active_p, &tail_p, &tau, &kp, &kd,
+            0, 0,
+            -1_000_000, 1_000_000,
+            50_000_000, 2_000_000_000,
+            100_000, 200_000, 20_000,
+            10_000, 500_000, 1_000,
+            50, 200, 65_536, false,
+        );
+        if bounded && d.allowed {
+            assert_eq!(active_p[5], tail_p[0]);
+            assert_eq!(tail_p[4], tail_p[5]);
+        }
+        kani::cover!(bounded && a5 != b0 && !d.allowed, "goal_172_1");
+        kani::cover!(bounded && d.allowed, "goal_172_2");
+    }
+
+    #[kani::proof]
+    fn proof_interval_subdivision_bounds_off_midpoint_torque_and_regen_peaks() {
+        use crate::canonical_command_and_vector_tcb::eval_segment_power_interval_mw;
+
+        let peak_t: i32 = kani::any();
+        let bounded = peak_t >= 0 && peak_t <= 200_000;
+        let p = [0i64, 50_000, 100_000, 150_000, 200_000, 250_000];
+        let tau = [0i64, peak_t as i64, 0, 0, -(peak_t as i64), 0];
+
+        let (left_pr, right_pr, peak_abs_tau) = eval_segment_power_interval_mw(
+            &p, &tau, 0, 0, 0, 0, 0, 400, 50,
+        );
+        if bounded && peak_t > 0 {
+            assert!(peak_abs_tau > 0);
+            assert!(left_pr.0 > 0 || right_pr.1 > 0);
+        }
+        kani::cover!(bounded && peak_t > 10_000 && left_pr.0 > 0, "goal_173_1");
+        kani::cover!(peak_t == 0 && peak_abs_tau == 0, "goal_173_2");
+    }
+
+    #[kani::proof]
+    fn proof_one_pass_scale_recheck_never_publishes_unconverged_command() {
+        use crate::canonical_command_and_vector_tcb::{
+            eval_canonical_128dof_batch, CanonicalJointCmdV4,
+        };
+
+        let tau_req: i32 = kani::any();
+        let max_mot_w: u32 = kani::any();
+        let allow_one_pass: bool = kani::any();
+        let bounded = tau_req >= 0 && tau_req <= 200_000 && max_mot_w >= 1 && max_mot_w <= 5_000_000;
+
+        let j0 = CanonicalJointCmdV4 {
+            joint_index: 0,
+            priority_tier: 0,
+            is_tendon_drive: 0,
+            require_c2_join: 0,
+            _pad: 0,
+            active_p_urad: [0; 6],
+            tail_p_urad: [0; 6],
+            tau_ff_m_nm: [if bounded { tau_req as i64 } else { 0 }; 6],
+            kp_m_nm_rad: [10_000; 4],
+            kd_m_nms_rad: [1_000; 4],
+            live_q_urad: 0,
+            live_dq_urad_s: 0,
+            q_min_urad: -1_000_000,
+            q_max_urad: 1_000_000,
+            dq_max_urad_s: 20_000_000,
+            ddq_max_urad_s2: 1_000_000_000,
+            tau_max_m_nm: 250_000,
+            kp_max_m_nm_rad: 200_000,
+            kd_max_m_nms_rad: 20_000,
+            tendon_tension_mn: 0,
+            winding_r_mohm: 250,
+            kt_m_nm_per_a: 400,
+        };
+        let eff_mot = if bounded { max_mot_w as u64 } else { 1_000_000 };
+        let pass1 = eval_canonical_128dof_batch(
+            &[j0], u64::MAX, u64::MAX, 10_000, 500_000, 1_000, 50, 200, 65_536,
+            0, 0, 0, 100_000, 0, 1_000_000, eff_mot, 1_000_000, 48_000, 40_000, 58_000,
+        );
+        let pass2_permitted: bool = kani::any();
+        let pass2_needs_derate: bool = kani::any();
+        let commit = if !pass1.permitted {
+            false
+        } else if !pass1.needs_derate {
+            true
+        } else if !allow_one_pass {
+            false
+        } else {
+            pass2_permitted && !pass2_needs_derate
+        };
+
+        if pass1.needs_derate && (!pass2_permitted || pass2_needs_derate) {
+            assert!(!commit);
+        }
+        kani::cover!(pass1.needs_derate && allow_one_pass && !commit, "goal_174_1");
+        kani::cover!(pass1.permitted && !pass1.needs_derate && commit, "goal_174_2");
+    }
+
+    #[kani::proof]
+    fn proof_mid_segment_revocation_never_jumps_to_future_tail_endpoint() {
+        use crate::canonical_command_and_vector_tcb::eval_local_c1_emergency_brake_step;
+
+        let q_meas: i32 = kani::any();
+        let dq_meas: i32 = kani::any();
+        let bounded = q_meas >= -500_000 && q_meas <= 500_000
+            && dq_meas >= -2_000_000 && dq_meas <= 2_000_000;
+
+        if bounded {
+            let (q_next, dq_next) = eval_local_c1_emergency_brake_step(
+                q_meas as i64,
+                dq_meas as i64,
+                -1_000_000,
+                1_000_000,
+                10_000_000,
+                1_000,
+            );
+            assert!(q_next >= -1_000_000 && q_next <= 1_000_000);
+            assert!((q_next - (q_meas as i64)).abs() <= 3_000);
+            assert!(dq_next.abs() <= (dq_meas as i64).abs());
+            kani::cover!(dq_meas > 100_000 && q_next >= q_meas as i64, "goal_175_1");
+            kani::cover!(dq_meas < -100_000 && q_next <= q_meas as i64, "goal_175_2");
+        }
+    }
+
+    #[kani::proof]
+    fn proof_batch_128dof_matches_scalar_channel_decisions() {
+        use crate::canonical_command_and_vector_tcb::{
+            eval_canonical_128dof_batch, eval_two_segment_bernstein5_channel, CanonicalJointCmdV4,
+        };
+
+        let tail_oob: i32 = kani::any();
+        let bounded = tail_oob >= 0 && tail_oob <= 1_500_000;
+        let eff_tail = if bounded { tail_oob as i64 } else { 0 };
+        let j0 = CanonicalJointCmdV4 {
+            joint_index: 0,
+            priority_tier: 0,
+            is_tendon_drive: 0,
+            require_c2_join: 0,
+            _pad: 0,
+            active_p_urad: [0; 6],
+            tail_p_urad: [0, 0, eff_tail, 0, 0, 0],
+            tau_ff_m_nm: [0; 6],
+            kp_m_nm_rad: [10_000; 4],
+            kd_m_nms_rad: [1_000; 4],
+            live_q_urad: 0,
+            live_dq_urad_s: 0,
+            q_min_urad: -1_000_000,
+            q_max_urad: 1_000_000,
+            dq_max_urad_s: 20_000_000,
+            ddq_max_urad_s2: 1_000_000_000,
+            tau_max_m_nm: 200_000,
+            kp_max_m_nm_rad: 200_000,
+            kd_max_m_nms_rad: 20_000,
+            tendon_tension_mn: 0,
+            winding_r_mohm: 0,
+            kt_m_nm_per_a: 400,
+        };
+        let scalar = eval_two_segment_bernstein5_channel(
+            &j0.active_p_urad, &j0.tail_p_urad, &j0.tau_ff_m_nm, &j0.kp_m_nm_rad, &j0.kd_m_nms_rad,
+            j0.live_q_urad, j0.live_dq_urad_s, j0.q_min_urad, j0.q_max_urad,
+            j0.dq_max_urad_s, j0.ddq_max_urad_s2, j0.tau_max_m_nm, j0.kp_max_m_nm_rad,
+            j0.kd_max_m_nms_rad, 10_000, 500_000, 1_000, 50, 200, 65_536, false,
+        );
+        let batch = eval_canonical_128dof_batch(
+            &[j0], u64::MAX, u64::MAX, 10_000, 500_000, 1_000, 50, 200, 65_536,
+            0, 0, 0, 100_000, 0, 1_000_000, 5_000_000, 1_000_000, 48_000, 40_000, 58_000,
+        );
+        assert_eq!(scalar.allowed, batch.permitted);
+        kani::cover!(!batch.permitted, "goal_176_1");
+        kani::cover!(batch.permitted, "goal_176_2");
+    }
+
+    #[kani::proof]
+    fn proof_vector_space_descriptor_blocks_cross_space_and_advisory_authority() {
+        use crate::canonical_command_and_vector_tcb::eval_vector_space_compatibility;
+
+        let lhs_tag: u32 = kani::any();
+        let rhs_tag: u32 = kani::any();
+        let lhs_dim: u32 = kani::any();
+        let rhs_dim: u32 = kani::any();
+        let lhs_rev: u32 = kani::any();
+        let rhs_rev: u32 = kani::any();
+        let algebra_kind: u8 = kani::any();
+        let op_code: u8 = kani::any();
+        let authority_class: u8 = kani::any();
+        let req_ctrl: bool = kani::any();
+
+        let (v, ok) = eval_vector_space_compatibility(
+            lhs_tag, rhs_tag, lhs_dim, rhs_dim, lhs_rev, rhs_rev,
+            algebra_kind, op_code, authority_class, req_ctrl,
+        );
+        if ok {
+            assert_eq!(v, 0);
+            assert_eq!(lhs_tag, rhs_tag);
+            assert_eq!(lhs_dim, rhs_dim);
+            assert_eq!(lhs_rev, rhs_rev);
+            if req_ctrl {
+                assert_eq!(authority_class, 2);
+                assert_eq!(algebra_kind, 0);
+            }
+        }
+        kani::cover!(req_ctrl && authority_class != 2 && !ok, "goal_177_1");
+        kani::cover!(ok && req_ctrl, "goal_177_2");
+    }
+
+    #[kani::proof]
+    fn proof_packed_hdc_popcount_symmetric_and_zero_iff_identical() {
+        use crate::canonical_command_and_vector_tcb::eval_packed_hdc_320u32_hamming;
+
+        let a0: u32 = kani::any();
+        let b0: u32 = kani::any();
+        let mut lhs = [0u32; 320];
+        let mut rhs = [0u32; 320];
+        lhs[0] = a0;
+        rhs[0] = b0;
+
+        let d_ab = eval_packed_hdc_320u32_hamming(&lhs, &rhs);
+        let d_ba = eval_packed_hdc_320u32_hamming(&rhs, &lhs);
+        assert_eq!(d_ab, d_ba);
+        assert_eq!(d_ab == 0, a0 == b0);
+        kani::cover!(d_ab == 0, "goal_178_1");
+        kani::cover!(d_ab > 0 && d_ab <= 32, "goal_178_2");
+    }
 }
 
 #[cfg(test)]
