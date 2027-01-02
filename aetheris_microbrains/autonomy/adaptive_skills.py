@@ -182,7 +182,9 @@ def search(records):
             if any(row["decisions"][0]["observed"] != view for row in forks.values()):
                 raise ValueError("unmatched discovery forks")
             chosen = decide(
-                graph, view, lambda: forks["rebind"]["decisions"][0]["measurement"]
+                graph,
+                view,
+                lambda _forks=forks: _forks["rebind"]["decisions"][0]["measurement"],
             )
             row = forks[chosen["action"]]
             signature.append((chosen["action"], chosen["measurement"] is not None))

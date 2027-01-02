@@ -319,9 +319,9 @@ class EffectService:
             retry_fn = None
             can_retry = bool(eff_allow_sends and handle.allow_auto_retry and not handle.route_suspended)
             if can_retry and handle.adapter_kind == "http_change_feed_v1":
-                def _make_http_retry(h_ref: Any, slot_ref: str) -> Any:
+                def _make_http_retry(h_ref: Any, slot_ref: str, coord_ref: Any = coord) -> Any:
                     def _do_retry(claim: Dict[str, Any]) -> Dict[str, Any]:
-                        b_now = coord.get_binding_by_slot(slot_ref)
+                        b_now = coord_ref.get_binding_by_slot(slot_ref)
                         if b_now is None:
                             raise ConnectionError("binding_missing_for_retry")
                         return h_ref.receiver.apply_close_order(
@@ -334,7 +334,7 @@ class EffectService:
                             if_match=str(b_now.get("expected_rev_token") or "") or None,
                         )
                     return _do_retry
-                retry_fn = _make_http_retry(handle, sid)
+                retry_fn = _make_http_retry(handle, sid, coord)
             reconciled.append(
                 worker.reconcile_slot(
                     slot_id=sid,

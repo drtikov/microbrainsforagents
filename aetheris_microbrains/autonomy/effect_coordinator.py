@@ -190,10 +190,32 @@ EFFECT_V057_TABLES_SQL: Tuple[str, ...] = (
 )
 
 
+_ALLOWED_MIGRATION_TABLES: frozenset[str] = frozenset({"effect_recovery", "effect_exports"})
+_ALLOWED_MIGRATION_COLUMNS: frozenset[str] = frozenset({
+    "owner_incarnation",
+    "claim_seq",
+    "dispatch_deadline_at",
+    "wait_reason",
+    "export_ready",
+    "pub_owner_incarnation",
+    "pub_claim_seq",
+    "pub_lease_expires_at",
+    "next_attempt_at",
+    "attempt_count",
+})
+
+
 def _ensure_column(db: Any, table: str, column: str, definition: str) -> None:
-    cols = {str(r[1]) for r in db.execute(f"PRAGMA table_info({table})").fetchall()}
-    if column not in cols:
-        db.execute(f"ALTER TABLE {table} ADD COLUMN {column} {definition}")
+    from .supervisor import validate_sqlite_identifier
+
+    t_safe = validate_sqlite_identifier(table, allowed=_ALLOWED_MIGRATION_TABLES)
+    c_safe = validate_sqlite_identifier(column, allowed=_ALLOWED_MIGRATION_COLUMNS)
+    defn = str(definition or "")
+    if ";" in defn or "--" in defn or "/*" in defn:
+        raise ValueError(f"unsafe_sqlite_column_definition:{defn!r}")
+    cols = {str(r[1]) for r in db.execute(f"PRAGMA table_info({t_safe})").fetchall()}
+    if c_safe not in cols:
+        db.execute(f"ALTER TABLE {t_safe} ADD COLUMN {c_safe} {defn}")
 
 
 def _apply_v057_migration(db: Any) -> None:

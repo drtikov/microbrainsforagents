@@ -226,8 +226,10 @@ def audit_recordings(path):
         if source == "gr00t":
 
             class RecordedPolicy:
+                _recorded_actions = actions
+
                 def get_action(self, obs):
-                    return actions
+                    return self._recorded_actions
 
             proxy = GR00TPolicySafetyProxy(RecordedPolicy(), robot="franka_emika_panda")
             verdict = proxy.get_action({"observed_at_s": 0.0}, now_s=0.0)

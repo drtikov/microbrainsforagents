@@ -241,15 +241,12 @@ def ledger(root, *, readonly=False):
             ).fetchone()[0],
             "missing receipt",
         )
-        for table in (
-            "grouped",
-            "attempts",
-            "decisions",
-            "reservations",
-            "samples",
-            "plans",
-        ):
-            db.execute("DELETE FROM " + table)
+        db.execute("DELETE FROM grouped")
+        db.execute("DELETE FROM attempts")
+        db.execute("DELETE FROM decisions")
+        db.execute("DELETE FROM reservations")
+        db.execute("DELETE FROM samples")
+        db.execute("DELETE FROM plans")
         prev = None
         for seq, f in enumerate(files):
             raw = inside(receipts, f).read_bytes()

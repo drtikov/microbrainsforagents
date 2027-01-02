@@ -80,12 +80,12 @@ def schedule(db, limit):
             except (ValueError, TypeError, KeyError, AttributeError):
                 pass
 
-        def priority(r):
+        def priority(r, _costs=costs):
             urgent = r["state"] != "pending" or r["deadline"] <= now + 5
             return (
                 not urgent,
                 r["origin"] != "live",
-                0 if urgent else costs.get(str(r["width"]), 30),
+                0 if urgent else _costs.get(str(r["width"]), 30),
                 r["created"],
             )
 

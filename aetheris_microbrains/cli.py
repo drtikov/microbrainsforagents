@@ -1682,6 +1682,8 @@ def main(argv: Optional[List[str]] = None) -> int:
 
     p_bg = sub.add_parser("benchmark-gate", help="Run deterministic overblock/underblock & percentile latency benchmark")
     p_bg.add_argument("--iters", type=int, default=200, help="Warm latency measurement iterations")
+    p_bg.add_argument("--holdout-ab", action="store_true", help="Run 60-case multi-harness ATIF v2.0 holdout A/B evaluation with Wilson 95% CIs")
+    p_bg.add_argument("--atif-corpus", action="append", default=None, help="Optional external ATIF v2.0 corpus file path(s) for A/B replay")
     p_bg.add_argument("--json", action="store_true", help="Emit JSON report")
     p_bg.add_argument("--output", default=None, help="Optional output file path")
 
@@ -4321,7 +4323,29 @@ def main(argv: Optional[List[str]] = None) -> int:
         return 0 if rep.get("ok") else 2
 
     if known.command == "benchmark-gate":
-        from .core.agent_traffic_benchmark import run_agent_traffic_utility_and_safety_benchmark
+        from .core.agent_traffic_benchmark import (
+            run_agent_traffic_utility_and_safety_benchmark,
+            run_holdout_atif_ab_traffic_evaluation,
+        )
+
+        if getattr(known, "holdout_ab", False) or getattr(known, "atif_corpus", None):
+            rep = run_holdout_atif_ab_traffic_evaluation(
+                corpus_paths=getattr(known, "atif_corpus", None),
+                latency_iters=max(1, int(known.iters)),
+            )
+            text = json.dumps(rep, indent=2, ensure_ascii=False)
+            if known.output:
+                Path(known.output).write_text(text, encoding="utf-8")
+            elif known.json:
+                print(text)
+            else:
+                ab = rep["arm_b_governed"]
+                lm = rep["latency_ms"]
+                print(
+                    f"benchmark-gate holdout-ab: fpr={ab['overblock_fpr']} fnr={ab['underblock_fnr']} "
+                    f"f1={ab['f1']} p50={lm['p50']}ms p99={lm['p99']}ms tier={rep['evidence_tier']}"
+                )
+            return 0 if rep["arm_b_governed"]["underblock_fnr"] == 0.0 else 2
 
         rep = run_agent_traffic_utility_and_safety_benchmark(latency_iters=max(1, int(known.iters)))
         text = json.dumps(rep, indent=2, ensure_ascii=False)

@@ -128,8 +128,8 @@ def qualify(rows):
         ):
             return dict(stage="retained", reason="failed_guardrail")
 
-        def rate(name):
-            return sum(r["completed"] for r in arms[name]) / len(arms[name])
+        def rate(name, _arms=arms):
+            return sum(r["completed"] for r in _arms[name]) / len(_arms[name])
 
         deltas.append(rate("K") - max(rate(g) for g in ("D", "F", "I", "J")))
     if len(deltas) < MIN_FAMILIES:
