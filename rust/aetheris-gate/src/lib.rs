@@ -8015,8 +8015,9 @@ pub unsafe extern "C" fn aetheris_eval_packed_hdc_320u32_hamming(
     if lhs_ptr.is_null() || rhs_ptr.is_null() {
         return 10_241;
     }
-    // SAFETY: Caller guarantees 320 readable `u32` words per pointer.
+    // SAFETY: Caller guarantees 320 readable `u32` words at `lhs_ptr` (non-null checked above).
     let lhs_arr: &[u32; 320] = unsafe { &*(lhs_ptr as *const [u32; 320]) };
+    // SAFETY: Caller guarantees 320 readable `u32` words at `rhs_ptr` (non-null checked above).
     let rhs_arr: &[u32; 320] = unsafe { &*(rhs_ptr as *const [u32; 320]) };
     aetheris_rt_core::canonical_command_and_vector_tcb::eval_packed_hdc_320u32_hamming(lhs_arr, rhs_arr)
 }

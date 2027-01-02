@@ -709,7 +709,7 @@ def run_enrolled_workcell_effect(
         apply_fn=_apply,
     )
     svc = EffectService(host)
-    tick_res = svc.tick(now=ts + 1.0, allow_sends=True)
+    tick_res = svc.tick(now=max(ts + 1.0, time.time() + 1.0), allow_sends=True)
 
     bundle = collect_and_build_effect_bundle_v3(
         registry_db=host.root / "delivery.sqlite",
