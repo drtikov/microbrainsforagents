@@ -33,6 +33,32 @@ from aetheris_microbrains.core.os_sandbox import (
 )
 
 CAPABILITY_TOKEN_ENV_VAR = "AETHERIS_CAPABILITY_TOKEN"
+CAPABILITY_MODE_ENV_VAR = "AETHERIS_CAPABILITY_MODE"
+
+EXECUTION_TOOL_NAMES: frozenset[str] = frozenset({
+    "execute_shell",
+    "run_command",
+    "run_tests",
+    "pytest_runner",
+    "git_commit",
+    "bash",
+    "shell",
+    "sh",
+    "zsh",
+    "powershell",
+    "pwsh",
+    "cmd",
+    "terminal",
+    "code_execute",
+    "skill_script",
+})
+
+
+def is_execution_tool(tool_name: Optional[str], normalized_tool: Optional[str] = None) -> bool:
+    """Return True if either the raw or normalized tool name represents command/code execution."""
+    raw_low = str(tool_name or "").strip().lower()
+    norm_low = str(normalized_tool or "").strip().lower()
+    return raw_low in EXECUTION_TOOL_NAMES or norm_low in EXECUTION_TOOL_NAMES
 
 
 def _normalize_glob(pattern: str) -> str:
@@ -287,20 +313,38 @@ def enforce_capability_for_hook(
     env: Optional[Mapping[str, Any]] = None,
     now: Optional[float] = None,
     data_labels: Optional[Sequence[str]] = None,
+    capability_mode: Optional[str] = None,
 ) -> Dict[str, Any]:
-    """Verify and enforce a capability token (if present) for a hook event.
+    """Verify and enforce a capability token (if present or required) for a hook event.
 
     Returns a dictionary with keys:
     ``enforced``, ``allowed``, ``reason``, ``decision`` (plus optional metadata
     ``subject``, ``chain_depth``, and ``token_id`` when enforced).
     """
+    eff_env = env if env is not None else os.environ
+    eff_mode = str(capability_mode or eff_env.get(CAPABILITY_MODE_ENV_VAR) or "optional").strip().lower()
     present, token, parse_err = extract_capability_token_strict(payload, env=env)
     if not present:
+        if eff_mode == "required":
+            return {
+                "enforced": True,
+                "allowed": False,
+                "reason": "missing_required_capability_token",
+                "decision": "deny",
+            }
         return {
             "enforced": False,
             "allowed": True,
             "reason": "no_capability_token",
             "decision": "allow",
+        }
+
+    if eff_mode == "required" and not root_secret:
+        return {
+            "enforced": True,
+            "allowed": False,
+            "reason": "missing_capability_root_secret",
+            "decision": "deny",
         }
 
     if token is None:
@@ -319,13 +363,14 @@ def enforce_capability_for_hook(
             "decision": "deny",
         }
 
+    eff_is_shell = bool(is_shell or is_execution_tool(tool_name))
     auth = verify_capability_and_authorize(
         token,
         root_secret,
         tool_name=tool_name,
         path=path,
         is_write=is_write,
-        is_shell=is_shell,
+        is_shell=eff_is_shell,
         secret_handle=secret_handle,
         domain=domain,
         now=now,

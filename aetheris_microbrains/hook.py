@@ -813,7 +813,7 @@ def evaluate_hook_payload(
     """Evaluate a PreToolUse hook payload and return host-adapted verdict + exit_code."""
     PolicyConfig, decide, is_protected_path = _load_decision_engine()
     resolved_host = resolve_host(host, default="claude")
-    eff_profile = str(profile or os.getenv("AETHERIS_PROFILE") or "dev").strip().lower()
+    eff_profile = str(profile or os.getenv("AETHERIS_PROFILE") or os.getenv("AETHERIS_DEFAULT_PROFILE") or "dev").strip().lower()
     if eff_profile in {"strict", "prod", "embodied"}:
         from .core.industrial_sis_2oo3_h2_lng_and_subsurface_supervisor import (
             enforce_profile_env_downgrade_lockdown,
@@ -1223,11 +1223,13 @@ def evaluate_hook_payload(
             verdict["reason_code"] = f"domain_unknown_{dv.get('reason') or 'fail_closed'}"
             verdict["label"] = str(dv.get("reason") or "Unknown domain denied (fail-closed).")
             verdict["layer"] = 1
-    if has_cap_token and not shadow_mode:
+    _cap_mode_required = str(os.getenv("AETHERIS_CAPABILITY_MODE") or "").strip().lower() == "required"
+    if (has_cap_token or _cap_mode_required) and not shadow_mode:
         from .core.capability_enforcer import (
             compile_sandbox_policy_from_token,
             enforce_capability_for_hook,
             extract_capability_token,
+            is_execution_tool,
         )
         from .core.capability_tokens import resolve_capability_root_secret
 
@@ -1248,7 +1250,7 @@ def evaluate_hook_payload(
             tool_name=t_raw or t_low,
             path=t_path,
             is_write=bool(norm.get("tool") in _cap_write_tools or t_low in _cap_write_tools),
-            is_shell=bool(norm.get("tool") == "execute_shell"),
+            is_shell=is_execution_tool(t_raw or t_low, norm.get("tool")),
         )
         if cap_res.get("enforced") and not cap_res.get("allowed"):
             dec = "deny"
@@ -2064,16 +2066,38 @@ def evaluate_hook_payload(
                        label="Conflicting argument aliases", layer=0)
     sandbox_cmd: Optional[str] = None
     sandbox_info: Optional[Dict[str, Any]] = None
+    from .core.capability_enforcer import is_execution_tool as _is_exec_tool
+
     _sb_mode_clean = str(sandbox_wrap or "none").strip().lower()
     cap_network_policy = isinstance(cap_policy, dict) and cap_policy.get("allowed_domains") is not None
+    cap_fs_policy = isinstance(cap_policy, dict) and (
+        cap_policy.get("write_globs") is not None or cap_policy.get("read_globs") is not None
+    )
+    _t_raw_sb, _ = _extract_tool_and_input(payload if isinstance(payload, dict) else {})
+    _is_exec_sb = _is_exec_tool(_t_raw_sb, norm.get("tool"))
     if (
         dec == "allow"
         and not shadow_mode
-        and norm.get("tool") == "execute_shell"
+        and _is_exec_sb
+        and (cap_fs_policy or cap_network_policy)
+        and not norm.get("cmd")
+    ):
+        dec = "deny"
+        verdict.update(
+            decision=dec,
+            reason_code="capability_fs_sandbox_required" if cap_fs_policy else "domain_egress_backend_unavailable",
+            label="Capability-restricted execution tool requires an OS sandbox command; refusing unsandboxed execution",
+            layer=0,
+        )
+    elif (
+        dec == "allow"
+        and not shadow_mode
+        and _is_exec_sb
         and norm.get("cmd")
         and (
             _sb_mode_clean not in {"", "none", "off", "false"}
             or cap_network_policy
+            or cap_fs_policy
         )
     ):
         from .core.os_sandbox import resolve_sandbox_backend
@@ -2092,9 +2116,9 @@ def evaluate_hook_payload(
             if sandbox_required is None
             else bool(sandbox_required)
         )
-        required = bool(req_env or _sb_mode_clean != "auto" or cap_network_policy)
+        required = bool(req_env or _sb_mode_clean != "auto" or cap_network_policy or cap_fs_policy)
         effective_mode = _sb_mode_clean
-        if cap_network_policy and effective_mode in {"", "none", "off", "false", "auto"}:
+        if (cap_network_policy or cap_fs_policy) and effective_mode in {"", "none", "off", "false", "auto"}:
             effective_mode = "bwrap"
         if use_domain_proxy and _sb_mode_clean not in {"", "none", "off", "false", "auto", "bwrap"}:
             sandbox_cmd = None
@@ -2123,11 +2147,19 @@ def evaluate_hook_payload(
             dec = "deny"
             verdict.update(
                 decision=dec,
-                reason_code="domain_egress_backend_unavailable" if use_domain_proxy else "sandbox_unavailable",
+                reason_code=(
+                    "capability_fs_sandbox_required"
+                    if (cap_fs_policy and not use_domain_proxy)
+                    else ("domain_egress_backend_unavailable" if use_domain_proxy else "sandbox_unavailable")
+                ),
                 label=(
-                    "Required domain egress enforcement unavailable; refusing to run unsandboxed"
-                    if use_domain_proxy
-                    else "Required OS sandbox backend unavailable; refusing to run unsandboxed"
+                    "Required capability filesystem OS sandbox unavailable; refusing to run unsandboxed"
+                    if (cap_fs_policy and not use_domain_proxy)
+                    else (
+                        "Required domain egress enforcement unavailable; refusing to run unsandboxed"
+                        if use_domain_proxy
+                        else "Required OS sandbox backend unavailable; refusing to run unsandboxed"
+                    )
                 ),
                 layer=0,
             )
@@ -2148,6 +2180,7 @@ def evaluate_hook_payload(
             "deny_net": deny_net_eff,
             "backend": "bwrap" if use_domain_proxy else resolve_sandbox_backend(effective_mode),
             "domain_allowlist": use_domain_proxy,
+            "fs_policy_required": cap_fs_policy,
         }
     if dec == "escalate" and verdict.get("risk_level"):
         reason = _redact_error_text(f"[{verdict['risk_level']}] {verdict['reason_code']}: {verdict['label']}")
@@ -2403,6 +2436,7 @@ def evaluate_hook_payload(
         "host_contract": host_contract,
         "host_action": host_action,
         "authorizes_execution": False,
+        "effective_profile": eff_profile,
         "decision": dec,
         "decision_kind": verdict.get("decision_kind"),
         "permissionDecision": perm,
@@ -2551,7 +2585,7 @@ def evaluate_post_tool_use_payload(
         PolicyConfig, _decide, _ = _load_decision_engine()
         policy = PolicyConfig.from_file(resolved_policy_path)
     resolved_host = resolve_host(host, default="claude")
-    eff_profile = str(profile or os.getenv("AETHERIS_PROFILE") or "dev").strip().lower()
+    eff_profile = str(profile or os.getenv("AETHERIS_PROFILE") or os.getenv("AETHERIS_DEFAULT_PROFILE") or "dev").strip().lower()
     if eff_profile in {"strict", "prod", "embodied"}:
         from .core.industrial_sis_2oo3_h2_lng_and_subsurface_supervisor import (
             enforce_profile_env_downgrade_lockdown,

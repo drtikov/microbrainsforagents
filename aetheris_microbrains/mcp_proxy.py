@@ -56,6 +56,8 @@ SUPPORTED_MCP_PROTOCOL_VERSIONS: Tuple[str, ...] = (
 )
 _MAX_HEADER_LEN = 4096
 _MAX_HTTP_BODY_BYTES = 8 * 1024 * 1024
+_DEFAULT_HTTP_SOCKET_TIMEOUT_S = 15.0
+_DEFAULT_HTTP_MAX_CONCURRENCY = 64
 _CRLF_RE = re.compile(r"[\r\n]")
 _VALID_SESSION_ID_RE = re.compile(r"^[A-Za-z0-9._-]{1,128}$")
 _URL_EXTRACT_RE = re.compile(r"https?://[^\s\"'<>]+")
@@ -3169,6 +3171,8 @@ class MCPStreamableHTTPServer:
         quarantine_ledger: Optional[Any] = None,
         require_federated_envelope: bool = False,
         node_id: str = "mcp-server",
+        socket_timeout_s: Optional[float] = None,
+        max_concurrent_requests: Optional[int] = None,
     ) -> None:
         self.gateway = gateway
         self.host = str(host or "127.0.0.1").strip() or "127.0.0.1"
@@ -3223,6 +3227,19 @@ class MCPStreamableHTTPServer:
         self.session_ttl_sec = max(1.0, float(session_ttl_sec))
         self._sessions: "OrderedDict[str, float]" = OrderedDict()
         self._session_lock = threading.Lock()
+        raw_timeout = os.getenv("AETHERIS_MCP_HTTP_TIMEOUT_S") if socket_timeout_s is None else socket_timeout_s
+        try:
+            eff_timeout = float(raw_timeout) if raw_timeout is not None else _DEFAULT_HTTP_SOCKET_TIMEOUT_S
+        except (TypeError, ValueError):
+            eff_timeout = _DEFAULT_HTTP_SOCKET_TIMEOUT_S
+        self.socket_timeout_s: float = max(0.05, eff_timeout)
+        raw_conc = os.getenv("AETHERIS_MCP_HTTP_MAX_CONCURRENCY") if max_concurrent_requests is None else max_concurrent_requests
+        try:
+            eff_conc = int(raw_conc) if raw_conc is not None else _DEFAULT_HTTP_MAX_CONCURRENCY
+        except (TypeError, ValueError):
+            eff_conc = _DEFAULT_HTTP_MAX_CONCURRENCY
+        self.max_concurrent_requests: int = max(1, eff_conc)
+        self._concurrency_sem = threading.BoundedSemaphore(self.max_concurrent_requests)
         self._httpd: Optional[ThreadingHTTPServer] = None
         self._thread: Optional[threading.Thread] = None
 
@@ -3309,6 +3326,13 @@ class MCPStreamableHTTPServer:
         class _Handler(BaseHTTPRequestHandler):
             protocol_version = "HTTP/1.1"
 
+            def setup(self) -> None:
+                super().setup()
+                try:
+                    self.request.settimeout(parent.socket_timeout_s)
+                except OSError as exc:
+                    _LOG.debug("Failed setting MCP HTTP socket timeout: %s", exc)
+
             def log_message(self, format: str, *args: Any) -> None:  # noqa: A002
                 return
 
@@ -3369,6 +3393,15 @@ class MCPStreamableHTTPServer:
                 self.wfile.write(body)
 
             def do_GET(self) -> None:  # noqa: N802
+                if not parent._concurrency_sem.acquire(blocking=False):
+                    self._send_json(503, {"error": "server_busy"})
+                    return
+                try:
+                    self._do_get_inner()
+                finally:
+                    parent._concurrency_sem.release()
+
+            def _do_get_inner(self) -> None:
                 from .core.localhost_daemon_shield import enforce_localhost_http_request_shield
 
                 path = urllib.parse.urlparse(self.path).path
@@ -3440,6 +3473,15 @@ class MCPStreamableHTTPServer:
                         _LOG.debug("Failed draining MCP HTTP request body: %s", exc)
 
             def do_POST(self) -> None:  # noqa: N802
+                if not parent._concurrency_sem.acquire(blocking=False):
+                    self._send_json(503, {"error": "server_busy"})
+                    return
+                try:
+                    self._do_post_inner()
+                finally:
+                    parent._concurrency_sem.release()
+
+            def _do_post_inner(self) -> None:
                 from .core.localhost_daemon_shield import enforce_localhost_http_request_shield
 
                 path = urllib.parse.urlparse(self.path).path
@@ -3493,7 +3535,11 @@ class MCPStreamableHTTPServer:
                 if length > _MAX_HTTP_BODY_BYTES:
                     self._send_json(413, {"jsonrpc": "2.0", "id": None, "error": {"code": -32600, "message": "Payload too large"}})
                     return
-                raw_body = self.rfile.read(length)
+                try:
+                    raw_body = self.rfile.read(length)
+                except (TimeoutError, OSError):
+                    self._send_json(408, {"jsonrpc": "2.0", "id": None, "error": {"code": -32008, "message": "Request body timeout"}})
+                    return
                 if parent.require_http_signatures or (
                     parent.allowed_client_jkts is not None
                     and (self.headers.get("Signature") or self.headers.get("DPoP"))

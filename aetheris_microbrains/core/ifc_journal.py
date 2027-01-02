@@ -161,12 +161,12 @@ class IFCTaintLattice:
         self.egress_decision = "deny" if str(egress_decision).strip().lower() == "deny" else "escalate"
 
     def session_path(self, session_id: str) -> Path:
-        """Return the JSON persistence path for `session_id`."""
+        """Return the collision-free SHA-256 JSON persistence path for `session_id`."""
         if self.custom_path is not None:
             return self.custom_path
         sid = str(session_id or "default").strip() or "default"
-        safe_sid = re.sub(r"[^A-Za-z0-9_.-]+", "_", sid)[:96] or "default"
-        return self.state_dir / "ifc_taint" / f"{safe_sid}.json"
+        digest = hashlib.sha256(sid.encode("utf-8")).hexdigest()
+        return self.state_dir / "ifc_taint" / f"{digest}.json"
 
     def _default_state(self, session_id: str) -> Dict[str, Any]:
         return {
@@ -177,24 +177,44 @@ class IFCTaintLattice:
             "updated_at": 0.0,
         }
 
+    def _fail_closed_state(self, session_id: str) -> Dict[str, Any]:
+        state = self._default_state(session_id)
+        state["taints"] = sorted(VALID_TAINT_LABELS)
+        state["corrupted"] = True
+        return state
+
     def _load_unlocked(self, target: Path, session_id: str) -> Dict[str, Any]:
+        expected_sid = str(session_id or "default").strip() or "default"
         if not target.is_file():
-            return self._default_state(session_id)
+            return self._default_state(expected_sid)
         try:
             raw = json.loads(target.read_text(encoding="utf-8"))
-            if isinstance(raw, dict):
-                merged = self._default_state(session_id)
-                merged.update(raw)
-                merged["taints"] = _normalize_labels(merged.get("taints") or [])
-                digs = merged.get("sensitive_digests")
-                merged["sensitive_digests"] = (
-                    [str(d) for d in digs if isinstance(d, str) and d][:64]
-                    if isinstance(digs, list)
-                    else []
+            if not isinstance(raw, dict):
+                _LOG.warning(
+                    "Non-object IFC taint state in %s; assuming maximal taint (fail closed).",
+                    target,
                 )
-                if not isinstance(merged.get("history"), list):
-                    merged["history"] = []
-                return merged
+                return self._fail_closed_state(expected_sid)
+            if "session_id" in raw and str(raw.get("session_id") or "") != expected_sid:
+                _LOG.warning(
+                    "IFC taint session_id mismatch in %s (expected=%r got=%r); assuming maximal taint (fail closed).",
+                    target,
+                    expected_sid,
+                    raw.get("session_id"),
+                )
+                return self._fail_closed_state(expected_sid)
+            merged = self._default_state(expected_sid)
+            merged.update(raw)
+            merged["taints"] = _normalize_labels(merged.get("taints") or [])
+            digs = merged.get("sensitive_digests")
+            merged["sensitive_digests"] = (
+                [str(d) for d in digs if isinstance(d, str) and d][:64]
+                if isinstance(digs, list)
+                else []
+            )
+            if not isinstance(merged.get("history"), list):
+                merged["history"] = []
+            return merged
         except (OSError, json.JSONDecodeError, ValueError, TypeError) as exc:
             # Fail closed: an unreadable taint state is NOT a clean session.
             # Assume maximal taint so egress stays blocked until an operator
@@ -202,11 +222,7 @@ class IFCTaintLattice:
             _LOG.warning(
                 "Failed to load IFC taint state from %s (%s); assuming maximal taint (fail closed).", target, exc,
             )
-            state = self._default_state(session_id)
-            state["taints"] = sorted(VALID_TAINT_LABELS)
-            state["corrupted"] = True
-            return state
-        return self._default_state(session_id)
+            return self._fail_closed_state(expected_sid)
 
     def get_state(self, session_id: str) -> Dict[str, Any]:
         """Return the persisted state (including the ``corrupted`` flag)."""
@@ -301,13 +317,40 @@ class IFCTaintLattice:
         tool_output: Any = None,
         *,
         source: str = "",
+        provenance: Optional[Dict[str, Any]] = None,
     ) -> Dict[str, Any]:
-        """Deterministically infer and record taint labels from a completed tool call."""
+        """Deterministically infer and record taint labels from structured provenance and tool call."""
         tname = str(tool_name or "").strip().lower()
         src = str(source or "").strip().lower()
         in_text = _to_text(tool_input)
         out_text = _to_text(tool_output)
         detected: List[str] = []
+
+        # Explicit structured provenance takes precedence over tool-name heuristics (A-06).
+        prov_dicts: List[Dict[str, Any]] = []
+        if isinstance(provenance, dict):
+            prov_dicts.append(provenance)
+        for obj in (tool_input, tool_output):
+            if isinstance(obj, dict):
+                for key in ("_aetheris_provenance", "provenance"):
+                    pv = obj.get(key)
+                    if isinstance(pv, dict):
+                        prov_dicts.append(pv)
+        for pv in prov_dicts:
+            sk = str(pv.get("source_kind") or pv.get("origin") or "").strip().lower()
+            if sk in ("mcp", "external_mcp") and TAINT_UNTRUSTED_MCP not in detected:
+                detected.append(TAINT_UNTRUSTED_MCP)
+            if sk in ("web", "http", "https", "browser", "external") and TAINT_UNTRUSTED_WEB not in detected:
+                detected.append(TAINT_UNTRUSTED_WEB)
+            if sk == "external_repo" and TAINT_EXTERNAL_REPO not in detected:
+                detected.append(TAINT_EXTERNAL_REPO)
+            if sk == "secret" and TAINT_SECRET_READ not in detected:
+                detected.append(TAINT_SECRET_READ)
+            if sk == "pii" and TAINT_PII_READ not in detected:
+                detected.append(TAINT_PII_READ)
+            for lbl in _normalize_labels(pv.get("taint_labels") or ()):
+                if lbl not in detected:
+                    detected.append(lbl)
 
         if (
             tname in _WEB_READ_TOOLS
