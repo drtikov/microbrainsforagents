@@ -68,18 +68,12 @@ def test_dead_modules_lint_repo_surfaces_transitively_dead_cluster():
     lint = _load_lint_module()
     pkg_root = Path(__file__).resolve().parents[1]
     rep = lint.scan(pkg_root, include_experimental=True)
-    assert "aetheris_microbrains.experimental.concentric_spiral_dag" in rep["dead"]
-    assert (
-        "aetheris_microbrains.experimental.sleep_wake_orchestrator"
-        in rep["transitively_dead"]
-    )
-    assert "aetheris_microbrains.cli" in rep["live"]
-    assert "aetheris_microbrains.core.safety_protocols" in rep["live"]
-    assert "aetheris_microbrains.core.shielded_rl" in rep["live"]
+    assert rep["counts"]["dead"] == 0, rep["dead"]
+    assert rep["counts"]["transitively_dead"] == 0, rep["transitively_dead"]
     assert rep["counts"]["demo_only"] == 0
     assert not rep["test_only"]
-    assert all(
-        name.startswith("aetheris_microbrains.experimental.")
-        or name == "aetheris_microbrains.core.autotelic_void_explorer"
-        for name in rep["transitively_dead"]
-    )
+    assert "aetheris_microbrains.cli" in rep["live"]
+    assert "aetheris_microbrains.psyche_consolidation" in rep["live"]
+    assert "aetheris_microbrains.core.autotelic_void_explorer" in rep["live"]
+    assert "aetheris_microbrains.core.safety_protocols" in rep["live"]
+    assert "aetheris_microbrains.core.shielded_rl" in rep["live"]

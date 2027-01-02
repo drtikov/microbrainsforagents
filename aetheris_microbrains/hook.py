@@ -4319,5 +4319,29 @@ def main(argv: Optional[list[str]] = None) -> int:
         return 2
 
 
+def check_opaque_handles_in_hook_payload(
+    payload: Dict[str, Any],
+    *,
+    vault: Optional[Any] = None,
+    target_server: str = "hook",
+    sink_max_conf: int = 1,
+    sink_min_integ: int = 2,
+    now_ns: Optional[int] = None,
+) -> Dict[str, Any]:
+    """Opt-in hook helper enforcing CaMeL-FIDES dual-lattice flow on `$AETH_VH` tool inputs."""
+    if vault is None:
+        return {"allowed": True, "verdict": 0, "reason": "opaque_vault_disabled", "arguments": payload.get("tool_input"), "resolved_values": [], "handles_used": []}
+    tool_name = str(payload.get("tool_name") or payload.get("tool") or "")
+    tool_input = payload.get("tool_input") if isinstance(payload, dict) else {}
+    return vault.resolve_outbound_handles(
+        tool_input,
+        target_server=target_server,
+        target_tool=tool_name,
+        sink_max_conf=sink_max_conf,
+        sink_min_integ=sink_min_integ,
+        now_ns=now_ns,
+    )
+
+
 if __name__ == "__main__":
     raise SystemExit(main())

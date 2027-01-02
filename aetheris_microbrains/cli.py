@@ -1674,6 +1674,17 @@ def main(argv: Optional[List[str]] = None) -> int:
     p_sb = sub.add_parser("sbom", help="Generate a CycloneDX SBOM for this package")
     p_sb.add_argument("--output", default=None, help="Write the SBOM JSON to this path (default: stdout)")
 
+    p_cons = sub.add_parser("consolidate", help="Run governed counterfactual-gated psyche consolidation (authority=False)")
+    p_cons.add_argument("--dry-run", action="store_true", help="Skip scanning neuro_brains store on disk")
+    p_cons.add_argument("--max-scenarios", type=int, default=3, help="Maximum dream/consolidation scenarios")
+    p_cons.add_argument("--json", action="store_true", help="Emit JSON report")
+    p_cons.add_argument("--output", default=None, help="Optional output file path")
+
+    p_bg = sub.add_parser("benchmark-gate", help="Run deterministic overblock/underblock & percentile latency benchmark")
+    p_bg.add_argument("--iters", type=int, default=200, help="Warm latency measurement iterations")
+    p_bg.add_argument("--json", action="store_true", help="Emit JSON report")
+    p_bg.add_argument("--output", default=None, help="Optional output file path")
+
     p_init = sub.add_parser("init", help="Scan a project repository and generate starter Microbrains policy/config")
     p_init.add_argument("--scan", action="store_true", help="Scan project languages, baseline findings, and MCP pins")
     p_init.add_argument("--project-dir", default=".", help="Target repository directory to scan (default: .)")
@@ -4259,6 +4270,43 @@ def main(argv: Optional[List[str]] = None) -> int:
         else:
             print(text)
         return 0
+
+    if known.command == "consolidate":
+        from .psyche_consolidation import run_governed_psyche_consolidation
+
+        rep = run_governed_psyche_consolidation(
+            dry_run=bool(known.dry_run),
+            max_scenarios=int(known.max_scenarios),
+        )
+        text = json.dumps(rep, indent=2, ensure_ascii=False)
+        if known.output:
+            Path(known.output).write_text(text, encoding="utf-8")
+        elif known.json:
+            print(text)
+        else:
+            print(
+                f"consolidate: ok={rep['ok']} experimental={rep['experimental_available']} "
+                f"promoted={rep['promoted_count']} quarantined={rep['quarantined_count']}"
+            )
+        return 0 if rep.get("ok") else 2
+
+    if known.command == "benchmark-gate":
+        from .core.agent_traffic_benchmark import run_agent_traffic_utility_and_safety_benchmark
+
+        rep = run_agent_traffic_utility_and_safety_benchmark(latency_iters=max(1, int(known.iters)))
+        text = json.dumps(rep, indent=2, ensure_ascii=False)
+        if known.output:
+            Path(known.output).write_text(text, encoding="utf-8")
+        elif known.json:
+            print(text)
+        else:
+            lm = rep["latency_ms"]
+            print(
+                f"benchmark-gate: fpr={rep['overblock_fpr']} fnr={rep['underblock_fnr']} "
+                f"opaque_completion={rep['workflow_completion_opaque_handles']} "
+                f"p50={lm['p50']}ms p99={lm['p99']}ms p999={lm['p999']}ms"
+            )
+        return 0 if rep["underblock_fnr"] == 0.0 else 2
 
     if known.command == "verify-bundle":
         if getattr(known, "trt_manifest", False):

@@ -279,10 +279,10 @@ def test_f5_quarantine_preserving_two_tier_eviction(tmp_path: Path) -> None:
 
 
 def test_f8_wave5_100pct_tier1_native_parity_interlocks_and_audit() -> None:
-    assert __version__ == "0.61.0"
+    assert __version__ == "0.62.0"
     bridge = get_native_rt_bridge()
     if bridge is not None:
-        assert bridge.abi_version == EXPECTED_RT_ABI_VERSION == 0x003D0001
+        assert bridge.abi_version == EXPECTED_RT_ABI_VERSION == 0x003E0001
 
     assert evaluate_autonomy_rl_swarm_commerce_legal_calibration()["ok"] is True
     assert evaluate_sterile_haccp_lpbf_optics_ag_ras_heritage_geo_calibration()["ok"] is True
@@ -333,13 +333,13 @@ def test_f8_wave5_100pct_tier1_native_parity_interlocks_and_audit() -> None:
     assert tiers["tier_counts"]["tier_4_declarative_polytope_spec"] == 0
 
     probes = run_behavioral_wiring_probes()
-    assert probes["ok"] is True and (probes["passed"], probes["total"]) == (126, 126)
+    assert probes["ok"] is True and (probes["passed"], probes["total"]) == (130, 130)
 
     tos = verify_trust_os_compositional_assurance(sign_bundle=False)
-    assert tos["ok"] is True and (tos["stages_passed"], tos["stages_total"]) == (47, 47)
+    assert tos["ok"] is True and (tos["stages_passed"], tos["stages_total"]) == (49, 49)
 
     kani = json.loads((REPO_ROOT / "spec" / "kani_claims.json").read_text(encoding="utf-8"))
-    assert len(kani["claims"]) == 178
+    assert len(kani["claims"]) == 186
 
     # Live tier1-domains-audit CLI check
     proc = subprocess.run(

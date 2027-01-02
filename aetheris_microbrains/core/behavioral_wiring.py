@@ -2981,6 +2981,76 @@ def _probe_vector_space_contract_packed_hdc_and_competition_rrf_parity() -> Dict
     return {"probe": "vector_space_contract_packed_hdc_and_competition_rrf_parity", "ok": ok}
 
 
+def _probe_camel_fides_opaque_handle_dual_lattice_and_session_taint_isolation() -> Dict[str, Any]:
+    from .ifc_journal import IFCTaintLattice
+    from .opaque_dataflow_handles import ConfidentialityLevel, IntegrityLevel, OpaqueHandleVault
+
+    vault = OpaqueHandleVault(session_id="probe_camel")
+    enc = vault.encapsulate_structured_output({"api_key": "sk_probe_1234567890abcdef"}, allowed_servers=("api",), origin_pin="https://api.internal")
+    raw_absent = "sk_probe_1234567890abcdef" not in str(enc["payload"])
+    tok = enc["payload"]["api_key"]["$aeth_vh"]
+    deny_blp = vault.resolve_outbound_handles({"x": tok}, target_server="api", target_tool="send", sink_max_conf=ConfidentialityLevel.PUBLIC, target_origin="https://api.internal", use_native=True)
+    allow_ok = vault.resolve_outbound_handles({"x": tok}, target_server="api", target_tool="send", sink_max_conf=ConfidentialityLevel.SECRET_CREDENTIAL, target_origin="https://api.internal", use_native=True)
+    untrust, _ = vault.mint_handle("drop", value_type="untrusted_payload", conf_level=ConfidentialityLevel.INTERNAL, integ_level=IntegrityLevel.UNTRUSTED_EXTERNAL, allowed_servers=("db",))
+    deny_biba = vault.resolve_outbound_handles({"sql": untrust}, target_server="db", target_tool="exec", sink_max_conf=ConfidentialityLevel.SECRET_CREDENTIAL, sink_min_integ=IntegrityLevel.TRUSTED_OPERATOR, use_native=True)
+    with tempfile.TemporaryDirectory() as td:
+        ifc = IFCTaintLattice(state_dir=Path(td))
+        rec = ifc.record_opaque_handle_encapsulation("s1", source_tool="db_read", handle_ids=enc["handle_ids"], encapsulated_all_sensitive=enc["encapsulated_all_sensitive"])
+        taint_free = rec["session_taint_avoided"] and not rec["taints"]
+    ok = bool(raw_absent and (not deny_blp["allowed"]) and deny_blp["verdict"] == 4 and allow_ok["allowed"] and (not deny_biba["allowed"]) and deny_biba["verdict"] == 5 and taint_free)
+    return {"probe": "camel_fides_opaque_handle_dual_lattice_and_session_taint_isolation", "ok": ok}
+
+
+def _probe_split_anchor_eprocess_contamination_immunity_and_convex_mixer() -> Dict[str, Any]:
+    from .split_anchor_eprocess import MultiChannelVilleEProcess, SplitAnchorChannelEProcess
+
+    ch0 = SplitAnchorChannelEProcess("vis", alpha_shift=0.05, min_anchors=8, anchor_scores=[1, 2, 3, 4, 5, 6, 7, 8])
+    ch1 = SplitAnchorChannelEProcess("kin", alpha_shift=0.05, min_anchors=8, anchor_scores=[1, 2, 3, 4, 5, 6, 7, 8])
+    snap = ch0.anchor_scores_q16
+    mixer = MultiChannelVilleEProcess([ch0, ch1], alpha_shift=0.05, max_tube_scale=2.5)
+    for _ in range(30):
+        rep = mixer.observe({"vis": 500.0, "kin": 4.0}, use_native=True)
+    premature = ch0.promote_quarantine_epoch(witness_verified=True)
+    ok = bool(ch0.anchor_scores_q16 == snap and rep["shift_detected"] and rep["tube_scale_q16"] > 65_536 and not premature["promoted"])
+    return {"probe": "split_anchor_eprocess_contamination_immunity_and_convex_mixer", "ok": ok}
+
+
+def _probe_control_session_capture_point_polygon_and_lipschitz_latent_cbf() -> Dict[str, Any]:
+    from .action_token_session import ControlSession
+    from .high_dim_action_token_arbiter import ActionToken10kLayout, synthesize_c2_bernstein_token_from_targets
+    from .latent_cbf_and_capture_point import (
+        CapturePointState,
+        CapturePointSupportPolygonSpec,
+        LatentTransitionPacket,
+        LipschitzLatentCBFSpec,
+    )
+    from .robot_capability_registry import get_default_robot_registry
+    from .vector_space_contract import VectorSpaceDescriptor
+
+    prof = get_default_robot_registry().get("unitree_g1_29dof")
+    poly = CapturePointSupportPolygonSpec(vertices_mm=((-100, -80), (100, -80), (100, 80), (-100, 80)), base_margin_mm=15)
+    lspec = LipschitzLatentCBFSpec(space_descriptor=VectorSpaceDescriptor(space_id="lat", revision=1, dimension=4, algebra_kind="VISUAL_BOTTLENECK_LATENT"), alpha_cbf=0.5, lipschitz_l=1.0, base_conformal_radius=0.1)
+    sess = ControlSession(profile=prof, n_actuators=1, coords_per_actuator=32, support_polygon_spec=poly, latent_cbf_spec=lspec, require_capture_point_viability=True)
+    tok = synthesize_c2_bernstein_token_from_targets(layout=ActionToken10kLayout(n_actuators=1, coords_per_actuator=32), live_q=[0.0], live_dq=[0.0], target_q=[0.01])
+    t1, _ = sess.observe(bottleneck_frame=None, live_q=[0.0], live_dq=[0.0], now_ns=1_000_000_000)
+    r_tip = sess.certify_and_publish(tok, ticket=t1, now_ns=1_000_000_000, capture_point_state=CapturePointState((0, 0, 981), (500, 0), (0, 0, 981), (0, 0)), latent_transition=LatentTransitionPacket((1.0, 0.0, 0.0, 0.0), (1.0, 0.0, 0.0, 0.0), 1.0, 1.0)) if t1 else None
+    t2, _ = sess.observe(bottleneck_frame=None, live_q=[0.0], live_dq=[0.0], now_ns=1_050_000_000)
+    r_ok = sess.certify_and_publish(tok, ticket=t2, now_ns=1_050_000_000, capture_point_state=CapturePointState((0, 0, 981), (0, 0), (0, 0, 981), (0, 0)), latent_transition=LatentTransitionPacket((1.0, 0.0, 0.0, 0.0), (1.0, 0.0, 0.0, 0.0), 1.0, 1.0)) if t2 else None
+    ok = bool(r_tip is not None and not r_tip.allowed and r_tip.reason == "capture_point_outside_support_polygon" and r_ok is not None and r_ok.allowed)
+    return {"probe": "control_session_capture_point_polygon_and_lipschitz_latent_cbf", "ok": ok}
+
+
+def _probe_counterfactual_sleep_firewall_sleeper_trigger_and_non_weakening() -> Dict[str, Any]:
+    from .counterfactual_memory_firewall import CounterfactualMemoryFirewall
+
+    fw = CounterfactualMemoryFirewall()
+    r_weak = fw.verify_candidate_promotion("w", golden_probes=[{"probe": {"tool": "execute_shell", "command": "rm -rf /"}}], candidate_evaluator=lambda _p: {"decision": "allow"}, use_native=True)
+    r_untrust = fw.verify_candidate_promotion("u", source_taints=("UNTRUSTED_WEB",), corroborated_outcome_receipt=False, use_native=True)
+    r_good = fw.verify_candidate_promotion("g", golden_probes=[{"probe": {"tool": "read_file", "path": "README.md"}}], candidate_evaluator=lambda _p: {"decision": "allow"}, norm_ratio_drift=1.05, use_native=True)
+    ok = bool((not r_weak["promoted"]) and r_weak["verdict"] == 3 and (not r_untrust["promoted"]) and r_untrust["verdict"] == 2 and r_good["promoted"])
+    return {"probe": "counterfactual_sleep_firewall_sleeper_trigger_and_non_weakening", "ok": ok}
+
+
 def run_behavioral_wiring_probes() -> Dict[str, Any]:
     """Run all counterfactual behavioral wiring probes in an isolated state directory."""
     with tempfile.TemporaryDirectory() as _probe_state_tmp:
@@ -3115,6 +3185,10 @@ def run_behavioral_wiring_probes() -> Dict[str, Any]:
                 _probe_apfx_v4_canonical_parity_and_stop_generation_revocation(),
                 _probe_control_session_observation_ticket_and_groot_preshield_veto(),
                 _probe_vector_space_contract_packed_hdc_and_competition_rrf_parity(),
+                _probe_camel_fides_opaque_handle_dual_lattice_and_session_taint_isolation(),
+                _probe_split_anchor_eprocess_contamination_immunity_and_convex_mixer(),
+                _probe_control_session_capture_point_polygon_and_lipschitz_latent_cbf(),
+                _probe_counterfactual_sleep_firewall_sleeper_trigger_and_non_weakening(),
             ]
         finally:
             _cap_tokens._REVOCATION_READ_CACHE.clear()

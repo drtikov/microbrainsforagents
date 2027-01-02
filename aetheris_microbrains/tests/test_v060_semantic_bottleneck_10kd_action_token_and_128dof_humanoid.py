@@ -48,25 +48,25 @@ REPO_ROOT = Path(__file__).resolve().parents[2]
 
 
 def test_v060_version_abi_kani_and_gates():
-    assert mb.__version__ == "0.61.0"
-    assert EXPECTED_RT_ABI_VERSION == 0x003D0001
+    assert mb.__version__ == "0.62.0"
+    assert EXPECTED_RT_ABI_VERSION == 0x003E0001
     bridge = get_native_rt_bridge()
     if bridge is not None:
-        assert bridge.abi_version == EXPECTED_RT_ABI_VERSION == 0x003D0001
+        assert bridge.abi_version == EXPECTED_RT_ABI_VERSION == 0x003E0001
 
     claims = json.loads((REPO_ROOT / "spec" / "kani_claims.json").read_text(encoding="utf-8"))["claims"]
-    assert len(claims) == 178
-    assert sum(1 for c in claims if c.get("lane") == "fast") == 26
+    assert len(claims) == 186
+    assert sum(1 for c in claims if c.get("lane") == "fast") == 30
 
     tos = verify_trust_os_compositional_assurance()
     assert tos["ok"] is True
-    assert tos["stages_passed"] == 47
-    assert tos["stages_total"] == 47
+    assert tos["stages_passed"] == 49
+    assert tos["stages_total"] == 49
 
     probes = run_behavioral_wiring_probes()
     assert probes["ok"] is True
-    assert probes["total"] == 126
-    assert probes["passed"] == 126
+    assert probes["total"] == 130
+    assert probes["passed"] == 130
 
 
 def test_v060_semantic_video_bottleneck_firewall_all_fault_classes():

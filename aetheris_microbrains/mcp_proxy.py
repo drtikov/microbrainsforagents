@@ -3935,5 +3935,57 @@ def main(argv: Optional[List[str]] = None) -> int:
     return 0 if rep.get("ok") else 1
 
 
+def apply_opaque_handle_outbound_gate(
+    vault: Any,
+    arguments: Any,
+    *,
+    target_server: str,
+    target_tool: str,
+    sink_max_conf: int = 1,
+    sink_min_integ: int = 0,
+    target_origin: str = "",
+    has_sanitizer_receipt: bool = False,
+    now_ns: Optional[int] = None,
+) -> Dict[str, Any]:
+    """Opt-in CaMeL-FIDES outbound `$AETH_VH` handle resolution gate for MCP proxy dispatch."""
+    if vault is None:
+        return {"allowed": True, "verdict": 0, "reason": "opaque_vault_disabled", "arguments": arguments, "resolved_values": [], "handles_used": []}
+    return vault.resolve_outbound_handles(
+        arguments,
+        target_server=target_server,
+        target_tool=target_tool,
+        sink_max_conf=sink_max_conf,
+        sink_min_integ=sink_min_integ,
+        target_origin=target_origin,
+        has_sanitizer_receipt=has_sanitizer_receipt,
+        now_ns=now_ns,
+    )
+
+
+def apply_opaque_handle_inbound_encapsulation(
+    vault: Any,
+    payload: Any,
+    *,
+    source_trust: str = "trusted",
+    allowed_servers: Sequence[str] = (),
+    allowed_tools: Sequence[str] = (),
+    origin_pin: str = "",
+    mode: str = "sensitive_fields",
+    now_ns: Optional[int] = None,
+) -> Dict[str, Any]:
+    """Opt-in CaMeL-FIDES inbound structured response encapsulation into `$AETH_VH` handles."""
+    if vault is None:
+        return {"payload": payload, "handles_minted": 0, "handle_ids": [], "encapsulated_all_sensitive": False, "raw_sensitive_exposed": True}
+    return vault.encapsulate_structured_output(
+        payload,
+        source_trust=source_trust,
+        allowed_servers=allowed_servers,
+        allowed_tools=allowed_tools,
+        origin_pin=origin_pin,
+        mode=mode,
+        now_ns=now_ns,
+    )
+
+
 if __name__ == "__main__":
     raise SystemExit(main())

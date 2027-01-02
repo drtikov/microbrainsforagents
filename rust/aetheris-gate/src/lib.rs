@@ -1273,10 +1273,10 @@ pub extern "C" fn aetheris_rt_cbf_watchdog_scale(age_ms: f64, ttl_ms: f64, ramp_
     rt_cbf::watchdog_authority_scale(age_ms, ttl_ms, ramp_ms)
 }
 
-/// Returns the packed v0.61.0 real-time C-ABI version (`0x003D0001`).
+/// Returns the packed v0.62.0 real-time C-ABI version (`0x003E0001`).
 #[no_mangle]
 pub extern "C" fn aetheris_rt_abi_version() -> u32 {
-    0x003D_0001
+    0x003E_0001
 }
 
 /// Evaluates the C2 quintic minimum-jerk blend kernel `(alpha, dalpha, ddalpha)` on `s in [0, 1]`.
@@ -8022,6 +8022,279 @@ pub unsafe extern "C" fn aetheris_eval_packed_hdc_320u32_hamming(
     aetheris_rt_core::canonical_command_and_vector_tcb::eval_packed_hdc_320u32_hamming(lhs_arr, rhs_arr)
 }
 
+/// C-ABI `v0.62.0` CaMeL-FIDES dual-lattice opaque handle flow control check.
+///
+/// # Safety
+/// `out_permitted` must be null or valid and writable.
+#[no_mangle]
+#[allow(clippy::too_many_arguments)]
+pub unsafe extern "C" fn aetheris_eval_dual_lattice_handle_flow(
+    conf_level: u8,
+    integ_level: u8,
+    sink_max_conf: u8,
+    sink_min_integ: u8,
+    allowed_server_mask: u64,
+    target_server_bit: u64,
+    origin_pin_match: u8,
+    has_sanitizer_receipt: u8,
+    now_ns: u64,
+    expiry_ns: u64,
+    out_permitted: *mut u8,
+) -> u8 {
+    let d = aetheris_rt_core::opaque_handle_eprocess_and_dcm_cbf_tcb::eval_dual_lattice_handle_flow(
+        conf_level,
+        integ_level,
+        sink_max_conf,
+        sink_min_integ,
+        allowed_server_mask,
+        target_server_bit,
+        origin_pin_match != 0,
+        has_sanitizer_receipt != 0,
+        now_ns,
+        expiry_ns,
+    );
+    // SAFETY: Caller guarantees non-null `out_permitted` is valid and writable.
+    unsafe {
+        if !out_permitted.is_null() {
+            *out_permitted = u8::from(d.permitted);
+        }
+    }
+    d.verdict
+}
+
+/// C-ABI `v0.62.0` contamination-free split-anchor betting `e`-process step.
+///
+/// # Safety
+/// `anchors_ptr` must be valid for `n_anchors` readable `i64` values; `prev_wealth_ptr` and
+/// `out_next_wealth_ptr` must be valid for `4` `u64` elements; scalar out pointers must be null or writable.
+#[no_mangle]
+#[allow(clippy::too_many_arguments)]
+pub unsafe extern "C" fn aetheris_eval_split_anchor_eprocess_step(
+    anchors_ptr: *const i64,
+    n_anchors: usize,
+    score: i64,
+    prev_wealth_ptr: *const u64,
+    alpha_inv_micro: u64,
+    max_tube_scale_q16: u32,
+    out_p_value_q16: *mut u32,
+    out_next_wealth_ptr: *mut u64,
+    out_mean_wealth_micro: *mut u64,
+    out_tube_scale_q16: *mut u32,
+    out_shift_detected: *mut u8,
+) -> u8 {
+    if anchors_ptr.is_null() || prev_wealth_ptr.is_null() || n_anchors == 0 || n_anchors > 256 {
+        return 1;
+    }
+    // SAFETY: Caller guarantees `anchors_ptr` is readable for `n_anchors` elements and non-null.
+    let anchors = unsafe { core::slice::from_raw_parts(anchors_ptr, n_anchors) };
+    // SAFETY: Caller guarantees `prev_wealth_ptr` points to 4 readable `u64` values.
+    let prev: &[u64; 4] = unsafe { &*(prev_wealth_ptr as *const [u64; 4]) };
+    let st = aetheris_rt_core::opaque_handle_eprocess_and_dcm_cbf_tcb::eval_split_anchor_eprocess_step(
+        anchors,
+        score,
+        prev,
+        alpha_inv_micro,
+        max_tube_scale_q16,
+    );
+    // SAFETY: Caller guarantees all non-null output pointers are valid and writable for their declared widths.
+    unsafe {
+        if !out_p_value_q16.is_null() {
+            *out_p_value_q16 = st.p_value_q16;
+        }
+        if !out_next_wealth_ptr.is_null() {
+            let dst = core::slice::from_raw_parts_mut(out_next_wealth_ptr, 4);
+            dst.copy_from_slice(&st.next_wealth_micro);
+        }
+        if !out_mean_wealth_micro.is_null() {
+            *out_mean_wealth_micro = st.mean_wealth_micro;
+        }
+        if !out_tube_scale_q16.is_null() {
+            *out_tube_scale_q16 = st.tube_scale_q16;
+        }
+        if !out_shift_detected.is_null() {
+            *out_shift_detected = u8::from(st.shift_detected);
+        }
+    }
+    st.verdict
+}
+
+/// C-ABI `v0.62.0` convex multi-channel Ville `e`-process mixer.
+///
+/// # Safety
+/// `wealth_ptr` and `weights_q16_ptr` must be valid for `n_channels` elements; scalar out pointers must be null or writable.
+#[no_mangle]
+#[allow(clippy::too_many_arguments)]
+pub unsafe extern "C" fn aetheris_eval_convex_eprocess_mixer(
+    wealth_ptr: *const u64,
+    weights_q16_ptr: *const u32,
+    n_channels: usize,
+    alpha_inv_micro: u64,
+    max_tube_scale_q16: u32,
+    out_fused_wealth_micro: *mut u64,
+    out_tube_scale_q16: *mut u32,
+    out_shift_detected: *mut u8,
+) -> u8 {
+    if wealth_ptr.is_null() || weights_q16_ptr.is_null() || n_channels == 0 || n_channels > 8 {
+        return 1;
+    }
+    // SAFETY: Caller guarantees both input slices are valid for `n_channels` readable elements.
+    let wealth = unsafe { core::slice::from_raw_parts(wealth_ptr, n_channels) };
+    // SAFETY: Caller guarantees `weights_q16_ptr` is readable for `n_channels` elements.
+    let weights = unsafe { core::slice::from_raw_parts(weights_q16_ptr, n_channels) };
+    let (v, fused, scale, shift) =
+        aetheris_rt_core::opaque_handle_eprocess_and_dcm_cbf_tcb::eval_convex_eprocess_mixer(
+            wealth,
+            weights,
+            alpha_inv_micro,
+            max_tube_scale_q16,
+        );
+    // SAFETY: Caller guarantees non-null output pointers are valid and writable.
+    unsafe {
+        if !out_fused_wealth_micro.is_null() {
+            *out_fused_wealth_micro = fused;
+        }
+        if !out_tube_scale_q16.is_null() {
+            *out_tube_scale_q16 = scale;
+        }
+        if !out_shift_detected.is_null() {
+            *out_shift_detected = u8::from(shift);
+        }
+    }
+    v
+}
+
+/// C-ABI `v0.62.0` 2D convex support-polygon Capture-Point (`DCM`) viability check.
+///
+/// # Safety
+/// `poly_x_ptr` and `poly_y_ptr` must each be valid for `8` readable `i32` values; out pointers must be null or writable.
+#[no_mangle]
+#[allow(clippy::too_many_arguments)]
+pub unsafe extern "C" fn aetheris_eval_capture_point_convex_polygon_viability(
+    com_x_mm: i64,
+    com_y_mm: i64,
+    com_z_mm: i64,
+    vcom_x_mm_s: i64,
+    vcom_y_mm_s: i64,
+    poly_x_ptr: *const i32,
+    poly_y_ptr: *const i32,
+    n_verts: usize,
+    base_margin_mm: i64,
+    tube_scale_q16: u32,
+    out_viable: *mut u8,
+    out_xi_x_mm: *mut i64,
+    out_xi_y_mm: *mut i64,
+    out_min_edge_dist_mm: *mut i64,
+) -> u8 {
+    if poly_x_ptr.is_null() || poly_y_ptr.is_null() {
+        return 1;
+    }
+    // SAFETY: Caller guarantees 8 readable `i32` elements at `poly_x_ptr` and `poly_y_ptr`.
+    let px: &[i32; 8] = unsafe { &*(poly_x_ptr as *const [i32; 8]) };
+    // SAFETY: Caller guarantees 8 readable `i32` elements at `poly_y_ptr`.
+    let py: &[i32; 8] = unsafe { &*(poly_y_ptr as *const [i32; 8]) };
+    let (v, ok, xi_x, xi_y, dist) =
+        aetheris_rt_core::opaque_handle_eprocess_and_dcm_cbf_tcb::eval_capture_point_convex_polygon_viability(
+            com_x_mm,
+            com_y_mm,
+            com_z_mm,
+            vcom_x_mm_s,
+            vcom_y_mm_s,
+            px,
+            py,
+            n_verts,
+            base_margin_mm,
+            tube_scale_q16,
+        );
+    // SAFETY: Caller guarantees non-null output pointers are valid and writable.
+    unsafe {
+        if !out_viable.is_null() {
+            *out_viable = u8::from(ok);
+        }
+        if !out_xi_x_mm.is_null() {
+            *out_xi_x_mm = xi_x;
+        }
+        if !out_xi_y_mm.is_null() {
+            *out_xi_y_mm = xi_y;
+        }
+        if !out_min_edge_dist_mm.is_null() {
+            *out_min_edge_dist_mm = dist;
+        }
+    }
+    v
+}
+
+/// C-ABI `v0.62.0` discrete-time Lipschitz latent world-model CBF check.
+///
+/// # Safety
+/// Non-null output pointers must be valid and writable.
+#[no_mangle]
+#[allow(clippy::too_many_arguments)]
+pub unsafe extern "C" fn aetheris_eval_lipschitz_latent_cbf_step(
+    h_curr_q16: i64,
+    h_next_q16: i64,
+    alpha_cbf_q16: u32,
+    lipschitz_l_q16: u32,
+    base_radius_q16: u32,
+    tube_scale_q16: u32,
+    out_safe: *mut u8,
+    out_slack_q16: *mut i64,
+) -> u8 {
+    let (v, ok, slack) =
+        aetheris_rt_core::opaque_handle_eprocess_and_dcm_cbf_tcb::eval_lipschitz_latent_cbf_step(
+            h_curr_q16,
+            h_next_q16,
+            alpha_cbf_q16,
+            lipschitz_l_q16,
+            base_radius_q16,
+            tube_scale_q16,
+        );
+    // SAFETY: Caller guarantees non-null output pointers are valid and writable.
+    unsafe {
+        if !out_safe.is_null() {
+            *out_safe = u8::from(ok);
+        }
+        if !out_slack_q16.is_null() {
+            *out_slack_q16 = slack;
+        }
+    }
+    v
+}
+
+/// C-ABI `v0.62.0` counterfactual memory consolidation verdict non-weakening gate.
+///
+/// # Safety
+/// Non-null output pointer must be valid and writable.
+#[no_mangle]
+#[allow(clippy::too_many_arguments)]
+pub unsafe extern "C" fn aetheris_eval_counterfactual_verdict_non_weakening(
+    baseline_severity: u8,
+    candidate_severity: u8,
+    is_untrusted_provenance: u8,
+    corroborated_receipt: u8,
+    sink_shift_on_trigger: u8,
+    norm_ratio_q16: u32,
+    max_norm_ratio_q16: u32,
+    out_permitted: *mut u8,
+) -> u8 {
+    let (v, ok) =
+        aetheris_rt_core::opaque_handle_eprocess_and_dcm_cbf_tcb::eval_counterfactual_verdict_non_weakening(
+            baseline_severity,
+            candidate_severity,
+            is_untrusted_provenance != 0,
+            corroborated_receipt != 0,
+            sink_shift_on_trigger != 0,
+            norm_ratio_q16,
+            max_norm_ratio_q16,
+        );
+    // SAFETY: Caller guarantees non-null output pointer is valid and writable.
+    unsafe {
+        if !out_permitted.is_null() {
+            *out_permitted = u8::from(ok);
+        }
+    }
+    v
+}
+
 fn eval_canonical_command_and_vector_tcb_json(payload: &str) -> String {
     let parsed = match parse_json(payload) {
         Ok(v) if v.as_object().is_some() => v,
@@ -9998,7 +10271,7 @@ mod tests {
             Some("cua_hotkey_or_pastejacking_escape_blocked")
         );
 
-        assert_eq!(aetheris_rt_abi_version(), 0x003D_0001);
+        assert_eq!(aetheris_rt_abi_version(), 0x003E_0001);
     }
 
     #[test]

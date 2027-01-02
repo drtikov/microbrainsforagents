@@ -1783,6 +1783,86 @@
         "goal_178_1",
         "goal_178_2"
       ]
+    },
+    {
+      "harness": "formal_proofs::kani_proofs::proof_dual_lattice_blocks_high_conf_or_low_integrity_handle_exfil",
+      "lane": "fast",
+      "scope": "Symbolic confidentiality, integrity, sink clearance, and sanitizer receipt prove any permitted opaque-handle flow satisfies Bell-LaPadula confidentiality and Biba integrity.",
+      "excluded": "Cryptographic HMAC-SHA256 forgery outside the lattice model",
+      "required_covers": [
+        "goal_179_1",
+        "goal_179_2"
+      ]
+    },
+    {
+      "harness": "formal_proofs::kani_proofs::proof_opaque_handle_expired_or_wrong_origin_always_denied",
+      "lane": "fast",
+      "scope": "Symbolic monotonic timestamp, expiry, server bitmask, and origin-pin flag prove expired, unauthorized-server, or wrong-origin opaque handles are unconditionally denied.",
+      "excluded": "OS clock rollback outside monotonic clock source",
+      "required_covers": [
+        "goal_180_1",
+        "goal_180_2"
+      ]
+    },
+    {
+      "harness": "formal_proofs::kani_proofs::proof_split_anchor_eprocess_never_mutates_reference_and_stays_nonnegative",
+      "lane": "fast",
+      "scope": "Symbolic nonconformity score proves split-anchor betting e-process leaves reference anchors immutable, keeps p-values in [1, 65536] Q16.16, and bounds wealth and tube scale.",
+      "excluded": "Continuous-time stochastic process limits beyond finite step updates",
+      "required_covers": [
+        "goal_181_1",
+        "goal_181_2"
+      ]
+    },
+    {
+      "harness": "formal_proofs::kani_proofs::proof_convex_eprocess_mixture_monotonically_inflates_drift_tube",
+      "lane": "nightly",
+      "scope": "Symbolic ordered channel wealth values prove convex e-process fusion and fixed-point ilog2 tube scaling are monotone non-decreasing up to max_tube_scale_q16.",
+      "excluded": "Non-orthogonal adversarial correlation across sensor hardware",
+      "required_covers": [
+        "goal_182_1",
+        "goal_182_2"
+      ]
+    },
+    {
+      "harness": "formal_proofs::kani_proofs::proof_capture_point_outside_drift_shrunk_polygon_always_rejected",
+      "lane": "fast",
+      "scope": "Symbolic CoM position proves any Capture Point outside the drift-inflated inward-eroded support polygon is unconditionally rejected with verdict 2.",
+      "excluded": "Non-planar dynamic stepping contact transitions",
+      "required_covers": [
+        "goal_183_1",
+        "goal_183_2"
+      ]
+    },
+    {
+      "harness": "formal_proofs::kani_proofs::proof_capture_point_zero_velocity_tail_inside_polygon_admitted",
+      "lane": "nightly",
+      "scope": "Symbolic zero-velocity terminal CoM inside eroded support polygon proves Capture Point collapses identically to CoM and returns viable with edge distance >= margin.",
+      "excluded": "Elastic foot sole compliance under lateral shear",
+      "required_covers": [
+        "goal_184_1",
+        "goal_184_2"
+      ]
+    },
+    {
+      "harness": "formal_proofs::kani_proofs::proof_lipschitz_latent_cbf_rejects_drift_inflated_radius_breach",
+      "lane": "nightly",
+      "scope": "Symbolic latent barrier next value and drift tube scale prove discrete-time Lipschitz latent CBF accepts iff drift-inflated slack is non-negative.",
+      "excluded": "World-model encoder hallucination exceeding certified Lipschitz bound",
+      "required_covers": [
+        "goal_185_1",
+        "goal_185_2"
+      ]
+    },
+    {
+      "harness": "formal_proofs::kani_proofs::proof_counterfactual_severity_lattice_rejects_any_verdict_weakening",
+      "lane": "nightly",
+      "scope": "Symbolic baseline/candidate severities, provenance flags, trigger shift, and norm ratio prove consolidation promotes only non-weakening, corroborated, drift-bounded candidates.",
+      "excluded": "Semantic equivalence of external probe suites",
+      "required_covers": [
+        "goal_186_1",
+        "goal_186_2"
+      ]
     }
   ]
 }

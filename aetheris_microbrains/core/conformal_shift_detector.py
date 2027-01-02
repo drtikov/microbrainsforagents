@@ -29,6 +29,7 @@ class ConformalShiftMartingale:
         max_window: int = 256,
         lambdas: Sequence[float] = (-0.8, -0.4, 0.4, 0.8),
         max_margin_scale: float = 2.5,
+        freeze_reference_after_warmup: bool = False,
     ) -> None:
         if not (0.0 < float(alpha_shift) < 1.0):
             raise ValueError("alpha_shift must lie strictly in (0, 1)")
@@ -42,6 +43,9 @@ class ConformalShiftMartingale:
         self.max_window = int(max_window)
         self.lambdas = clean_l
         self.max_margin_scale = max(1.0, float(max_margin_scale))
+        self.freeze_reference_after_warmup = bool(freeze_reference_after_warmup)
+        self.reference_frozen: bool = False
+        self.quarantine_scores: List[float] = []
         self._scores: List[float] = []
         self._wealth_by_lambda: List[float] = [1.0 for _ in clean_l]
         self.shift_detected: bool = False
@@ -90,9 +94,16 @@ class ConformalShiftMartingale:
                 next_w.append(min(val, 1e18) if math.isfinite(val) else 1e18)
             self._wealth_by_lambda = next_w
 
-        self._scores.append(s)
-        if len(self._scores) > self.max_window:
-            self._scores = self._scores[-self.max_window :]
+        if self.freeze_reference_after_warmup and self.reference_frozen:
+            self.quarantine_scores.append(s)
+            if len(self.quarantine_scores) > self.max_window:
+                self.quarantine_scores = self.quarantine_scores[-self.max_window :]
+        else:
+            self._scores.append(s)
+            if len(self._scores) >= self.max_window:
+                self._scores = self._scores[-self.max_window :]
+                if self.freeze_reference_after_warmup:
+                    self.reference_frozen = True
         self.steps += 1
 
         w_now = self.wealth
@@ -111,11 +122,34 @@ class ConformalShiftMartingale:
 
     def reset_after_recalibration(self) -> None:
         self._scores.clear()
+        self.quarantine_scores.clear()
+        self.reference_frozen = False
         self._wealth_by_lambda = [1.0 for _ in self.lambdas]
         self.shift_detected = False
         self.steps = 0
 
 
+class SplitAnchorConformalMartingale(ConformalShiftMartingale):
+    """Contamination-free `ConformalShiftMartingale` that freezes its reference baseline after warmup."""
+
+    def __init__(
+        self,
+        *,
+        alpha_shift: float = 0.01,
+        max_window: int = 64,
+        lambdas: Sequence[float] = (-0.8, -0.4, 0.4, 0.8),
+        max_margin_scale: float = 2.5,
+    ) -> None:
+        super().__init__(
+            alpha_shift=alpha_shift,
+            max_window=max_window,
+            lambdas=lambdas,
+            max_margin_scale=max_margin_scale,
+            freeze_reference_after_warmup=True,
+        )
+
+
 __all__ = [
     "ConformalShiftMartingale",
+    "SplitAnchorConformalMartingale",
 ]

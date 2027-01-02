@@ -905,6 +905,63 @@ def verify_trust_os_compositional_assurance(*, sign_bundle: bool = True) -> Dict
     stages["46_canonical_two_segment_apfx_v4_and_interval_128dof_bus_tcb"] = s46_ok
     stages["47_vector_space_contract_and_packed_hdc_320u32_parity"] = s47_ok
 
+    try:
+        from .opaque_dataflow_handles import ConfidentialityLevel, IntegrityLevel, OpaqueHandleVault
+        from .split_anchor_eprocess import SplitAnchorChannelEProcess
+
+        _vault48 = OpaqueHandleVault(session_id="tos48")
+        _tok48, _ = _vault48.mint_handle(
+            "sk_test_0123456789abcdef",
+            conf_level=ConfidentialityLevel.SECRET_CREDENTIAL,
+            integ_level=IntegrityLevel.TRUSTED_OPERATOR,
+            allowed_servers=("crm",),
+            now_ns=1_000,
+            ttl_ns=10_000,
+        )
+        _deny48 = _vault48.resolve_outbound_handles(
+            {"body": _tok48},
+            target_server="crm",
+            target_tool="send",
+            sink_max_conf=ConfidentialityLevel.PUBLIC,
+            now_ns=2_000,
+        )
+        _ep48 = SplitAnchorChannelEProcess("vis", alpha_shift=0.05, min_anchors=8, anchor_scores=[1.0, 2.0, 3.0, 4.0, 5.0, 6.0, 7.0, 8.0])
+        _snap48 = _ep48.anchor_scores_q16
+        for _ in range(30):
+            _ep48.observe(100.0, use_native=True)
+        s48_ok = bool((not _deny48["allowed"]) and _deny48["verdict"] == 4 and _ep48.anchor_scores_q16 == _snap48 and _ep48.shift_detected)
+    except Exception:
+        s48_ok = False
+
+    try:
+        from .counterfactual_memory_firewall import CounterfactualMemoryFirewall
+        from .latent_cbf_and_capture_point import (
+            CapturePointSupportPolygonSpec,
+            LatentTransitionPacket,
+            LipschitzLatentCBFSpec,
+            evaluate_latent_world_cbf,
+        )
+        from .vector_space_contract import VectorSpaceDescriptor
+
+        _poly49 = CapturePointSupportPolygonSpec(vertices_mm=((-100, -80), (100, -80), (100, 80), (-100, 80)), base_margin_mm=15)
+        _cp_bad49 = _poly49.evaluate(com_xyz_mm=(0, 0, 981), vcom_xy_mm_s=(500, 0), use_native=True)
+        _vsd49 = VectorSpaceDescriptor(space_id="lat", revision=1, dimension=4, algebra_kind="VISUAL_BOTTLENECK_LATENT")
+        _spec49 = LipschitzLatentCBFSpec(space_descriptor=_vsd49, alpha_cbf=0.5, lipschitz_l=1.0, base_conformal_radius=0.25)
+        _lc_bad49 = evaluate_latent_world_cbf(_spec49, LatentTransitionPacket((1.0, 0.0, 0.0, 0.0), (1.0, 0.0, 0.0, 0.0), 1.0, 0.6), tube_scale_q16=131_072, use_native=True)
+        _fw49 = CounterfactualMemoryFirewall()
+        _cf_bad49 = _fw49.verify_candidate_promotion(
+            "tos49_weak",
+            golden_probes=[{"probe": {"tool": "execute_shell", "command": "rm -rf /"}}],
+            candidate_evaluator=lambda _p: {"decision": "allow"},
+            use_native=True,
+        )
+        s49_ok = bool((not _cp_bad49["viable"]) and (not _lc_bad49["safe"]) and (not _cf_bad49["promoted"]))
+    except Exception:
+        s49_ok = False
+
+    stages["48_camel_fides_opaque_handles_and_split_anchor_ville_eprocess"] = s48_ok
+    stages["49_capture_point_latent_world_cbf_and_counterfactual_sleep_firewall"] = s49_ok
+
     report = {
         "requirements": [
             {

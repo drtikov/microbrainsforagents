@@ -611,6 +611,47 @@ class IFCTaintLattice:
             "delegation": chain_verdict,
         }
 
+    def record_opaque_handle_encapsulation(
+        self,
+        session_id: str,
+        *,
+        source_tool: str,
+        handle_ids: Sequence[str],
+        encapsulated_all_sensitive: bool,
+        fallback_taint: str = TAINT_SECRET_READ,
+    ) -> Dict[str, Any]:
+        """Record `$AETH_VH` value-scoped lineage without poisoning global session taint when encapsulated."""
+        target = self.session_path(session_id)
+        with file_lock(target):
+            state = self._load_unlocked(target, session_id)
+            scoped = list(state.get("opaque_handle_ids") or [])
+            for hid in handle_ids:
+                sh = str(hid or "").strip()
+                if sh and sh not in scoped:
+                    scoped.append(sh)
+            state["opaque_handle_ids"] = scoped[-256:]
+            if not encapsulated_all_sensitive:
+                if fallback_taint in VALID_TAINT_LABELS and fallback_taint not in state["taints"]:
+                    state["taints"].append(fallback_taint)
+            state["updated_at"] = round(time.time(), 3)
+            hist = list(state.get("history") or [])
+            hist.append({
+                "ts": state["updated_at"],
+                "action": "opaque_handle_encapsulation",
+                "tool": str(source_tool or ""),
+                "handles": len(handle_ids),
+                "session_taint_avoided": bool(encapsulated_all_sensitive),
+            })
+            state["history"] = hist[-100:]
+            _atomic_write_json(target, state)
+        return {
+            "session_id": str(session_id),
+            "encapsulated_all_sensitive": bool(encapsulated_all_sensitive),
+            "session_taint_avoided": bool(encapsulated_all_sensitive),
+            "opaque_handle_count": len(state["opaque_handle_ids"]),
+            "taints": list(state["taints"]),
+        }
+
 
 __all__ = [
     "IFCTaintLattice",

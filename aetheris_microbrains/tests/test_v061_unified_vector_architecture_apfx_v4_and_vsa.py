@@ -74,23 +74,23 @@ REPO_ROOT = Path(__file__).resolve().parents[2]
 
 
 def test_v061_version_abi_kani_stages_and_wiring() -> None:
-    assert mb.__version__ == "0.61.0"
-    assert EXPECTED_RT_ABI_VERSION == 0x003D0001
+    assert mb.__version__ == "0.62.0"
+    assert EXPECTED_RT_ABI_VERSION == 0x003E0001
     bridge = get_native_rt_bridge()
     if bridge is not None:
-        assert bridge.abi_version == EXPECTED_RT_ABI_VERSION == 0x003D0001
+        assert bridge.abi_version == EXPECTED_RT_ABI_VERSION == 0x003E0001
 
     claims = json.loads((REPO_ROOT / "spec" / "kani_claims.json").read_text(encoding="utf-8"))["claims"]
-    assert len(claims) == 178
-    assert sum(1 for c in claims if c.get("lane") == "fast") == 26
+    assert len(claims) == 186
+    assert sum(1 for c in claims if c.get("lane") == "fast") == 30
 
     tos = verify_trust_os_compositional_assurance(sign_bundle=False)
     assert tos["ok"] is True
-    assert (tos["stages_passed"], tos["stages_total"]) == (47, 47)
+    assert (tos["stages_passed"], tos["stages_total"]) == (49, 49)
 
     probes = run_behavioral_wiring_probes()
     assert probes["ok"] is True
-    assert (probes["passed"], probes["total"]) == (126, 126)
+    assert (probes["passed"], probes["total"]) == (130, 130)
 
 
 def test_p01_interior_tail_escape_and_join_continuity_rust_python_parity() -> None:

@@ -57,7 +57,7 @@ int32_t aetheris_rt_motor_pd_step(
     int32_t *out_brownout_intervened
 );
 
-/** Returns the packed v0.61.0 C-ABI version (`0x003D0001u`). */
+/** Returns the packed v0.62.0 C-ABI version (`0x003E0001u`). */
 uint32_t aetheris_rt_abi_version(void);
 
 /** Evaluate quintic minimum-jerk blend kernel alpha(s), alpha'(s), alpha''(s) on s in [0, 1]. */
@@ -739,6 +739,90 @@ uint8_t aetheris_eval_vector_space_compatibility(
 uint32_t aetheris_eval_packed_hdc_320u32_hamming(
     const uint32_t *lhs_ptr,
     const uint32_t *rhs_ptr
+);
+
+/** CaMeL-FIDES dual-lattice opaque handle flow control check (v0.62.0). */
+uint8_t aetheris_eval_dual_lattice_handle_flow(
+    uint8_t conf_level,
+    uint8_t integ_level,
+    uint8_t sink_max_conf,
+    uint8_t sink_min_integ,
+    uint64_t allowed_server_mask,
+    uint64_t target_server_bit,
+    uint8_t origin_pin_match,
+    uint8_t has_sanitizer_receipt,
+    uint64_t now_ns,
+    uint64_t expiry_ns,
+    uint8_t *out_permitted
+);
+
+/** Contamination-free split-anchor betting e-process step (v0.62.0). */
+uint8_t aetheris_eval_split_anchor_eprocess_step(
+    const int64_t *anchors_ptr,
+    uintptr_t n_anchors,
+    int64_t score,
+    const uint64_t *prev_wealth_ptr,
+    uint64_t alpha_inv_micro,
+    uint32_t max_tube_scale_q16,
+    uint32_t *out_p_value_q16,
+    uint64_t *out_next_wealth_ptr,
+    uint64_t *out_mean_wealth_micro,
+    uint32_t *out_tube_scale_q16,
+    uint8_t *out_shift_detected
+);
+
+/** Convex multi-channel Ville e-process mixer (v0.62.0). */
+uint8_t aetheris_eval_convex_eprocess_mixer(
+    const uint64_t *wealth_ptr,
+    const uint32_t *weights_q16_ptr,
+    uintptr_t n_channels,
+    uint64_t alpha_inv_micro,
+    uint32_t max_tube_scale_q16,
+    uint64_t *out_fused_wealth_micro,
+    uint32_t *out_tube_scale_q16,
+    uint8_t *out_shift_detected
+);
+
+/** 2D convex support-polygon Capture-Point (DCM) viability check (v0.62.0). */
+uint8_t aetheris_eval_capture_point_convex_polygon_viability(
+    int64_t com_x_mm,
+    int64_t com_y_mm,
+    int64_t com_z_mm,
+    int64_t vcom_x_mm_s,
+    int64_t vcom_y_mm_s,
+    const int32_t *poly_x_ptr,
+    const int32_t *poly_y_ptr,
+    uintptr_t n_verts,
+    int64_t base_margin_mm,
+    uint32_t tube_scale_q16,
+    uint8_t *out_viable,
+    int64_t *out_xi_x_mm,
+    int64_t *out_xi_y_mm,
+    int64_t *out_min_edge_dist_mm
+);
+
+/** Discrete-time Lipschitz latent world-model CBF check (v0.62.0). */
+uint8_t aetheris_eval_lipschitz_latent_cbf_step(
+    int64_t h_curr_q16,
+    int64_t h_next_q16,
+    uint32_t alpha_cbf_q16,
+    uint32_t lipschitz_l_q16,
+    uint32_t base_radius_q16,
+    uint32_t tube_scale_q16,
+    uint8_t *out_safe,
+    int64_t *out_slack_q16
+);
+
+/** Counterfactual memory consolidation verdict non-weakening gate (v0.62.0). */
+uint8_t aetheris_eval_counterfactual_verdict_non_weakening(
+    uint8_t baseline_severity,
+    uint8_t candidate_severity,
+    uint8_t is_untrusted_provenance,
+    uint8_t corroborated_receipt,
+    uint8_t sink_shift_on_trigger,
+    uint32_t norm_ratio_q16,
+    uint32_t max_norm_ratio_q16,
+    uint8_t *out_permitted
 );
 
 #ifdef __cplusplus

@@ -159,6 +159,11 @@ TIER0_STRICT_FIREWALL_MODULES: Set[str] = set(MINIMAL_TCB_MODULES) | {
     "core/high_dim_action_token_arbiter",
     "core/vector_space_contract",
     "core/action_token_session",
+    "core/opaque_dataflow_handles",
+    "core/split_anchor_eprocess",
+    "core/latent_cbf_and_capture_point",
+    "core/counterfactual_memory_firewall",
+    "core/agent_traffic_benchmark",
 }
 
 FORBIDDEN_TIER0_PREFIXES = (

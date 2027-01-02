@@ -6914,6 +6914,213 @@ mod kani_proofs {
         kani::cover!(d_ab == 0, "goal_178_1");
         kani::cover!(d_ab > 0 && d_ab <= 32, "goal_178_2");
     }
+
+    #[kani::proof]
+    fn proof_dual_lattice_blocks_high_conf_or_low_integrity_handle_exfil() {
+        use crate::opaque_handle_eprocess_and_dcm_cbf_tcb::eval_dual_lattice_handle_flow;
+
+        let conf: u8 = kani::any();
+        let integ: u8 = kani::any();
+        let max_conf: u8 = kani::any();
+        let min_integ: u8 = kani::any();
+        let has_san: bool = kani::any();
+
+        let d = eval_dual_lattice_handle_flow(
+            conf, integ, max_conf, min_integ, 0b11, 0b01, true, has_san, 100, 200,
+        );
+        if d.permitted {
+            assert_eq!(d.verdict, 0);
+            assert!(conf <= 3 && integ <= 3 && max_conf <= 3 && min_integ <= 3);
+            assert!(conf <= max_conf);
+            assert!(integ >= min_integ || has_san);
+        }
+        kani::cover!(conf <= 3 && max_conf <= 3 && conf > max_conf && !d.permitted, "goal_179_1");
+        kani::cover!(d.permitted && conf <= max_conf, "goal_179_2");
+    }
+
+    #[kani::proof]
+    fn proof_opaque_handle_expired_or_wrong_origin_always_denied() {
+        use crate::opaque_handle_eprocess_and_dcm_cbf_tcb::eval_dual_lattice_handle_flow;
+
+        let now_ns: u64 = kani::any();
+        let expiry_ns: u64 = kani::any();
+        let allowed_mask: u64 = kani::any();
+        let target_bit: u64 = kani::any();
+        let origin_ok: bool = kani::any();
+
+        let d = eval_dual_lattice_handle_flow(
+            1, 2, 3, 0, allowed_mask, target_bit, origin_ok, false, now_ns, expiry_ns,
+        );
+        if d.permitted {
+            assert!(now_ns <= expiry_ns);
+            assert!(target_bit != 0);
+            assert!((allowed_mask & target_bit) != 0);
+            assert!(origin_ok);
+        }
+        kani::cover!(now_ns > expiry_ns && !d.permitted, "goal_180_1");
+        kani::cover!(now_ns <= expiry_ns && !origin_ok && !d.permitted, "goal_180_2");
+    }
+
+    #[kani::proof]
+    fn proof_split_anchor_eprocess_never_mutates_reference_and_stays_nonnegative() {
+        use crate::opaque_handle_eprocess_and_dcm_cbf_tcb::{
+            eval_split_anchor_eprocess_step, MICRO_WEALTH_CAP, MICRO_WEALTH_ONE, Q16_ONE_U32,
+        };
+
+        let s: i32 = kani::any();
+        let anchors: [i64; 4] = [10, 20, 30, 40];
+        let snap = anchors;
+        let prev = [MICRO_WEALTH_ONE; 4];
+
+        let st = eval_split_anchor_eprocess_step(
+            &anchors,
+            s as i64,
+            &prev,
+            100 * MICRO_WEALTH_ONE,
+            2 * Q16_ONE_U32,
+        );
+        assert_eq!(anchors, snap);
+        assert_eq!(st.verdict, 0);
+        assert!(st.p_value_q16 >= 1 && st.p_value_q16 <= Q16_ONE_U32);
+        assert!(st.mean_wealth_micro <= MICRO_WEALTH_CAP);
+        assert!(st.tube_scale_q16 >= Q16_ONE_U32 && st.tube_scale_q16 <= 2 * Q16_ONE_U32);
+        kani::cover!(s > 40 && st.p_value_q16 <= 16_384, "goal_181_1");
+        kani::cover!(s < 10 && st.p_value_q16 >= 49_152, "goal_181_2");
+    }
+
+    #[kani::proof]
+    fn proof_convex_eprocess_mixture_monotonically_inflates_drift_tube() {
+        use crate::opaque_handle_eprocess_and_dcm_cbf_tcb::{
+            eval_convex_eprocess_mixer, MICRO_WEALTH_ONE, Q16_ONE_U32,
+        };
+
+        let w0: u32 = kani::any();
+        let w1: u32 = kani::any();
+        let bounded = w0 >= MICRO_WEALTH_ONE as u32 && w0 <= 120 * (MICRO_WEALTH_ONE as u32)
+            && w1 >= w0 && w1 <= 120 * (MICRO_WEALTH_ONE as u32);
+        let eff_w0 = if bounded { w0 as u64 } else { MICRO_WEALTH_ONE };
+        let eff_w1 = if bounded { w1 as u64 } else { 2 * MICRO_WEALTH_ONE };
+        let weights = [32_768u32, 32_768u32];
+
+        let (v_lo, f_lo, s_lo, _) = eval_convex_eprocess_mixer(
+            &[eff_w0, eff_w0], &weights, 100 * MICRO_WEALTH_ONE, 3 * Q16_ONE_U32,
+        );
+        let (v_hi, f_hi, s_hi, _) = eval_convex_eprocess_mixer(
+            &[eff_w1, eff_w1], &weights, 100 * MICRO_WEALTH_ONE, 3 * Q16_ONE_U32,
+        );
+        assert_eq!(v_lo, 0);
+        assert_eq!(v_hi, 0);
+        assert!(f_hi >= f_lo);
+        assert!(s_hi >= s_lo);
+        kani::cover!(bounded && w1 > w0 && s_hi >= s_lo, "goal_182_1");
+        kani::cover!(eff_w1 >= 100 * MICRO_WEALTH_ONE && s_hi == 3 * Q16_ONE_U32, "goal_182_2");
+    }
+
+    #[kani::proof]
+    fn proof_capture_point_outside_drift_shrunk_polygon_always_rejected() {
+        use crate::opaque_handle_eprocess_and_dcm_cbf_tcb::{
+            eval_capture_point_convex_polygon_viability, Q16_ONE_U32,
+        };
+
+        let com_x: i32 = kani::any();
+        let bounded = com_x >= -500 && com_x <= 500;
+        let px: [i32; 8] = [-100, 100, 100, -100, 0, 0, 0, 0];
+        let py: [i32; 8] = [-80, -80, 80, 80, 0, 0, 0, 0];
+        let eff_x = if bounded { com_x as i64 } else { 0 };
+
+        let (v, ok, xi_x, _, _) = eval_capture_point_convex_polygon_viability(
+            eff_x, 0, 981, 0, 0, &px, &py, 4, 20, 2 * Q16_ONE_U32,
+        );
+        // Drift-shrunk margin = 20 * 2 = 40 mm => safe x band is [-60, 60].
+        if xi_x > 60 || xi_x < -60 {
+            assert!(!ok);
+            assert_eq!(v, 2);
+        }
+        kani::cover!(bounded && eff_x > 60 && !ok, "goal_183_1");
+        kani::cover!(bounded && eff_x >= -60 && eff_x <= 60 && ok, "goal_183_2");
+    }
+
+    #[kani::proof]
+    fn proof_capture_point_zero_velocity_tail_inside_polygon_admitted() {
+        use crate::opaque_handle_eprocess_and_dcm_cbf_tcb::{
+            eval_capture_point_convex_polygon_viability, Q16_ONE_U32,
+        };
+
+        let cx: i32 = kani::any();
+        let cy: i32 = kani::any();
+        let bounded = cx >= -50 && cx <= 50 && cy >= -40 && cy <= 40;
+        let px: [i32; 8] = [-120, 120, 120, -120, 0, 0, 0, 0];
+        let py: [i32; 8] = [-100, -100, 100, 100, 0, 0, 0, 0];
+        let ex = if bounded { cx as i64 } else { 0 };
+        let ey = if bounded { cy as i64 } else { 0 };
+
+        let (v, ok, xi_x, xi_y, dist) = eval_capture_point_convex_polygon_viability(
+            ex, ey, 1_000, 0, 0, &px, &py, 4, 15, Q16_ONE_U32,
+        );
+        assert_eq!(xi_x, ex);
+        assert_eq!(xi_y, ey);
+        assert_eq!(v, 0);
+        assert!(ok);
+        assert!(dist >= 15);
+        kani::cover!(bounded && cx > 20, "goal_184_1");
+        kani::cover!(bounded && cx < -20, "goal_184_2");
+    }
+
+    #[kani::proof]
+    fn proof_lipschitz_latent_cbf_rejects_drift_inflated_radius_breach() {
+        use crate::opaque_handle_eprocess_and_dcm_cbf_tcb::{
+            eval_lipschitz_latent_cbf_step, Q16_ONE_U32,
+        };
+
+        let h_next: i32 = kani::any();
+        let tube_scale: u32 = kani::any();
+        let eff_next = if h_next >= -200_000 && h_next <= 200_000 { h_next as i64 } else { 0 };
+        let eff_scale = if tube_scale >= Q16_ONE_U32 && tube_scale <= 4 * Q16_ONE_U32 {
+            tube_scale
+        } else {
+            Q16_ONE_U32
+        };
+        let h_curr = 65_536i64;
+        let alpha_cbf = 32_768u32; // 0.5 => (1 - alpha) * h_curr = 32_768
+        let (v, ok, slack) = eval_lipschitz_latent_cbf_step(
+            h_curr, eff_next, alpha_cbf, 65_536, 16_384, eff_scale,
+        );
+        if ok {
+            assert_eq!(v, 0);
+            assert!(slack >= 0);
+            assert!(eff_next >= 32_768);
+        }
+        kani::cover!(!ok && eff_scale > Q16_ONE_U32, "goal_185_1");
+        kani::cover!(ok && eff_scale >= Q16_ONE_U32, "goal_185_2");
+    }
+
+    #[kani::proof]
+    fn proof_counterfactual_severity_lattice_rejects_any_verdict_weakening() {
+        use crate::opaque_handle_eprocess_and_dcm_cbf_tcb::{
+            eval_counterfactual_verdict_non_weakening, Q16_ONE_U32,
+        };
+
+        let base_sev: u8 = kani::any();
+        let cand_sev: u8 = kani::any();
+        let untrusted: bool = kani::any();
+        let corrob: bool = kani::any();
+        let sink_shift: bool = kani::any();
+        let norm_q16: u32 = kani::any();
+
+        let (v, ok) = eval_counterfactual_verdict_non_weakening(
+            base_sev, cand_sev, untrusted, corrob, sink_shift, norm_q16, 81_920,
+        );
+        if ok {
+            assert_eq!(v, 0);
+            assert!(base_sev <= 2 && cand_sev <= 2);
+            assert!(cand_sev >= base_sev);
+            assert!(!untrusted || corrob);
+            assert!(!sink_shift);
+            assert!(norm_q16 <= 81_920);
+        }
+        kani::cover!(base_sev <= 2 && cand_sev < base_sev && !ok, "goal_186_1");
+        kani::cover!(ok && norm_q16 <= 81_920 && 81_920 >= Q16_ONE_U32, "goal_186_2");
+    }
 }
 
 #[cfg(test)]
@@ -8238,5 +8445,60 @@ mod tests {
         assert!(!verify_chunk_splice_continuity_milli(
             100, 300, 80, 200, 400, 1500
         ));
+    }
+
+    #[test]
+    fn v062_opaque_handle_split_eprocess_dcm_latent_cbf_and_counterfactual_properties() {
+        use crate::opaque_handle_eprocess_and_dcm_cbf_tcb::{
+            eval_capture_point_convex_polygon_viability, eval_convex_eprocess_mixer,
+            eval_counterfactual_verdict_non_weakening, eval_dual_lattice_handle_flow,
+            eval_lipschitz_latent_cbf_step, eval_split_anchor_eprocess_step, MICRO_WEALTH_ONE,
+            Q16_ONE_U32,
+        };
+
+        // 1. Dual-lattice opaque handle flow
+        assert!(eval_dual_lattice_handle_flow(1, 2, 2, 1, 0b11, 0b01, true, false, 10, 20).permitted);
+        assert_eq!(eval_dual_lattice_handle_flow(3, 2, 2, 1, 0b11, 0b01, true, false, 10, 20).verdict, 4);
+        assert_eq!(eval_dual_lattice_handle_flow(1, 0, 2, 2, 0b11, 0b01, true, false, 10, 20).verdict, 5);
+        assert_eq!(eval_dual_lattice_handle_flow(1, 2, 2, 1, 0b11, 0b01, true, false, 25, 20).verdict, 2);
+        assert_eq!(eval_dual_lattice_handle_flow(1, 2, 2, 1, 0b11, 0b01, false, false, 10, 20).verdict, 3);
+
+        // 2. Split-anchor immutable e-process & convex mixer
+        let anchors: [i64; 8] = [10, 20, 30, 40, 50, 60, 70, 80];
+        let snap = anchors;
+        let mut wealth = [MICRO_WEALTH_ONE; 4];
+        let mut shifted = false;
+        for _ in 0..40 {
+            let st = eval_split_anchor_eprocess_step(&anchors, 999, &wealth, 20 * MICRO_WEALTH_ONE, 3 * Q16_ONE_U32);
+            assert_eq!(st.verdict, 0);
+            wealth = st.next_wealth_micro;
+            shifted = shifted || st.shift_detected;
+        }
+        assert_eq!(anchors, snap);
+        assert!(shifted);
+        let (mv, mf, ms, mshift) = eval_convex_eprocess_mixer(&[25 * MICRO_WEALTH_ONE, MICRO_WEALTH_ONE], &[32_768, 32_768], 20 * MICRO_WEALTH_ONE, 3 * Q16_ONE_U32);
+        assert_eq!(mv, 0);
+        assert!(mf >= 13 * MICRO_WEALTH_ONE && ms > Q16_ONE_U32 && !mshift);
+
+        // 3. Capture-point convex polygon viability
+        let px: [i32; 8] = [-100, 100, 100, -100, 0, 0, 0, 0];
+        let py: [i32; 8] = [-80, -80, 80, 80, 0, 0, 0, 0];
+        let (cv1, ok1, _, _, _) = eval_capture_point_convex_polygon_viability(0, 0, 981, 0, 0, &px, &py, 4, 15, Q16_ONE_U32);
+        assert_eq!(cv1, 0);
+        assert!(ok1);
+        let (cv2, ok2, _, _, _) = eval_capture_point_convex_polygon_viability(0, 0, 981, 500, 0, &px, &py, 4, 15, Q16_ONE_U32);
+        assert_eq!(cv2, 2);
+        assert!(!ok2);
+
+        // 4. Lipschitz latent CBF
+        assert!(eval_lipschitz_latent_cbf_step(65_536, 65_536, 32_768, 65_536, 16_384, Q16_ONE_U32).1);
+        assert!(!eval_lipschitz_latent_cbf_step(65_536, 40_000, 32_768, 65_536, 16_384, 2 * Q16_ONE_U32).1);
+
+        // 5. Counterfactual memory firewall
+        assert!(eval_counterfactual_verdict_non_weakening(1, 1, false, false, false, 65_536, 81_920).1);
+        assert_eq!(eval_counterfactual_verdict_non_weakening(2, 1, false, false, false, 65_536, 81_920).0, 3);
+        assert_eq!(eval_counterfactual_verdict_non_weakening(0, 0, true, false, false, 65_536, 81_920).0, 2);
+        assert_eq!(eval_counterfactual_verdict_non_weakening(0, 0, false, false, true, 65_536, 81_920).0, 4);
+        assert_eq!(eval_counterfactual_verdict_non_weakening(0, 0, false, false, false, 90_000, 81_920).0, 5);
     }
 }

@@ -325,6 +325,11 @@ CORE_SECURITY_MODULES: Tuple[str, ...] = (
     "core/high_dim_action_token_arbiter",
     "core/vector_space_contract",
     "core/action_token_session",
+    "core/opaque_dataflow_handles",
+    "core/split_anchor_eprocess",
+    "core/latent_cbf_and_capture_point",
+    "core/counterfactual_memory_firewall",
+    "core/agent_traffic_benchmark",
 )
 
 LAB_RESEARCH_MODULES: Tuple[str, ...] = (
@@ -492,6 +497,7 @@ LAB_RESEARCH_MODULES: Tuple[str, ...] = (
     "core/robotics_runtime_factory",
     "core/rt_pipeline",
     "core/cbf_composer",
+    "psyche_consolidation",
 )
 
 # Optional server/MCP/experimental/tools modules tracked explicitly so every

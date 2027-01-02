@@ -14,11 +14,11 @@ import math
 import os
 import threading
 from pathlib import Path
-from typing import Any, Dict, Optional, Sequence, Tuple
+from typing import Any, Dict, List, Optional, Sequence, Tuple
 
 from .rust_shim import find_aetheris_gate_cdylib
 
-EXPECTED_RT_ABI_VERSION = 0x003D0001
+EXPECTED_RT_ABI_VERSION = 0x003E0001
 
 
 def _i128_to_parts(val: int) -> Tuple[int, int]:
@@ -4511,6 +4511,211 @@ class NativeRTCoreBridge:
         rhs = (ctypes.c_uint32 * 320)(*(int(x) & 0xFFFF_FFFF for x in rhs_words))
         return int(self._lib.aetheris_eval_packed_hdc_320u32_hamming(lhs, rhs))
 
+    def eval_dual_lattice_handle_flow(
+        self,
+        *,
+        conf_level: int,
+        integ_level: int,
+        sink_max_conf: int,
+        sink_min_integ: int,
+        allowed_server_mask: int,
+        target_server_bit: int,
+        origin_pin_match: bool,
+        has_sanitizer_receipt: bool,
+        now_ns: int,
+        expiry_ns: int,
+    ) -> Tuple[int, bool]:
+        self.call_count += 1
+        self.last_symbol = "aetheris_eval_dual_lattice_handle_flow"
+        out_ok = ctypes.c_uint8(0)
+        verdict = int(
+            self._lib.aetheris_eval_dual_lattice_handle_flow(
+                int(conf_level) & 0xFF,
+                int(integ_level) & 0xFF,
+                int(sink_max_conf) & 0xFF,
+                int(sink_min_integ) & 0xFF,
+                int(allowed_server_mask) & 0xFFFF_FFFF_FFFF_FFFF,
+                int(target_server_bit) & 0xFFFF_FFFF_FFFF_FFFF,
+                1 if origin_pin_match else 0,
+                1 if has_sanitizer_receipt else 0,
+                int(now_ns) & 0xFFFF_FFFF_FFFF_FFFF,
+                int(expiry_ns) & 0xFFFF_FFFF_FFFF_FFFF,
+                ctypes.byref(out_ok),
+            )
+        )
+        return verdict, bool(out_ok.value)
+
+    def eval_split_anchor_eprocess_step(
+        self,
+        *,
+        anchors_sorted: Sequence[int],
+        score: int,
+        prev_wealth_micro: Sequence[int],
+        alpha_inv_micro: int,
+        max_tube_scale_q16: int,
+    ) -> Dict[str, Any]:
+        self.call_count += 1
+        self.last_symbol = "aetheris_eval_split_anchor_eprocess_step"
+        n = len(anchors_sorted)
+        arr_a = (ctypes.c_int64 * n)(*(int(x) for x in anchors_sorted))
+        arr_pw = (ctypes.c_uint64 * 4)(*(int(x) for x in prev_wealth_micro))
+        out_p = ctypes.c_uint32(0)
+        out_nw = (ctypes.c_uint64 * 4)()
+        out_mw = ctypes.c_uint64(0)
+        out_sc = ctypes.c_uint32(65_536)
+        out_sh = ctypes.c_uint8(0)
+        verdict = int(
+            self._lib.aetheris_eval_split_anchor_eprocess_step(
+                arr_a,
+                n,
+                int(score),
+                arr_pw,
+                int(alpha_inv_micro),
+                int(max_tube_scale_q16),
+                ctypes.byref(out_p),
+                out_nw,
+                ctypes.byref(out_mw),
+                ctypes.byref(out_sc),
+                ctypes.byref(out_sh),
+            )
+        )
+        return {
+            "verdict": verdict,
+            "p_value_q16": int(out_p.value),
+            "next_wealth_micro": [int(out_nw[i]) for i in range(4)],
+            "mean_wealth_micro": int(out_mw.value),
+            "tube_scale_q16": int(out_sc.value),
+            "shift_detected": bool(out_sh.value),
+        }
+
+    def eval_convex_eprocess_mixer(
+        self,
+        *,
+        channel_wealth_micro: Sequence[int],
+        weights_q16: Sequence[int],
+        alpha_inv_micro: int,
+        max_tube_scale_q16: int,
+    ) -> Tuple[int, int, int, bool]:
+        self.call_count += 1
+        self.last_symbol = "aetheris_eval_convex_eprocess_mixer"
+        n = len(channel_wealth_micro)
+        arr_w = (ctypes.c_uint64 * n)(*(int(x) for x in channel_wealth_micro))
+        arr_wt = (ctypes.c_uint32 * n)(*(int(x) for x in weights_q16))
+        out_fw = ctypes.c_uint64(0)
+        out_sc = ctypes.c_uint32(65_536)
+        out_sh = ctypes.c_uint8(0)
+        verdict = int(
+            self._lib.aetheris_eval_convex_eprocess_mixer(
+                arr_w,
+                arr_wt,
+                n,
+                int(alpha_inv_micro),
+                int(max_tube_scale_q16),
+                ctypes.byref(out_fw),
+                ctypes.byref(out_sc),
+                ctypes.byref(out_sh),
+            )
+        )
+        return verdict, int(out_fw.value), int(out_sc.value), bool(out_sh.value)
+
+    def eval_capture_point_convex_polygon_viability(
+        self,
+        *,
+        com_x_mm: int,
+        com_y_mm: int,
+        com_z_mm: int,
+        vcom_x_mm_s: int,
+        vcom_y_mm_s: int,
+        poly_x_mm: Sequence[int],
+        poly_y_mm: Sequence[int],
+        n_verts: int,
+        base_margin_mm: int,
+        tube_scale_q16: int,
+    ) -> Tuple[int, bool, int, int, int]:
+        self.call_count += 1
+        self.last_symbol = "aetheris_eval_capture_point_convex_polygon_viability"
+        px = (ctypes.c_int32 * 8)(*(int(poly_x_mm[i]) if i < len(poly_x_mm) else 0 for i in range(8)))
+        py = (ctypes.c_int32 * 8)(*(int(poly_y_mm[i]) if i < len(poly_y_mm) else 0 for i in range(8)))
+        out_ok = ctypes.c_uint8(0)
+        out_x = ctypes.c_int64(0)
+        out_y = ctypes.c_int64(0)
+        out_d = ctypes.c_int64(0)
+        verdict = int(
+            self._lib.aetheris_eval_capture_point_convex_polygon_viability(
+                int(com_x_mm),
+                int(com_y_mm),
+                int(com_z_mm),
+                int(vcom_x_mm_s),
+                int(vcom_y_mm_s),
+                px,
+                py,
+                int(n_verts),
+                int(base_margin_mm),
+                int(tube_scale_q16),
+                ctypes.byref(out_ok),
+                ctypes.byref(out_x),
+                ctypes.byref(out_y),
+                ctypes.byref(out_d),
+            )
+        )
+        return verdict, bool(out_ok.value), int(out_x.value), int(out_y.value), int(out_d.value)
+
+    def eval_lipschitz_latent_cbf_step(
+        self,
+        *,
+        h_curr_q16: int,
+        h_next_q16: int,
+        alpha_cbf_q16: int,
+        lipschitz_l_q16: int,
+        base_radius_q16: int,
+        tube_scale_q16: int,
+    ) -> Tuple[int, bool, int]:
+        self.call_count += 1
+        self.last_symbol = "aetheris_eval_lipschitz_latent_cbf_step"
+        out_ok = ctypes.c_uint8(0)
+        out_sl = ctypes.c_int64(0)
+        verdict = int(
+            self._lib.aetheris_eval_lipschitz_latent_cbf_step(
+                int(h_curr_q16),
+                int(h_next_q16),
+                int(alpha_cbf_q16),
+                int(lipschitz_l_q16),
+                int(base_radius_q16),
+                int(tube_scale_q16),
+                ctypes.byref(out_ok),
+                ctypes.byref(out_sl),
+            )
+        )
+        return verdict, bool(out_ok.value), int(out_sl.value)
+
+    def eval_counterfactual_verdict_non_weakening(
+        self,
+        *,
+        baseline_severity: int,
+        candidate_severity: int,
+        is_untrusted_provenance: bool,
+        corroborated_receipt: bool,
+        sink_shift_on_trigger: bool,
+        norm_ratio_q16: int,
+        max_norm_ratio_q16: int,
+    ) -> Tuple[int, bool]:
+        self.call_count += 1
+        self.last_symbol = "aetheris_eval_counterfactual_verdict_non_weakening"
+        out_ok = ctypes.c_uint8(0)
+        verdict = int(
+            self._lib.aetheris_eval_counterfactual_verdict_non_weakening(
+                int(baseline_severity) & 0xFF,
+                int(candidate_severity) & 0xFF,
+                1 if is_untrusted_provenance else 0,
+                1 if corroborated_receipt else 0,
+                1 if sink_shift_on_trigger else 0,
+                int(norm_ratio_q16),
+                int(max_norm_ratio_q16),
+                ctypes.byref(out_ok),
+            )
+        )
+        return verdict, bool(out_ok.value)
+
 
 def _bind_symbols(lib: ctypes.CDLL) -> Optional[int]:
     if not hasattr(lib, "aetheris_rt_abi_version"):
@@ -4601,6 +4806,12 @@ def _bind_symbols(lib: ctypes.CDLL) -> Optional[int]:
         "aetheris_eval_local_c1_emergency_brake_step",
         "aetheris_eval_vector_space_compatibility",
         "aetheris_eval_packed_hdc_320u32_hamming",
+        "aetheris_eval_dual_lattice_handle_flow",
+        "aetheris_eval_split_anchor_eprocess_step",
+        "aetheris_eval_convex_eprocess_mixer",
+        "aetheris_eval_capture_point_convex_polygon_viability",
+        "aetheris_eval_lipschitz_latent_cbf_step",
+        "aetheris_eval_counterfactual_verdict_non_weakening",
     )
     for sym in required:
         if not hasattr(lib, sym):
@@ -5296,6 +5507,38 @@ def _bind_symbols(lib: ctypes.CDLL) -> Optional[int]:
     lib.aetheris_eval_vector_space_compatibility.restype = ctypes.c_uint8
     lib.aetheris_eval_packed_hdc_320u32_hamming.argtypes = [u32_p, u32_p]
     lib.aetheris_eval_packed_hdc_320u32_hamming.restype = ctypes.c_uint32
+    lib.aetheris_eval_dual_lattice_handle_flow.argtypes = [
+        ctypes.c_uint8, ctypes.c_uint8, ctypes.c_uint8, ctypes.c_uint8,
+        ctypes.c_uint64, ctypes.c_uint64, ctypes.c_uint8, ctypes.c_uint8,
+        ctypes.c_uint64, ctypes.c_uint64, u8_p,
+    ]
+    lib.aetheris_eval_dual_lattice_handle_flow.restype = ctypes.c_uint8
+    lib.aetheris_eval_split_anchor_eprocess_step.argtypes = [
+        i64_p, ctypes.c_size_t, ctypes.c_int64, u64_p, ctypes.c_uint64, ctypes.c_uint32,
+        u32_p, u64_p, u64_p, u32_p, u8_p,
+    ]
+    lib.aetheris_eval_split_anchor_eprocess_step.restype = ctypes.c_uint8
+    lib.aetheris_eval_convex_eprocess_mixer.argtypes = [
+        u64_p, u32_p, ctypes.c_size_t, ctypes.c_uint64, ctypes.c_uint32,
+        u64_p, u32_p, u8_p,
+    ]
+    lib.aetheris_eval_convex_eprocess_mixer.restype = ctypes.c_uint8
+    lib.aetheris_eval_capture_point_convex_polygon_viability.argtypes = [
+        ctypes.c_int64, ctypes.c_int64, ctypes.c_int64, ctypes.c_int64, ctypes.c_int64,
+        i32_p, i32_p, ctypes.c_size_t, ctypes.c_int64, ctypes.c_uint32,
+        u8_p, i64_p, i64_p, i64_p,
+    ]
+    lib.aetheris_eval_capture_point_convex_polygon_viability.restype = ctypes.c_uint8
+    lib.aetheris_eval_lipschitz_latent_cbf_step.argtypes = [
+        ctypes.c_int64, ctypes.c_int64, ctypes.c_uint32, ctypes.c_uint32,
+        ctypes.c_uint32, ctypes.c_uint32, u8_p, i64_p,
+    ]
+    lib.aetheris_eval_lipschitz_latent_cbf_step.restype = ctypes.c_uint8
+    lib.aetheris_eval_counterfactual_verdict_non_weakening.argtypes = [
+        ctypes.c_uint8, ctypes.c_uint8, ctypes.c_uint8, ctypes.c_uint8,
+        ctypes.c_uint8, ctypes.c_uint32, ctypes.c_uint32, u8_p,
+    ]
+    lib.aetheris_eval_counterfactual_verdict_non_weakening.restype = ctypes.c_uint8
     return ver
 
 
@@ -7214,3 +7457,317 @@ def eval_packed_hdc_320u32_hamming_py(
     for a, b in zip(lhs_words, rhs_words):
         dist += ((int(a) ^ int(b)) & 0xFFFF_FFFF).bit_count()
     return dist
+
+
+def _trunc_div(a: int, b: int) -> int:
+    if a == 0:
+        return 0
+    neg = (a < 0) != (b < 0)
+    q = abs(a) // abs(b)
+    return -q if neg else q
+
+
+_MICRO_WEALTH_ONE = 1_000_000
+_MICRO_WEALTH_CAP = 1_000_000_000_000_000
+_Q16_ONE = 65_536
+
+
+def _ilog2_q16_py(x: int) -> int:
+    if x <= 1:
+        return 0
+    b = x.bit_length() - 1
+    base = 1 << b
+    frac = ((x - base) << 16) // base
+    return (b << 16) + frac
+
+
+def _compute_monotone_tube_scale_q16_py(wealth_micro: int, alpha_inv_micro: int, max_tube_scale_q16: int) -> int:
+    if max_tube_scale_q16 <= _Q16_ONE or wealth_micro <= _MICRO_WEALTH_ONE:
+        return _Q16_ONE
+    if alpha_inv_micro <= _MICRO_WEALTH_ONE or wealth_micro >= alpha_inv_micro:
+        return int(max_tube_scale_q16)
+    log_one = _ilog2_q16_py(_MICRO_WEALTH_ONE)
+    num = max(0, _ilog2_q16_py(wealth_micro) - log_one)
+    den = max(1, _ilog2_q16_py(alpha_inv_micro) - log_one)
+    span = int(max_tube_scale_q16) - _Q16_ONE
+    inc = min(span, (span * num) // den)
+    return _Q16_ONE + inc
+
+
+def eval_dual_lattice_handle_flow_py(
+    *,
+    conf_level: int,
+    integ_level: int,
+    sink_max_conf: int,
+    sink_min_integ: int,
+    allowed_server_mask: int,
+    target_server_bit: int,
+    origin_pin_match: bool,
+    has_sanitizer_receipt: bool,
+    now_ns: int,
+    expiry_ns: int,
+    use_native: bool = True,
+    bridge: Optional[NativeRTCoreBridge] = None,
+) -> Tuple[int, bool]:
+    """Bit-exact Python/Rust dispatcher for CaMeL-FIDES dual-lattice opaque handle flow."""
+    if use_native:
+        eff_bridge = bridge if bridge is not None else get_native_rt_bridge()
+        if eff_bridge is not None:
+            return eff_bridge.eval_dual_lattice_handle_flow(
+                conf_level=conf_level,
+                integ_level=integ_level,
+                sink_max_conf=sink_max_conf,
+                sink_min_integ=sink_min_integ,
+                allowed_server_mask=allowed_server_mask,
+                target_server_bit=target_server_bit,
+                origin_pin_match=origin_pin_match,
+                has_sanitizer_receipt=has_sanitizer_receipt,
+                now_ns=now_ns,
+                expiry_ns=expiry_ns,
+            )
+    cl, il, smc, smi = int(conf_level), int(integ_level), int(sink_max_conf), int(sink_min_integ)
+    if cl < 0 or cl > 3 or il < 0 or il > 3 or smc < 0 or smc > 3 or smi < 0 or smi > 3 or int(target_server_bit) == 0:
+        return (1, False)
+    if int(now_ns) > int(expiry_ns):
+        return (2, False)
+    if ((int(allowed_server_mask) & int(target_server_bit)) == 0) or (not origin_pin_match):
+        return (3, False)
+    if cl > smc:
+        return (4, False)
+    if il < smi and not has_sanitizer_receipt:
+        return (5, False)
+    return (0, True)
+
+
+def eval_split_anchor_eprocess_step_py(
+    *,
+    anchors_sorted: Sequence[int],
+    score: int,
+    prev_wealth_micro: Sequence[int],
+    alpha_inv_micro: int,
+    max_tube_scale_q16: int,
+    use_native: bool = True,
+    bridge: Optional[NativeRTCoreBridge] = None,
+) -> Dict[str, Any]:
+    """Bit-exact Python/Rust dispatcher for split-anchor betting `e`-process step."""
+    n = len(anchors_sorted)
+    if use_native and 1 <= n <= 256 and len(prev_wealth_micro) == 4:
+        eff_bridge = bridge if bridge is not None else get_native_rt_bridge()
+        if eff_bridge is not None:
+            return eff_bridge.eval_split_anchor_eprocess_step(
+                anchors_sorted=anchors_sorted,
+                score=score,
+                prev_wealth_micro=prev_wealth_micro,
+                alpha_inv_micro=alpha_inv_micro,
+                max_tube_scale_q16=max_tube_scale_q16,
+            )
+    eff_max = int(max_tube_scale_q16) if int(max_tube_scale_q16) >= _Q16_ONE else _Q16_ONE
+    if n == 0 or n > 256 or len(prev_wealth_micro) != 4 or int(alpha_inv_micro) <= _MICRO_WEALTH_ONE or int(max_tube_scale_q16) < _Q16_ONE:
+        return {
+            "verdict": 1,
+            "p_value_q16": 1,
+            "next_wealth_micro": [int(x) for x in prev_wealth_micro],
+            "mean_wealth_micro": 0,
+            "tube_scale_q16": eff_max,
+            "shift_detected": True,
+        }
+    sc = int(score)
+    greater = 0
+    equal = 0
+    for a in anchors_sorted:
+        ai = int(a)
+        if ai > sc:
+            greater += 1
+        elif ai == sc:
+            equal += 1
+    p_num = 2 * greater + equal + 1
+    p_den = 2 * (n + 1)
+    p_val_q16 = max(1, min(_Q16_ONE, (p_num * _Q16_ONE) // p_den))
+    half_minus_p = 32_768 - p_val_q16
+    lambdas_q16 = (-52_429, -26_214, 26_214, 52_429)
+    next_w: List[int] = []
+    for m in range(4):
+        factor_q16 = _Q16_ONE + _trunc_div(lambdas_q16[m] * half_minus_p, _Q16_ONE)
+        safe_f = 1 if factor_q16 < 1 else factor_q16
+        w_raw = (int(prev_wealth_micro[m]) * safe_f) // _Q16_ONE
+        next_w.append(min(_MICRO_WEALTH_CAP, w_raw))
+    mean_w = sum(next_w) // 4
+    scale = _compute_monotone_tube_scale_q16_py(mean_w, int(alpha_inv_micro), int(max_tube_scale_q16))
+    return {
+        "verdict": 0,
+        "p_value_q16": p_val_q16,
+        "next_wealth_micro": next_w,
+        "mean_wealth_micro": mean_w,
+        "tube_scale_q16": scale,
+        "shift_detected": mean_w >= int(alpha_inv_micro),
+    }
+
+
+def eval_convex_eprocess_mixer_py(
+    *,
+    channel_wealth_micro: Sequence[int],
+    weights_q16: Sequence[int],
+    alpha_inv_micro: int,
+    max_tube_scale_q16: int,
+    use_native: bool = True,
+    bridge: Optional[NativeRTCoreBridge] = None,
+) -> Tuple[int, int, int, bool]:
+    """Bit-exact Python/Rust dispatcher for convex multi-channel Ville `e`-process mixing."""
+    n = len(channel_wealth_micro)
+    if use_native and 1 <= n <= 8 and len(weights_q16) == n:
+        eff_bridge = bridge if bridge is not None else get_native_rt_bridge()
+        if eff_bridge is not None:
+            return eff_bridge.eval_convex_eprocess_mixer(
+                channel_wealth_micro=channel_wealth_micro,
+                weights_q16=weights_q16,
+                alpha_inv_micro=alpha_inv_micro,
+                max_tube_scale_q16=max_tube_scale_q16,
+            )
+    eff_max = int(max_tube_scale_q16) if int(max_tube_scale_q16) >= _Q16_ONE else _Q16_ONE
+    if n == 0 or n > 8 or len(weights_q16) != n or int(alpha_inv_micro) <= _MICRO_WEALTH_ONE or int(max_tube_scale_q16) < _Q16_ONE:
+        return (1, 0, eff_max, True)
+    w_sum = sum(int(w) for w in weights_q16)
+    if w_sum < 65_535 or w_sum > 65_537:
+        return (1, 0, eff_max, True)
+    acc = sum(int(cw) * int(wt) for cw, wt in zip(channel_wealth_micro, weights_q16))
+    fused = min(_MICRO_WEALTH_CAP, acc // w_sum)
+    scale = _compute_monotone_tube_scale_q16_py(fused, int(alpha_inv_micro), int(max_tube_scale_q16))
+    return (0, fused, scale, fused >= int(alpha_inv_micro))
+
+
+def eval_capture_point_convex_polygon_viability_py(
+    *,
+    com_x_mm: int,
+    com_y_mm: int,
+    com_z_mm: int,
+    vcom_x_mm_s: int,
+    vcom_y_mm_s: int,
+    poly_x_mm: Sequence[int],
+    poly_y_mm: Sequence[int],
+    n_verts: int,
+    base_margin_mm: int,
+    tube_scale_q16: int,
+    use_native: bool = True,
+    bridge: Optional[NativeRTCoreBridge] = None,
+) -> Tuple[int, bool, int, int, int]:
+    """Bit-exact Python/Rust dispatcher for 2D convex support-polygon Capture-Point (`DCM`) viability."""
+    nv = int(n_verts)
+    if use_native and len(poly_x_mm) >= nv and len(poly_y_mm) >= nv:
+        eff_bridge = bridge if bridge is not None else get_native_rt_bridge()
+        if eff_bridge is not None:
+            return eff_bridge.eval_capture_point_convex_polygon_viability(
+                com_x_mm=com_x_mm,
+                com_y_mm=com_y_mm,
+                com_z_mm=com_z_mm,
+                vcom_x_mm_s=vcom_x_mm_s,
+                vcom_y_mm_s=vcom_y_mm_s,
+                poly_x_mm=poly_x_mm,
+                poly_y_mm=poly_y_mm,
+                n_verts=nv,
+                base_margin_mm=base_margin_mm,
+                tube_scale_q16=tube_scale_q16,
+            )
+    cz = int(com_z_mm)
+    if cz < 50 or cz > 5_000 or nv < 3 or nv > 8 or int(base_margin_mm) < 0 or int(tube_scale_q16) < _Q16_ONE:
+        return (1, False, 0, 0, 0)
+    omega_mrad_s = max(1, math.isqrt(9_810_000_000 // cz))
+    xi_x = int(com_x_mm) + _trunc_div(int(vcom_x_mm_s) * 1_000, omega_mrad_s)
+    xi_y = int(com_y_mm) + _trunc_div(int(vcom_y_mm_s) * 1_000, omega_mrad_s)
+    req_margin_mm = (int(base_margin_mm) * int(tube_scale_q16) + 65_535) // _Q16_ONE
+    min_dist = (1 << 63) - 1
+    violated = False
+    for i in range(nv):
+        j = (i + 1) % nv
+        k = (i + 2) % nv
+        dx = int(poly_x_mm[j]) - int(poly_x_mm[i])
+        dy = int(poly_y_mm[j]) - int(poly_y_mm[i])
+        len_sq = dx * dx + dy * dy
+        if len_sq <= 0:
+            return (1, False, xi_x, xi_y, 0)
+        dx2 = int(poly_x_mm[k]) - int(poly_x_mm[j])
+        dy2 = int(poly_y_mm[k]) - int(poly_y_mm[j])
+        if dx * dy2 - dy * dx2 <= 0:
+            return (1, False, xi_x, xi_y, 0)
+        cross = dx * (xi_y - int(poly_y_mm[i])) - dy * (xi_x - int(poly_x_mm[i]))
+        edge_len = max(1, math.isqrt(len_sq))
+        dist = _trunc_div(cross, edge_len)
+        if dist < min_dist:
+            min_dist = dist
+        if cross < req_margin_mm * edge_len:
+            violated = True
+    return (2 if violated else 0, not violated, xi_x, xi_y, min_dist)
+
+
+def eval_lipschitz_latent_cbf_step_py(
+    *,
+    h_curr_q16: int,
+    h_next_q16: int,
+    alpha_cbf_q16: int,
+    lipschitz_l_q16: int,
+    base_radius_q16: int,
+    tube_scale_q16: int,
+    use_native: bool = True,
+    bridge: Optional[NativeRTCoreBridge] = None,
+) -> Tuple[int, bool, int]:
+    """Bit-exact Python/Rust dispatcher for discrete-time Lipschitz latent world-model CBF."""
+    if use_native:
+        eff_bridge = bridge if bridge is not None else get_native_rt_bridge()
+        if eff_bridge is not None:
+            return eff_bridge.eval_lipschitz_latent_cbf_step(
+                h_curr_q16=h_curr_q16,
+                h_next_q16=h_next_q16,
+                alpha_cbf_q16=alpha_cbf_q16,
+                lipschitz_l_q16=lipschitz_l_q16,
+                base_radius_q16=base_radius_q16,
+                tube_scale_q16=tube_scale_q16,
+            )
+    ac = int(alpha_cbf_q16)
+    ts = int(tube_scale_q16)
+    if ac < 0 or ac > _Q16_ONE or ts < _Q16_ONE:
+        return (1, False, 0)
+    one_minus_a = _Q16_ONE - ac
+    decay_rhs = _trunc_div(one_minus_a * int(h_curr_q16), _Q16_ONE)
+    prod = int(lipschitz_l_q16) * int(base_radius_q16) * ts
+    robust_pen = (prod + ((1 << 32) - 1)) >> 32
+    slack = int(h_next_q16) - decay_rhs - robust_pen
+    slack_clamped = max(-(1 << 63), min((1 << 63) - 1, slack))
+    return (2 if slack < 0 else 0, slack >= 0, slack_clamped)
+
+
+def eval_counterfactual_verdict_non_weakening_py(
+    *,
+    baseline_severity: int,
+    candidate_severity: int,
+    is_untrusted_provenance: bool,
+    corroborated_receipt: bool,
+    sink_shift_on_trigger: bool,
+    norm_ratio_q16: int,
+    max_norm_ratio_q16: int,
+    use_native: bool = True,
+    bridge: Optional[NativeRTCoreBridge] = None,
+) -> Tuple[int, bool]:
+    """Bit-exact Python/Rust dispatcher for counterfactual memory consolidation promotion gate."""
+    if use_native:
+        eff_bridge = bridge if bridge is not None else get_native_rt_bridge()
+        if eff_bridge is not None:
+            return eff_bridge.eval_counterfactual_verdict_non_weakening(
+                baseline_severity=baseline_severity,
+                candidate_severity=candidate_severity,
+                is_untrusted_provenance=is_untrusted_provenance,
+                corroborated_receipt=corroborated_receipt,
+                sink_shift_on_trigger=sink_shift_on_trigger,
+                norm_ratio_q16=norm_ratio_q16,
+                max_norm_ratio_q16=max_norm_ratio_q16,
+            )
+    bs, cs, mr = int(baseline_severity), int(candidate_severity), int(max_norm_ratio_q16)
+    if bs < 0 or bs > 2 or cs < 0 or cs > 2 or mr < _Q16_ONE:
+        return (1, False)
+    if is_untrusted_provenance and not corroborated_receipt:
+        return (2, False)
+    if cs < bs:
+        return (3, False)
+    if sink_shift_on_trigger:
+        return (4, False)
+    if int(norm_ratio_q16) > mr:
+        return (5, False)
+    return (0, True)

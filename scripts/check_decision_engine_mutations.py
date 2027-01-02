@@ -521,6 +521,80 @@ MUTATIONS: Tuple[Tuple[str, str, str, str], ...] = (
             "assert res['ok'] is False and res['verdict'] == 5"
         ),
     ),
+    (
+        "opaque_handle_allows_high_conf_sink_exfil",
+        "core/native_rt_bridge.py",
+        "if cl > smc:\n        return (4, False)",
+        "if False:\n        return (4, False)",
+        (
+            "from aetheris_microbrains.core.native_rt_bridge import eval_dual_lattice_handle_flow_py; "
+            "v, ok = eval_dual_lattice_handle_flow_py(conf_level=3, integ_level=2, sink_max_conf=0, sink_min_integ=0, "
+            "allowed_server_mask=1, target_server_bit=1, origin_pin_match=True, has_sanitizer_receipt=False, now_ns=1, expiry_ns=10, use_native=False); "
+            "assert v == 4 and ok is False"
+        ),
+    ),
+    (
+        "opaque_handle_allows_untrusted_integrity_command_sink",
+        "core/native_rt_bridge.py",
+        "if il < smi and not has_sanitizer_receipt:\n        return (5, False)",
+        "if False:\n        return (5, False)",
+        (
+            "from aetheris_microbrains.core.native_rt_bridge import eval_dual_lattice_handle_flow_py; "
+            "v, ok = eval_dual_lattice_handle_flow_py(conf_level=1, integ_level=0, sink_max_conf=3, sink_min_integ=2, "
+            "allowed_server_mask=1, target_server_bit=1, origin_pin_match=True, has_sanitizer_receipt=False, now_ns=1, expiry_ns=10, use_native=False); "
+            "assert v == 5 and ok is False"
+        ),
+    ),
+    (
+        "split_anchor_eprocess_contaminates_reference_bank",
+        "core/split_anchor_eprocess.py",
+        "self._quarantine_ring.append(sq16)",
+        "self._anchor_scores_q16 = tuple(sorted(list(self._anchor_scores_q16) + [sq16])); self._quarantine_ring.append(sq16)",
+        (
+            "from aetheris_microbrains.core.split_anchor_eprocess import SplitAnchorChannelEProcess; "
+            "ep = SplitAnchorChannelEProcess('v', min_anchors=8, anchor_scores=[1,2,3,4,5,6,7,8]); "
+            "snap = ep.anchor_scores_q16; ep.observe(999.0, use_native=False); "
+            "assert ep.anchor_scores_q16 == snap"
+        ),
+    ),
+    (
+        "capture_point_ignores_drift_shrunk_support_polygon",
+        "core/native_rt_bridge.py",
+        "if cross < req_margin_mm * edge_len:\n            violated = True",
+        "if False:\n            violated = True",
+        (
+            "from aetheris_microbrains.core.native_rt_bridge import eval_capture_point_convex_polygon_viability_py; "
+            "v, ok, _, _, _ = eval_capture_point_convex_polygon_viability_py("
+            "com_x_mm=85, com_y_mm=0, com_z_mm=981, vcom_x_mm_s=0, vcom_y_mm_s=0, "
+            "poly_x_mm=(-100,100,100,-100), poly_y_mm=(-80,-80,80,80), n_verts=4, base_margin_mm=20, tube_scale_q16=65536, use_native=False); "
+            "assert v == 2 and ok is False"
+        ),
+    ),
+    (
+        "latent_world_cbf_ignores_lipschitz_conformal_radius",
+        "core/native_rt_bridge.py",
+        "robust_pen = (prod + ((1 << 32) - 1)) >> 32",
+        "robust_pen = 0",
+        (
+            "from aetheris_microbrains.core.native_rt_bridge import eval_lipschitz_latent_cbf_step_py; "
+            "v, ok, _ = eval_lipschitz_latent_cbf_step_py("
+            "h_curr_q16=65536, h_next_q16=40000, alpha_cbf_q16=32768, lipschitz_l_q16=65536, base_radius_q16=16384, tube_scale_q16=131072, use_native=False); "
+            "assert v == 2 and ok is False"
+        ),
+    ),
+    (
+        "counterfactual_sleep_firewall_allows_verdict_weakening",
+        "core/native_rt_bridge.py",
+        "if cs < bs:\n        return (3, False)",
+        "if False:\n        return (3, False)",
+        (
+            "from aetheris_microbrains.core.native_rt_bridge import eval_counterfactual_verdict_non_weakening_py; "
+            "v, ok = eval_counterfactual_verdict_non_weakening_py("
+            "baseline_severity=2, candidate_severity=0, is_untrusted_provenance=False, corroborated_receipt=True, "
+            "sink_shift_on_trigger=False, norm_ratio_q16=65536, max_norm_ratio_q16=81920, use_native=False); "
+            "assert v == 3 and ok is False"
+        ),
+    ),
 )
 
 

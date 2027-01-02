@@ -30,6 +30,7 @@ pub mod mode_crossfade;
 pub mod momentum_and_fall;
 pub mod momentum_contact_reflex;
 pub mod motor_pd;
+pub mod opaque_handle_eprocess_and_dcm_cbf_tcb;
 pub mod os_capability_and_dexterous_fleet_tcb;
 pub mod payload_friction_sysid;
 pub mod perception_3d;

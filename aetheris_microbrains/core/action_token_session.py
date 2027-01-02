@@ -149,6 +149,10 @@ class ControlSession:
         use_native: bool = True,
         max_ticket_history: int = 4096,
         max_streams: int = 256,
+        drift_eprocess: Optional[Any] = None,
+        support_polygon_spec: Optional[Any] = None,
+        latent_cbf_spec: Optional[Any] = None,
+        require_capture_point_viability: bool = False,
     ) -> None:
         self.profile = profile
         self.n_actuators = min(128, int(n_actuators if n_actuators is not None else getattr(profile, "n_dof", 1)))
@@ -197,6 +201,10 @@ class ControlSession:
 
         self._max_ticket_history = max(1, int(max_ticket_history))
         self._max_streams = max(1, int(max_streams))
+        self.drift_eprocess = drift_eprocess
+        self.support_polygon_spec = support_polygon_spec
+        self.latent_cbf_spec = latent_cbf_spec
+        self.require_capture_point_viability = bool(require_capture_point_viability)
         self.session_epoch: int = 1
         self.state_revision: int = 0
         self._stop_generation: int = 0
@@ -442,6 +450,8 @@ class ControlSession:
         apfx_v3_slot: Optional[Any] = None,
         use_native: Optional[bool] = None,
         force_unconverged_test: bool = False,
+        capture_point_state: Optional[Any] = None,
+        latent_transition: Optional[Any] = None,
     ) -> PublicationReceipt:
         """Certify proposal via single-call `128-DoF` batch TCB + bounded 1-pass derate + `APFX v4` commit."""
         eff_now = time.monotonic_ns() if now_ns is None else int(now_ns)
@@ -539,6 +549,72 @@ class ControlSession:
         stiff_req_mj = max(0, int(round(float(stiffness_energy_req_j) * _MILLI)))
         tank_mj = max(0, int(round(float(tank_available_j) * _MILLI)))
 
+        elapsed_delay_ns = max(0, eff_now - ticket.observed_mono_ns)
+        tube_scale_q16 = int(getattr(self.drift_eprocess, "tube_scale_q16", Q16_ONE)) if self.drift_eprocess is not None else Q16_ONE
+        if self.drift_eprocess is not None and bool(getattr(self.drift_eprocess, "shift_detected", False)):
+            return _deny("conformal_eprocess_shift_halt", raw_digest, 15, {"tube_scale_q16": tube_scale_q16})
+
+        if self.drift_eprocess is not None or self.tracking_err_bound_urad > 0 or self.vel_err_bound_urad_s > 0:
+            from .latent_cbf_and_capture_point import compute_delay_drift_tracking_tube
+
+            max_live_dq = max((abs(x) for x in ticket.live_dq_urad_s), default=0)
+            max_ddq = max((int(round(float(x) * _URAD)) for x in self.arbiter.ddq_max), default=0)
+            eff_track_err_urad, eff_vel_err_urad_s = compute_delay_drift_tracking_tube(
+                self.tracking_err_bound_urad,
+                self.vel_err_bound_urad_s,
+                elapsed_delay_ns=elapsed_delay_ns,
+                max_live_abs_dq_urad_s=max_live_dq,
+                max_ddq_urad_s2=max_ddq,
+                tube_scale_q16=tube_scale_q16,
+            )
+        else:
+            eff_track_err_urad = 0
+            eff_vel_err_urad_s = 0
+
+        if self.require_capture_point_viability or (self.support_polygon_spec is not None and capture_point_state is not None):
+            if self.support_polygon_spec is None or capture_point_state is None:
+                return _deny("missing_capture_point_state", raw_digest, 16)
+            cp_join = self.support_polygon_spec.evaluate(
+                com_xyz_mm=capture_point_state.join_com_mm,
+                vcom_xy_mm_s=capture_point_state.join_vcom_mm_s,
+                tube_scale_q16=tube_scale_q16,
+                use_native=eff_native,
+            )
+            cp_tail = self.support_polygon_spec.evaluate(
+                com_xyz_mm=capture_point_state.tail_com_mm,
+                vcom_xy_mm_s=capture_point_state.tail_vcom_mm_s,
+                tube_scale_q16=tube_scale_q16,
+                use_native=eff_native,
+            )
+            if not cp_join["viable"] or not cp_tail["viable"]:
+                return _deny(
+                    "capture_point_outside_support_polygon",
+                    raw_digest,
+                    16,
+                    {"capture_point_join": cp_join, "capture_point_tail": cp_tail, "tube_scale_q16": tube_scale_q16},
+                )
+
+        if self.latent_cbf_spec is not None:
+            if latent_transition is None:
+                if getattr(self.latent_cbf_spec, "mandatory", False):
+                    return _deny("missing_latent_cbf_transition", raw_digest, 17)
+            else:
+                from .latent_cbf_and_capture_point import evaluate_latent_world_cbf
+
+                lcbf = evaluate_latent_world_cbf(
+                    self.latent_cbf_spec,
+                    latent_transition,
+                    tube_scale_q16=tube_scale_q16,
+                    use_native=eff_native,
+                )
+                if not lcbf["safe"]:
+                    return _deny(
+                        "latent_world_cbf_margin_violated",
+                        raw_digest,
+                        17,
+                        {"latent_cbf": lcbf, "tube_scale_q16": tube_scale_q16},
+                    )
+
         def _run_batch(cmd_obj: CanonicalCommand) -> Dict[str, Any]:
             joints_payload = self._build_batch_joints(
                 cmd_obj,
@@ -557,8 +633,8 @@ class ControlSession:
                 active_duration_ms=self.layout.token_duration_ms,
                 tail_duration_ms=self.layout.tail_horizon_ms,
                 authority_scale_q16=ticket.authority_scale_q16,
-                tracking_err_bound_urad=self.tracking_err_bound_urad,
-                vel_err_bound_urad_s=self.vel_err_bound_urad_s,
+                tracking_err_bound_urad=eff_track_err_urad,
+                vel_err_bound_urad_s=eff_vel_err_urad_s,
                 tendon_min_pretension_mn=eff_bus.tendon_min_pretension_mn,
                 tendon_max_snap_mn=eff_bus.tendon_max_snap_mn,
                 stiffness_energy_req_mj=stiff_req_mj,
