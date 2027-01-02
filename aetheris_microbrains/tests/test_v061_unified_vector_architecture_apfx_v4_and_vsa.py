@@ -556,3 +556,196 @@ def test_r1_r2_vector_space_vsa_rrf_hdc_opencl_and_episode_recall(tmp_path: Path
     )
     assert found["count"] == 1 and found["authority"] is False
     assert found["hits"][0]["episode_id"] == "ep_001"
+
+
+def test_v061_groot_proxy_vla_latency_expires_observation_ticket() -> None:
+    tok = synthesize_c2_bernstein_token_from_targets(
+        layout=ActionToken10kLayout(n_actuators=29, coords_per_actuator=32),
+        live_q=[0.0] * 29,
+        live_dq=[0.0] * 29,
+        target_q=[0.01] * 29,
+    )
+
+    class _SlowClient:
+        def get_action(self, _obs: Dict[str, Any]) -> List[float]:
+            time.sleep(0.06)
+            return tok
+
+    fr = SemanticVideoBottleneckFrame(
+        vectors=((1.0, 0.2), (0.2, 1.0)),
+        camera_timestamps_ns={"cam0": 990_000_000, "cam1": 991_000_000},
+        active_camera_mask=0b11,
+    )
+    proxy = GR00TPolicySafetyProxy(_SlowClient(), robot="unitree_g1_29dof")
+    prof = get_default_robot_registry().get("unitree_g1_29dof")
+    proxy._action_token_session = ControlSession(
+        profile=prof,
+        n_actuators=29,
+        coords_per_actuator=32,
+        ticket_ttl_ns=20_000_000,
+    )
+    res = proxy.get_action(
+        {
+            "control_mode": "action_token_32",
+            "coords_per_actuator": 32,
+            "current_q": [0.0] * 29,
+            "current_dq": [0.0] * 29,
+            "semantic_bottleneck_frame": fr,
+        },
+        t_issued_ns=1_000_000_000,
+    )
+    assert res["allowed"] is False
+    assert res["reason"] == "observation_ticket_expired"
+
+    # Omitting now_ns must use real time.monotonic_ns(), rejecting an old synthetic ticket timestamp.
+    sess = ControlSession(profile=prof, n_actuators=1, coords_per_actuator=32, ticket_ttl_ns=20_000_000)
+    tkt_old, _ = sess.observe(bottleneck_frame=None, live_q=[0.0], live_dq=[0.0], now_ns=1_000_000_000)
+    assert tkt_old is not None
+    tok_1 = synthesize_c2_bernstein_token_from_targets(
+        layout=ActionToken10kLayout(n_actuators=1, coords_per_actuator=32),
+        live_q=[0.0],
+        live_dq=[0.0],
+        target_q=[0.01],
+    )
+    rcp_old = sess.certify_and_publish(tok_1, ticket=tkt_old, now_ns=None)
+    assert rcp_old.allowed is False
+    assert rcp_old.reason == "observation_ticket_expired"
+
+
+def test_v061_control_session_stale_state_revision_and_post_denial_invalidation() -> None:
+    prof = get_default_robot_registry().get("unitree_g1_29dof")
+    sess = ControlSession(profile=prof, n_actuators=1, coords_per_actuator=32)
+    tok = synthesize_c2_bernstein_token_from_targets(
+        layout=ActionToken10kLayout(n_actuators=1, coords_per_actuator=32),
+        live_q=[0.0],
+        live_dq=[0.0],
+        target_q=[0.01],
+    )
+    tkt_a, _ = sess.observe(bottleneck_frame=None, live_q=[0.0], live_dq=[0.0], now_ns=1_000_000_000, stream_id="cam_a")
+    tkt_b, _ = sess.observe(bottleneck_frame=None, live_q=[0.0], live_dq=[0.0], now_ns=1_010_000_000, stream_id="cam_b")
+    assert tkt_a is not None and tkt_b is not None
+
+    rcp_a = sess.certify_and_publish(tok, ticket=tkt_a, now_ns=1_010_000_000)
+    assert rcp_a.allowed is False
+    assert rcp_a.reason in ("observation_ticket_stale_state_revision", "invalid_or_expired_observation_ticket")
+
+    # Issuing ticket C and triggering a stop/rejection invalidates ticket C immediately.
+    tkt_c, _ = sess.observe(bottleneck_frame=None, live_q=[0.0], live_dq=[0.0], now_ns=1_020_000_000, stream_id="cam_c")
+    assert tkt_c is not None
+    sess._bump_stop_generation()
+    rcp_c = sess.certify_and_publish(tok, ticket=tkt_c, now_ns=1_020_000_000)
+    assert rcp_c.allowed is False
+    assert rcp_c.reason == "invalid_or_expired_observation_ticket"
+
+
+def test_v061_vector_space_descriptor_full_field_parity_and_unit_l2_norm() -> None:
+    base = VectorSpaceDescriptor(
+        space_id="emb",
+        revision=1,
+        dimension=4,
+        algebra_kind="DENSE_UNIT_EMBEDDING",
+        dtype="float32",
+        metric="cosine",
+        normalization="unit_l2",
+        authority_class="advisory_only",
+    )
+    variants = [
+        (
+            base,
+            "cosine",
+            50,
+            VectorSpaceDescriptor(
+                space_id="emb", revision=1, dimension=4, algebra_kind="DENSE_UNIT_EMBEDDING",
+                dtype="float16", metric="cosine", normalization="unit_l2", authority_class="advisory_only",
+            ),
+        ),
+        (
+            base,
+            "cosine",
+            50,
+            VectorSpaceDescriptor(
+                space_id="emb", revision=1, dimension=4, algebra_kind="DENSE_UNIT_EMBEDDING",
+                dtype="float32", metric="l2", normalization="unit_l2", authority_class="advisory_only",
+            ),
+        ),
+        (
+            VectorSpaceDescriptor(
+                space_id="hrr", revision=1, dimension=4, algebra_kind="HRR_CIRCULAR_REAL",
+                dtype="float32", metric="cosine", normalization="unit_l2", authority_class="advisory_only",
+            ),
+            "cosine",
+            50,
+            VectorSpaceDescriptor(
+                space_id="hrr", revision=1, dimension=4, algebra_kind="HRR_CIRCULAR_REAL",
+                dtype="float32", metric="cosine", normalization="none", authority_class="advisory_only",
+            ),
+        ),
+        (
+            VectorSpaceDescriptor(
+                space_id="ctrl", revision=1, dimension=4, algebra_kind="PHYSICAL_SPLINE_CANONICAL_I64",
+                unit_frame="urad_mnm", dtype="int64", metric="l2", normalization="none",
+                authority_class="advisory_only",
+            ),
+            "two_segment_certify",
+            0,
+            VectorSpaceDescriptor(
+                space_id="ctrl", revision=1, dimension=4, algebra_kind="PHYSICAL_SPLINE_CANONICAL_I64",
+                unit_frame="urad_mnm", dtype="int64", metric="l2", normalization="none",
+                authority_class="control_certified_candidate",
+            ),
+        ),
+    ]
+    for lhs, op_name, op_code, other in variants:
+        py_res = lhs.validate_operation(op_name, other)
+        rc_rs, ok_rs = eval_vector_space_compatibility_py(
+            lhs_tag=lhs.tag_u32,
+            rhs_tag=other.tag_u32,
+            lhs_dim=lhs.dimension,
+            rhs_dim=other.dimension,
+            lhs_rev=lhs.revision,
+            rhs_rev=other.revision,
+            algebra_kind_code=lhs.algebra_kind_code,
+            op_code=op_code,
+            authority_class_code=lhs.authority_class_code,
+            require_control_authority=False,
+            use_native=True,
+        )
+        assert py_res["verdict"] == 2
+        assert rc_rs == 2 and ok_rs is False
+
+    # unit_l2 descriptor must reject unnormalized vectors by default and accept unit vectors.
+    ok_bad, err_bad = base.validate_vector_1d([10.0, 0.0, 0.0, 0.0])
+    assert ok_bad is False and err_bad == "vector_not_unit_l2_normalized"
+    ok_raw, err_raw = base.validate_vector_1d([10.0, 0.0, 0.0, 0.0], require_unit_norm=False)
+    assert ok_raw is True and err_raw == "ok"
+    ok_unit, err_unit = base.validate_vector_1d([1.0, 0.0, 0.0, 0.0])
+    assert ok_unit is True and err_unit == "ok"
+
+
+def test_v061_control_session_bounded_ticket_memory() -> None:
+    prof = get_default_robot_registry().get("unitree_g1_29dof")
+    sess = ControlSession(
+        profile=prof,
+        n_actuators=1,
+        coords_per_actuator=32,
+        max_ticket_history=8,
+        max_streams=4,
+    )
+    tok = synthesize_c2_bernstein_token_from_targets(
+        layout=ActionToken10kLayout(n_actuators=1, coords_per_actuator=32),
+        live_q=[0.0],
+        live_dq=[0.0],
+        target_q=[0.01],
+    )
+    for i in range(25):
+        sid = f"stream_{i % 6}"
+        t_ns = 1_000_000_000 + i * 50_000_000
+        tkt, _ = sess.observe(bottleneck_frame=None, live_q=[0.0], live_dq=[0.0], now_ns=t_ns, stream_id=sid)
+        assert tkt is not None
+        rcp = sess.certify_and_publish(tok, ticket=tkt, now_ns=t_ns)
+        assert rcp.allowed is True
+    assert len(sess._consumed_tickets) <= 8
+    assert len(sess._consumed_ticket_order) <= 8
+    assert len(sess._active_ticket_ids) == 0
+    assert len(sess._last_frame_seq) <= 4
+    assert len(sess._shields) <= 4

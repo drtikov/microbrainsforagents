@@ -729,7 +729,7 @@ def index_diagnostic_episode_vector(
     from ..core.vector_space_contract import VectorSpaceDescriptor
 
     desc = VectorSpaceDescriptor.from_mapping(space_descriptor)
-    ok_v, err_v = desc.validate_vector_1d(summary_vector, allow_zero_norm=False)
+    ok_v, err_v = desc.validate_vector_1d(summary_vector, allow_zero_norm=False, require_unit_norm=False)
     if not ok_v:
         raise ValueError(f"invalid diagnostic episode vector: {err_v}")
     vec_f = [float(x) for x in summary_vector]
@@ -782,7 +782,7 @@ def search_diagnostic_episode_vectors(
     from ..core.vector_space_contract import VectorSpaceDescriptor
 
     desc = VectorSpaceDescriptor.from_mapping(space_descriptor)
-    ok_v, err_v = desc.validate_vector_1d(query_vector, allow_zero_norm=False)
+    ok_v, err_v = desc.validate_vector_1d(query_vector, allow_zero_norm=False, require_unit_norm=False)
     if not ok_v:
         raise ValueError(f"invalid query vector: {err_v}")
     qf = [float(x) for x in query_vector]

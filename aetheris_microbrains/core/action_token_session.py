@@ -12,6 +12,7 @@ Zero NumPy, zero bare `assert` statements (safe under `python -O`).
 
 from __future__ import annotations
 
+from collections import deque
 from dataclasses import dataclass
 import hashlib
 import json
@@ -146,6 +147,8 @@ class ControlSession:
         apfx_v3_slot: Optional[Any] = None,
         bridge: Optional[NativeRTCoreBridge] = None,
         use_native: bool = True,
+        max_ticket_history: int = 4096,
+        max_streams: int = 256,
     ) -> None:
         self.profile = profile
         self.n_actuators = min(128, int(n_actuators if n_actuators is not None else getattr(profile, "n_dof", 1)))
@@ -192,20 +195,34 @@ class ControlSession:
         self.use_native = bool(use_native)
         self._bridge: Optional[NativeRTCoreBridge] = bridge if bridge is not None else (get_native_rt_bridge() if self.use_native else None)
 
+        self._max_ticket_history = max(1, int(max_ticket_history))
+        self._max_streams = max(1, int(max_streams))
         self.session_epoch: int = 1
         self.state_revision: int = 0
         self._stop_generation: int = 0
         self._shields: Dict[str, SemanticVideoBottleneckShield] = {}
         self._last_frame_seq: Dict[str, int] = {}
         self._consumed_tickets: Set[str] = set()
+        self._consumed_ticket_order: deque = deque()
         self._active_ticket_ids: Set[str] = set()
+        self._active_ticket_by_stream: Dict[str, str] = {}
 
     @property
     def stop_generation(self) -> int:
         return int(self._stop_generation)
 
+    def _record_consumed_ticket(self, ticket_id: str) -> None:
+        if ticket_id not in self._consumed_tickets:
+            while len(self._consumed_ticket_order) >= self._max_ticket_history:
+                evicted = self._consumed_ticket_order.popleft()
+                self._consumed_tickets.discard(evicted)
+            self._consumed_ticket_order.append(ticket_id)
+            self._consumed_tickets.add(ticket_id)
+
     def _bump_stop_generation(self, *, apfx_v4_slot: Optional[Any] = None) -> int:
         self._stop_generation += 1
+        self._active_ticket_ids.clear()
+        self._active_ticket_by_stream.clear()
         slot = apfx_v4_slot if apfx_v4_slot is not None else self.apfx_v4_slot
         if slot is not None and hasattr(slot, "revoke_active_slot"):
             slot.revoke_active_slot()
@@ -214,6 +231,9 @@ class ControlSession:
     def get_shield(self, stream_id: str = "default") -> SemanticVideoBottleneckShield:
         sid = str(stream_id or "default")
         if sid not in self._shields:
+            while len(self._shields) >= self._max_streams:
+                oldest_sid = next(iter(self._shields))
+                self._shields.pop(oldest_sid, None)
             self._shields[sid] = SemanticVideoBottleneckShield(
                 required_camera_mask=self.required_camera_mask,
                 camera_bit_map=self.camera_bit_map,
@@ -229,9 +249,13 @@ class ControlSession:
         if sid in self._shields:
             self._shields[sid].reset()
         self._last_frame_seq.pop(sid, None)
+        old_tid = self._active_ticket_by_stream.pop(sid, None)
+        if old_tid is not None:
+            self._active_ticket_ids.discard(old_tid)
         if bump_epoch:
             self.session_epoch += 1
             self._active_ticket_ids.clear()
+            self._active_ticket_by_stream.clear()
             self._bump_stop_generation()
 
     def observe(
@@ -296,9 +320,15 @@ class ControlSession:
                     "authority_scale_q16": 0,
                     "stop_generation": self._stop_generation,
                 }
+            if sid not in self._last_frame_seq:
+                while len(self._last_frame_seq) >= self._max_streams:
+                    self._last_frame_seq.pop(next(iter(self._last_frame_seq)), None)
             self._last_frame_seq[sid] = fseq
         else:
             fseq = self._last_frame_seq.get(sid, 0) + 1
+            if sid not in self._last_frame_seq:
+                while len(self._last_frame_seq) >= self._max_streams:
+                    self._last_frame_seq.pop(next(iter(self._last_frame_seq)), None)
             self._last_frame_seq[sid] = fseq
 
         sem_rep: Optional[Dict[str, Any]] = None
@@ -327,7 +357,15 @@ class ControlSession:
 
         self.state_revision += 1
         tid = uuid.uuid4().hex
+        if sid not in self._active_ticket_by_stream and len(self._active_ticket_by_stream) >= self._max_streams:
+            oldest_sid = next(iter(self._active_ticket_by_stream))
+            evicted_tid = self._active_ticket_by_stream.pop(oldest_sid, None)
+            if evicted_tid is not None:
+                self._active_ticket_ids.discard(evicted_tid)
+        self._active_ticket_ids.clear()
+        self._active_ticket_by_stream.clear()
         self._active_ticket_ids.add(tid)
+        self._active_ticket_by_stream[sid] = tid
         ticket = ObservationTicket(
             ticket_id=tid,
             session_epoch=self.session_epoch,
@@ -406,7 +444,7 @@ class ControlSession:
         force_unconverged_test: bool = False,
     ) -> PublicationReceipt:
         """Certify proposal via single-call `128-DoF` batch TCB + bounded 1-pass derate + `APFX v4` commit."""
-        eff_now = ticket.observed_mono_ns if now_ns is None else int(now_ns)
+        eff_now = time.monotonic_ns() if now_ns is None else int(now_ns)
         eff_native = self.use_native if use_native is None else bool(use_native)
         eff_bus = bus_supervisor if bus_supervisor is not None else self.bus_supervisor
         slot_v4 = apfx_v4_slot if apfx_v4_slot is not None else self.apfx_v4_slot
@@ -444,13 +482,21 @@ class ControlSession:
         if (
             ticket.session_epoch != self.session_epoch
             or ticket.ticket_id in self._consumed_tickets
-            or ticket.ticket_id not in self._active_ticket_ids
-            or eff_now < ticket.observed_mono_ns
-            or eff_now > ticket.expiry_mono_ns
         ):
             return _deny("invalid_or_expired_observation_ticket")
-        self._consumed_tickets.add(ticket.ticket_id)
+        if ticket.state_revision != self.state_revision:
+            return _deny("observation_ticket_stale_state_revision")
+        if (
+            ticket.ticket_id not in self._active_ticket_ids
+            or eff_now < ticket.observed_mono_ns
+        ):
+            return _deny("invalid_or_expired_observation_ticket")
+        if eff_now > ticket.expiry_mono_ns:
+            return _deny("observation_ticket_expired")
+        self._record_consumed_ticket(ticket.ticket_id)
         self._active_ticket_ids.discard(ticket.ticket_id)
+        if self._active_ticket_by_stream.get(ticket.stream_id) == ticket.ticket_id:
+            self._active_ticket_by_stream.pop(ticket.stream_id, None)
 
         # Decode with optional compact C=32 override while keeping canonical limits.
         decoder = self.arbiter.decoder

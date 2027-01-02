@@ -217,11 +217,14 @@ class GR00TPolicySafetyProxy:
                     "stop_generation": session.stop_generation,
                     "semantic_bottleneck": sem_rep,
                 }
+            infer_start_ns = time.monotonic_ns()
             raw_action = self.policy_client.get_action(dict(observations))
+            infer_elapsed_ns = max(0, time.monotonic_ns() - infer_start_ns)
+            certify_now_ns = time.monotonic_ns() if t_issued_ns is None else (eff_ns + infer_elapsed_ns)
             receipt = session.certify_and_publish(
                 raw_action,
                 ticket=ticket,
-                now_ns=eff_ns,
+                now_ns=certify_now_ns,
                 coords_per_actuator=c_per_act,
                 bus_voltage_v=float(observations.get("bus_voltage_v", 48.0)),
                 allowed_joint_mask_u128=int(observations.get("allowed_joint_mask_u128", (1 << 128) - 1)),

@@ -234,6 +234,10 @@ class VectorSpaceDescriptor:
                 or self.algebra_kind != other.algebra_kind
                 or self.producer_revision != other.producer_revision
                 or self.unit_frame != other.unit_frame
+                or self.dtype != other.dtype
+                or self.metric != other.metric
+                or self.normalization != other.normalization
+                or self.authority_class != other.authority_class
             ):
                 return {
                     "ok": False,
@@ -266,7 +270,14 @@ class VectorSpaceDescriptor:
             "authority": self.authority_class == "control_certified_candidate" and require_control_authority,
         }
 
-    def validate_vector_1d(self, vec: Sequence[Any], *, allow_zero_norm: bool = False) -> Tuple[bool, str]:
+    def validate_vector_1d(
+        self,
+        vec: Sequence[Any],
+        *,
+        allow_zero_norm: bool = False,
+        require_unit_norm: bool = True,
+        unit_norm_tol: float = 1e-3,
+    ) -> Tuple[bool, str]:
         if isinstance(vec, (str, bytes, dict)):
             return False, "invalid_container_type"
         try:
@@ -291,6 +302,10 @@ class VectorSpaceDescriptor:
             sq += fv * fv
         if not allow_zero_norm and sq <= 1e-24:
             return False, "zero_norm_vector"
+        if self.normalization == "unit_l2" and require_unit_norm and sq > 1e-24:
+            norm = math.sqrt(sq)
+            if abs(norm - 1.0) > float(unit_norm_tol):
+                return False, "vector_not_unit_l2_normalized"
         return True, "ok"
 
 
