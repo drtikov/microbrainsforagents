@@ -39,6 +39,7 @@ def run_governed_psyche_consolidation(
     dry_run: bool = True,
     max_scenarios: int = 3,
     candidate_lessons: Optional[Sequence[Mapping[str, Any]]] = None,
+    atif_records: Optional[Sequence[Mapping[str, Any]]] = None,
     hmac_key: Optional[bytes] = None,
 ) -> Dict[str, Any]:
     """Run opt-in, counterfactual-gated offline consolidation (`authority=False`)."""
@@ -62,6 +63,13 @@ def run_governed_psyche_consolidation(
     }
 
     candidates = list(candidate_lessons or ())
+    atif_pairs_ingested = 0
+    if atif_records is not None:
+        from .core.atif_canonical_replay import extract_contrastive_branch_pairs
+
+        extracted = extract_contrastive_branch_pairs(atif_records)
+        atif_pairs_ingested = len(extracted)
+        candidates.extend(extracted)
     for idx, cand in enumerate(candidates):
         cid = str(cand.get("candidate_id") or f"cand_{idx}")
         receipt = firewall.verify_candidate_promotion(
@@ -88,6 +96,7 @@ def run_governed_psyche_consolidation(
         "experimental_import_error": _EXPERIMENTAL_IMPORT_ERROR,
         "modules_wired": modules_wired,
         "betti1_voids_scanned": void_count,
+        "atif_contrastive_pairs_ingested": atif_pairs_ingested,
         "promoted_count": len(promoted),
         "quarantined_count": len(quarantined),
         "promoted": promoted,

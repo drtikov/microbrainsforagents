@@ -1273,10 +1273,10 @@ pub extern "C" fn aetheris_rt_cbf_watchdog_scale(age_ms: f64, ttl_ms: f64, ramp_
     rt_cbf::watchdog_authority_scale(age_ms, ttl_ms, ramp_ms)
 }
 
-/// Returns the packed v0.62.0 real-time C-ABI version (`0x003E0001`).
+/// Returns the packed v0.63.0 real-time C-ABI version (`0x003F0001`).
 #[no_mangle]
 pub extern "C" fn aetheris_rt_abi_version() -> u32 {
-    0x003E_0001
+    0x003F_0001
 }
 
 /// Evaluates the C2 quintic minimum-jerk blend kernel `(alpha, dalpha, ddalpha)` on `s in [0, 1]`.
@@ -8295,6 +8295,188 @@ pub unsafe extern "C" fn aetheris_eval_counterfactual_verdict_non_weakening(
     v
 }
 
+/// C-ABI `v0.63.0` ATIF v2.0 Phase-2 turn-machine transition verifier (`R2`–`R10`).
+///
+/// # Safety
+/// Non-null output pointers must be valid and writable.
+#[no_mangle]
+#[allow(clippy::too_many_arguments)]
+pub unsafe extern "C" fn aetheris_eval_atif_turn_step_transition(
+    curr_state: u8,
+    event_kind: u8,
+    same_active_response_id: u8,
+    matches_earlier_open_response_id: u8,
+    has_branch_jump: u8,
+    action_has_output_or_error: u8,
+    prev_action_is_error: u8,
+    new_action_is_error: u8,
+    late_metrics_or_stop_only: u8,
+    slice_has_modified_fields: u8,
+    slice_has_extensions: u8,
+    slice_has_signature: u8,
+    out_next_state: *mut u8,
+    out_rule_applied: *mut u8,
+    out_opens_new_step: *mut u8,
+    out_allow_content_fold: *mut u8,
+    out_sticky_is_error: *mut u8,
+) -> u8 {
+    let dec =
+        aetheris_rt_core::atif_v2_conformance_and_attestation_tcb::eval_atif_turn_step_transition(
+            curr_state,
+            event_kind,
+            same_active_response_id != 0,
+            matches_earlier_open_response_id != 0,
+            has_branch_jump != 0,
+            action_has_output_or_error != 0,
+            prev_action_is_error != 0,
+            new_action_is_error != 0,
+            late_metrics_or_stop_only != 0,
+            slice_has_modified_fields != 0,
+            slice_has_extensions != 0,
+            slice_has_signature != 0,
+        );
+    // SAFETY: Caller guarantees non-null output pointers are valid and writable.
+    unsafe {
+        if !out_next_state.is_null() {
+            *out_next_state = dec.next_state;
+        }
+        if !out_rule_applied.is_null() {
+            *out_rule_applied = dec.rule_applied;
+        }
+        if !out_opens_new_step.is_null() {
+            *out_opens_new_step = u8::from(dec.opens_new_step);
+        }
+        if !out_allow_content_fold.is_null() {
+            *out_allow_content_fold = u8::from(dec.allow_content_fold);
+        }
+        if !out_sticky_is_error.is_null() {
+            *out_sticky_is_error = u8::from(dec.sticky_is_error);
+        }
+    }
+    dec.verdict
+}
+
+/// C-ABI `v0.63.0` ATIF v2.0 redaction-before-offloading and truncation precedence verifier.
+///
+/// # Safety
+/// Non-null output pointer must be valid and writable.
+#[no_mangle]
+#[allow(clippy::too_many_arguments)]
+pub unsafe extern "C" fn aetheris_verify_atif_redaction_precedence(
+    redaction_count: u32,
+    redact_seq: u32,
+    offload_seq: u32,
+    truncate_seq: u32,
+    raw_digest_lo64: u64,
+    blob_digest_lo64: u64,
+    has_offloaded_blob: u8,
+    has_truncation: u8,
+    out_ok: *mut u8,
+) -> u8 {
+    let (v, ok) =
+        aetheris_rt_core::atif_v2_conformance_and_attestation_tcb::verify_atif_redaction_precedence(
+            redaction_count,
+            redact_seq,
+            offload_seq,
+            truncate_seq,
+            raw_digest_lo64,
+            blob_digest_lo64,
+            has_offloaded_blob != 0,
+            has_truncation != 0,
+        );
+    // SAFETY: Caller guarantees non-null output pointer is valid and writable.
+    unsafe {
+        if !out_ok.is_null() {
+            *out_ok = u8::from(ok);
+        }
+    }
+    v
+}
+
+/// C-ABI `v0.63.0` ATIF v2.0 inclusive token accounting and copied-prefix deduplication verifier.
+///
+/// # Safety
+/// Non-null output pointers must be valid and writable.
+#[no_mangle]
+#[allow(clippy::too_many_arguments)]
+pub unsafe extern "C" fn aetheris_verify_atif_inclusive_step_metrics(
+    input_tokens: u64,
+    cache_read_tokens: u64,
+    cache_write_tokens: u64,
+    output_tokens: u64,
+    reasoning_tokens: u64,
+    step_belongs_to_copied_prefix: u8,
+    prev_total_input: u64,
+    prev_total_output: u64,
+    out_ok: *mut u8,
+    out_next_total_input: *mut u64,
+    out_next_total_output: *mut u64,
+) -> u8 {
+    let (v, ok, next_in, next_out) =
+        aetheris_rt_core::atif_v2_conformance_and_attestation_tcb::verify_atif_inclusive_step_metrics(
+            input_tokens,
+            cache_read_tokens,
+            cache_write_tokens,
+            output_tokens,
+            reasoning_tokens,
+            step_belongs_to_copied_prefix != 0,
+            prev_total_input,
+            prev_total_output,
+        );
+    // SAFETY: Caller guarantees non-null output pointers are valid and writable.
+    unsafe {
+        if !out_ok.is_null() {
+            *out_ok = u8::from(ok);
+        }
+        if !out_next_total_input.is_null() {
+            *out_next_total_input = next_in;
+        }
+        if !out_next_total_output.is_null() {
+            *out_next_total_output = next_out;
+        }
+    }
+    v
+}
+
+/// C-ABI `v0.63.0` ATIF v2.0 branch-completeness seal and archive containment verifier.
+///
+/// # Safety
+/// Non-null output pointer must be valid and writable.
+#[no_mangle]
+#[allow(clippy::too_many_arguments)]
+pub unsafe extern "C" fn aetheris_verify_atif_branch_completeness_seal(
+    recorded_branch_count: u32,
+    observed_branch_count: u32,
+    recorded_xor_lo64: u64,
+    recorded_xor_hi64: u64,
+    observed_xor_lo64: u64,
+    observed_xor_hi64: u64,
+    event_chain_matches: u8,
+    archive_entry0_is_atif_jsonl: u8,
+    archive_has_unsafe_path_or_link: u8,
+    out_ok: *mut u8,
+) -> u8 {
+    let (v, ok) =
+        aetheris_rt_core::atif_v2_conformance_and_attestation_tcb::verify_atif_branch_completeness_seal(
+            recorded_branch_count,
+            observed_branch_count,
+            recorded_xor_lo64,
+            recorded_xor_hi64,
+            observed_xor_lo64,
+            observed_xor_hi64,
+            event_chain_matches != 0,
+            archive_entry0_is_atif_jsonl != 0,
+            archive_has_unsafe_path_or_link != 0,
+        );
+    // SAFETY: Caller guarantees non-null output pointer is valid and writable.
+    unsafe {
+        if !out_ok.is_null() {
+            *out_ok = u8::from(ok);
+        }
+    }
+    v
+}
+
 fn eval_canonical_command_and_vector_tcb_json(payload: &str) -> String {
     let parsed = match parse_json(payload) {
         Ok(v) if v.as_object().is_some() => v,
@@ -10271,7 +10453,7 @@ mod tests {
             Some("cua_hotkey_or_pastejacking_escape_blocked")
         );
 
-        assert_eq!(aetheris_rt_abi_version(), 0x003E_0001);
+        assert_eq!(aetheris_rt_abi_version(), 0x003F_0001);
     }
 
     #[test]
@@ -10686,5 +10868,63 @@ mod tests {
             r#"{"mode":"bernstein5_bounds","p_urad":[0,1000,2000,3000,4000,5000],"tail_p4_urad":5000,"tail_p5_urad":5500,"live_dq_urad_s":100000}"#,
         );
         assert!(j_b.contains(r#""allowed":false"#));
+    }
+
+    #[test]
+    fn v063_atif_v2_cabi_exports() {
+        let mut ns = 0u8;
+        let mut rule = 0u8;
+        let mut opens = 0u8;
+        let mut fold = 0u8;
+        let mut sticky = 0u8;
+        // SAFETY: All output pointers reference initialized local stack variables.
+        let v_t = unsafe {
+            aetheris_eval_atif_turn_step_transition(
+                1, 1, 1, 0, 1, 0, 1, 0, 0, 0, 0, 0, &mut ns, &mut rule, &mut opens, &mut fold, &mut sticky,
+            )
+        };
+        assert_eq!(v_t, 0);
+        assert_eq!(rule, 10);
+        assert_eq!(opens, 1);
+        assert_eq!(fold, 0);
+        assert_eq!(sticky, 1);
+
+        let mut ok = 0u8;
+        assert_eq!(
+            // SAFETY: Local stack output pointer is writable.
+            unsafe { aetheris_verify_atif_redaction_precedence(1, 1, 2, 3, 10, 20, 1, 1, &mut ok) },
+            0
+        );
+        assert_eq!(ok, 1);
+        assert_eq!(
+            // SAFETY: Local stack output pointer is writable.
+            unsafe { aetheris_verify_atif_redaction_precedence(1, 2, 1, 3, 10, 20, 1, 1, &mut ok) },
+            2
+        );
+        assert_eq!(ok, 0);
+
+        let mut next_in = 0u64;
+        let mut next_out = 0u64;
+        assert_eq!(
+            // SAFETY: Local stack output pointers are writable.
+            unsafe {
+                aetheris_verify_atif_inclusive_step_metrics(
+                    100, 30, 20, 40, 10, 1, 500, 200, &mut ok, &mut next_in, &mut next_out,
+                )
+            },
+            0
+        );
+        assert_eq!(ok, 1);
+        assert_eq!(next_in, 500);
+        assert_eq!(next_out, 200);
+
+        assert_eq!(
+            // SAFETY: Local stack output pointer is writable.
+            unsafe {
+                aetheris_verify_atif_branch_completeness_seal(2, 1, 7, 9, 7, 9, 1, 1, 0, &mut ok)
+            },
+            3
+        );
+        assert_eq!(ok, 0);
     }
 }

@@ -314,3 +314,58 @@ def load_pack(
     raw = _read_bytes_checked(target, frames_path)
     frames = [json.loads(line) for line in raw.decode("utf-8").splitlines() if line.strip()]
     return report["manifest"], frames
+
+
+def export_flight_pack_to_atif_v2(
+    directory: Union[str, Path],
+    archive_path: Union[str, Path],
+    *,
+    seal: bool = True,
+    hmac_key: Optional[bytes] = None,
+) -> Dict[str, Any]:
+    """Export a verified flight-data pack into a portable Proof-Carrying ATIF v2.0 archive."""
+    from .atif_attestation import AtifBranchMerkleSealer
+    from .atif_cyber_physical_extensions import build_robotics_apfx_canonical_extension
+    from .atif_v2_engine import AtifEventStreamWriter, consolidate_atif_events, iter_atif_records, pack_atif_archive
+    import io as _io
+
+    manifest, frames = load_pack(directory)
+    buf = _io.BytesIO()
+    writer = AtifEventStreamWriter(buf)
+    tid = f"flight-{manifest.get('robot', 'robot')}"
+    writer.write_event(
+        event_id="ev-0",
+        session_id=tid,
+        trajectory_id=tid,
+        payload_kind="trajectory",
+        payload={"agent": {"name": str(manifest.get("robot") or "robot")}},
+    )
+    for idx, frame in enumerate(frames, 1):
+        ext = build_robotics_apfx_canonical_extension(
+            session_id=str(frame.get("session_id") or tid),
+            revision=int(frame.get("revision") or 1),
+            ticket_seq=int(frame.get("ticket_seq") or idx),
+            apfx_v4_digest=str(frame.get("apfx_v4_digest") or manifest.get("frames_sha256") or ""),
+            dof_count=int(frame.get("dof_count") or 128),
+            capture_point_dcm_margin_mm=int(frame.get("capture_point_dcm_margin_mm") or 0),
+            latent_cbf_margin_q16=int(frame.get("latent_cbf_margin_q16") or 0),
+            split_anchor_e_wealth_q16=int(frame.get("split_anchor_e_wealth_q16") or 65_536),
+            estop_latched=bool(frame.get("estop_latched", False)),
+        )
+        aid = f"ctrl_{idx}"
+        writer.write_event(
+            event_id=f"ev-{idx}",
+            session_id=tid,
+            trajectory_id=tid,
+            payload_kind="step",
+            response_id=f"tick_{idx}",
+            payload={
+                "source": "agent",
+                "content": [{"type": "action", "action_id": aid}],
+                "actions": [{"action_id": aid, "type": "tool", "name": "apfx_v4_step", "canonical": ext}],
+            },
+        )
+    consolidated = consolidate_atif_events(list(iter_atif_records(buf.getvalue())))
+    if seal:
+        consolidated.append(AtifBranchMerkleSealer(hmac_key=hmac_key).seal(consolidated))
+    return pack_atif_archive(consolidated, archive_path)

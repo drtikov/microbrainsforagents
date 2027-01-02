@@ -1685,6 +1685,36 @@ def main(argv: Optional[List[str]] = None) -> int:
     p_bg.add_argument("--json", action="store_true", help="Emit JSON report")
     p_bg.add_argument("--output", default=None, help="Optional output file path")
 
+    p_atif = sub.add_parser("atif", help="Proof-Carrying ATIF v2.0 consolidate, validate, import, export, and canonical replay")
+    p_atif_sub = p_atif.add_subparsers(dest="atif_action")
+    p_atif_cons = p_atif_sub.add_parser("consolidate", help="Consolidate .atif-e.jsonl stream into .atif.jsonl")
+    p_atif_cons.add_argument("input", help="Input .atif-e.jsonl path")
+    p_atif_cons.add_argument("-o", "--output", required=True, help="Output .atif.jsonl path")
+    p_atif_cons.add_argument("--self-contained-branches", action="store_true", help="Copy prefix steps with original_trajectory_id instead of Delta Mode")
+    p_atif_cons.add_argument("--seal", action="store_true", help="Append io.github.aetheris.attestation/v1 branch-completeness seal")
+    p_atif_cons.add_argument("--json", action="store_true", help="Emit JSON summary")
+
+    p_atif_val = p_atif_sub.add_parser("validate", help="Validate ATIF v2.0 document or archive")
+    p_atif_val.add_argument("input", help="Input .atif-e.jsonl, .atif.jsonl, or .atif.tar[.gz|.zst]")
+    p_atif_val.add_argument("--verify-seal", action="store_true", help="Verify io.github.aetheris.attestation/v1 branch-completeness seal")
+    p_atif_val.add_argument("--json", action="store_true", help="Emit JSON summary")
+
+    p_atif_imp = p_atif_sub.add_parser("import", help="Import Microbrains journal/pack into ATIF v2.0 NDJSON")
+    p_atif_imp.add_argument("input", help="Input Microbrains journal or pack path")
+    p_atif_imp.add_argument("-o", "--output", required=True, help="Output .atif.jsonl path")
+    p_atif_imp.add_argument("--json", action="store_true", help="Emit JSON summary")
+
+    p_atif_exp = p_atif_sub.add_parser("export", help="Export ATIF v2.0 stream into Microbrains journal JSONL")
+    p_atif_exp.add_argument("input", help="Input ATIF v2.0 path")
+    p_atif_exp.add_argument("-o", "--output", required=True, help="Output journal JSONL path")
+    p_atif_exp.add_argument("--json", action="store_true", help="Emit JSON summary")
+
+    p_atif_rep = p_atif_sub.add_parser("replay", help="Replay ATIF v2.0 canonical actions through Microbrains gates")
+    p_atif_rep.add_argument("input", help="Input ATIF v2.0 path or archive")
+    p_atif_rep.add_argument("--profile", default="default", help="Target policy profile")
+    p_atif_rep.add_argument("--consolidate-psyche", action="store_true", help="Feed contrastive branch pairs into governed psyche consolidation")
+    p_atif_rep.add_argument("--json", action="store_true", help="Emit JSON report")
+
     p_init = sub.add_parser("init", help="Scan a project repository and generate starter Microbrains policy/config")
     p_init.add_argument("--scan", action="store_true", help="Scan project languages, baseline findings, and MCP pins")
     p_init.add_argument("--project-dir", default=".", help="Target repository directory to scan (default: .)")
@@ -4560,6 +4590,84 @@ def main(argv: Optional[List[str]] = None) -> int:
         }
         print(json.dumps(rep, indent=2) if known.json else f"Removed {removed} Aetheris hook(s) from {target} (preserved {foreign_left} foreign)")
         return 0
+
+    if known.command == "atif":
+        from .atif_adapter import AetherisAtifAdapter
+        from .core.atif_attestation import AtifBranchMerkleSealer, verify_atif_attestation_chain
+        from .core.atif_canonical_replay import replay_atif_trajectory
+        from .core.atif_v2_engine import (
+            consolidate_atif_events,
+            iter_atif_records,
+            unpack_and_verify_atif_archive,
+            validate_atif_document,
+        )
+
+        act = str(getattr(known, "atif_action", "") or "")
+        in_path = Path(str(getattr(known, "input", "") or ""))
+        if act == "consolidate":
+            recs = list(iter_atif_records(in_path))
+            cons = consolidate_atif_events(recs, delta_branches=not bool(getattr(known, "self_contained_branches", False)))
+            if getattr(known, "seal", False):
+                cons.append(AtifBranchMerkleSealer().seal(cons))
+            out_path = Path(str(known.output))
+            out_path.parent.mkdir(parents=True, exist_ok=True)
+            out_path.write_text("".join(json.dumps(r, separators=(",", ":"), ensure_ascii=False) + "\n" for r in cons), encoding="utf-8")
+            rep = {"ok": True, "action": "consolidate", "records": len(cons), "output": str(out_path), "sealed": bool(getattr(known, "seal", False))}
+            print(json.dumps(rep, indent=2) if known.json else f"atif consolidate ok records={len(cons)} out={out_path}")
+            return 0
+        if act == "validate":
+            arch_entry0 = True
+            arch_unsafe = False
+            if str(in_path).lower().endswith((".tar", ".tar.gz", ".tar.zst")):
+                unpacked = unpack_and_verify_atif_archive(in_path)
+                recs = unpacked["records"]
+                arch_entry0 = bool(unpacked["entry0_is_atif_jsonl"])
+                arch_unsafe = bool(unpacked["has_unsafe_path_or_link"])
+                val = validate_atif_document(recs)
+                if not unpacked["ok"]:
+                    val["ok"] = False
+                    val["errors"].extend(unpacked["errors"])
+            else:
+                recs = list(iter_atif_records(in_path))
+                val = validate_atif_document(recs)
+            if getattr(known, "verify_seal", False):
+                seal_rep = verify_atif_attestation_chain(
+                    recs,
+                    archive_entry0_is_atif_jsonl=arch_entry0,
+                    archive_has_unsafe_path_or_link=arch_unsafe,
+                )
+                val["seal"] = seal_rep
+                val["ok"] = bool(val["ok"] and seal_rep["ok"])
+            print(json.dumps(val, indent=2) if known.json else f"atif validate ok={val['ok']} errors={len(val.get('errors') or [])}")
+            return 0 if val["ok"] else 2
+        if act == "import":
+            adp = AetherisAtifAdapter()
+            out_path = Path(str(known.output))
+            out_path.parent.mkdir(parents=True, exist_ok=True)
+            with in_path.open("rb") as src_fh, out_path.open("wb") as dst_fh:
+                adp.import_stream(src_fh, dst_fh)
+            rep = {"ok": True, "action": "import", "input": str(in_path), "output": str(out_path)}
+            print(json.dumps(rep, indent=2) if known.json else f"atif import ok out={out_path}")
+            return 0
+        if act == "export":
+            adp = AetherisAtifAdapter()
+            out_path = Path(str(known.output))
+            out_path.parent.mkdir(parents=True, exist_ok=True)
+            with in_path.open("rb") as src_fh, out_path.open("wb") as dst_fh:
+                adp.export_stream(src_fh, dst_fh)
+            rep = {"ok": True, "action": "export", "input": str(in_path), "output": str(out_path)}
+            print(json.dumps(rep, indent=2) if known.json else f"atif export ok out={out_path}")
+            return 0
+        if act == "replay":
+            rep = replay_atif_trajectory(in_path, profile=str(getattr(known, "profile", "default")))
+            if getattr(known, "consolidate_psyche", False):
+                from .psyche_consolidation import run_governed_psyche_consolidation
+
+                recs = list(iter_atif_records(in_path)) if not str(in_path).lower().endswith((".tar", ".tar.gz", ".tar.zst")) else unpack_and_verify_atif_archive(in_path)["records"]
+                rep["psyche_consolidation"] = run_governed_psyche_consolidation(dry_run=True, atif_records=recs)
+            print(json.dumps(rep, indent=2) if known.json else f"atif replay actions={rep['total_actions']} verdicts={rep['verdict_counts']}")
+            return 0
+        parser.error("Choose an atif subcommand: consolidate, validate, import, export, or replay")
 
     if known.command == "clawmetry":
         from .core.clawmetry_bridge import (

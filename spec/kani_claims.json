@@ -1863,6 +1863,86 @@
         "goal_186_1",
         "goal_186_2"
       ]
+    },
+    {
+      "harness": "formal_proofs::kani_proofs::proof_atif_turn_machine_sticky_error_and_nonfolding_barrier",
+      "lane": "fast",
+      "scope": "Symbolic error flags, fold-barrier flags, and event kind prove ATIF v2.0 turn transitions keep action errors sticky and forbid content folding across modified_fields, extensions, or signatures.",
+      "excluded": "JSON parsing of external NDJSON streams outside the state machine",
+      "required_covers": [
+        "goal_187_1",
+        "goal_187_2"
+      ]
+    },
+    {
+      "harness": "formal_proofs::kani_proofs::proof_atif_branch_jump_r10_always_splits_step_even_same_response_id",
+      "lane": "fast",
+      "scope": "Symbolic turn state, response_id match, and late-metrics flag prove rule R10 unconditionally opens a new GENERATING step on any event.branch jump.",
+      "excluded": "DAG pointer walkback outside the turn state machine",
+      "required_covers": [
+        "goal_188_1",
+        "goal_188_2"
+      ]
+    },
+    {
+      "harness": "formal_proofs::kani_proofs::proof_atif_redaction_precedence_blocks_pre_redaction_blob_leak",
+      "lane": "fast",
+      "scope": "Symbolic redaction count, stage sequence numbers, and digest halves prove blob offloading and truncation can never precede redaction or match raw pre-redaction digests.",
+      "excluded": "SHA-256 collision resistance outside the 64-bit digest comparison",
+      "required_covers": [
+        "goal_189_1",
+        "goal_189_2"
+      ]
+    },
+    {
+      "harness": "formal_proofs::kani_proofs::proof_atif_inclusive_metrics_reject_underflow_and_dedup_copied_prefix",
+      "lane": "fast",
+      "scope": "Symbolic token counters and copied-prefix flag prove inclusive token invariants hold without u64 overflow and copied prefix steps never double-count into rollups.",
+      "excluded": "Floating-point cost currency rounding outside integer token counters",
+      "required_covers": [
+        "goal_190_1",
+        "goal_190_2"
+      ]
+    },
+    {
+      "harness": "formal_proofs::kani_proofs::proof_atif_branch_completeness_seal_catches_any_pruned_branch_or_xor_drift",
+      "lane": "nightly",
+      "scope": "Symbolic recorded vs observed branch counts and 128-bit XOR commitments prove any pruned or tampered sibling branch invalidates the attestation seal.",
+      "excluded": "Ed25519 signature verification outside the seal comparator",
+      "required_covers": [
+        "goal_191_1",
+        "goal_191_2"
+      ]
+    },
+    {
+      "harness": "formal_proofs::kani_proofs::proof_atif_archive_containment_rejects_traversal_link_or_misordered_entry0",
+      "lane": "nightly",
+      "scope": "Symbolic entry-0, unsafe-path/link, and chain flags prove archive verification rejects traversal/link entries, misordered entry #0, and broken event chains.",
+      "excluded": "OS-specific tar extraction races outside containment flags",
+      "required_covers": [
+        "goal_192_1",
+        "goal_192_2"
+      ]
+    },
+    {
+      "harness": "formal_proofs::kani_proofs::proof_atif_observed_turn_r9_only_attaches_late_metrics_else_r8_splits",
+      "lane": "nightly",
+      "scope": "Symbolic response_id match and late-metrics flags prove OBSERVED turns only attach metrics/stop_reason via R9 and otherwise open a new turn via R8.",
+      "excluded": "Out-of-order R5 routing beyond the active observed step",
+      "required_covers": [
+        "goal_193_1",
+        "goal_193_2"
+      ]
+    },
+    {
+      "harness": "formal_proofs::kani_proofs::proof_compositional_atif_consolidation_redaction_metrics_and_seal_pipeline",
+      "lane": "nightly",
+      "scope": "Compositional symbolic harness proves turn error stickiness, non-folding barrier, redaction precedence, inclusive metrics, and branch seal hold jointly.",
+      "excluded": "Network transport delivery guarantees outside consolidated records",
+      "required_covers": [
+        "goal_194_1",
+        "goal_194_2"
+      ]
     }
   ]
 }

@@ -497,6 +497,87 @@ class OpaqueHandleVault:
                 out = out.replace(s, "[REDACTED_OPAQUE_HANDLE_VALUE]")
         return out
 
+    def encapsulate_for_atif(
+        self,
+        payload: Any,
+        *,
+        allowed_servers: Sequence[str] = (),
+        origin_pin: str = "",
+        source_trust: str = "trusted",
+        field_prefix: str = "output[0]",
+        now_ns: Optional[int] = None,
+    ) -> Dict[str, Any]:
+        """Encapsulate sensitive fields/inline secrets with `$AETH_VH` and emit ATIF v2.0 `modified_fields`."""
+        eff_now = time.monotonic_ns() if now_ns is None else int(now_ns)
+        counts_by_reason: Dict[str, int] = {}
+        handle_ids: List[str] = []
+
+        if isinstance(payload, Mapping):
+            res = self.encapsulate_structured_output(
+                payload,
+                allowed_servers=allowed_servers,
+                origin_pin=origin_pin,
+                source_trust=source_trust,
+                now_ns=eff_now,
+            )
+            redacted = res["payload"]
+            handle_ids = list(res.get("handle_ids") or [])
+            for hid in handle_ids:
+                meta = self._handles.get(hid)
+                vt = str(meta.value_type) if meta is not None else ""
+                reason = "secret" if "secret" in vt else ("pii" if ("pii" in vt or "email" in vt) else "policy")
+                counts_by_reason[reason] = counts_by_reason.get(reason, 0) + 1
+        elif isinstance(payload, str):
+            def _sub_inline(match: re.Match[str], *, _vtype: str, _conf: ConfidentialityLevel, _reason: str) -> str:
+                tok, meta = self.mint_handle(
+                    match.group(0),
+                    value_type=_vtype,
+                    conf_level=_conf,
+                    integ_level=IntegrityLevel.TRUSTED_OPERATOR if source_trust != "untrusted" else IntegrityLevel.UNTRUSTED_EXTERNAL,
+                    allowed_servers=allowed_servers,
+                    origin_pin=origin_pin,
+                    now_ns=eff_now,
+                )
+                handle_ids.append(meta.handle_id)
+                counts_by_reason[_reason] = counts_by_reason.get(_reason, 0) + 1
+                return tok
+
+            out_s = _SECRET_VAL_RE.sub(
+                lambda m: _sub_inline(m, _vtype="secret_credential", _conf=ConfidentialityLevel.SECRET_CREDENTIAL, _reason="secret"),
+                payload,
+            )
+            out_s = _EMAIL_RE.sub(
+                lambda m: _sub_inline(m, _vtype="email_address", _conf=ConfidentialityLevel.SENSITIVE_PII, _reason="pii"),
+                out_s,
+            )
+            out_s = _CARD_OR_SSN_RE.sub(
+                lambda m: _sub_inline(m, _vtype="financial_or_id_pii", _conf=ConfidentialityLevel.SENSITIVE_PII, _reason="pii"),
+                out_s,
+            )
+            redacted = out_s
+        else:
+            redacted = payload
+
+        modified_fields: Dict[str, Dict[str, Any]] = {}
+        if counts_by_reason:
+            modified_fields[field_prefix] = {
+                "redactions": [
+                    {
+                        "strategy": "hashed",
+                        "reason": reason,
+                        "count": count,
+                        "code": "aetheris_vh_encapsulated",
+                    }
+                    for reason, count in sorted(counts_by_reason.items())
+                ]
+            }
+        return {
+            "payload": redacted,
+            "handle_ids": handle_ids,
+            "modified_fields": modified_fields,
+            "redaction_count": sum(counts_by_reason.values()),
+        }
+
 
 __all__ = [
     "ConfidentialityLevel",

@@ -279,10 +279,10 @@ def test_f5_quarantine_preserving_two_tier_eviction(tmp_path: Path) -> None:
 
 
 def test_f8_wave5_100pct_tier1_native_parity_interlocks_and_audit() -> None:
-    assert __version__ == "0.62.0"
+    assert __version__ == "0.63.0"
     bridge = get_native_rt_bridge()
     if bridge is not None:
-        assert bridge.abi_version == EXPECTED_RT_ABI_VERSION == 0x003E0001
+        assert bridge.abi_version == EXPECTED_RT_ABI_VERSION == 0x003F0001
 
     assert evaluate_autonomy_rl_swarm_commerce_legal_calibration()["ok"] is True
     assert evaluate_sterile_haccp_lpbf_optics_ag_ras_heritage_geo_calibration()["ok"] is True

@@ -46,8 +46,8 @@ from aetheris_microbrains.core.native_rt_bridge import (
 
 
 def test_v049_version_abi_and_18_tier1_domains():
-    assert __version__ == "0.62.0"
-    assert EXPECTED_RT_ABI_VERSION == 0x003E0001
+    assert __version__ == "0.63.0"
+    assert EXPECTED_RT_ABI_VERSION == 0x003F0001
     tiers = load_and_verify_capability_tiers()
     assert tiers["ok"] is True
     assert tiers["total_registered_domains"] == 76
@@ -66,7 +66,7 @@ def test_v049_i128_twos_complement_cabi_roundtrip_and_native_parity():
     if bridge is not None:
         parity = verify_native_python_differential_parity()
         assert parity["ok"] is True, parity
-        assert parity["abi_version"] == 0x003E0001
+        assert parity["abi_version"] == 0x003F0001
 
 
 def test_v049_direction1_ai_datacenter_grid_cooling_and_fallback_parity(monkeypatch):

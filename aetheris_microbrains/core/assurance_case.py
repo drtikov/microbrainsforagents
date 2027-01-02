@@ -962,6 +962,68 @@ def verify_trust_os_compositional_assurance(*, sign_bundle: bool = True) -> Dict
     stages["48_camel_fides_opaque_handles_and_split_anchor_ville_eprocess"] = s48_ok
     stages["49_capture_point_latent_world_cbf_and_counterfactual_sleep_firewall"] = s49_ok
 
+    try:
+        from .atif_attestation import AtifBranchMerkleSealer, verify_atif_attestation_chain
+        from .atif_v2_engine import AtifEventStreamWriter, consolidate_atif_events, iter_atif_records
+        from .opaque_dataflow_handles import OpaqueHandleVault
+        import io as _io50
+
+        _b50 = _io50.BytesIO()
+        _w50 = AtifEventStreamWriter(_b50)
+        _w50.write_event(event_id="ev-0", session_id="s50", trajectory_id="t50", payload_kind="trajectory", payload={"agent": {"name": "aetheris"}})
+        _w50.write_event(event_id="ev-1", session_id="s50", trajectory_id="t50", payload_kind="step", payload={"source": "user", "content": [{"type": "text", "text": "check"}]})
+        _w50.write_event(event_id="ev-2", session_id="s50", trajectory_id="t50", payload_kind="step", response_id="r1", payload={"source": "agent", "content": [{"type": "text", "text": "api_key=sk_live_synthetic_1234567890abcdef"}]})
+        _w50.write_event(event_id="ev-3", session_id="s50", trajectory_id="t50", payload_kind="step", response_id="r2", branch={"after_event_id": "ev-1", "reason": "retry"}, payload={"source": "agent", "content": [{"type": "text", "text": "clean"}]})
+        _blobs50: Dict[str, bytes] = {}
+        _v50 = OpaqueHandleVault(session_id="s50")
+        _cons50 = consolidate_atif_events(list(iter_atif_records(_b50.getvalue())), offload_threshold_bytes=16, blob_store=_blobs50, opaque_vault=_v50)
+        _sealer50 = AtifBranchMerkleSealer()
+        _sealed50 = list(_cons50) + [_sealer50.seal(_cons50)]
+        _ok50 = verify_atif_attestation_chain(_sealed50, use_native=True)
+        _pruned50 = [r for r in _sealed50 if not (r.get("type") == "trajectory" and "#retry-" in str(r.get("trajectory_id") or ""))]
+        _bad50 = verify_atif_attestation_chain(_pruned50, use_native=True)
+        _leaked50 = any(b"sk_live_synthetic_1234567890abcdef" in bv for bv in _blobs50.values())
+        s50_ok = bool(_ok50["ok"] and (not _bad50["ok"]) and _bad50["verdict"] == 3 and (not _leaked50))
+    except Exception:
+        s50_ok = False
+
+    try:
+        from .atif_canonical_replay import replay_atif_trajectory
+        from .atif_cyber_physical_extensions import (
+            build_effect_finality_canonical_extension,
+            build_robotics_apfx_canonical_extension,
+            verify_cyber_physical_atif_step,
+        )
+        from .atif_v2_engine import AtifEventStreamWriter, consolidate_atif_events, iter_atif_records
+        import io as _io51
+
+        _b51 = _io51.BytesIO()
+        _w51 = AtifEventStreamWriter(_b51)
+        _w51.write_event(event_id="e0", session_id="s51", trajectory_id="t51", payload_kind="trajectory", payload={"agent": {"name": "aetheris"}})
+        _w51.write_event(
+            event_id="e1",
+            session_id="s51",
+            trajectory_id="t51",
+            payload_kind="step",
+            response_id="r1",
+            payload={
+                "source": "agent",
+                "content": [{"type": "action", "action_id": "a1"}],
+                "actions": [{"action_id": "a1", "type": "tool", "name": "Bash", "canonical": {"type": "shell_command", "shell_command": {"command": "rm -rf /"}}}],
+            },
+        )
+        _cons51 = consolidate_atif_events(list(iter_atif_records(_b51.getvalue())))
+        _rep51 = replay_atif_trajectory(_cons51)
+        _rob51 = build_robotics_apfx_canonical_extension(session_id="s51", revision=1, ticket_seq=1, apfx_v4_digest="aa" * 32, capture_point_dcm_margin_mm=10, latent_cbf_margin_q16=500)
+        _eff51 = build_effect_finality_canonical_extension({"schema": "effect-bundle/3", "slot_id": "sl1", "execution_id": "ex1", "result": {"claims": {"physical_transition_observed": "pass"}}})
+        _cp51 = verify_cyber_physical_atif_step({"actions": [{"canonical": _rob51}, {"canonical": _eff51}]})
+        s51_ok = bool(_rep51["verdict_counts"]["deny"] >= 1 and _cp51["ok"])
+    except Exception:
+        s51_ok = False
+
+    stages["50_atif_v2_stream_consolidation_redaction_precedence_and_branch_seal"] = s50_ok
+    stages["51_atif_v2_canonical_action_replay_and_cyber_physical_extensions"] = s51_ok
+
     report = {
         "requirements": [
             {

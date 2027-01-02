@@ -149,6 +149,7 @@ jobs:
           java -cp /tmp/tla2tools.jar tlc2.TLC -workers 1 -config WorldActionTokenServoSafety.cfg WorldActionTokenServoSafety.tla
           java -cp /tmp/tla2tools.jar tlc2.TLC -workers 1 -config OpaqueDataflowNonInterference.cfg OpaqueDataflowNonInterference.tla
           java -cp /tmp/tla2tools.jar tlc2.TLC -workers 1 -config SplitAnchorDriftAndViabilitySafety.cfg SplitAnchorDriftAndViabilitySafety.tla
+          java -cp /tmp/tla2tools.jar tlc2.TLC -workers 1 -config AtifStreamConsolidationIntegrity.cfg AtifStreamConsolidationIntegrity.tla
 
   test-macos:
     # macOS arm64 hosted runners are capacity-limited (jobs can be cancelled

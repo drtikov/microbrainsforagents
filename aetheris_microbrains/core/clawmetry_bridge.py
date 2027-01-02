@@ -31,7 +31,7 @@ import urllib.error
 import urllib.request
 from datetime import datetime, timezone
 from pathlib import Path
-from typing import Any, Dict, Iterable, List, Optional, Sequence
+from typing import Any, Dict, Iterable, List, Mapping, Optional, Sequence
 
 from .ed25519_and_uri_guard import ed25519_public_key_from_seed, ed25519_sign, ed25519_verify
 from .native_rt_bridge import eval_telemetry_stream_continuity_py
@@ -1300,3 +1300,144 @@ def verify_clawmetry_evidence_pack_v1(
         "tip_hash": prev_hash,
         "ed25519_verified": ed_ok,
     }
+
+
+def export_atif_v2_to_otlp_spans(records: Sequence[Mapping[str, Any]]) -> Dict[str, Any]:
+    """Export ATIF v2.0 (`trajectories` or `events`) records into OTLP GenAI `resourceSpans`."""
+    from .atif_attestation import OTEL_TRACE_NAMESPACE
+    from .atif_v2_engine import consolidate_atif_events
+
+    recs = list(records)
+    if recs and recs[0].get("type") == "meta" and (recs[0].get("meta") or {}).get("document_type") == "events":
+        recs = consolidate_atif_events(recs)
+
+    spans: List[Dict[str, Any]] = []
+    for rec in recs:
+        rt = rec.get("type")
+        if rt == "trajectory":
+            tid = str(rec.get("trajectory_id") or "")
+            sid = str(rec.get("session_id") or "")
+            tmeta = rec.get("trajectory") or {}
+            trace_ctx = ((tmeta.get("extensions") or {}).get(OTEL_TRACE_NAMESPACE)) or {}
+            trace_id = str(trace_ctx.get("trace_id") or hashlib.sha256(tid.encode("utf-8")).hexdigest()[:32])
+            span_id = str(trace_ctx.get("span_id") or hashlib.sha256(f"traj:{tid}".encode("utf-8")).hexdigest()[:16])
+            attrs = [
+                {"key": "gen_ai.operation.name", "value": {"stringValue": "invoke_agent"}},
+                {"key": "gen_ai.conversation.id", "value": {"stringValue": sid}},
+                {"key": "aetheris.atif.trajectory_id", "value": {"stringValue": tid}},
+            ]
+            if tmeta.get("parent_trajectory_id"):
+                attrs.append({"key": "aetheris.atif.parent_trajectory_id", "value": {"stringValue": str(tmeta["parent_trajectory_id"])}})
+            spans.append({"traceId": trace_id, "spanId": span_id, "name": f"invoke_agent {tid}", "kind": 1, "attributes": attrs})
+        elif rt == "step":
+            tid = str(rec.get("trajectory_id") or "")
+            sid = str(rec.get("session_id") or "")
+            st = rec.get("step") or {}
+            step_id = int(st.get("step_id") or 0)
+            trace_ctx = ((st.get("extensions") or {}).get(OTEL_TRACE_NAMESPACE)) or {}
+            trace_id = str(trace_ctx.get("trace_id") or hashlib.sha256(tid.encode("utf-8")).hexdigest()[:32])
+            step_span_id = str(trace_ctx.get("span_id") or hashlib.sha256(f"step:{tid}:{step_id}".encode("utf-8")).hexdigest()[:16])
+            s_attrs: List[Dict[str, Any]] = [
+                {"key": "gen_ai.operation.name", "value": {"stringValue": "chat"}},
+                {"key": "gen_ai.conversation.id", "value": {"stringValue": sid}},
+                {"key": "aetheris.atif.trajectory_id", "value": {"stringValue": tid}},
+                {"key": "aetheris.atif.step_id", "value": {"intValue": str(step_id)}},
+            ]
+            m = st.get("metrics")
+            if isinstance(m, Mapping):
+                if m.get("input_tokens") is not None:
+                    s_attrs.append({"key": "gen_ai.usage.input_tokens", "value": {"intValue": str(int(m["input_tokens"]))}})
+                if m.get("output_tokens") is not None:
+                    s_attrs.append({"key": "gen_ai.usage.output_tokens", "value": {"intValue": str(int(m["output_tokens"]))}})
+            spans.append({"traceId": trace_id, "spanId": step_span_id, "name": f"step {step_id}", "kind": 3, "attributes": s_attrs})
+            for act in st.get("actions") or []:
+                if not isinstance(act, Mapping):
+                    continue
+                aid = str(act.get("action_id") or "")
+                atrace = ((act.get("extensions") or {}).get(OTEL_TRACE_NAMESPACE)) or {}
+                a_span = str(atrace.get("span_id") or hashlib.sha256(f"act:{tid}:{step_id}:{aid}".encode("utf-8")).hexdigest()[:16])
+                a_attrs: List[Dict[str, Any]] = [
+                    {"key": "gen_ai.operation.name", "value": {"stringValue": "execute_tool"}},
+                    {"key": "gen_ai.tool.name", "value": {"stringValue": str(act.get("name") or "")}},
+                    {"key": "gen_ai.tool.call.id", "value": {"stringValue": aid}},
+                    {"key": "aetheris.atif.trajectory_id", "value": {"stringValue": tid}},
+                    {"key": "aetheris.atif.step_id", "value": {"intValue": str(step_id)}},
+                ]
+                if act.get("is_error"):
+                    a_attrs.append({"key": "error.type", "value": {"stringValue": "action_error"}})
+                spans.append({"traceId": trace_id, "spanId": a_span, "parentSpanId": step_span_id, "name": f"execute_tool {act.get('name', '')}", "kind": 3, "attributes": a_attrs})
+
+    return {
+        "resourceSpans": [
+            {
+                "resource": {"attributes": [{"key": "service.name", "value": {"stringValue": "aetheris-microbrains"}}]},
+                "scopeSpans": [{"scope": {"name": "aetheris.atif_v2"}, "spans": spans}],
+            }
+        ]
+    }
+
+
+def synthesize_atif_v2_from_otlp_spans(otlp_payload: Mapping[str, Any]) -> List[Dict[str, Any]]:
+    """Reconstruct ATIF v2.0 `trajectories` records from OTLP GenAI `resourceSpans`."""
+    from .atif_attestation import attach_otel_trace_extension
+    from .atif_v2_engine import ATIF_SCHEMA_VERSION, AtifEventStreamWriter, consolidate_atif_events, iter_atif_records
+    import io as _io
+
+    buf = _io.BytesIO()
+    writer = AtifEventStreamWriter(buf)
+    ev_idx = 0
+    seen_trajs: set[str] = set()
+    for rs in otlp_payload.get("resourceSpans") or []:
+        for ss in rs.get("scopeSpans") or []:
+            for sp in ss.get("spans") or []:
+                attrs = {
+                    str(a.get("key")): (
+                        a["value"].get("stringValue")
+                        if "stringValue" in (a.get("value") or {})
+                        else int(a["value"].get("intValue", 0))
+                    )
+                    for a in (sp.get("attributes") or [])
+                    if isinstance(a, Mapping)
+                }
+                op = str(attrs.get("gen_ai.operation.name") or "")
+                tid = str(attrs.get("aetheris.atif.trajectory_id") or sp.get("traceId") or "otel-traj")
+                sid = str(attrs.get("gen_ai.conversation.id") or "otel-session")
+                trace_id = str(sp.get("traceId") or "")
+                span_id = str(sp.get("spanId") or "")
+                if tid not in seen_trajs:
+                    seen_trajs.add(tid)
+                    ev_idx += 1
+                    tpayload: Dict[str, Any] = {"agent": {"name": "otel-import"}}
+                    if attrs.get("aetheris.atif.parent_trajectory_id"):
+                        tpayload["parent_trajectory_id"] = str(attrs["aetheris.atif.parent_trajectory_id"])
+                    if trace_id and span_id:
+                        attach_otel_trace_extension(tpayload, trace_id=trace_id, span_id=span_id)
+                    writer.write_event(event_id=f"otel-{ev_idx}", session_id=sid, trajectory_id=tid, payload_kind="trajectory", payload=tpayload)
+                if op == "chat":
+                    ev_idx += 1
+                    step_payload: Dict[str, Any] = {"source": "agent", "content": []}
+                    if "gen_ai.usage.input_tokens" in attrs or "gen_ai.usage.output_tokens" in attrs:
+                        step_payload["metrics"] = {
+                            "input_tokens": int(attrs.get("gen_ai.usage.input_tokens") or 0),
+                            "output_tokens": int(attrs.get("gen_ai.usage.output_tokens") or 0),
+                        }
+                    if trace_id and span_id:
+                        attach_otel_trace_extension(step_payload, trace_id=trace_id, span_id=span_id)
+                    writer.write_event(event_id=f"otel-{ev_idx}", session_id=sid, trajectory_id=tid, payload_kind="step", response_id=f"span_{span_id}", payload=step_payload)
+                elif op == "execute_tool":
+                    ev_idx += 1
+                    aid = str(attrs.get("gen_ai.tool.call.id") or f"call_{ev_idx}")
+                    act_payload: Dict[str, Any] = {
+                        "action_id": aid,
+                        "type": "tool",
+                        "name": str(attrs.get("gen_ai.tool.name") or "tool"),
+                        "is_error": "error.type" in attrs,
+                    }
+                    if trace_id and span_id:
+                        attach_otel_trace_extension(act_payload, trace_id=trace_id, span_id=span_id)
+                    writer.write_event(event_id=f"otel-{ev_idx}", session_id=sid, trajectory_id=tid, payload_kind="action", payload=act_payload)
+    writer.close()
+    parsed = list(iter_atif_records(buf.getvalue()))
+    if not parsed:
+        return [{"type": "meta", "meta": {"schema_version": ATIF_SCHEMA_VERSION, "document_type": "trajectories"}}]
+    return consolidate_atif_events(parsed)

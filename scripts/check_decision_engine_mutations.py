@@ -595,6 +595,82 @@ MUTATIONS: Tuple[Tuple[str, str, str, str], ...] = (
             "assert v == 3 and ok is False"
         ),
     ),
+    (
+        "atif_turn_machine_clears_sticky_action_error",
+        "core/native_rt_bridge.py",
+        "sticky_err = bool(prev_action_is_error) or bool(new_action_is_error)",
+        "sticky_err = bool(new_action_is_error)",
+        (
+            "from aetheris_microbrains.core.native_rt_bridge import eval_atif_turn_step_transition_py; "
+            "r = eval_atif_turn_step_transition_py(curr_state=1, event_kind=2, same_active_response_id=False, "
+            "matches_earlier_open_response_id=False, has_branch_jump=False, action_has_output_or_error=True, "
+            "prev_action_is_error=True, new_action_is_error=False, late_metrics_or_stop_only=False, "
+            "slice_has_modified_fields=False, slice_has_extensions=False, slice_has_signature=False, use_native=False); "
+            "assert r['sticky_is_error'] is True"
+        ),
+    ),
+    (
+        "atif_turn_machine_folds_across_modified_fields_barrier",
+        "core/native_rt_bridge.py",
+        "fold_barrier = bool(slice_has_modified_fields) or bool(slice_has_extensions) or bool(slice_has_signature)",
+        "fold_barrier = False",
+        (
+            "from aetheris_microbrains.core.native_rt_bridge import eval_atif_turn_step_transition_py; "
+            "r = eval_atif_turn_step_transition_py(curr_state=1, event_kind=1, same_active_response_id=True, "
+            "matches_earlier_open_response_id=False, has_branch_jump=False, action_has_output_or_error=False, "
+            "prev_action_is_error=False, new_action_is_error=False, late_metrics_or_stop_only=False, "
+            "slice_has_modified_fields=True, slice_has_extensions=False, slice_has_signature=False, use_native=False); "
+            "assert r['allow_content_fold'] is False"
+        ),
+    ),
+    (
+        "atif_redaction_precedence_allows_raw_secret_blob_digest",
+        "core/native_rt_bridge.py",
+        "if has_offloaded_blob and (int(raw_digest_lo64) & 0xFFFF_FFFF_FFFF_FFFF) == (int(blob_digest_lo64) & 0xFFFF_FFFF_FFFF_FFFF):",
+        "if False:",
+        (
+            "from aetheris_microbrains.core.native_rt_bridge import verify_atif_redaction_precedence_py; "
+            "v, ok = verify_atif_redaction_precedence_py(redaction_count=1, redact_seq=1, offload_seq=2, truncate_seq=3, "
+            "raw_digest_lo64=99, blob_digest_lo64=99, has_offloaded_blob=True, has_truncation=True, use_native=False); "
+            "assert v == 3 and ok is False"
+        ),
+    ),
+    (
+        "atif_inclusive_metrics_double_counts_copied_prefix_steps",
+        "core/native_rt_bridge.py",
+        "if step_belongs_to_copied_prefix:\n        return (0, True, pin, pout)",
+        "if False:\n        return (0, True, pin, pout)",
+        (
+            "from aetheris_microbrains.core.native_rt_bridge import verify_atif_inclusive_step_metrics_py; "
+            "v, ok, ni, no = verify_atif_inclusive_step_metrics_py(input_tokens=100, cache_read_tokens=0, cache_write_tokens=0, "
+            "output_tokens=50, reasoning_tokens=0, step_belongs_to_copied_prefix=True, prev_total_input=10, prev_total_output=20, use_native=False); "
+            "assert ok is True and ni == 10 and no == 20"
+        ),
+    ),
+    (
+        "atif_branch_seal_ignores_pruned_retry_branch",
+        "core/native_rt_bridge.py",
+        "int(recorded_branch_count) != int(observed_branch_count)",
+        "False",
+        (
+            "from aetheris_microbrains.core.native_rt_bridge import verify_atif_branch_completeness_seal_py; "
+            "v, ok = verify_atif_branch_completeness_seal_py(recorded_branch_count=2, observed_branch_count=1, "
+            "recorded_xor_lo64=5, recorded_xor_hi64=6, observed_xor_lo64=5, observed_xor_hi64=6, "
+            "event_chain_matches=True, archive_entry0_is_atif_jsonl=True, archive_has_unsafe_path_or_link=False, use_native=False); "
+            "assert v == 3 and ok is False"
+        ),
+    ),
+    (
+        "atif_archive_verifier_allows_dotdot_or_symlink_entry",
+        "core/atif_v2_engine.py",
+        'if ".." in norm_parts:',
+        'if False and ".." in norm_parts:',
+        (
+            "import tarfile; from aetheris_microbrains.core.atif_v2_engine import _is_unsafe_tar_member; "
+            "ti = tarfile.TarInfo('../evil'); "
+            "assert _is_unsafe_tar_member(ti) is True"
+        ),
+    ),
 )
 
 

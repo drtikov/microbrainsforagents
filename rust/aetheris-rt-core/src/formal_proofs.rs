@@ -7124,6 +7124,260 @@ mod kani_proofs {
         kani::cover!(base_sev <= 2 && cand_sev < base_sev && !ok, "goal_186_1");
         kani::cover!(ok && norm_q16 <= 81_920 && 81_920 >= Q16_ONE_U32, "goal_186_2");
     }
+
+    #[kani::proof]
+    fn proof_atif_turn_machine_sticky_error_and_nonfolding_barrier() {
+        use crate::atif_v2_conformance_and_attestation_tcb::{
+            eval_atif_turn_step_transition, ATIF_EV_AGENT_SLICE, ATIF_STATE_GENERATING,
+        };
+
+        let prev_err: bool = kani::any();
+        let new_err: bool = kani::any();
+        let has_mf: bool = kani::any();
+        let has_ext: bool = kani::any();
+        let has_sig: bool = kani::any();
+        let ev_kind: u8 = kani::any();
+
+        let dec = eval_atif_turn_step_transition(
+            ATIF_STATE_GENERATING,
+            ev_kind % 3,
+            true,
+            false,
+            false,
+            true,
+            prev_err,
+            new_err,
+            false,
+            has_mf,
+            has_ext,
+            has_sig,
+        );
+        assert_eq!(dec.verdict, 0);
+        if prev_err || new_err {
+            assert!(dec.sticky_is_error);
+        }
+        if has_mf || has_ext || has_sig {
+            assert!(!dec.allow_content_fold);
+        }
+        kani::cover!(
+            ev_kind % 3 == ATIF_EV_AGENT_SLICE && !dec.allow_content_fold && (has_mf || has_ext || has_sig),
+            "goal_187_1"
+        );
+        kani::cover!(ev_kind % 3 == ATIF_EV_AGENT_SLICE && dec.allow_content_fold, "goal_187_2");
+    }
+
+    #[kani::proof]
+    fn proof_atif_branch_jump_r10_always_splits_step_even_same_response_id() {
+        use crate::atif_v2_conformance_and_attestation_tcb::{
+            eval_atif_turn_step_transition, ATIF_EV_AGENT_SLICE,
+            ATIF_RULE_R10_BRANCH_FORCED_SPLIT, ATIF_STATE_GENERATING,
+        };
+
+        let curr_state: u8 = kani::any();
+        let same_resp: bool = kani::any();
+        let late_only: bool = kani::any();
+
+        let dec = eval_atif_turn_step_transition(
+            curr_state % 3,
+            ATIF_EV_AGENT_SLICE,
+            same_resp,
+            false,
+            true,
+            false,
+            false,
+            false,
+            late_only,
+            false,
+            false,
+            false,
+        );
+        assert_eq!(dec.verdict, 0);
+        assert_eq!(dec.rule_applied, ATIF_RULE_R10_BRANCH_FORCED_SPLIT);
+        assert_eq!(dec.next_state, ATIF_STATE_GENERATING);
+        assert!(dec.opens_new_step);
+        assert!(!dec.allow_content_fold);
+        kani::cover!(same_resp && dec.opens_new_step, "goal_188_1");
+        kani::cover!(!same_resp && curr_state % 3 == 2 && dec.opens_new_step, "goal_188_2");
+    }
+
+    #[kani::proof]
+    fn proof_atif_redaction_precedence_blocks_pre_redaction_blob_leak() {
+        use crate::atif_v2_conformance_and_attestation_tcb::verify_atif_redaction_precedence;
+
+        let red_cnt: u32 = kani::any();
+        let r_seq: u32 = kani::any();
+        let o_seq: u32 = kani::any();
+        let t_seq: u32 = kani::any();
+        let raw_d: u64 = kani::any();
+        let blob_d: u64 = kani::any();
+
+        let (v, ok) =
+            verify_atif_redaction_precedence(red_cnt, r_seq, o_seq, t_seq, raw_d, blob_d, true, true);
+        if ok {
+            assert_eq!(v, 0);
+            assert!(t_seq >= o_seq);
+            if red_cnt > 0 {
+                assert!(r_seq > 0);
+                assert!(o_seq > r_seq);
+                assert!(t_seq > r_seq);
+                assert_ne!(raw_d, blob_d);
+            }
+        }
+        kani::cover!(red_cnt > 0 && !ok && v == 2, "goal_189_1");
+        kani::cover!(red_cnt > 0 && ok && raw_d != blob_d, "goal_189_2");
+    }
+
+    #[kani::proof]
+    fn proof_atif_inclusive_metrics_reject_underflow_and_dedup_copied_prefix() {
+        use crate::atif_v2_conformance_and_attestation_tcb::verify_atif_inclusive_step_metrics;
+
+        let inp: u64 = kani::any();
+        let c_read: u64 = kani::any();
+        let c_write: u64 = kani::any();
+        let outp: u64 = kani::any();
+        let reas: u64 = kani::any();
+        let copied: bool = kani::any();
+        let prev_in: u64 = kani::any();
+        let prev_out: u64 = kani::any();
+
+        let (v, ok, n_in, n_out) =
+            verify_atif_inclusive_step_metrics(inp, c_read, c_write, outp, reas, copied, prev_in, prev_out);
+        if ok {
+            assert_eq!(v, 0);
+            assert!(outp >= reas);
+            if copied {
+                assert_eq!(n_in, prev_in);
+                assert_eq!(n_out, prev_out);
+            }
+        } else {
+            assert_eq!(n_in, prev_in);
+            assert_eq!(n_out, prev_out);
+        }
+        kani::cover!(ok && copied && inp > 0, "goal_190_1");
+        kani::cover!(!ok && (v == 2 || v == 3), "goal_190_2");
+    }
+
+    #[kani::proof]
+    fn proof_atif_branch_completeness_seal_catches_any_pruned_branch_or_xor_drift() {
+        use crate::atif_v2_conformance_and_attestation_tcb::verify_atif_branch_completeness_seal;
+
+        let rec_cnt: u32 = kani::any();
+        let obs_cnt: u32 = kani::any();
+        let rec_lo: u64 = kani::any();
+        let rec_hi: u64 = kani::any();
+        let obs_lo: u64 = kani::any();
+        let obs_hi: u64 = kani::any();
+
+        let (v, ok) = verify_atif_branch_completeness_seal(
+            rec_cnt, obs_cnt, rec_lo, rec_hi, obs_lo, obs_hi, true, true, false,
+        );
+        if ok {
+            assert_eq!(v, 0);
+            assert_eq!(rec_cnt, obs_cnt);
+            assert_eq!(rec_lo, obs_lo);
+            assert_eq!(rec_hi, obs_hi);
+        } else {
+            assert_eq!(v, 3);
+        }
+        kani::cover!(rec_cnt != obs_cnt && !ok, "goal_191_1");
+        kani::cover!(ok && rec_cnt > 0, "goal_191_2");
+    }
+
+    #[kani::proof]
+    fn proof_atif_archive_containment_rejects_traversal_link_or_misordered_entry0() {
+        use crate::atif_v2_conformance_and_attestation_tcb::verify_atif_branch_completeness_seal;
+
+        let entry0_ok: bool = kani::any();
+        let unsafe_path: bool = kani::any();
+        let chain_ok: bool = kani::any();
+        let cnt: u32 = kani::any();
+
+        let (v, ok) = verify_atif_branch_completeness_seal(
+            cnt, cnt, 42, 99, 42, 99, chain_ok, entry0_ok, unsafe_path,
+        );
+        if !entry0_ok || unsafe_path {
+            assert!(!ok && v == 1);
+        } else if !chain_ok {
+            assert!(!ok && v == 2);
+        } else {
+            assert!(ok && v == 0);
+        }
+        kani::cover!(!ok && v == 1, "goal_192_1");
+        kani::cover!(ok && cnt > 0, "goal_192_2");
+    }
+
+    #[kani::proof]
+    fn proof_atif_observed_turn_r9_only_attaches_late_metrics_else_r8_splits() {
+        use crate::atif_v2_conformance_and_attestation_tcb::{
+            eval_atif_turn_step_transition, ATIF_EV_AGENT_SLICE,
+            ATIF_RULE_R8_NEW_TURN_AFTER_OBS, ATIF_RULE_R9_LATE_METRICS_ATTACH,
+            ATIF_STATE_GENERATING, ATIF_STATE_OBSERVED,
+        };
+
+        let same_resp: bool = kani::any();
+        let late_only: bool = kani::any();
+        let ev_tag: u8 = kani::any();
+        let _ = ev_tag;
+
+        let dec = eval_atif_turn_step_transition(
+            ATIF_STATE_OBSERVED,
+            ATIF_EV_AGENT_SLICE,
+            same_resp,
+            false,
+            false,
+            false,
+            false,
+            false,
+            late_only,
+            false,
+            false,
+            false,
+        );
+        assert_eq!(dec.verdict, 0);
+        if same_resp && late_only {
+            assert_eq!(dec.rule_applied, ATIF_RULE_R9_LATE_METRICS_ATTACH);
+            assert_eq!(dec.next_state, ATIF_STATE_OBSERVED);
+            assert!(!dec.opens_new_step);
+        } else {
+            assert_eq!(dec.rule_applied, ATIF_RULE_R8_NEW_TURN_AFTER_OBS);
+            assert_eq!(dec.next_state, ATIF_STATE_GENERATING);
+            assert!(dec.opens_new_step);
+        }
+        kani::cover!(dec.rule_applied == ATIF_RULE_R9_LATE_METRICS_ATTACH, "goal_193_1");
+        kani::cover!(dec.rule_applied == ATIF_RULE_R8_NEW_TURN_AFTER_OBS, "goal_193_2");
+    }
+
+    #[kani::proof]
+    fn proof_compositional_atif_consolidation_redaction_metrics_and_seal_pipeline() {
+        use crate::atif_v2_conformance_and_attestation_tcb::{
+            eval_atif_turn_step_transition, verify_atif_branch_completeness_seal,
+            verify_atif_inclusive_step_metrics, verify_atif_redaction_precedence,
+            ATIF_EV_AGENT_SLICE, ATIF_STATE_GENERATING,
+        };
+
+        let r_seq: u32 = kani::any();
+        let o_seq: u32 = kani::any();
+        let inp: u64 = kani::any();
+        let c_read: u64 = kani::any();
+        let rec_b: u32 = kani::any();
+        let obs_b: u32 = kani::any();
+
+        let td = eval_atif_turn_step_transition(
+            ATIF_STATE_GENERATING, ATIF_EV_AGENT_SLICE, true, false, false, false, true, false, false, true, false, false,
+        );
+        let (_, r_ok) = verify_atif_redaction_precedence(1, r_seq, o_seq, o_seq.saturating_add(1), 100, 200, true, true);
+        let (_, m_ok, n_in, _) = verify_atif_inclusive_step_metrics(inp, c_read, 0, 10, 5, false, 0, 0);
+        let (_, s_ok) = verify_atif_branch_completeness_seal(rec_b, obs_b, 5, 6, 5, 6, true, true, false);
+
+        if r_ok && m_ok && s_ok {
+            assert!(td.sticky_is_error && !td.allow_content_fold);
+            assert!(r_seq > 0 && o_seq > r_seq);
+            assert!(n_in >= c_read);
+            assert_eq!(rec_b, obs_b);
+        }
+        kani::cover!(r_ok && m_ok && s_ok, "goal_194_1");
+        kani::cover!(!(r_ok && m_ok && s_ok), "goal_194_2");
+    }
 }
 
 #[cfg(test)]
@@ -8503,5 +8757,53 @@ mod tests {
         assert_eq!(eval_counterfactual_verdict_non_weakening(0, 0, true, false, false, 65_536, 81_920).0, 2);
         assert_eq!(eval_counterfactual_verdict_non_weakening(0, 0, false, false, true, 65_536, 81_920).0, 4);
         assert_eq!(eval_counterfactual_verdict_non_weakening(0, 0, false, false, false, 90_000, 81_920).0, 5);
+    }
+
+    #[test]
+    fn v063_atif_v2_conformance_and_attestation_properties() {
+        use crate::atif_v2_conformance_and_attestation_tcb::{
+            eval_atif_turn_step_transition, verify_atif_branch_completeness_seal,
+            verify_atif_inclusive_step_metrics, verify_atif_redaction_precedence,
+            ATIF_EV_ACTION_UPDATE, ATIF_EV_AGENT_SLICE, ATIF_RULE_R10_BRANCH_FORCED_SPLIT,
+            ATIF_RULE_R2_ACTION_MERGE, ATIF_RULE_R7_COALESCE_SAME_TURN,
+            ATIF_RULE_R8_NEW_TURN_AFTER_OBS, ATIF_RULE_R9_LATE_METRICS_ATTACH,
+            ATIF_STATE_GENERATING, ATIF_STATE_IDLE, ATIF_STATE_OBSERVED,
+        };
+
+        assert_eq!(
+            eval_atif_turn_step_transition(ATIF_STATE_IDLE, ATIF_EV_ACTION_UPDATE, false, false, false, true, false, false, false, false, false, false).verdict,
+            2
+        );
+        let r7_fold = eval_atif_turn_step_transition(ATIF_STATE_GENERATING, ATIF_EV_AGENT_SLICE, true, false, false, false, false, false, false, false, false, false);
+        assert_eq!(r7_fold.rule_applied, ATIF_RULE_R7_COALESCE_SAME_TURN);
+        assert!(r7_fold.allow_content_fold);
+        let r7_bar = eval_atif_turn_step_transition(ATIF_STATE_GENERATING, ATIF_EV_AGENT_SLICE, true, false, false, false, false, false, false, true, false, false);
+        assert!(!r7_bar.allow_content_fold);
+        let r2 = eval_atif_turn_step_transition(ATIF_STATE_GENERATING, ATIF_EV_ACTION_UPDATE, false, false, false, true, true, false, false, false, false, false);
+        assert_eq!(r2.rule_applied, ATIF_RULE_R2_ACTION_MERGE);
+        assert_eq!(r2.next_state, ATIF_STATE_OBSERVED);
+        assert!(r2.sticky_is_error);
+        let r9 = eval_atif_turn_step_transition(ATIF_STATE_OBSERVED, ATIF_EV_AGENT_SLICE, true, false, false, false, false, false, true, false, false, false);
+        assert_eq!(r9.rule_applied, ATIF_RULE_R9_LATE_METRICS_ATTACH);
+        let r8 = eval_atif_turn_step_transition(ATIF_STATE_OBSERVED, ATIF_EV_AGENT_SLICE, true, false, false, false, false, false, false, false, false, false);
+        assert_eq!(r8.rule_applied, ATIF_RULE_R8_NEW_TURN_AFTER_OBS);
+        let r10 = eval_atif_turn_step_transition(ATIF_STATE_OBSERVED, ATIF_EV_AGENT_SLICE, true, false, true, false, false, false, true, false, false, false);
+        assert_eq!(r10.rule_applied, ATIF_RULE_R10_BRANCH_FORCED_SPLIT);
+
+        assert_eq!(verify_atif_redaction_precedence(1, 1, 2, 3, 10, 20, true, true), (0, true));
+        assert_eq!(verify_atif_redaction_precedence(1, 2, 1, 3, 10, 20, true, true), (2, false));
+        assert_eq!(verify_atif_redaction_precedence(1, 1, 2, 3, 10, 10, true, true), (3, false));
+        assert_eq!(verify_atif_redaction_precedence(1, 2, 3, 1, 10, 20, true, true), (4, false));
+        assert_eq!(verify_atif_redaction_precedence(0, 0, 3, 2, 10, 20, true, true), (5, false));
+
+        assert_eq!(verify_atif_inclusive_step_metrics(100, 30, 20, 40, 10, false, 10, 20), (0, true, 110, 60));
+        assert_eq!(verify_atif_inclusive_step_metrics(100, 30, 20, 40, 10, true, 10, 20), (0, true, 10, 20));
+        assert_eq!(verify_atif_inclusive_step_metrics(40, 30, 20, 40, 10, false, 10, 20).0, 2);
+        assert_eq!(verify_atif_inclusive_step_metrics(100, 0, 0, 5, 10, false, 10, 20).0, 3);
+
+        assert_eq!(verify_atif_branch_completeness_seal(2, 2, 1, 2, 1, 2, true, true, false), (0, true));
+        assert_eq!(verify_atif_branch_completeness_seal(2, 2, 1, 2, 1, 2, true, false, false), (1, false));
+        assert_eq!(verify_atif_branch_completeness_seal(2, 2, 1, 2, 1, 2, false, true, false), (2, false));
+        assert_eq!(verify_atif_branch_completeness_seal(2, 1, 1, 2, 1, 2, true, true, false), (3, false));
     }
 }

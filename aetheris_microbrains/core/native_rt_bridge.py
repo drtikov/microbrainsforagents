@@ -18,7 +18,7 @@ from typing import Any, Dict, List, Optional, Sequence, Tuple
 
 from .rust_shim import find_aetheris_gate_cdylib
 
-EXPECTED_RT_ABI_VERSION = 0x003E0001
+EXPECTED_RT_ABI_VERSION = 0x003F0001
 
 
 def _i128_to_parts(val: int) -> Tuple[int, int]:
@@ -4716,6 +4716,155 @@ class NativeRTCoreBridge:
         )
         return verdict, bool(out_ok.value)
 
+    def eval_atif_turn_step_transition(
+        self,
+        *,
+        curr_state: int,
+        event_kind: int,
+        same_active_response_id: bool,
+        matches_earlier_open_response_id: bool,
+        has_branch_jump: bool,
+        action_has_output_or_error: bool,
+        prev_action_is_error: bool,
+        new_action_is_error: bool,
+        late_metrics_or_stop_only: bool,
+        slice_has_modified_fields: bool,
+        slice_has_extensions: bool,
+        slice_has_signature: bool,
+    ) -> Dict[str, Any]:
+        self.call_count += 1
+        self.last_symbol = "aetheris_eval_atif_turn_step_transition"
+        out_next = ctypes.c_uint8(0)
+        out_rule = ctypes.c_uint8(0)
+        out_open = ctypes.c_uint8(0)
+        out_fold = ctypes.c_uint8(0)
+        out_err = ctypes.c_uint8(0)
+        verdict = int(
+            self._lib.aetheris_eval_atif_turn_step_transition(
+                int(curr_state) & 0xFF,
+                int(event_kind) & 0xFF,
+                1 if same_active_response_id else 0,
+                1 if matches_earlier_open_response_id else 0,
+                1 if has_branch_jump else 0,
+                1 if action_has_output_or_error else 0,
+                1 if prev_action_is_error else 0,
+                1 if new_action_is_error else 0,
+                1 if late_metrics_or_stop_only else 0,
+                1 if slice_has_modified_fields else 0,
+                1 if slice_has_extensions else 0,
+                1 if slice_has_signature else 0,
+                ctypes.byref(out_next),
+                ctypes.byref(out_rule),
+                ctypes.byref(out_open),
+                ctypes.byref(out_fold),
+                ctypes.byref(out_err),
+            )
+        )
+        return {
+            "verdict": verdict,
+            "next_state": int(out_next.value),
+            "rule_applied": int(out_rule.value),
+            "opens_new_step": bool(out_open.value),
+            "allow_content_fold": bool(out_fold.value),
+            "sticky_is_error": bool(out_err.value),
+        }
+
+    def verify_atif_redaction_precedence(
+        self,
+        *,
+        redaction_count: int,
+        redact_seq: int,
+        offload_seq: int,
+        truncate_seq: int,
+        raw_digest_lo64: int,
+        blob_digest_lo64: int,
+        has_offloaded_blob: bool,
+        has_truncation: bool,
+    ) -> Tuple[int, bool]:
+        self.call_count += 1
+        self.last_symbol = "aetheris_verify_atif_redaction_precedence"
+        out_ok = ctypes.c_uint8(0)
+        verdict = int(
+            self._lib.aetheris_verify_atif_redaction_precedence(
+                int(redaction_count) & 0xFFFF_FFFF,
+                int(redact_seq) & 0xFFFF_FFFF,
+                int(offload_seq) & 0xFFFF_FFFF,
+                int(truncate_seq) & 0xFFFF_FFFF,
+                int(raw_digest_lo64) & 0xFFFF_FFFF_FFFF_FFFF,
+                int(blob_digest_lo64) & 0xFFFF_FFFF_FFFF_FFFF,
+                1 if has_offloaded_blob else 0,
+                1 if has_truncation else 0,
+                ctypes.byref(out_ok),
+            )
+        )
+        return verdict, bool(out_ok.value)
+
+    def verify_atif_inclusive_step_metrics(
+        self,
+        *,
+        input_tokens: int,
+        cache_read_tokens: int,
+        cache_write_tokens: int,
+        output_tokens: int,
+        reasoning_tokens: int,
+        step_belongs_to_copied_prefix: bool,
+        prev_total_input: int,
+        prev_total_output: int,
+    ) -> Tuple[int, bool, int, int]:
+        self.call_count += 1
+        self.last_symbol = "aetheris_verify_atif_inclusive_step_metrics"
+        out_ok = ctypes.c_uint8(0)
+        out_in = ctypes.c_uint64(0)
+        out_out = ctypes.c_uint64(0)
+        verdict = int(
+            self._lib.aetheris_verify_atif_inclusive_step_metrics(
+                int(input_tokens) & 0xFFFF_FFFF_FFFF_FFFF,
+                int(cache_read_tokens) & 0xFFFF_FFFF_FFFF_FFFF,
+                int(cache_write_tokens) & 0xFFFF_FFFF_FFFF_FFFF,
+                int(output_tokens) & 0xFFFF_FFFF_FFFF_FFFF,
+                int(reasoning_tokens) & 0xFFFF_FFFF_FFFF_FFFF,
+                1 if step_belongs_to_copied_prefix else 0,
+                int(prev_total_input) & 0xFFFF_FFFF_FFFF_FFFF,
+                int(prev_total_output) & 0xFFFF_FFFF_FFFF_FFFF,
+                ctypes.byref(out_ok),
+                ctypes.byref(out_in),
+                ctypes.byref(out_out),
+            )
+        )
+        return verdict, bool(out_ok.value), int(out_in.value), int(out_out.value)
+
+    def verify_atif_branch_completeness_seal(
+        self,
+        *,
+        recorded_branch_count: int,
+        observed_branch_count: int,
+        recorded_xor_lo64: int,
+        recorded_xor_hi64: int,
+        observed_xor_lo64: int,
+        observed_xor_hi64: int,
+        event_chain_matches: bool,
+        archive_entry0_is_atif_jsonl: bool,
+        archive_has_unsafe_path_or_link: bool,
+    ) -> Tuple[int, bool]:
+        self.call_count += 1
+        self.last_symbol = "aetheris_verify_atif_branch_completeness_seal"
+        out_ok = ctypes.c_uint8(0)
+        verdict = int(
+            self._lib.aetheris_verify_atif_branch_completeness_seal(
+                int(recorded_branch_count) & 0xFFFF_FFFF,
+                int(observed_branch_count) & 0xFFFF_FFFF,
+                int(recorded_xor_lo64) & 0xFFFF_FFFF_FFFF_FFFF,
+                int(recorded_xor_hi64) & 0xFFFF_FFFF_FFFF_FFFF,
+                int(observed_xor_lo64) & 0xFFFF_FFFF_FFFF_FFFF,
+                int(observed_xor_hi64) & 0xFFFF_FFFF_FFFF_FFFF,
+                1 if event_chain_matches else 0,
+                1 if archive_entry0_is_atif_jsonl else 0,
+                1 if archive_has_unsafe_path_or_link else 0,
+                ctypes.byref(out_ok),
+            )
+        )
+        return verdict, bool(out_ok.value)
+
 
 def _bind_symbols(lib: ctypes.CDLL) -> Optional[int]:
     if not hasattr(lib, "aetheris_rt_abi_version"):
@@ -4812,6 +4961,10 @@ def _bind_symbols(lib: ctypes.CDLL) -> Optional[int]:
         "aetheris_eval_capture_point_convex_polygon_viability",
         "aetheris_eval_lipschitz_latent_cbf_step",
         "aetheris_eval_counterfactual_verdict_non_weakening",
+        "aetheris_eval_atif_turn_step_transition",
+        "aetheris_verify_atif_redaction_precedence",
+        "aetheris_verify_atif_inclusive_step_metrics",
+        "aetheris_verify_atif_branch_completeness_seal",
     )
     for sym in required:
         if not hasattr(lib, sym):
@@ -5539,6 +5692,30 @@ def _bind_symbols(lib: ctypes.CDLL) -> Optional[int]:
         ctypes.c_uint8, ctypes.c_uint32, ctypes.c_uint32, u8_p,
     ]
     lib.aetheris_eval_counterfactual_verdict_non_weakening.restype = ctypes.c_uint8
+    lib.aetheris_eval_atif_turn_step_transition.argtypes = [
+        ctypes.c_uint8, ctypes.c_uint8, ctypes.c_uint8, ctypes.c_uint8,
+        ctypes.c_uint8, ctypes.c_uint8, ctypes.c_uint8, ctypes.c_uint8,
+        ctypes.c_uint8, ctypes.c_uint8, ctypes.c_uint8, ctypes.c_uint8,
+        u8_p, u8_p, u8_p, u8_p, u8_p,
+    ]
+    lib.aetheris_eval_atif_turn_step_transition.restype = ctypes.c_uint8
+    lib.aetheris_verify_atif_redaction_precedence.argtypes = [
+        ctypes.c_uint32, ctypes.c_uint32, ctypes.c_uint32, ctypes.c_uint32,
+        ctypes.c_uint64, ctypes.c_uint64, ctypes.c_uint8, ctypes.c_uint8, u8_p,
+    ]
+    lib.aetheris_verify_atif_redaction_precedence.restype = ctypes.c_uint8
+    lib.aetheris_verify_atif_inclusive_step_metrics.argtypes = [
+        ctypes.c_uint64, ctypes.c_uint64, ctypes.c_uint64, ctypes.c_uint64,
+        ctypes.c_uint64, ctypes.c_uint8, ctypes.c_uint64, ctypes.c_uint64,
+        u8_p, u64_p, u64_p,
+    ]
+    lib.aetheris_verify_atif_inclusive_step_metrics.restype = ctypes.c_uint8
+    lib.aetheris_verify_atif_branch_completeness_seal.argtypes = [
+        ctypes.c_uint32, ctypes.c_uint32, ctypes.c_uint64, ctypes.c_uint64,
+        ctypes.c_uint64, ctypes.c_uint64, ctypes.c_uint8, ctypes.c_uint8,
+        ctypes.c_uint8, u8_p,
+    ]
+    lib.aetheris_verify_atif_branch_completeness_seal.restype = ctypes.c_uint8
     return ver
 
 
@@ -7770,4 +7947,203 @@ def eval_counterfactual_verdict_non_weakening_py(
         return (4, False)
     if int(norm_ratio_q16) > mr:
         return (5, False)
+    return (0, True)
+
+
+def eval_atif_turn_step_transition_py(
+    *,
+    curr_state: int,
+    event_kind: int,
+    same_active_response_id: bool,
+    matches_earlier_open_response_id: bool,
+    has_branch_jump: bool,
+    action_has_output_or_error: bool,
+    prev_action_is_error: bool,
+    new_action_is_error: bool,
+    late_metrics_or_stop_only: bool,
+    slice_has_modified_fields: bool,
+    slice_has_extensions: bool,
+    slice_has_signature: bool,
+    use_native: bool = True,
+    bridge: Optional[NativeRTCoreBridge] = None,
+) -> Dict[str, Any]:
+    """Bit-exact Python/Rust dispatcher for ATIF v2.0 Phase-2 turn transitions (`R2`–`R10`)."""
+    if use_native:
+        eff_bridge = bridge if bridge is not None else get_native_rt_bridge()
+        if eff_bridge is not None:
+            return eff_bridge.eval_atif_turn_step_transition(
+                curr_state=curr_state,
+                event_kind=event_kind,
+                same_active_response_id=same_active_response_id,
+                matches_earlier_open_response_id=matches_earlier_open_response_id,
+                has_branch_jump=has_branch_jump,
+                action_has_output_or_error=action_has_output_or_error,
+                prev_action_is_error=prev_action_is_error,
+                new_action_is_error=new_action_is_error,
+                late_metrics_or_stop_only=late_metrics_or_stop_only,
+                slice_has_modified_fields=slice_has_modified_fields,
+                slice_has_extensions=slice_has_extensions,
+                slice_has_signature=slice_has_signature,
+            )
+    cs = int(curr_state)
+    ek = int(event_kind)
+    sticky_err = bool(prev_action_is_error) or bool(new_action_is_error)
+    if cs < 0 or cs > 2 or ek < 0 or ek > 2:
+        return {"verdict": 1, "next_state": 0, "rule_applied": 0, "opens_new_step": False, "allow_content_fold": False, "sticky_is_error": sticky_err}
+    fold_barrier = bool(slice_has_modified_fields) or bool(slice_has_extensions) or bool(slice_has_signature)
+    if ek == 0:
+        return {"verdict": 0, "next_state": 0, "rule_applied": 3, "opens_new_step": True, "allow_content_fold": False, "sticky_is_error": sticky_err}
+    if ek == 2:
+        if cs == 0:
+            return {"verdict": 2, "next_state": 0, "rule_applied": 0, "opens_new_step": False, "allow_content_fold": False, "sticky_is_error": sticky_err}
+        ns = 2 if (cs == 2 or bool(action_has_output_or_error)) else 1
+        return {"verdict": 0, "next_state": ns, "rule_applied": 2, "opens_new_step": False, "allow_content_fold": False, "sticky_is_error": sticky_err}
+    if has_branch_jump:
+        return {"verdict": 0, "next_state": 1, "rule_applied": 10, "opens_new_step": True, "allow_content_fold": False, "sticky_is_error": sticky_err}
+    if cs == 0:
+        return {"verdict": 0, "next_state": 1, "rule_applied": 6, "opens_new_step": True, "allow_content_fold": False, "sticky_is_error": sticky_err}
+    if cs == 1:
+        if same_active_response_id:
+            return {"verdict": 0, "next_state": 1, "rule_applied": 7, "opens_new_step": False, "allow_content_fold": (not fold_barrier), "sticky_is_error": sticky_err}
+        if matches_earlier_open_response_id:
+            return {"verdict": 0, "next_state": 1, "rule_applied": 5, "opens_new_step": False, "allow_content_fold": (not fold_barrier), "sticky_is_error": sticky_err}
+        return {"verdict": 0, "next_state": 1, "rule_applied": 6, "opens_new_step": True, "allow_content_fold": False, "sticky_is_error": sticky_err}
+    if same_active_response_id and late_metrics_or_stop_only:
+        return {"verdict": 0, "next_state": 2, "rule_applied": 9, "opens_new_step": False, "allow_content_fold": False, "sticky_is_error": sticky_err}
+    if (not same_active_response_id) and matches_earlier_open_response_id:
+        return {"verdict": 0, "next_state": 2, "rule_applied": 5, "opens_new_step": False, "allow_content_fold": (not fold_barrier), "sticky_is_error": sticky_err}
+    return {"verdict": 0, "next_state": 1, "rule_applied": 8, "opens_new_step": True, "allow_content_fold": False, "sticky_is_error": sticky_err}
+
+
+def verify_atif_redaction_precedence_py(
+    *,
+    redaction_count: int,
+    redact_seq: int,
+    offload_seq: int,
+    truncate_seq: int,
+    raw_digest_lo64: int,
+    blob_digest_lo64: int,
+    has_offloaded_blob: bool,
+    has_truncation: bool,
+    use_native: bool = True,
+    bridge: Optional[NativeRTCoreBridge] = None,
+) -> Tuple[int, bool]:
+    """Bit-exact Python/Rust dispatcher for ATIF v2.0 `REDACT -> OFFLOAD -> TRUNCATE` ordering."""
+    if use_native:
+        eff_bridge = bridge if bridge is not None else get_native_rt_bridge()
+        if eff_bridge is not None:
+            return eff_bridge.verify_atif_redaction_precedence(
+                redaction_count=redaction_count,
+                redact_seq=redact_seq,
+                offload_seq=offload_seq,
+                truncate_seq=truncate_seq,
+                raw_digest_lo64=raw_digest_lo64,
+                blob_digest_lo64=blob_digest_lo64,
+                has_offloaded_blob=has_offloaded_blob,
+                has_truncation=has_truncation,
+            )
+    rc = int(redaction_count)
+    rs = int(redact_seq)
+    osq = int(offload_seq)
+    tsq = int(truncate_seq)
+    if rc > 0:
+        if has_offloaded_blob and (rs == 0 or osq <= rs):
+            return (2, False)
+        if has_offloaded_blob and (int(raw_digest_lo64) & 0xFFFF_FFFF_FFFF_FFFF) == (int(blob_digest_lo64) & 0xFFFF_FFFF_FFFF_FFFF):
+            return (3, False)
+        if has_truncation and (rs == 0 or tsq <= rs):
+            return (4, False)
+    if has_offloaded_blob and has_truncation and tsq < osq:
+        return (5, False)
+    return (0, True)
+
+
+def verify_atif_inclusive_step_metrics_py(
+    *,
+    input_tokens: int,
+    cache_read_tokens: int,
+    cache_write_tokens: int,
+    output_tokens: int,
+    reasoning_tokens: int,
+    step_belongs_to_copied_prefix: bool,
+    prev_total_input: int,
+    prev_total_output: int,
+    use_native: bool = True,
+    bridge: Optional[NativeRTCoreBridge] = None,
+) -> Tuple[int, bool, int, int]:
+    """Bit-exact Python/Rust dispatcher for ATIF v2.0 inclusive tokens & copied-prefix dedup."""
+    if use_native:
+        eff_bridge = bridge if bridge is not None else get_native_rt_bridge()
+        if eff_bridge is not None:
+            return eff_bridge.verify_atif_inclusive_step_metrics(
+                input_tokens=input_tokens,
+                cache_read_tokens=cache_read_tokens,
+                cache_write_tokens=cache_write_tokens,
+                output_tokens=output_tokens,
+                reasoning_tokens=reasoning_tokens,
+                step_belongs_to_copied_prefix=step_belongs_to_copied_prefix,
+                prev_total_input=prev_total_input,
+                prev_total_output=prev_total_output,
+            )
+    u64_max = (1 << 64) - 1
+    inp = int(input_tokens)
+    cr = int(cache_read_tokens)
+    cw = int(cache_write_tokens)
+    outp = int(output_tokens)
+    reas = int(reasoning_tokens)
+    pin = int(prev_total_input)
+    pout = int(prev_total_output)
+    if inp < 0 or cr < 0 or cw < 0 or outp < 0 or reas < 0 or pin < 0 or pout < 0:
+        return (2, False, max(0, pin), max(0, pout))
+    if cr + cw > u64_max or inp < cr + cw:
+        return (2, False, pin, pout)
+    if outp < reas:
+        return (3, False, pin, pout)
+    if step_belongs_to_copied_prefix:
+        return (0, True, pin, pout)
+    if pin + inp > u64_max or pout + outp > u64_max:
+        return (1, False, pin, pout)
+    return (0, True, pin + inp, pout + outp)
+
+
+def verify_atif_branch_completeness_seal_py(
+    *,
+    recorded_branch_count: int,
+    observed_branch_count: int,
+    recorded_xor_lo64: int,
+    recorded_xor_hi64: int,
+    observed_xor_lo64: int,
+    observed_xor_hi64: int,
+    event_chain_matches: bool,
+    archive_entry0_is_atif_jsonl: bool,
+    archive_has_unsafe_path_or_link: bool,
+    use_native: bool = True,
+    bridge: Optional[NativeRTCoreBridge] = None,
+) -> Tuple[int, bool]:
+    """Bit-exact Python/Rust dispatcher for ATIF v2.0 branch seal & archive containment."""
+    if use_native:
+        eff_bridge = bridge if bridge is not None else get_native_rt_bridge()
+        if eff_bridge is not None:
+            return eff_bridge.verify_atif_branch_completeness_seal(
+                recorded_branch_count=recorded_branch_count,
+                observed_branch_count=observed_branch_count,
+                recorded_xor_lo64=recorded_xor_lo64,
+                recorded_xor_hi64=recorded_xor_hi64,
+                observed_xor_lo64=observed_xor_lo64,
+                observed_xor_hi64=observed_xor_hi64,
+                event_chain_matches=event_chain_matches,
+                archive_entry0_is_atif_jsonl=archive_entry0_is_atif_jsonl,
+                archive_has_unsafe_path_or_link=archive_has_unsafe_path_or_link,
+            )
+    if archive_has_unsafe_path_or_link or not archive_entry0_is_atif_jsonl:
+        return (1, False)
+    mask64 = 0xFFFF_FFFF_FFFF_FFFF
+    if (
+        int(recorded_branch_count) != int(observed_branch_count)
+        or (int(recorded_xor_lo64) & mask64) != (int(observed_xor_lo64) & mask64)
+        or (int(recorded_xor_hi64) & mask64) != (int(observed_xor_hi64) & mask64)
+    ):
+        return (3, False)
+    if not event_chain_matches:
+        return (2, False)
     return (0, True)

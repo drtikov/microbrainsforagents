@@ -57,7 +57,7 @@ int32_t aetheris_rt_motor_pd_step(
     int32_t *out_brownout_intervened
 );
 
-/** Returns the packed v0.62.0 C-ABI version (`0x003E0001u`). */
+/** Returns the packed v0.63.0 C-ABI version (`0x003F0001u`). */
 uint32_t aetheris_rt_abi_version(void);
 
 /** Evaluate quintic minimum-jerk blend kernel alpha(s), alpha'(s), alpha''(s) on s in [0, 1]. */
@@ -823,6 +823,69 @@ uint8_t aetheris_eval_counterfactual_verdict_non_weakening(
     uint32_t norm_ratio_q16,
     uint32_t max_norm_ratio_q16,
     uint8_t *out_permitted
+);
+
+/** ATIF v2.0 Phase-2 turn-machine transition verifier R2-R10 (v0.63.0). */
+uint8_t aetheris_eval_atif_turn_step_transition(
+    uint8_t curr_state,
+    uint8_t event_kind,
+    uint8_t same_active_response_id,
+    uint8_t matches_earlier_open_response_id,
+    uint8_t has_branch_jump,
+    uint8_t action_has_output_or_error,
+    uint8_t prev_action_is_error,
+    uint8_t new_action_is_error,
+    uint8_t late_metrics_or_stop_only,
+    uint8_t slice_has_modified_fields,
+    uint8_t slice_has_extensions,
+    uint8_t slice_has_signature,
+    uint8_t *out_next_state,
+    uint8_t *out_rule_applied,
+    uint8_t *out_opens_new_step,
+    uint8_t *out_allow_content_fold,
+    uint8_t *out_sticky_is_error
+);
+
+/** ATIF v2.0 redaction-before-offloading and truncation precedence verifier (v0.63.0). */
+uint8_t aetheris_verify_atif_redaction_precedence(
+    uint32_t redaction_count,
+    uint32_t redact_seq,
+    uint32_t offload_seq,
+    uint32_t truncate_seq,
+    uint64_t raw_digest_lo64,
+    uint64_t blob_digest_lo64,
+    uint8_t has_offloaded_blob,
+    uint8_t has_truncation,
+    uint8_t *out_ok
+);
+
+/** ATIF v2.0 inclusive token accounting and copied-prefix deduplication verifier (v0.63.0). */
+uint8_t aetheris_verify_atif_inclusive_step_metrics(
+    uint64_t input_tokens,
+    uint64_t cache_read_tokens,
+    uint64_t cache_write_tokens,
+    uint64_t output_tokens,
+    uint64_t reasoning_tokens,
+    uint8_t step_belongs_to_copied_prefix,
+    uint64_t prev_total_input,
+    uint64_t prev_total_output,
+    uint8_t *out_ok,
+    uint64_t *out_next_total_input,
+    uint64_t *out_next_total_output
+);
+
+/** ATIF v2.0 branch-completeness seal and archive containment verifier (v0.63.0). */
+uint8_t aetheris_verify_atif_branch_completeness_seal(
+    uint32_t recorded_branch_count,
+    uint32_t observed_branch_count,
+    uint64_t recorded_xor_lo64,
+    uint64_t recorded_xor_hi64,
+    uint64_t observed_xor_lo64,
+    uint64_t observed_xor_hi64,
+    uint8_t event_chain_matches,
+    uint8_t archive_entry0_is_atif_jsonl,
+    uint8_t archive_has_unsafe_path_or_link,
+    uint8_t *out_ok
 );
 
 #ifdef __cplusplus

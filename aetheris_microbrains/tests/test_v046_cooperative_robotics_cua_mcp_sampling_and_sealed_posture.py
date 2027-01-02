@@ -54,11 +54,11 @@ REPO_ROOT = Path(__file__).resolve().parents[2]
 
 
 def test_v046_version_abi_and_native_rust_parity() -> None:
-    assert mb.__version__ == "0.62.0"
-    assert EXPECTED_RT_ABI_VERSION == 0x003E0001
+    assert mb.__version__ == "0.63.0"
+    assert EXPECTED_RT_ABI_VERSION == 0x003F0001
     bridge = get_native_rt_bridge()
     if bridge is not None:
-        assert bridge.abi_version == 0x003E0001
+        assert bridge.abi_version == 0x003F0001
         before = bridge.call_count
         assert bridge.verify_bimanual_wrench(
             f_squeeze_milli_n=80_000, static_tan_milli_n=19_620, dyn_tan_milli_n=24_000,

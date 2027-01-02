@@ -330,6 +330,11 @@ CORE_SECURITY_MODULES: Tuple[str, ...] = (
     "core/latent_cbf_and_capture_point",
     "core/counterfactual_memory_firewall",
     "core/agent_traffic_benchmark",
+    "atif_adapter",
+    "core/atif_v2_engine",
+    "core/atif_attestation",
+    "core/atif_canonical_replay",
+    "core/atif_cyber_physical_extensions",
 )
 
 LAB_RESEARCH_MODULES: Tuple[str, ...] = (

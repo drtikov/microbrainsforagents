@@ -1023,3 +1023,26 @@ def verify_effect_bundle_v3(
             "reasons": [f"malformed_bundle:{type(exc).__name__}"],
             "verification_scope": "invalid",
         }
+
+
+def export_effect_bundle_to_atif_action(
+    bundle: Mapping[str, Any],
+    *,
+    action_id: Optional[str] = None,
+    in_doubt_reconciled: bool = False,
+) -> Dict[str, Any]:
+    """Export an `effect-bundle/2|3` dict as a normative ATIF v2.0 `Action` with canonical extension."""
+    from .atif_cyber_physical_extensions import build_effect_finality_canonical_extension
+
+    ext = build_effect_finality_canonical_extension(
+        bundle,
+        in_doubt_reconciled=in_doubt_reconciled,
+    )
+    outcome = str(((ext.get("extension") or {}).get("data") or {}).get("kleene_outcome") or BundleOutcome.UNRESOLVED_EVIDENCE)
+    return {
+        "action_id": str(action_id or bundle.get("execution_id") or bundle.get("slot_id") or "effect_1"),
+        "type": "tool",
+        "name": "effect_finality_commit",
+        "canonical": ext,
+        "is_error": outcome == BundleOutcome.ISOLATED_VIOLATION,
+    }

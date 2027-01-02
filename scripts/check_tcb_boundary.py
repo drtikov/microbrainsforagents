@@ -164,6 +164,10 @@ TIER0_STRICT_FIREWALL_MODULES: Set[str] = set(MINIMAL_TCB_MODULES) | {
     "core/latent_cbf_and_capture_point",
     "core/counterfactual_memory_firewall",
     "core/agent_traffic_benchmark",
+    "core/atif_v2_engine",
+    "core/atif_attestation",
+    "core/atif_canonical_replay",
+    "core/atif_cyber_physical_extensions",
 }
 
 FORBIDDEN_TIER0_PREFIXES = (

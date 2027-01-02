@@ -227,7 +227,7 @@ def test_pillar2_fsm_deferral_alias_collision_preflight_and_mcp_hook(tmp_path: P
 def test_pillar3_native_cabi_0x003A0001_contention_identifiability_and_silence() -> None:
     bridge = get_native_rt_bridge()
     if bridge is not None:
-        assert bridge.abi_version == EXPECTED_RT_ABI_VERSION == 0x003E0001
+        assert bridge.abi_version == EXPECTED_RT_ABI_VERSION == 0x003F0001
 
     p_res = verify_indoubt_and_lifecycle_parity(
         latch_active=True,
@@ -381,7 +381,7 @@ def test_pillar4_epoch_cutoff_exposure_quarantine_eval_integrity_and_platform_co
     assert proc.returncode == 0, proc.stdout + proc.stderr
     assert json.loads(proc.stdout)["ok"] is True
 
-    assert __version__ == "0.62.0"
+    assert __version__ == "0.63.0"
     probes = run_behavioral_wiring_probes()
     assert probes["ok"] is True and (probes["passed"], probes["total"]) == (130, 130)
     tos = verify_trust_os_compositional_assurance(sign_bundle=False)

@@ -5,6 +5,7 @@
 #[cfg(test)]
 extern crate std;
 
+pub mod atif_v2_conformance_and_attestation_tcb;
 pub mod authenticated_shm_bus;
 pub mod autonomous_swarm_guard;
 pub mod canonical_command_and_vector_tcb;

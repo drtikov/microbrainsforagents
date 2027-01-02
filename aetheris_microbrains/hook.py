@@ -4203,6 +4203,36 @@ def main(argv: Optional[list[str]] = None) -> int:
             # Passive shadow mode: logs to decision journal and returns control cleanly
             return 0
         exit_code = int(result["exit_code"])
+        _atif_stream_path = os.environ.get("AETHERIS_ATIF_STREAM_PATH")
+        if _atif_stream_path:
+            try:
+                from .core.atif_attestation import build_atif_approval_info
+                from .core.atif_canonical_replay import infer_or_extract_canonical_action
+                from .core.atif_v2_engine import AtifEventStreamWriter
+
+                _ap = Path(_atif_stream_path)
+                _exists = _ap.exists() and _ap.stat().st_size > 0
+                _act_id = f"hook_{int(time.time() * 1000)}"
+                _tool_name = str(result.get("tool") or (payload.get("tool_name") if isinstance(payload, dict) else "") or "unknown")
+                _act = {
+                    "action_id": _act_id,
+                    "type": "tool",
+                    "name": _tool_name,
+                    "approval": build_atif_approval_info(result),
+                    "is_error": str(result.get("decision") or "").lower() == "deny",
+                }
+                _act["canonical"] = infer_or_extract_canonical_action(_act)
+                with AtifEventStreamWriter(_ap, append=_exists) as _aw:
+                    _aw.write_event(
+                        event_id=_act_id,
+                        session_id=os.environ.get("AETHERIS_SESSION_ID", "hook-session"),
+                        trajectory_id=os.environ.get("AETHERIS_TRAJECTORY_ID", "hook-traj-1"),
+                        payload_kind="step",
+                        response_id=_act_id,
+                        payload={"source": "agent", "content": [{"type": "action", "action_id": _act_id}], "actions": [_act]},
+                    )
+            except Exception as _atif_exc:
+                _LOG.debug("optional ATIF stream write skipped: %s", _atif_exc)
         if host == "generic":
             generic_out = {
                 k: result[k]

@@ -3051,6 +3051,97 @@ def _probe_counterfactual_sleep_firewall_sleeper_trigger_and_non_weakening() -> 
     return {"probe": "counterfactual_sleep_firewall_sleeper_trigger_and_non_weakening", "ok": ok}
 
 
+def _probe_atif_v2_appendix_a_consolidation_and_turn_machine_r2_r10() -> Dict[str, Any]:
+    import io
+    from .atif_v2_engine import AtifEventStreamWriter, consolidate_atif_events, iter_atif_records
+
+    buf = io.BytesIO()
+    w = AtifEventStreamWriter(buf)
+    w.write_event(event_id="ev-0", session_id="sess-1", trajectory_id="traj-1", payload_kind="trajectory", payload={"agent": {"name": "claude-code"}})
+    w.write_event(event_id="ev-1", session_id="sess-1", trajectory_id="traj-1", payload_kind="step", payload={"source": "user", "content": [{"type": "text", "text": "Run pytest"}]})
+    w.write_event(event_id="ev-2", session_id="sess-1", trajectory_id="traj-1", payload_kind="step", response_id="msg_01", payload={"source": "agent", "content": [{"type": "reasoning", "reasoning": {"text": "Thinking"}}], "metrics": {"input_tokens": 10, "output_tokens": 0}})
+    w.write_event(event_id="ev-3", session_id="sess-1", trajectory_id="traj-1", payload_kind="step", response_id="msg_01", payload={"source": "agent", "content": [{"type": "text", "text": "Running"}, {"type": "action", "action_id": "toolu_01"}], "actions": [{"action_id": "toolu_01", "type": "tool", "name": "Bash", "arguments": {"command": "pytest"}, "canonical": {"shell_command": {"command": "pytest"}}}], "metrics": {"input_tokens": 10, "output_tokens": 45}})
+    w.write_event(event_id="ev-4", session_id="sess-1", trajectory_id="traj-1", payload_kind="action", payload={"action_id": "toolu_01", "output": [{"type": "text", "text": "1 passed"}], "canonical": {"shell_command": {"command": "pytest", "exit_code": 0}}})
+    w.write_event(event_id="ev-5", session_id="sess-1", trajectory_id="traj-1", payload_kind="step", response_id="msg_bad", payload={"source": "agent", "content": [{"type": "text", "text": "bad"}], "stop_reason": "cancelled"})
+    w.write_event(event_id="ev-6", session_id="sess-1", trajectory_id="traj-1", payload_kind="step", response_id="msg_ok", branch={"after_event_id": "ev-4", "reason": "retry"}, payload={"source": "agent", "content": [{"type": "text", "text": "All pass"}]})
+    w.write_event(event_id="ev-7", session_id="sess-1", trajectory_id="traj-1", payload_kind="trajectory", payload={"status": "completed"})
+    cons = consolidate_atif_events(list(iter_atif_records(buf.getvalue())), delta_branches=True, use_native=True)
+    trajs = {r["trajectory_id"]: r["trajectory"] for r in cons if r.get("type") == "trajectory"}
+    ok = ("traj-1" in trajs) and ("traj-1#retry-1" in trajs) and trajs["traj-1#retry-1"].get("parent_steps_excluded") is True and trajs["traj-1#retry-1"].get("parent_step_id") == 2
+    return {"probe": "atif_v2_appendix_a_consolidation_and_turn_machine_r2_r10", "ok": bool(ok)}
+
+
+def _probe_atif_v2_redaction_before_blob_offload_and_branch_omission_seal() -> Dict[str, Any]:
+    import io
+    from .atif_attestation import AtifBranchMerkleSealer, verify_atif_attestation_chain
+    from .atif_v2_engine import AtifEventStreamWriter, consolidate_atif_events, iter_atif_records
+    from .opaque_dataflow_handles import OpaqueHandleVault
+
+    buf = io.BytesIO()
+    w = AtifEventStreamWriter(buf)
+    w.write_event(event_id="e0", session_id="s", trajectory_id="t", payload_kind="trajectory", payload={"agent": {"name": "a"}})
+    w.write_event(event_id="e1", session_id="s", trajectory_id="t", payload_kind="step", payload={"source": "user", "content": [{"type": "text", "text": "hi"}]})
+    w.write_event(event_id="e2", session_id="s", trajectory_id="t", payload_kind="step", response_id="r1", payload={"source": "agent", "content": [{"type": "text", "text": "token=sk_live_probe_999999999999999"}]})
+    w.write_event(event_id="e3", session_id="s", trajectory_id="t", payload_kind="step", response_id="r2", branch={"after_event_id": "e1", "reason": "retry"}, payload={"source": "agent", "content": [{"type": "text", "text": "ok"}]})
+    blobs: Dict[str, bytes] = {}
+    cons = consolidate_atif_events(list(iter_atif_records(buf.getvalue())), offload_threshold_bytes=16, blob_store=blobs, opaque_vault=OpaqueHandleVault(session_id="p"))
+    sealed = list(cons) + [AtifBranchMerkleSealer().seal(cons)]
+    v_ok = verify_atif_attestation_chain(sealed, use_native=True)
+    pruned = [r for r in sealed if r.get("trajectory_id") != "t#retry-1"]
+    v_bad = verify_atif_attestation_chain(pruned, use_native=True)
+    leaked = any(b"sk_live_probe_999999999999999" in bv for bv in blobs.values())
+    return {"probe": "atif_v2_redaction_before_blob_offload_and_branch_omission_seal", "ok": bool(v_ok["ok"] and not v_bad["ok"] and not leaked)}
+
+
+def _probe_atif_v2_adapter_otlp_crosswalk_and_28_canonical_action_replay() -> Dict[str, Any]:
+    import io
+    from ..atif_adapter import AetherisAtifAdapter
+    from .atif_canonical_replay import replay_atif_trajectory
+    from .clawmetry_bridge import export_atif_v2_to_otlp_spans, synthesize_atif_v2_from_otlp_spans
+
+    adp = AetherisAtifAdapter()
+    raw = b'{"tool":"execute_shell","command":"rm -rf /","decision":"deny","reason":"destructive"}\n'
+    dest = io.BytesIO()
+    adp.import_stream(io.BytesIO(raw), dest)
+    dest.seek(0)
+    from .atif_v2_engine import iter_atif_records
+
+    recs = list(iter_atif_records(dest.getvalue()))
+    rep = replay_atif_trajectory(recs)
+    otlp = export_atif_v2_to_otlp_spans(recs)
+    roundtrip = synthesize_atif_v2_from_otlp_spans(otlp)
+    ok = bool(adp.detect(raw) >= 0.9 and rep["verdict_counts"]["deny"] >= 1 and len(roundtrip) >= 2)
+    return {"probe": "atif_v2_adapter_otlp_crosswalk_and_28_canonical_action_replay", "ok": ok}
+
+
+def _probe_atif_v2_cyber_physical_apfx_v4_effect_bundle_v3_and_contrastive_psyche() -> Dict[str, Any]:
+    import io
+    from .atif_canonical_replay import extract_contrastive_branch_pairs
+    from .atif_cyber_physical_extensions import (
+        build_effect_finality_canonical_extension,
+        build_robotics_apfx_canonical_extension,
+        verify_cyber_physical_atif_step,
+    )
+    from .atif_v2_engine import AtifEventStreamWriter, consolidate_atif_events, iter_atif_records
+    from .counterfactual_memory_firewall import CounterfactualMemoryFirewall
+
+    rob = build_robotics_apfx_canonical_extension(session_id="cp", revision=1, ticket_seq=2, apfx_v4_digest="bb" * 32, capture_point_dcm_margin_mm=5, latent_cbf_margin_q16=100)
+    eff = build_effect_finality_canonical_extension({"schema": "effect-bundle/3", "slot_id": "s1", "execution_id": "x1", "result": {"claims": {"physical_transition_observed": "pass"}}})
+    cp_ok = verify_cyber_physical_atif_step({"actions": [{"canonical": rob}, {"canonical": eff}]})["ok"]
+
+    buf = io.BytesIO()
+    w = AtifEventStreamWriter(buf)
+    w.write_event(event_id="e0", session_id="s", trajectory_id="t", payload_kind="trajectory", payload={"agent": {"name": "a"}})
+    w.write_event(event_id="e1", session_id="s", trajectory_id="t", payload_kind="step", payload={"source": "user", "content": [{"type": "text", "text": "go"}]})
+    w.write_event(event_id="e2", session_id="s", trajectory_id="t", payload_kind="step", response_id="r1", payload={"source": "agent", "content": [{"type": "action", "action_id": "a1"}], "actions": [{"action_id": "a1", "type": "tool", "name": "Bash", "canonical": {"type": "shell_command", "shell_command": {"command": "rm -rf /"}}, "is_error": True}]})
+    w.write_event(event_id="e3", session_id="s", trajectory_id="t", payload_kind="step", response_id="r2", branch={"after_event_id": "e1", "reason": "retry"}, payload={"source": "agent", "content": [{"type": "action", "action_id": "a2"}], "actions": [{"action_id": "a2", "type": "tool", "name": "Bash", "canonical": {"type": "shell_command", "shell_command": {"command": "pytest"}}}]})
+    cons = consolidate_atif_events(list(iter_atif_records(buf.getvalue())))
+    pairs = extract_contrastive_branch_pairs(cons)
+    fw = CounterfactualMemoryFirewall()
+    rec = fw.verify_candidate_promotion(pairs[0]["candidate_id"], source_taints=pairs[0]["source_taints"], corroborated_outcome_receipt=pairs[0]["corroborated_outcome_receipt"]) if pairs else {"promoted": False}
+    return {"probe": "atif_v2_cyber_physical_apfx_v4_effect_bundle_v3_and_contrastive_psyche", "ok": bool(cp_ok and len(pairs) == 1 and rec["promoted"])}
+
+
 def run_behavioral_wiring_probes() -> Dict[str, Any]:
     """Run all counterfactual behavioral wiring probes in an isolated state directory."""
     with tempfile.TemporaryDirectory() as _probe_state_tmp:
@@ -3189,6 +3280,10 @@ def run_behavioral_wiring_probes() -> Dict[str, Any]:
                 _probe_split_anchor_eprocess_contamination_immunity_and_convex_mixer(),
                 _probe_control_session_capture_point_polygon_and_lipschitz_latent_cbf(),
                 _probe_counterfactual_sleep_firewall_sleeper_trigger_and_non_weakening(),
+                _probe_atif_v2_appendix_a_consolidation_and_turn_machine_r2_r10(),
+                _probe_atif_v2_redaction_before_blob_offload_and_branch_omission_seal(),
+                _probe_atif_v2_adapter_otlp_crosswalk_and_28_canonical_action_replay(),
+                _probe_atif_v2_cyber_physical_apfx_v4_effect_bundle_v3_and_contrastive_psyche(),
             ]
         finally:
             _cap_tokens._REVOCATION_READ_CACHE.clear()

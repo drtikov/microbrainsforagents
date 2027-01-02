@@ -17,12 +17,14 @@ import importlib
 from typing import Any, Dict, Tuple
 
 # Report the imported code's version even when an older installation is on sys.path.
-__version__ = "0.62.0"
+__version__ = "0.63.0"
 
 _LAZY_EXPORTS: Dict[str, Tuple[str, str]] = {
     # Hook
     "evaluate_hook_payload": (".hook", "evaluate_hook_payload"),
     "evaluate_post_tool_use_payload": (".hook", "evaluate_post_tool_use_payload"),
+    # ATIF v2.0 adapter (zero-dep)
+    "AetherisAtifAdapter": (".atif_adapter", "AetherisAtifAdapter"),
     # Layered decision engine (stdlib-only)
     "PolicyConfig": (".core.layered_decision_engine", "PolicyConfig"),
     "analyze_code_diff": (".core.layered_decision_engine", "analyze_code_diff"),

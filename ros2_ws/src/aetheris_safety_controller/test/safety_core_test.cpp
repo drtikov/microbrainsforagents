@@ -33,7 +33,17 @@ int main() {
   for (unsigned i=0;i<22;++i)
     assert(std::abs(blend(i,20)-aetheris_rt_raised_cosine_blend(i,20))<1e-6);
   const auto alloc_before_cabi = allocations;
-  assert(aetheris_rt_abi_version() == 0x003E0001u);
+  assert(aetheris_rt_abi_version() == 0x003F0001u);
+  std::uint8_t v63_ns = 0, v63_rule = 0, v63_open = 0, v63_fold = 0, v63_err = 0;
+  assert(aetheris_eval_atif_turn_step_transition(1, 1, 1, 0, 1, 0, 1, 0, 0, 0, 0, 0,
+                                                 &v63_ns, &v63_rule, &v63_open, &v63_fold, &v63_err) == 0 &&
+         v63_rule == 10 && v63_open == 1 && v63_fold == 0 && v63_err == 1);
+  std::uint8_t v63_ok = 0;
+  assert(aetheris_verify_atif_redaction_precedence(1, 1, 2, 3, 111ULL, 222ULL, 1, 1, &v63_ok) == 0 && v63_ok == 1);
+  std::uint64_t v63_tin = 0, v63_tout = 0;
+  assert(aetheris_verify_atif_inclusive_step_metrics(100, 30, 20, 40, 10, 1, 500, 200, &v63_ok, &v63_tin, &v63_tout) == 0 &&
+         v63_ok == 1 && v63_tin == 500 && v63_tout == 200);
+  assert(aetheris_verify_atif_branch_completeness_seal(1, 0, 7ULL, 9ULL, 7ULL, 9ULL, 1, 1, 0, &v63_ok) == 3 && v63_ok == 0);
   std::uint8_t v60_perm = 0, v60_regen = 0;
   std::uint32_t v60_tq = 0, v60_st = 0, v60_flags = 0;
   assert(aetheris_eval_128dof_electric_bus_regen_and_tendon(
