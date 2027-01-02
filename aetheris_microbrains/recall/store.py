@@ -685,8 +685,10 @@ def _redact_diagnostic_text(text: str) -> str:
             return str(res["redacted_text"])
         if isinstance(res, tuple) and len(res) >= 1:
             return str(res[0])
-    except Exception:
-        pass
+    except Exception as exc:
+        import logging
+
+        logging.getLogger(__name__).debug("dlp_scrubber unavailable, using regex fallback: %s", exc)
     import re as _re
 
     cleaned = _re.sub(r"\b(?:ghp|gho|sk|pk|xoxb|AIza)[A-Za-z0-9_\-]{12,}\b", "[REDACTED_SECRET]", cleaned)

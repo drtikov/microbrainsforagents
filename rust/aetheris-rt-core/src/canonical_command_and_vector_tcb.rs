@@ -248,13 +248,14 @@ pub fn eval_two_segment_bernstein5_channel(
     }
 }
 
+/// Subdivided degree-5 Bernstein interval hulls: `((left_lo, left_hi), (right_lo, right_hi))`.
+pub type Bernstein5SubdivisionHulls = (([i128; 6], [i128; 6]), ([i128; 6], [i128; 6]));
+
 /// Exact 1-step De Casteljau midpoint subdivision of a degree-5 Bernstein curve at `s = 0.5`
 /// with outward integer rounding (`lo` floored, `hi` ceiled) so `[left, right]` interval hulls
 /// rigorously enclose the continuous polynomial on `[0, 0.5]` and `[0.5, 1.0]`.
 #[inline]
-pub fn subdivide_bernstein5_midpoint_interval(
-    p: &[i64; 6],
-) -> (([i128; 6], [i128; 6]), ([i128; 6], [i128; 6])) {
+pub fn subdivide_bernstein5_midpoint_interval(p: &[i64; 6]) -> Bernstein5SubdivisionHulls {
     let mut lo = [
         p[0] as i128,
         p[1] as i128,
@@ -348,10 +349,9 @@ pub fn eval_segment_power_interval_mw(
     let r_mohm = winding_r_mohm as i128;
 
     // Feedback torque margin: (Kp [mNm/rad] * e_q [urad] + Kd [mNms/rad] * e_dq [urad/s]) / 1e6 -> mNm
-    let fb_margin_m_nm = (((kp_max_m_nm_rad as u128) * (tracking_err_bound_urad as u128)
-        + (kd_max_m_nms_rad as u128) * (vel_err_bound_urad_s as u128)
-        + 999_999u128)
-        / 1_000_000u128) as i128;
+    let fb_margin_m_nm = ((kp_max_m_nm_rad as u128) * (tracking_err_bound_urad as u128)
+        + (kd_max_m_nms_rad as u128) * (vel_err_bound_urad_s as u128))
+        .div_ceil(1_000_000u128) as i128;
 
     let mut peak_abs_tau_m_nm: i128 = 0;
 
@@ -845,9 +845,9 @@ pub fn eval_local_c1_emergency_brake_step(
     let disp = ((dq + dq_next) * dt) / 2_000_000i128;
     let q_next_raw = (q_clamped as i128).saturating_add(disp);
     let q_next = min_i128(q_max_urad as i128, max_i128(q_min_urad as i128, q_next_raw)) as i64;
-    let dq_final = if q_next == q_min_urad && dq_next < 0 {
-        0
-    } else if q_next == q_max_urad && dq_next > 0 {
+    let dq_final = if (q_next == q_min_urad && dq_next < 0)
+        || (q_next == q_max_urad && dq_next > 0)
+    {
         0
     } else {
         dq_next as i64
@@ -883,11 +883,11 @@ pub fn eval_vector_space_compatibility(
         return (3, false);
     }
     let op_ok = match algebra_kind_code {
-        0 => matches!(op_code, 0 | 1 | 2 | 3 | 4),
-        1 => matches!(op_code, 10 | 11 | 12 | 13),
-        2 => matches!(op_code, 20 | 21 | 22),
-        3 => matches!(op_code, 30 | 31 | 32 | 50),
-        4 => matches!(op_code, 40 | 41 | 42 | 50),
+        0 => matches!(op_code, 0..=4),
+        1 => matches!(op_code, 10..=13),
+        2 => matches!(op_code, 20..=22),
+        3 => matches!(op_code, 30..=32 | 50),
+        4 => matches!(op_code, 40..=42 | 50),
         5 => matches!(op_code, 50 | 51),
         _ => false,
     };

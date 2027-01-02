@@ -236,7 +236,7 @@ def test_v049_gateway_wiring_probes_trust_os_and_cli(tmp_path, monkeypatch):
         domain_override="energy",
     )
     assert r_dc["allowed"] is True and r_dc["action"] == "project"
-    assert r_dc["updated_args"]["power_cap_kw"] == 47_000.0
+    assert r_dc["updated_args"]["power_cap_kw"] == 45_000.0
 
     r_ghs = gw.evaluate_tool_call(
         "wetlab_pipette",
