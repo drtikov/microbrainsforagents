@@ -383,11 +383,11 @@ def test_pillar4_epoch_cutoff_exposure_quarantine_eval_integrity_and_platform_co
 
     assert __version__ == "0.63.0"
     probes = run_behavioral_wiring_probes()
-    assert probes["ok"] is True and (probes["passed"], probes["total"]) == (130, 130)
+    assert probes["ok"] is True and (probes["passed"], probes["total"]) == (134, 134)
     tos = verify_trust_os_compositional_assurance(sign_bundle=False)
-    assert tos["ok"] is True and (tos["stages_passed"], tos["stages_total"]) == (49, 49)
+    assert tos["ok"] is True and (tos["stages_passed"], tos["stages_total"]) == (51, 51)
     kani = json.loads((REPO_ROOT / "spec" / "kani_claims.json").read_text(encoding="utf-8"))
-    assert len(kani["claims"]) == 186
+    assert len(kani["claims"]) == 194
 
     # Verify the 8 new v0.55.0 differential fuzz corpus seeds
     corpus = json.loads((Path(__file__).resolve().parent / "fuzz_corpus" / "differential_seeds.json").read_text(encoding="utf-8"))

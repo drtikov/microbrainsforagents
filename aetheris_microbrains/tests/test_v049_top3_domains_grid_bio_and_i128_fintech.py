@@ -259,11 +259,11 @@ def test_v049_gateway_wiring_probes_trust_os_and_cli(tmp_path, monkeypatch):
 
     probes = run_behavioral_wiring_probes()
     assert probes["ok"] is True
-    assert (probes["passed"], probes["total"]) == (130, 130)
+    assert (probes["passed"], probes["total"]) == (134, 134)
 
     tos = verify_trust_os_compositional_assurance(sign_bundle=True)
     assert tos["ok"] is True
-    assert (tos["stages_passed"], tos["stages_total"]) == (49, 49)
+    assert (tos["stages_passed"], tos["stages_total"]) == (51, 51)
 
     cp = subprocess.run(
         [sys.executable, "-m", "aetheris_microbrains.cli", "tier1-domains-audit", "--json"],

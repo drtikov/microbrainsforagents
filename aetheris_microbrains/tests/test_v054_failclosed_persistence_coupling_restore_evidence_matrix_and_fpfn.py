@@ -163,7 +163,7 @@ def test_v054_wheel_excludes_experimental_probes_100_and_trust_os_35() -> None:
     assert "aetheris_microbrains.experimental*" in pyproject
 
     probes = run_behavioral_wiring_probes()
-    assert probes["ok"] is True and (probes["passed"], probes["total"]) == (130, 130)
+    assert probes["ok"] is True and (probes["passed"], probes["total"]) == (134, 134)
 
     tos = verify_trust_os_compositional_assurance(sign_bundle=False)
-    assert tos["ok"] is True and (tos["stages_passed"], tos["stages_total"]) == (49, 49)
+    assert tos["ok"] is True and (tos["stages_passed"], tos["stages_total"]) == (51, 51)

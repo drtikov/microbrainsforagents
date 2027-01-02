@@ -333,13 +333,13 @@ def test_f8_wave5_100pct_tier1_native_parity_interlocks_and_audit() -> None:
     assert tiers["tier_counts"]["tier_4_declarative_polytope_spec"] == 0
 
     probes = run_behavioral_wiring_probes()
-    assert probes["ok"] is True and (probes["passed"], probes["total"]) == (130, 130)
+    assert probes["ok"] is True and (probes["passed"], probes["total"]) == (134, 134)
 
     tos = verify_trust_os_compositional_assurance(sign_bundle=False)
-    assert tos["ok"] is True and (tos["stages_passed"], tos["stages_total"]) == (49, 49)
+    assert tos["ok"] is True and (tos["stages_passed"], tos["stages_total"]) == (51, 51)
 
     kani = json.loads((REPO_ROOT / "spec" / "kani_claims.json").read_text(encoding="utf-8"))
-    assert len(kani["claims"]) == 186
+    assert len(kani["claims"]) == 194
 
     # Live tier1-domains-audit CLI check
     proc = subprocess.run(

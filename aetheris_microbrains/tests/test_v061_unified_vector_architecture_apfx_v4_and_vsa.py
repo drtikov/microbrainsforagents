@@ -81,16 +81,16 @@ def test_v061_version_abi_kani_stages_and_wiring() -> None:
         assert bridge.abi_version == EXPECTED_RT_ABI_VERSION == 0x003F0001
 
     claims = json.loads((REPO_ROOT / "spec" / "kani_claims.json").read_text(encoding="utf-8"))["claims"]
-    assert len(claims) == 186
-    assert sum(1 for c in claims if c.get("lane") == "fast") == 30
+    assert len(claims) == 194
+    assert sum(1 for c in claims if c.get("lane") == "fast") == 34
 
     tos = verify_trust_os_compositional_assurance(sign_bundle=False)
     assert tos["ok"] is True
-    assert (tos["stages_passed"], tos["stages_total"]) == (49, 49)
+    assert (tos["stages_passed"], tos["stages_total"]) == (51, 51)
 
     probes = run_behavioral_wiring_probes()
     assert probes["ok"] is True
-    assert (probes["passed"], probes["total"]) == (130, 130)
+    assert (probes["passed"], probes["total"]) == (134, 134)
 
 
 def test_p01_interior_tail_escape_and_join_continuity_rust_python_parity() -> None:

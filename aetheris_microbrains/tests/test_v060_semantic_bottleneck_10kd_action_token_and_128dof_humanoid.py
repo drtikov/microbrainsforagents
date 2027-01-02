@@ -55,18 +55,18 @@ def test_v060_version_abi_kani_and_gates():
         assert bridge.abi_version == EXPECTED_RT_ABI_VERSION == 0x003F0001
 
     claims = json.loads((REPO_ROOT / "spec" / "kani_claims.json").read_text(encoding="utf-8"))["claims"]
-    assert len(claims) == 186
-    assert sum(1 for c in claims if c.get("lane") == "fast") == 30
+    assert len(claims) == 194
+    assert sum(1 for c in claims if c.get("lane") == "fast") == 34
 
     tos = verify_trust_os_compositional_assurance()
     assert tos["ok"] is True
-    assert tos["stages_passed"] == 49
-    assert tos["stages_total"] == 49
+    assert tos["stages_passed"] == 51
+    assert tos["stages_total"] == 51
 
     probes = run_behavioral_wiring_probes()
     assert probes["ok"] is True
-    assert probes["total"] == 130
-    assert probes["passed"] == 130
+    assert probes["total"] == 134
+    assert probes["passed"] == 134
 
 
 def test_v060_semantic_video_bottleneck_firewall_all_fault_classes():

@@ -346,13 +346,13 @@ def test_v050_tiers_probes_trust_os_and_kani_claims() -> None:
     assert sum(tiers["tier_counts"].values()) == 76
 
     probes = run_behavioral_wiring_probes()
-    assert probes["ok"] is True and probes["total"] == 130 and probes["passed"] == 130
+    assert probes["ok"] is True and probes["total"] == 134 and probes["passed"] == 134
 
     tos = verify_trust_os_compositional_assurance(sign_bundle=False)
-    assert tos["ok"] is True and tos["stages_total"] == 49 and tos["stages_passed"] == 49
+    assert tos["ok"] is True and tos["stages_total"] == 51 and tos["stages_passed"] == 51
 
     kani = json.loads((REPO_ROOT / "spec" / "kani_claims.json").read_text(encoding="utf-8"))
-    assert len(kani["claims"]) == 186
+    assert len(kani["claims"]) == 194
 
     # AST hygiene: every public top-level symbol in the 3 new Tier-0 modules has a caller outside its own file
     new_mods = (

@@ -274,13 +274,13 @@ def test_v046_audits_100_kani_and_zero_dark_public_symbols(tmp_path: Path, monke
     monkeypatch.setenv("AETHERIS_STATE_DIR", str(tmp_path / "state"))
 
     claims = json.loads((REPO_ROOT / "spec" / "kani_claims.json").read_text(encoding="utf-8"))
-    assert len(claims["claims"]) == 186
+    assert len(claims["claims"]) == 194
 
     tos = verify_trust_os_compositional_assurance(sign_bundle=True)
-    assert tos["ok"] is True and tos["stages_passed"] == 49 and tos["stages_total"] == 49
+    assert tos["ok"] is True and tos["stages_passed"] == 51 and tos["stages_total"] == 51
 
     probes = run_behavioral_wiring_probes()
-    assert probes["ok"] is True and probes["total"] == 130 and probes["passed"] == 130
+    assert probes["ok"] is True and probes["total"] == 134 and probes["passed"] == 134
 
     proc = subprocess.run(
         [sys.executable, "-m", "aetheris_microbrains.cli", "internet-sec-audit", "--json"],
