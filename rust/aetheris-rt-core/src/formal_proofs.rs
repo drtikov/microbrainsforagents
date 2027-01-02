@@ -6979,7 +6979,10 @@ mod kani_proofs {
             100 * MICRO_WEALTH_ONE,
             2 * Q16_ONE_U32,
         );
-        assert_eq!(anchors, snap);
+        assert_eq!(anchors[0], snap[0]);
+        assert_eq!(anchors[1], snap[1]);
+        assert_eq!(anchors[2], snap[2]);
+        assert_eq!(anchors[3], snap[3]);
         assert_eq!(st.verdict, 0);
         assert!(st.p_value_q16 >= 1 && st.p_value_q16 <= Q16_ONE_U32);
         assert!(st.mean_wealth_micro <= MICRO_WEALTH_CAP);

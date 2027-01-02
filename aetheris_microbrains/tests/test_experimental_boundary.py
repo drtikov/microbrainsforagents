@@ -16,6 +16,9 @@ _ALLOWED_PREFIXES = (
     "aetheris_microbrains/experimental/",
     "aetheris_microbrains/tests/",
     "examples/",
+    # Governed opt-in LAB_RESEARCH_MODULES bridge (authority=False, wheel-safe ImportError guard,
+    # gated by Tier-0 CounterfactualMemoryFirewall, never imported by Tier-0).
+    "aetheris_microbrains/psyche_consolidation.py",
 )
 
 
